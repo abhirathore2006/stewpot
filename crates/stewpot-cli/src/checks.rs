@@ -48,7 +48,8 @@ pub async fn main(common: &Common, cmd: Option<ChecksCmd>, workspace: Option<Pat
                 let _ = tokio::signal::ctrl_c().await;
                 stop.cancel();
             });
-            let done = engine.run_checks(&ws, &names, &cancel).await;
+            let me = stewpot_server::current_user();
+            let done = engine.run_checks(&ws, &me, &names, &cancel).await;
             engine.shutdown().await;
             let results = done.map_err(anyhow::Error::msg)?;
             let good = results.iter().all(|r| r.passed()) && !cancel.is_cancelled();

@@ -115,16 +115,22 @@ pub(crate) enum Source {
     /// The config of a project, in this folder.
     Project(PathBuf),
     Session,
+    /// An installed plugin of this name.
+    Plugin(String),
 }
 
 impl Source {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> String {
+        if let Source::Plugin(n) = self {
+            return format!("plugin:{n}");
+        }
         match self {
             Source::Administrator => "administrator",
             Source::User => "user",
             Source::Project(_) => "project",
-            Source::Session => "session",
+            _ => "session",
         }
+        .into()
     }
 }
 
@@ -142,6 +148,8 @@ struct Guard {
     rule: GuardrailRule,
     from: Source,
     check: Check,
+    /// For one of a plugin that runs a program: which, instead of the line for a shell.
+    program: Option<crate::confine::Program>,
 }
 
 /// The guardrails of a session.
@@ -156,14 +164,15 @@ pub struct Guards {
 
 impl PartialEq for Guards {
     fn eq(&self, other: &Self) -> bool {
-        let of = |g: &Guards| g.all.iter().map(|g| (g.rule.clone(), g.from.clone())).collect::<Vec<_>>();
+        let of = |g: &Guards| g.all.iter().map(|g| (g.rule.clone(), g.from.clone(), g.program.clone())).collect::<Vec<_>>();
         of(self) == of(other) && (&self.models, self.tokens, self.cost) == (&other.models, other.tokens, other.cost)
     }
 }
 
 fn compile(rule: GuardrailRule, from: &Source) -> Result<Guard, String> {
     let name = &rule.name;
-    if name.is_empty() || name.len() > 60 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
+    let longest = if matches!(from, Source::Plugin(_)) { 105 } else { 60 };
+    if name.is_empty() || name.len() > longest || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
         return Err(format!("guardrail {name:?}: a name has up to 60 letters, digits, -, _ and ."));
     }
     let bad = |why: &str| Err(format!("guardrail {name}: {why}"));
@@ -200,7 +209,12 @@ fn compile(rule: GuardrailRule, from: &Source) -> Result<Guard, String> {
         return bad("a client cannot name a program to run; put it into a configuration file");
     }
     let check = checks.remove(0);
-    Ok(Guard { rule, from: from.clone(), check })
+    Ok(Guard { rule, from: from.clone(), check, program: None })
+}
+
+/// Whether one of a plugin can be used.
+pub(crate) fn usable(rule: &GuardrailRule) -> Result<(), String> {
+    compile(rule.clone(), &Source::Plugin(String::new())).map(|_| ())
 }
 
 impl Guards {
@@ -233,6 +247,27 @@ impl Guards {
         Ok(skipped)
     }
 
+    /// Add one of a plugin.
+    pub(crate) fn add_of(&mut self, plugin: &str, rule: GuardrailRule, program: Option<crate::confine::Program>) -> Result<(), String> {
+        let g = compile(rule, &Source::Plugin(plugin.into()))?;
+        self.all.push(Arc::new(Guard { program, ..g }));
+        Ok(())
+    }
+
+    /// Hold the programs of plugins to what the administrator allows. Returns whose it changed.
+    pub(crate) fn hold(&mut self) -> Vec<(String, String)> {
+        let mut gone = vec![];
+        for g in &mut self.all {
+            let Some(mut p) = g.program.clone().filter(|p| p.part.clone().hold()) else { continue };
+            p.part.hold();
+            gone.push((g.rule.name.clone(), g.from.name()));
+            if let Ok(check) = compile(g.rule.clone(), &g.from) {
+                *g = Arc::new(Guard { program: Some(p), ..check });
+            }
+        }
+        gone
+    }
+
     /// Without programs, for a replay. Returns their names.
     pub(crate) fn without_programs(&mut self) -> Vec<String> {
         let (gone, all) = std::mem::take(&mut self.all).into_iter().partition(|g| matches!(g.check, Check::Run(_)));
@@ -242,7 +277,7 @@ impl Guards {
 
     /// All of them, for people.
     pub fn list(&self) -> Vec<GuardInfo> {
-        self.all.iter().map(|g| GuardInfo { from: g.from.name().into(), rule: g.rule.clone() }).collect()
+        self.all.iter().map(|g| GuardInfo { from: g.from.name(), rule: g.rule.clone() }).collect()
     }
 
     /// The model for a question: that of its own layer, so that nobody puts a worse one in its
@@ -481,7 +516,7 @@ async fn look(guards: &Guards, live: Option<&Live<'_>>, at: GuardMoment, tool: O
                 break;
             }
             let Some(live) = live else {
-                out.results.push(GuardResult { name: g.rule.name.clone(), from: g.from.name().into(), outcome: GuardOutcome::NotTried, why: None });
+                out.results.push(GuardResult { name: g.rule.name.clone(), from: g.from.name(), outcome: GuardOutcome::NotTried, why: None });
                 continue;
             };
             let found = match &g.check {
@@ -521,7 +556,7 @@ async fn look(guards: &Guards, live: Option<&Live<'_>>, at: GuardMoment, tool: O
             }
         };
         let why = (outcome != GuardOutcome::Passed).then_some(why);
-        out.results.push(GuardResult { name: name.clone(), from: g.from.name().into(), outcome, why });
+        out.results.push(GuardResult { name: name.clone(), from: g.from.name(), outcome, why });
     }
     out
 }
@@ -637,9 +672,10 @@ impl Live<'_> {
         }
         let from = match &g.from {
             Source::Project(p) => crate::confine::Whose::Folder(p.clone()),
+            Source::Plugin(n) => crate::confine::Whose::Plugin(n.clone()),
             _ => crate::confine::Whose::User,
         };
-        crate::hooks::check(self.rt, self.s, (&g.rule.name, command, g.rule.timeout_ms, from), &payload, self.cancel).await
+        crate::hooks::check(self.rt, self.s, (&g.rule.name, command, g.rule.timeout_ms, from), g.program.as_ref(), &payload, self.cancel).await
     }
 
     fn log(&self, at: GuardMoment, tool: Option<(&str, bool)>, looked: &Looked) {

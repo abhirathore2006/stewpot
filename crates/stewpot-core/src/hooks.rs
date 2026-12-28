@@ -293,8 +293,12 @@ fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
 
 /// Run the program of a guardrail (GRD-2), which works like a hook: whether it found something, and
 /// what it says about that.
-pub(crate) async fn check(rt: &Runtime, s: &Session, (name, command, timeout_ms, from): (&str, &str, Option<u64>, Whose), payload: &Value, cancel: &CancellationToken) -> Result<(bool, Option<String>), String> {
-    let hook = HookDef { name: name.into(), event: "guardrail".into(), command: command.into(), timeout_ms, extra: HookExtra { from, ..Default::default() }, ..Default::default() };
+pub(crate) async fn check(rt: &Runtime, s: &Session, (name, command, timeout_ms, from): (&str, &str, Option<u64>, Whose), program: Option<&crate::confine::Program>, payload: &Value, cancel: &CancellationToken) -> Result<(bool, Option<String>), String> {
+    let mut hook = HookDef { name: name.into(), event: "guardrail".into(), command: command.into(), timeout_ms, extra: HookExtra { from, ..Default::default() }, ..Default::default() };
+    if let Some(p) = program {
+        (hook.command, hook.args) = (p.part.command.clone(), Some(p.args.clone()));
+        (hook.extra.part, hook.extra.seal) = (Some(p.part.clone()), Some(p.seal.clone()));
+    }
     let how = how(rt, s, &hook);
     let p = print(&hook, &hook.event, payload, &s.env.workspace, &how, cancel).await?;
     match p.status {

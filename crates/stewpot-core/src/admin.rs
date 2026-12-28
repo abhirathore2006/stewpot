@@ -323,6 +323,8 @@ impl Admin {
         });
         // Those of files were left out there. What is still here and not the administrator's is a plugin's.
         out.agents.retain(|name, _| !lock(&format!("agents.{name}")) || self.cfg.agents.contains_key(name) || { gone.push(("subagent", name.clone(), "other".into())); false });
+        out.checks.of_plugins(|name, _| !lock(&format!("checks.{name}")) || { gone.push(("check", name.into(), "other".into())); false });
+        out.lsp_servers.of_plugins(|name, _| !lock(&format!("lsp_servers.{name}")) || { gone.push(("lsp_server", name.into(), "other".into())); false });
         // What a server or hook may use can stand in `sandbox.allow`, or with the server or hook.
         if self.locked("sandbox.allow") {
             // One that is elsewhere has no sandbox: Stewpot asks it, and that is decided with the server.
@@ -337,6 +339,15 @@ impl Admin {
                     gone.push(("sandbox", p.name.clone(), origin.clone()));
                 }
             }
+            let mut held = |name: &str, p: &mut crate::confine::Program| {
+                if p.part.hold() {
+                    gone.push(("sandbox", name.into(), format!("plugin:{}", p.part.plugin)));
+                }
+                true
+            };
+            out.checks.of_plugins(&mut held);
+            out.lsp_servers.of_plugins(&mut held);
+            gone.extend(out.guardrails.hold().into_iter().map(|(name, origin)| ("sandbox", name, origin)));
             for s in out.mcp_servers.iter_mut().filter(|s| s.spec.sandbox.is_some()) {
                 if !self.has_server(&s.spec) {
                     s.spec.sandbox = None;

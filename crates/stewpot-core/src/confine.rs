@@ -40,6 +40,15 @@ pub struct AllowToml {
     /// A tool of a plugin whose manifest has version 2, by the name it has there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// A guardrail of a plugin, by the name in its manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrail: Option<String>,
+    /// A check of a plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    /// A language server of a plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lsp_server: Option<String>,
     /// Hosts.
     #[serde(default)]
     pub network: Vec<String>,
@@ -57,26 +66,29 @@ pub struct AllowToml {
 impl AllowToml {
     /// What is wrong with it, if anything.
     pub(crate) fn problem(&self) -> Option<&'static str> {
-        if self.tool.is_some() {
-            return match () {
-                _ if self.setup.is_some() || self.server.is_some() || self.hook.is_some() => Some("it must name one of a server, a hook, a tool and a setup command"),
-                _ if !self.from.starts_with("plugin:") => Some("it must say which plugin the tool is from"),
-                _ => None,
-            };
-        }
-        if self.setup.is_some() && self.server.is_none() && self.hook.is_none() {
-            return match () {
-                _ if self.from.is_empty() => Some("it must say which project the setup command is from"),
-                _ if self.off => Some("a setup command cannot be let out of the sandbox"),
-                _ => None,
-            };
-        }
-        match (&self.server, &self.hook) {
-            _ if self.setup.is_some() => Some("it must name one of a server, a hook and a setup command"),
-            (Some(_), Some(_)) | (None, None) => Some("it must name a server, a hook or a setup command"),
-            (Some(_), None) if self.from.is_empty() => Some("it must say where the server comes from"),
+        let plugins = [&self.tool, &self.guardrail, &self.check, &self.lsp_server];
+        let named = plugins.iter().chain(&[&self.server, &self.hook, &self.setup]).filter(|n| n.is_some()).count();
+        match () {
+            _ if named != 1 => Some("it must name one of a server, a hook, a setup command, a tool, a guardrail, a check and an lsp_server"),
+            _ if plugins.iter().any(|n| n.is_some()) && !self.from.starts_with("plugin:") => Some("it must say which plugin this is from"),
+            _ if self.setup.is_some() && self.from.is_empty() => Some("it must say which project the setup command is from"),
+            _ if self.setup.is_some() && self.off => Some("a setup command cannot be let out of the sandbox"),
+            _ if self.server.is_some() && self.from.is_empty() => Some("it must say where the server comes from"),
             _ => None,
         }
+    }
+
+    /// Whether it is about this part of a plugin.
+    fn is_for(&self, p: &Part) -> bool {
+        let name = match p.what {
+            "server" => self.server.as_deref().map(|n| n.strip_prefix(&crate::plugins::server_name(&p.plugin, "")).unwrap_or(n)),
+            "hook" => self.hook.as_deref(),
+            "guardrail" => self.guardrail.as_deref(),
+            "check" => self.check.as_deref(),
+            "lsp_server" => self.lsp_server.as_deref(),
+            _ => self.tool.as_deref(),
+        };
+        self.from == Whose::Plugin(p.plugin.clone()).written() && name == Some(&p.name)
     }
 }
 
@@ -133,7 +145,7 @@ pub struct Loaded {
 pub struct Part {
     /// The plugin.
     pub plugin: String,
-    /// `server`, `hook` or `tool`.
+    /// `server`, `hook`, `tool`, `guardrail`, `check` or `lsp_server`.
     pub what: &'static str,
     /// Its name in the manifest.
     pub name: String,
@@ -154,16 +166,51 @@ pub struct Part {
 }
 
 impl Part {
-    /// Take away what it says itself that it may use, for an administrator who locked that. A tool keeps the
-    /// project, which all tools can use. Returns whether there was anything.
+    /// Take away what it says itself that it may use, for an administrator who locked that. Tools, checks and
+    /// language servers keep the project, which all of them can use. Returns whether there was anything.
     pub(crate) fn hold(&mut self) -> bool {
         let had = self.grant.clone();
         self.grant.network.clear();
-        let tool = self.what == "tool";
+        let near = matches!(self.what, "tool" | "check" | "lsp_server");
         for l in [&mut self.grant.read, &mut self.grant.write] {
-            l.retain(|f| tool && self.project.contains(f));
+            l.retain(|f| near && self.project.contains(f));
         }
         had != self.grant
+    }
+}
+
+/// The program of a part, besides that: its arguments, and the files it was approved with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// What it may use.
+    pub part: Part,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// Looked at each time it starts (PLG-10).
+    pub seal: Arc<crate::plugins::Seal>,
+}
+
+impl Program {
+    /// The program and its arguments.
+    pub fn argv(&self) -> Vec<String> {
+        std::iter::once(self.part.command.clone()).chain(self.args.iter().cloned()).collect()
+    }
+
+    /// The same for people, who see it where otherwise the line for a shell is.
+    pub fn shown(&self) -> String {
+        self.argv().iter().map(|a| if a.is_empty() || a.contains(char::is_whitespace) { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" ")
+    }
+
+    /// How it is started now. `closed`: without network and never outside the sandbox, whatever anybody allowed.
+    pub(crate) fn run(&self, around: &Around, allow: &[AllowToml], store: Store, closed: bool) -> Result<ServerRun, String> {
+        self.seal.check()?;
+        if !closed {
+            return part(around, allow, &self.part, store);
+        }
+        let mut p = self.part.clone();
+        p.grant.network.clear();
+        let allow: Vec<_> = allow.iter().map(|a| AllowToml { network: vec![], off: false, ..a.clone() }).collect();
+        part(around, &allow, &p, store)
     }
 }
 
@@ -193,18 +240,11 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
     let from = Whose::Plugin(p.plugin.clone());
     let place = from.written();
     let mut grant = p.grant.clone();
-    for a in allow.iter().filter(|a| a.from == place) {
-        let name = match p.what {
-            "server" => a.server.as_deref().map(|n| n.strip_prefix(&crate::plugins::server_name(&p.plugin, "")).unwrap_or(n)),
-            "hook" => a.hook.as_deref(),
-            _ => a.tool.as_deref(),
-        };
-        if name == Some(&p.name) {
-            grant.network.extend(a.network.iter().cloned());
-            grant.read.extend(a.read.iter().cloned());
-            grant.write.extend(a.write.iter().cloned());
-            grant.off |= a.off;
-        }
+    for a in allow.iter().filter(|a| a.is_for(p)) {
+        grant.network.extend(a.network.iter().cloned());
+        grant.read.extend(a.read.iter().cloned());
+        grant.write.extend(a.write.iter().cloned());
+        grant.off |= a.off;
     }
     let mut shared = p.shared.clone();
     shared.extend(allow.iter().filter(|a| a.from == place).flat_map(|a| a.write.iter().cloned()));
@@ -215,7 +255,12 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
     if !grant.off && outside(&grant, around) {
         return Err(format!("programs of a plugin only run in a sandbox, and there is none here. To run this one without, if you trust it with everything you can do, write in config.toml:\n\n{setting}\noff = true"));
     }
-    let called = if p.what == "server" { crate::plugins::server_name(&p.plugin, &p.name) } else { format!("{}_{}_{}", p.what, p.plugin, p.name) };
+    let called = match p.what {
+        "server" => crate::plugins::server_name(&p.plugin, &p.name),
+        // Those of two projects do not meet in one folder.
+        "lsp_server" => format!("lsp_{}_{}_{}", p.plugin, p.name, crate::ids::sha256_hex(around.workspace.display().to_string().as_bytes())),
+        what => format!("{what}_{}_{}", p.plugin, p.name),
+    };
     let near = [&grant.read, &grant.write].iter().any(|l| l.iter().any(|f| Path::new(f) == around.workspace));
     let spec = McpServerSpec {
         name: called,
@@ -849,18 +894,35 @@ pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun
 pub(crate) fn lsp_server(around: &Around, a: &Loaded, name: &str, read: Vec<PathBuf>) -> ServerRun {
     let mut run = agent(around, a, AgentNeeds { read, ..Default::default() });
     if let Some(c) = &mut run.sandbox {
-        // What it builds would go into the project, which it cannot write.
-        c.vars.extend(c.home.as_ref().map(|h| ("CARGO_TARGET_DIR", h.join("target"))));
-        // Nor could cargo make the lock file that a project does not have, and then it checks nothing.
-        if around.workspace.join("Cargo.toml").exists() && !around.workspace.join("Cargo.lock").exists() {
-            c.vars.extend(c.home.as_ref().map(|h| ("CARGO_RESOLVER_LOCKFILE_PATH", h.join("Cargo.lock"))));
-        }
         c.setting = format!("[lsp_servers.{}.sandbox]", key(name));
-        c.what = "language server";
-        let seen = matches!(c.profile.network, NetworkAccess::Hosts(_)) || c.profile.network == NetworkAccess::Any && !c.profile.open_network();
-        c.profile.reached = seen.then(crate::sandbox::Reached::default);
+        c.speaks_of(around);
     }
     run
+}
+
+/// One of a plugin: with what it says itself. `read`: what the user's folder needs besides.
+pub(crate) fn lsp_part(around: &Around, allow: &[AllowToml], p: &Program, read: Vec<PathBuf>, store: Store, closed: bool) -> Result<ServerRun, String> {
+    let mut run = p.run(around, allow, store, closed)?;
+    if let Some(c) = &mut run.sandbox {
+        c.profile.read_roots.extend(read);
+        c.speaks_of(around);
+    }
+    Ok(run)
+}
+
+impl Confined {
+    /// What all language servers have.
+    fn speaks_of(&mut self, around: &Around) {
+        // What it builds would go into the project, which it cannot write.
+        self.vars.extend(self.home.as_ref().map(|h| ("CARGO_TARGET_DIR", h.join("target"))));
+        // Nor could cargo make the lock file that a project does not have, and then it checks nothing.
+        if around.workspace.join("Cargo.toml").exists() && !around.workspace.join("Cargo.lock").exists() {
+            self.vars.extend(self.home.as_ref().map(|h| ("CARGO_RESOLVER_LOCKFILE_PATH", h.join("Cargo.lock"))));
+        }
+        self.what = "language server";
+        let seen = matches!(self.profile.network, NetworkAccess::Hosts(_)) || self.profile.network == NetworkAccess::Any && !self.profile.open_network();
+        self.profile.reached = seen.then(crate::sandbox::Reached::default);
+    }
 }
 
 /// Whether a program runs outside the sandbox: it was let out, or there is none. Never while the
@@ -1400,6 +1462,18 @@ mod tests {
         let sent = |allow: &[AllowToml]| part(&around, allow, &p, Some(&store)).unwrap().sandbox.unwrap().profile.credentials.is_some();
         let host = |n: &str| toml::from_str(&format!("from = 'plugin:p'\nserver = 's'\nnetwork = ['{n}']")).unwrap();
         assert_eq!((sent(&[]), sent(&[host("b.example")]), sent(&[host("a.example")])), (false, false, true));
+
+        // With untrusted content about, a program is closed in, whatever it says and the user allows.
+        let root = h.root.join("proj");
+        let seal = Arc::new(crate::plugins::Seal::new(&root, &crate::plugins::tree_hash(&root).unwrap()));
+        p.grant.network = vec!["a.example".into()];
+        let program = Program { part: p, args: vec![], seal };
+        let run = |more: &str, closed: bool| {
+            let allow = toml::from_str(&format!("from = 'plugin:p'\nserver = 's'\n{more}")).unwrap();
+            program.run(&around, &[allow], None, closed).unwrap().sandbox.map(|c| c.profile.network)
+        };
+        assert_eq!(run("", false), Some(NetworkAccess::Hosts(vec!["a.example".into()])));
+        assert_eq!((run("off = true", false), run("off = true", true), run("network = ['*']", true)), (None, Some(NetworkAccess::None), Some(NetworkAccess::None)));
     }
 
     #[test]

@@ -1716,7 +1716,7 @@ mod tests {
         let ours = ["admin"];
         for (locked, rest, grants) in [
             ("", &all[..], &["admin", "user", "plugin"][..]),
-            ("\"allow\", \"hooks\", \"mcp_servers\", \"tools\", \"agents\"", &ours, &ours),
+            ("\"allow\", \"hooks\", \"mcp_servers\", \"tools\", \"agents\", \"checks\"", &ours, &ours),
             // One by one: the administrator has no such entry, so there is none.
             ("\"mcp_servers.user\", \"mcp_servers.plugin\", \"tools.user\", \"agents.user\"", &["admin", "project"], &ours),
             ("\"sandbox.allow\"", &all, &ours),
@@ -1741,7 +1741,15 @@ mod tests {
             };
             let (i, j, k) = (out.mcp_servers.len() - 1, out.hooks.len() - 1, out.command_tools.len() - 1);
             (out.mcp_servers[i].part, out.hooks[j].extra.part, out.command_tools[k].part) = (Some(part("server")), Some(part("hook")), Some(part("tool")));
+            let own = |what| crate::confine::Program { part: part(what), args: vec![], seal: std::sync::Arc::new(crate::plugins::Seal::new(Path::new("/r"), "h")) };
+            let rule = stewpot_protocol::GuardrailRule { name: "q.g".into(), at: vec![stewpot_protocol::GuardMoment::Call], run: Some("true".into()), ..Default::default() };
+            out.guardrails.add_of("q", rule, Some(own("guardrail"))).unwrap();
+            let check = crate::checks::Check { name: "q.c".into(), def: toml::from_str("run = 'true'").unwrap(), origin: "plugin:q".into(), program: Some(own("check")) };
+            assert!(!out.checks.add_of(check));
             admin.hold_loaded(&mut out);
+            let held = locked.contains("sandbox");
+            assert_eq!(out.skipped.iter().filter(|i| i.kind == "sandbox" && (i.name == "q.g" || i.name == "q.c")).count(), if held { 2 } else { 0 }, "{locked}");
+            assert_eq!(out.checks.all().any(|c| c.name == "q.c"), !locked.contains("\"checks\""), "{locked}");
             // One that is elsewhere keeps its host and so its key: Stewpot asks it, not a program in a sandbox.
             let url = McpServerSpec { command: None, url: Some("https://a.test/mcp".into()), ..out.mcp_servers[0].spec.clone() };
             let mut far = LoadedConfig { mcp_servers: vec![Loaded { from: Whose::Plugin("q".into()), spec: url, own: vec![], part: Some(part("server")), seal: None }], ..Default::default() };

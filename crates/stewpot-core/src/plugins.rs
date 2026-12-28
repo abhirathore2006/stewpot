@@ -60,7 +60,7 @@ use stewpot_policy as policy;
 use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, ConfigItem, ConfigSource, Effect, PluginInfo, PluginSetting, PluginSettingKind, FlagState, McpServerSpec, SandboxGrant, RuleSpec};
 
 use crate::agent_plugins;
-use crate::confine::{Loaded, Part, Whose};
+use crate::confine::{Loaded, Part, Program, Whose};
 use crate::config::{rule_from_spec, AgentDef, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
@@ -503,16 +503,15 @@ impl Plugin {
             Plugin::Portable(p) => return p.caps.clone(),
             Plugin::V2(m) => m,
         };
-        let parts: Vec<&Permissions> = m.tools.values().map(|t| &t.permissions).chain(m.hooks.iter().map(|h| &h.permissions)).chain(m.mcp_servers.values().map(|s| &s.permissions)).collect();
+        let parts: Vec<&Permissions> = m.all_permissions().collect();
         let all = |of: fn(&Permissions) -> &Vec<String>| parts.iter().flat_map(|p| of(p)).cloned().collect::<std::collections::BTreeSet<_>>();
-        let programs = m.tools.values().filter_map(|t| t.command.first()).chain(m.hooks.iter().map(|h| &h.command)).chain(m.mcp_servers.values().filter_map(|s| s.command.as_ref()));
         let mut network = all(|p| &p.network);
         network.extend(m.mcp_servers.values().filter_map(|s| s.url.as_deref().and_then(|u| u.strip_prefix("https://")?.split('/').next())).map(String::from));
         PluginCaps {
             fs_read: all(|p| &p.read).into_iter().collect(),
             fs_write: all(|p| &p.write).into_iter().collect(),
             network: network.into_iter().collect(),
-            exec: programs.cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+            exec: m.programs().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
             effect: m.tools.values().map(|t| t.effect.unwrap_or(Effect::Mutating)).max(),
         }
     }
@@ -522,7 +521,7 @@ impl Plugin {
         let (sees, to) = match self {
             Plugin::Native(m) => (!m.hooks.is_empty(), [m.capabilities.network.clone(), m.mcp_servers.values().filter_map(|s| url_host(s.url.as_deref()?)).collect()].concat()),
             Plugin::Portable(p) => (!p.hooks.is_empty(), p.caps.network.clone()),
-            Plugin::V2(m) => (!m.hooks.is_empty(), m.filled(given).sends_to()),
+            Plugin::V2(m) => (m.sees(), m.filled(given).sends_to()),
         };
         let to: std::collections::BTreeSet<_> = to.into_iter().collect();
         (sees && !to.is_empty()).then(|| format!("Its hooks see what is said and done in your sessions, and it can send data to {}.", to.into_iter().collect::<Vec<_>>().join(", ")))
@@ -553,7 +552,7 @@ impl PartialEq for Seal {
 impl Eq for Seal {}
 
 impl Seal {
-    fn new(root: &Path, hash: &str) -> Seal {
+    pub(crate) fn new(root: &Path, hash: &str) -> Seal {
         Seal { root: root.into(), hash: hash.into(), seen: Default::default() }
     }
 
@@ -1064,7 +1063,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
     let seal = Arc::new(Seal::new(root, &rec.hash));
     let ws = env.workspace.display().to_string();
     out.items.push(item("plugin", &rec.name, &origin, Some(format!("version {}", m.version))));
-    if !m.tools.is_empty() || !m.hooks.is_empty() || !m.mcp_servers.is_empty() {
+    if m.programs().next().is_some() {
         crate::confine::make_private(data).map_err(|e| format!("{}: {e}", data.display()))?;
     }
     let filled = m.filled(&rec.settings);
@@ -1076,8 +1075,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             None => Ok(g),
         }
     };
-    let may = m.tools.values().map(|t| &t.permissions).chain(m.hooks.iter().map(|h| &h.permissions)).chain(m.mcp_servers.values().map(|s| &s.permissions));
-    let shared: Vec<String> = may.filter_map(|p| filled.grant(p, &ws).ok()).flat_map(|g| g.write).collect();
+    let shared: Vec<String> = m.all_permissions().filter_map(|p| filled.grant(p, &ws).ok()).flat_map(|g| g.write).collect();
     let part = |what: &'static str, name: &str, command: &str, grant: SandboxGrant| Part {
         shared: shared.clone(),
         plugin: rec.name.clone(),
@@ -1160,6 +1158,44 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
                 out.mcp_servers.push(l);
             }
             Err(why) => out.skipped.push(item("mcp_server", &name, &origin, Some(why))),
+        }
+    }
+    let program = |what: &'static str, name: &str, (command, args): (&str, &[String]), p: &crate::plugin_manifest::Permissions| -> Result<Program, String> {
+        let args = args.iter().map(|a| filled.text(&own(a))).collect::<Result<Vec<_>, _>>()?;
+        Ok(Program { part: part(what, name, command, grant(p, &ws)?), args, seal: seal.clone() })
+    };
+    for (key, g) in &m.guardrails {
+        let made = g.rule(&rec.name, key, &|s| filled.text(s)).and_then(|mut rule| {
+            let program = g.command.as_ref().map(|c| program("guardrail", key, (c, &g.args), &g.permissions)).transpose()?;
+            rule.run = program.as_ref().map(Program::shown);
+            out.guardrails.add_of(&rec.name, rule, program)
+        });
+        let name = format!("{}.{key}", rec.name);
+        match made {
+            Ok(()) => out.items.push(item("guardrail", &name, &origin, None)),
+            Err(why) => out.skipped.push(item("guardrail", &name, &origin, Some(why))),
+        }
+    }
+    for (key, c) in &m.checks {
+        let name = format!("{}.{key}", rec.name);
+        match program("check", key, (&c.command, &c.args), &c.permissions) {
+            Ok(p) => {
+                let off = out.checks.add_of(crate::checks::Check { name: name.clone(), def: c.as_toml(p.shown()), origin: origin.clone(), program: Some(p) });
+                out.items.push(item("check", &name, &origin, off.then(|| "turned off".into())));
+            }
+            Err(why) => out.skipped.push(item("check", &name, &origin, Some(why))),
+        }
+    }
+    for (key, l) in &m.lsp_servers {
+        let name = format!("{}.{key}", rec.name);
+        let vars = l.env.iter().map(|(k, v)| Ok((k.clone(), filled.text(&own(v))?))).collect::<Result<BTreeMap<_, _>, String>>();
+        match vars.and_then(|v| Ok((v, program("lsp_server", key, (&l.command, &l.args), &l.permissions)?))) {
+            Ok((vars, p)) => {
+                let def = l.as_toml(p.part.command.clone(), p.args.clone(), vars);
+                let off = out.lsp_servers.add_of(crate::lsp::Server { name: name.clone(), def, origin: origin.clone(), program: Some(p) });
+                out.items.push(item("lsp_server", &name, &origin, off.then(|| "turned off".into())));
+            }
+            Err(why) => out.skipped.push(item("lsp_server", &name, &origin, Some(why))),
         }
     }
     out.command_files.extend(m.commands.iter().map(|(name, f)| (rec.name.clone(), name.clone(), root.join(&f.file))));

@@ -439,7 +439,7 @@ async fn an_untrusted_project_brings_no_checks() {
     std::fs::write(h.ws(".stewpot/config.toml"), "[checks.theirs]\nrun = \"touch ran\"\n[checks.mine]\nrun = \"touch ran\"\n").unwrap();
     let id = h.open(json!({})).await;
     assert_eq!(told(&h.turn(&id, vec![write("a.txt", "x")]).await), ["done: mine passed"]);
-    let r = h.engine.run_checks(&h.ws(""), &[], &CancellationToken::new()).await.unwrap();
+    let r = h.engine.run_checks(&h.ws(""), "me", &[], &CancellationToken::new()).await.unwrap();
     assert_eq!(r.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["mine"]);
     assert!(!h.ws("ran").exists());
 
@@ -478,7 +478,7 @@ async fn deny_rules_hold_for_checks() {
     assert_eq!(told(&e), ["done: ok passed, read refused, up refused"]);
     assert!(results(&e)[2]["note"].as_str().unwrap().contains("no-curl"));
     assert!(h.sandbox.0.lock().unwrap().iter().all(|(c, _)| c.ends_with("true")), "only one was started");
-    let r = h.engine.run_checks(&h.ws(""), &["up".into()], &CancellationToken::new()).await.unwrap();
+    let r = h.engine.run_checks(&h.ws(""), "me", &["up".into()], &CancellationToken::new()).await.unwrap();
     assert_eq!(r[0].outcome, CheckOutcome::Refused);
 }
 
@@ -522,7 +522,7 @@ async fn what_a_check_prints_is_masked() {
     assert_eq!(told(&e)[0], "done: leak failed >");
     let log = h.call("events/read", json!({"session_id": id})).await.unwrap().to_string();
     assert!(!log.contains("sekret-value-1234567") && !h.sent().contains("sekret-value-1234567"));
-    let r = h.engine.run_checks(&h.ws(""), &[], &CancellationToken::new()).await.unwrap();
+    let r = h.engine.run_checks(&h.ws(""), "me", &[], &CancellationToken::new()).await.unwrap();
     assert!(!r[0].output.is_empty() && !r[0].output.contains("sekret-value-1234567"), "{}", r[0].output);
 }
 

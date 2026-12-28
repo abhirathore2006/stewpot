@@ -109,7 +109,7 @@ impl ChecksToml {
     pub(crate) fn check(&self) -> Result<(), String> {
         for (name, c) in &self.each {
             let no = |why: &str| Err(format!("[checks.{name}] {why}"));
-            if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+            if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c) || c == '.' && !self.each[name].enabled) {
                 return no("has a name that is not possible; use letters, digits, - and _");
             }
             if c.run.trim().is_empty() && c.enabled {
@@ -135,6 +135,8 @@ pub struct Check {
     pub def: CheckToml,
     /// Which configuration it is from.
     pub origin: String,
+    /// For one of a plugin: what it runs, instead of the line for a shell.
+    pub program: Option<crate::confine::Program>,
 }
 
 /// The checks of all configuration together.
@@ -157,10 +159,23 @@ impl Checks {
         for (name, def) in t.each {
             match self.each.get(&name) {
                 Some(c) if weak => left_out.push((name, format!("the {} configuration decides about this check", c.origin))),
-                _ => _ = self.each.insert(name.clone(), Check { name, def, origin: origin.into() }),
+                _ => _ = self.each.insert(name.clone(), Check { name, def, origin: origin.into(), program: None }),
             }
         }
         left_out
+    }
+
+    /// Add one of a plugin. Returns whether somebody turned it off, by its whole name.
+    pub(crate) fn add_of(&mut self, mut c: Check) -> bool {
+        c.def.enabled = self.each.get(&c.name).is_none_or(|had| had.def.enabled);
+        let off = !c.def.enabled;
+        self.each.insert(c.name.clone(), c);
+        off
+    }
+
+    /// Those of plugins that `keep` does not take are gone. The others can change.
+    pub(crate) fn of_plugins(&mut self, mut keep: impl FnMut(&str, &mut crate::confine::Program) -> bool) {
+        self.each.retain(|name, c| c.program.as_mut().is_none_or(|p| keep(name, p)));
     }
 
     /// All that are named, also those that are turned off.
@@ -185,6 +200,14 @@ impl Checks {
 }
 
 impl Check {
+    /// What it runs, for the policy.
+    fn plan(&self, env: &PlanEnv) -> Result<crate::tool::CallPlan, crate::tool::ToolError> {
+        match &self.program {
+            Some(p) => Ok(crate::tool::CallPlan { summary: format!("$ {}", self.def.run), pipelines: vec![vec![p.argv()]], ..Default::default() }),
+            None => ShellTool.plan(&json!({"command": self.def.run}), env),
+        }
+    }
+
     /// Whether it is about a file, by its path in the project.
     pub fn about(&self, path: &str) -> bool {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -403,6 +426,18 @@ pub(crate) struct Place<'a> {
     pub opened: Vec<std::path::PathBuf>,
     /// The session that is marked when a command reaches a host.
     pub session: Option<Arc<Session>>,
+    /// For programs of plugins.
+    pub parts: Parts,
+}
+
+/// What decides how a program of a plugin runs here.
+#[derive(Default)]
+pub(crate) struct Parts {
+    pub owner: String,
+    pub deny: Vec<policy::Rule>,
+    pub allow: Vec<crate::confine::AllowToml>,
+    /// Untrusted content is about, so it gets no network and no way out of the sandbox.
+    pub closed: bool,
 }
 
 /// What a check left behind besides its result.
@@ -438,7 +473,7 @@ impl Place<'_> {
             ran.result.note = Some(why.clone());
             return ran;
         }
-        let plan = match ShellTool.plan(&json!({"command": c.def.run}), &self.env) {
+        let plan = match c.plan(&self.env) {
             Ok(p) => p,
             Err(e) => {
                 ran.result.note = Some(e.to_string());
@@ -459,6 +494,11 @@ impl Place<'_> {
         profile.reached = crate::untrusted::watch(self.rt, self.session.as_ref(), &spec, &action, &profile);
         ran.reached.clone_from(&profile.reached);
         ran.action = Some(action.clone());
+        let confined = c.program.as_ref().map(|p| {
+            let around = crate::confine::Around { sandbox: &self.rt.cfg.sandbox, home: &self.env.home, workspace: &self.env.workspace, data_dir: &self.rt.cfg.data_dir, owner: &self.parts.owner, deny: &self.parts.deny, limits: profile.limits.clone() };
+            let run = p.run(&around, &self.parts.allow, self.rt.cfg.credentials.as_ref(), self.parts.closed)?;
+            Ok(run.sandbox.map_or_else(|| crate::confine::PartRun::Outside(p.part.vars()), |c| crate::confine::PartRun::Inside(Box::new(c))))
+        });
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let tail = tokio::spawn(async move {
             let (mut tail, mut all) = (Vec::<u8>::new(), 0usize);
@@ -487,12 +527,12 @@ impl Place<'_> {
             ask: None,
             mask: Some(self.mask.clone()),
             shown: None,
-            confined: None,
+            confined,
         };
-        let (program, args) = if cfg!(windows) { ("cmd", ["/C", &c.def.run]) } else { ("/bin/sh", ["-c", &c.def.run]) };
+        let line = if let Some(p) = &c.program { (p.part.command.clone(), p.args.clone()) } else if cfg!(windows) { ("cmd".into(), vec!["/C".into(), c.def.run.clone()]) } else { ("/bin/sh".into(), vec!["-c".into(), c.def.run.clone()]) };
         let mut vars = if self.vars.is_empty() { BTreeMap::new() } else { crate::sandbox::allowlisted_env(&[]) };
         vars.extend(self.vars.clone());
-        let command = CommandSpec { program: program.into(), args: args.map(String::from).into(), cwd: self.env.workspace.clone(), env: vars, stdin: None };
+        let command = CommandSpec { program: line.0, args: line.1, cwd: self.env.workspace.clone(), env: vars, stdin: None };
         let out = ctx.run(command).await;
         drop(ctx);
         let (raw, all) = tail.await.unwrap_or_default();
@@ -577,8 +617,9 @@ fn place<'a>(rt: &'a Runtime, s: &Arc<Session>) -> Place<'a> {
             closed = Some("it ran without network, because this session has read untrusted content".to_string());
         }
     }
-    let policy = lock(&s.live).policy.clone();
-    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened: vec![], session: Some(s.clone()) }
+    let (policy, deny) = { let live = lock(&s.live); (live.policy.clone(), live.deny_rules.clone()) };
+    let parts = Parts { owner: lock(&s.meta).owner.clone(), deny, allow: s.cfg.sandbox_allow.clone(), closed: s.has_untrusted() && s.cfg.after_untrusted != AfterUntrusted::Off };
+    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened: vec![], session: Some(s.clone()), parts }
 }
 
 /// How much of the turn's time is left.
@@ -599,7 +640,7 @@ async fn round(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, when: Chec
     // A command that takes untrusted content with it counts before it runs, as with any other: it
     // decides about the network below.
     for c in checks {
-        if let Ok(plan) = ShellTool.plan(&json!({"command": c.def.run}), &s.env) {
+        if let Ok(plan) = c.plan(&s.env) {
             crate::untrusted::before(s, &spec, &to_action("check", &spec.name, &plan, &spec.capabilities), &json!({"command": c.def.run}));
         }
     }
@@ -903,8 +944,8 @@ pub fn list(cfg: &LoadedConfig) -> (Vec<Listed>, u32, Vec<String>) {
 
 impl crate::Engine {
     /// Run the checks of a folder now, as a session there would, without one. `only` names some of
-    /// them; without names all run that are on. Returns `Err` when the settings cannot be used.
-    pub async fn run_checks(&self, workspace: &Path, only: &[String], cancel: &CancellationToken) -> Result<Vec<CheckResult>, String> {
+    /// them; without names all run that are on. `owner` is whose folders programs of plugins get. Returns `Err` when the settings cannot be used.
+    pub async fn run_checks(&self, workspace: &Path, owner: &str, only: &[String], cancel: &CancellationToken) -> Result<Vec<CheckResult>, String> {
         let rt = &self.inner;
         let admin = rt.admin()?;
         let scratch = rt.cfg.scratch_dir.join(crate::ids::new_id("checks"));
@@ -926,8 +967,9 @@ impl crate::Engine {
         let mut pol = policy::Policy::new(crate::paths::to_policy_path(&env.workspace));
         deny.iter().for_each(|r| pol.add_deny(r.clone()));
         let profile = crate::session::profile(&cfg, &env, &deny, None, &shell());
+        let parts = Parts { owner: owner.into(), deny, allow: cfg.sandbox_allow.clone(), closed: false };
         let mask = Arc::new(Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
-        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![], session: None };
+        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![], session: None, parts };
         let ran = place.run_all(&wanted, &|| None, cancel).await;
         Ok(ran.into_iter().map(|r| {
             r.reached.iter().for_each(|x| x.release());
@@ -1013,7 +1055,7 @@ mod tests {
     }
 
     fn check(files: &[&str]) -> Check {
-        Check { name: "x".into(), def: CheckToml { files: files.iter().map(|f| f.to_string()).collect(), ..toml("[x]\nrun = \"true\"").each["x"].clone() }, origin: "user".into() }
+        Check { name: "x".into(), def: CheckToml { files: files.iter().map(|f| f.to_string()).collect(), ..toml("[x]\nrun = \"true\"").each["x"].clone() }, origin: "user".into(), program: None }
     }
 
     #[test]

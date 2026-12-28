@@ -352,6 +352,85 @@ fn an_uninstalled_plugin_leaves_nothing_for_the_next_of_its_name() {
     assert_eq!(found(), "", "{log}");
 }
 
+/// Guardrails, checks and language servers of a plugin work like those of the user, each in its own sandbox with
+/// what it declares (PLG-6, PLG-14).
+#[test]
+fn guardrails_checks_and_language_servers_of_a_plugin() {
+    let Some(p) = Place::new("", "") else { return };
+    std::fs::write(p.at("ws/a.toml"), "x = 1\n").unwrap();
+    let manifest = p.at("kit/stewpot-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let more = r#"
+[guardrails.names]
+at = ["request"]
+words = ["project ${settings.place}"]
+[guardrails.look]
+at = ["request"]
+command = "${PLUGIN_ROOT}/bin/probe"
+args = ["guardrail", "${settings.place}"]
+[checks.lint]
+command = "${PLUGIN_ROOT}/bin/probe"
+args = ["check"]
+permissions = { read = ["workspace"] }
+[lsp_servers.toml]
+command = "${PLUGIN_ROOT}/bin/probe"
+args = ["lsp"]
+extensions = [".toml"]
+permissions = { read = ["workspace"] }
+"#;
+    std::fs::write(&manifest, text.clone() + more).unwrap();
+    let said = p.install();
+    for line in [
+        "guardrail acme.names on requests: looks for project ${settings.place}, and then refuses it",
+        "guardrail acme.look on requests: runs ${PLUGIN_ROOT}/bin/probe guardrail ${settings.place}, and then refuses it; nothing but its own folder",
+        "check acme.lint, when the agent is done: runs ${PLUGIN_ROOT}/bin/probe check; reads the project",
+        "language server acme.toml for .toml: runs ${PLUGIN_ROOT}/bin/probe lsp; reads the project",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    let ws = p.at("ws").display().to_string();
+    let run = |args: &[&str]| p.run(&[args, &["-C", &ws]].concat(), "").1;
+    let log = run(&["run", "--json", "look"]);
+    assert_eq!(has(&p.saw("guardrail"), "args"), "guardrail here", "{log}");
+    let said = run(&["checks", "run"]);
+    assert!(said.contains("acme.lint"), "{said}");
+    p.ok(&["trust", &ws], "");
+    let asked = run(&["lsp", "test", "acme.toml"]);
+    for (who, project) in [("guardrail", "no"), ("check", "yes"), ("lsp", "yes")] {
+        let seen = p.saw(who);
+        assert!(!seen.is_empty(), "{who}: {log} {said} {asked}");
+        assert_eq!(has(&seen, "read_project"), project, "{who}");
+        for closed in ["write_project", "read_home", "write_plugin", "read_state"] {
+            assert_eq!(has(&seen, closed), "no", "{who}, {closed}");
+        }
+    }
+    // The words are found, and it says whose they are.
+    let log = run(&["run", "--json", "tell me about Project Here"]);
+    assert!(log.contains("\"from\":\"plugin:acme\"") && log.contains("acme.names") && !log.contains("\"done\""), "{log}");
+    // The user can turn one off by its whole name, and give one more.
+    let home = p.at("private.txt").display().to_string();
+    p.config(&format!("[checks.\"acme.lint\"]\nenabled = false\n[lsp_servers.\"acme.toml\"]\nenabled = false\n[[sandbox.allow]]\nfrom = \"plugin:acme\"\nguardrail = \"look\"\nread = [{home:?}]\n"));
+    run(&["run", "--json", "look"]);
+    assert_eq!(has(&p.saw("guardrail"), "read_home"), "yes");
+    assert!(run(&["checks"]).contains("turned off") && run(&["lsp", "test", "acme.toml"]).contains("turned off"));
+
+    let refused = |more: &str, why: &str| {
+        std::fs::write(&manifest, format!("{text}{more}")).unwrap();
+        let (ok, said) = p.run(&["plugin", "install", "--yes", &p.at("kit").display().to_string()], "");
+        assert!(!ok && said.contains(why), "{more}: {said}");
+    };
+    refused("[lsp_servers.x]\ncommand = \"x\"\nextensions = [\".x\"]\n", "does not read");
+    refused("[lsp_servers.x]\ncommand = \"x\"\nextensions = [\"x\"]\npermissions = { read = [\"workspace\"] }\n", "needs extensions");
+    refused("[lsp_servers.x]\ncommand = \"x\"\nenv = { PATH = \"/x\" }\nextensions = [\".x\"]\n", "it cannot set PATH");
+    refused("[checks.x]\ncommand = \"x\"\ntimeout = 0\n", "timeout");
+    refused("[checks.x]\ncommand = \"bin/x\"\n", "${PLUGIN_ROOT}/bin/x");
+    refused("[checks.\"a.b\"]\ncommand = \"x\"\n", "its name must use");
+    refused("[guardrails.x]\nat = [\"call\"]\nrun = \"curl x\"\n", "unknown field");
+    refused("[guardrails.x]\nat = [\"call\"]\nwords = [\"a\"]\nask = \"b\"\n", "exactly one check");
+    refused("[guardrails.x]\nat = [\"call\"]\nwords = [\"a\"]\npermissions = { read = [\"workspace\"] }\n", "it has none");
+    refused("[guardrails.x]\nat = [\"call\"]\nwords = [\"${settings.key}\"]\n", "a secret");
+}
+
 /// The files are compared when a program starts, not only when the session did (PLG-10).
 #[test]
 fn files_changed_during_a_session_do_not_run() {

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use stewpot_protocol::{Effect, PluginSetting, PluginSettingKind as Kind, RuleSpec, SandboxGrant};
+use stewpot_protocol::{Effect, GuardAction, GuardMoment, GuardrailRule, PluginSetting, PluginSettingKind as Kind, RuleSpec, SandboxGrant};
 
 use crate::config::AgentDef;
 use crate::credentials::{check_goes, check_host, visible, CredentialRule};
@@ -143,6 +143,78 @@ pub(crate) struct ServerV2 {
     pub permissions: Permissions,
 }
 
+/// `[guardrails.NAME]`: as in `config.toml`, but a program is one with its arguments and not a line for a shell.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GuardV2 {
+    pub at: Vec<GuardMoment>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub words: Vec<String>,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub sensitive: Vec<String>,
+    #[serde(default)]
+    pub longer_than: Option<u64>,
+    #[serde(default)]
+    pub ask: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub then: GuardAction,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+/// `[checks.NAME]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckV2 {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub timeout: Option<u64>,
+    #[serde(default)]
+    pub when: crate::checks::When,
+    #[serde(default)]
+    pub parallel: bool,
+    #[serde(default)]
+    pub before: bool,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+/// `[lsp_servers.NAME]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LspV2 {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub initialization_options: Value,
+    #[serde(default)]
+    pub settings: Value,
+    #[serde(default)]
+    pub diagnostics_timeout: Option<u64>,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
 /// A manifest with `api_version = 2`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +242,12 @@ pub(crate) struct ManifestV2 {
     pub themes: BTreeMap<String, InFile>,
     #[serde(default)]
     pub commands: BTreeMap<String, InFile>,
+    #[serde(default)]
+    pub guardrails: BTreeMap<String, GuardV2>,
+    #[serde(default)]
+    pub checks: BTreeMap<String, CheckV2>,
+    #[serde(default)]
+    pub lsp_servers: BTreeMap<String, LspV2>,
     #[serde(default)]
     pub deny: Vec<RuleSpec>,
 }
@@ -349,9 +427,37 @@ impl ManifestV2 {
                 return Err(at("instance is shared or per_session".into()));
             }
             self.permissions(&s.permissions).map_err(at)?;
-            s.args.iter().chain(s.env.values()).try_for_each(|a| self.fits(a, false)).map_err(at)?;
-            if let Some(k) = s.env.keys().find(|k| check_goes(&[], None, "x", Some(k)).is_err() || crate::plugins::OWN_VARS.contains(&k.as_str())) {
-                return Err(at(format!("it cannot set {k}")));
+            s.args.iter().try_for_each(|a| self.fits(a, false)).and_then(|()| self.vars(&s.env)).map_err(at)?;
+        }
+        if self.guardrails.len() > MAX_SETTINGS {
+            return Err(("guardrails".into(), format!("there can be {MAX_SETTINGS}")));
+        }
+        for (name, g) in &self.guardrails {
+            let at = |e| (format!("guardrail {name}"), e);
+            own_name(name).map_err(at)?;
+            g.words.iter().chain(&g.ask).try_for_each(|t| self.fits(t, false)).map_err(at)?;
+            match &g.command {
+                Some(c) => self.run((c, &g.args), &g.permissions).map_err(at)?,
+                None if g.permissions != Permissions::default() || !g.args.is_empty() => return Err(at("args and permissions are for a program, and it has none".into())),
+                None => {}
+            }
+            let sample = |s: &str| Ok(self.settings.keys().fold(s.to_string(), |s, k| s.replace(&format!("${{settings.{k}}}"), "x")));
+            g.rule(&self.name, name, &sample).and_then(|r| crate::guardrails::usable(&r)).map_err(at)?;
+        }
+        for (name, c) in &self.checks {
+            let at = |e| (format!("check {name}"), e);
+            own_name(name).map_err(at)?;
+            self.run((&c.command, &c.args), &c.permissions).map_err(at)?;
+            crate::checks::ChecksToml { rounds: None, each: [(name.clone(), c.as_toml(c.command.clone()))].into() }.check().map_err(at)?;
+        }
+        for (name, l) in &self.lsp_servers {
+            let at = |e| (format!("language server {name}"), e);
+            own_name(name).map_err(at)?;
+            self.run((&l.command, &l.args), &l.permissions).map_err(at)?;
+            self.vars(&l.env).map_err(at)?;
+            crate::lsp::LspToml { idle_timeout: None, each: [(name.clone(), l.as_toml(l.command.clone(), l.args.clone(), l.env.clone()))].into() }.check().map_err(at)?;
+            if !l.permissions.read.iter().chain(&l.permissions.write).any(|f| f == "workspace") {
+                return Err(at("it cannot say anything about a project that it does not read: its permissions need read = [\"workspace\"]".into()));
             }
         }
         for (name, a) in &self.agents {
@@ -395,6 +501,39 @@ impl ManifestV2 {
 
     fn command(&self, name: &str, file: &Path) -> Result<(crate::commands::Command, Vec<String>), String> {
         crate::commands::load(file, (format!("{}.{name}", self.name), stewpot_protocol::CommandFrom::Plugin, Some(self.name.clone())))
+    }
+
+    /// A program of the plugin, its arguments and what it may use.
+    fn run(&self, (command, args): (&String, &[String]), p: &Permissions) -> Result<(), String> {
+        self.permissions(p)?;
+        self.program(Some(command))?;
+        args.iter().try_for_each(|a| self.fits(a, false))
+    }
+
+    /// Variables of a program.
+    fn vars(&self, env: &BTreeMap<String, String>) -> Result<(), String> {
+        if let Some(k) = env.keys().find(|k| check_goes(&[], None, "x", Some(k)).is_err() || crate::plugins::OWN_VARS.contains(&k.as_str())) {
+            return Err(format!("it cannot set {k}"));
+        }
+        env.values().try_for_each(|a| self.fits(a, false))
+    }
+
+    /// What each of its programs may use.
+    pub fn all_permissions(&self) -> impl Iterator<Item = &Permissions> {
+        let (tools, hooks, servers) = (self.tools.values().map(|t| &t.permissions), self.hooks.iter().map(|h| &h.permissions), self.mcp_servers.values().map(|s| &s.permissions));
+        let more = self.guardrails.values().map(|g| &g.permissions).chain(self.checks.values().map(|c| &c.permissions)).chain(self.lsp_servers.values().map(|l| &l.permissions));
+        tools.chain(hooks).chain(servers).chain(more)
+    }
+
+    /// All programs that it starts.
+    pub fn programs(&self) -> impl Iterator<Item = &String> {
+        let more = self.guardrails.values().filter_map(|g| g.command.as_ref()).chain(self.checks.values().map(|c| &c.command)).chain(self.lsp_servers.values().map(|l| &l.command));
+        self.tools.values().filter_map(|t| t.command.first()).chain(self.hooks.iter().map(|h| &h.command)).chain(self.mcp_servers.values().filter_map(|s| s.command.as_ref())).chain(more)
+    }
+
+    /// Whether a program of it gets to see conversations.
+    pub fn sees(&self) -> bool {
+        !self.hooks.is_empty() || self.guardrails.values().any(|g| g.command.is_some())
     }
 
     /// The program itself is what the user approves, so nothing is filled into it.
@@ -449,6 +588,68 @@ impl ManifestV2 {
 
     pub fn filled<'a>(&'a self, given: &'a Given) -> Filled<'a> {
         Filled { m: self, given }
+    }
+}
+
+/// The name of a part that is known by the plugin's name, a period and its own.
+fn own_name(name: &str) -> Result<(), String> {
+    if valid_name(name) && name.len() <= 40 { Ok(()) } else { Err("its name must use lowercase letters, digits, - and _, at most 40".into()) }
+}
+
+impl GuardV2 {
+    /// As in `config.toml`, with `fill` for its texts. The program stands where the line for a shell does.
+    pub fn rule(&self, plugin: &str, name: &str, fill: &dyn Fn(&str) -> Result<String, String>) -> Result<GuardrailRule, String> {
+        Ok(GuardrailRule {
+            // A plugin's own name can take 64 characters.
+            name: format!("{plugin}.{name}"),
+            at: self.at.clone(),
+            tools: self.tools.clone(),
+            words: self.words.iter().map(|w| fill(w)).collect::<Result<_, _>>()?,
+            pattern: self.pattern.clone(),
+            sensitive: self.sensitive.clone(),
+            longer_than: self.longer_than,
+            ask: self.ask.as_deref().map(fill).transpose()?,
+            run: self.command.clone(),
+            timeout_ms: self.timeout_ms,
+            then: self.then,
+        })
+    }
+
+    /// For the install, what it looks for and what then happens.
+    fn about(&self) -> String {
+        let on = |a: &GuardMoment| match a {
+            GuardMoment::Request => "requests",
+            GuardMoment::Call => "calls",
+            GuardMoment::Result => "results",
+            GuardMoment::Answer => "answers",
+        };
+        let then = match self.then {
+            GuardAction::Refuse => "refuses it",
+            GuardAction::Ask => "asks you",
+            GuardAction::Hide => "hides it",
+            GuardAction::Report => "writes that to the log",
+        };
+        let what = match self {
+            GuardV2 { ask: Some(q), .. } => format!("asks a model \"{q}\""),
+            GuardV2 { command: Some(c), args, .. } => format!("runs {}", [std::slice::from_ref(c), args].concat().join(" ")),
+            GuardV2 { longer_than: Some(n), .. } => format!("looks for more than {n} characters"),
+            GuardV2 { sensitive, .. } if !sensitive.is_empty() => format!("looks for {}", sensitive.join(", ")),
+            GuardV2 { words, pattern, .. } => format!("looks for {}", words.iter().chain(pattern).cloned().collect::<Vec<_>>().join(", ")),
+        };
+        format!("on {}: {what}, and then {then}", self.at.iter().map(on).collect::<Vec<_>>().join(", "))
+    }
+}
+
+impl CheckV2 {
+    pub fn as_toml(&self, run: String) -> crate::checks::CheckToml {
+        crate::checks::CheckToml { run, files: self.files.clone(), timeout: self.timeout, when: self.when, parallel: self.parallel, before: self.before, enabled: true }
+    }
+}
+
+impl LspV2 {
+    pub fn as_toml(&self, command: String, args: Vec<String>, env: BTreeMap<String, String>) -> crate::lsp::LspServerToml {
+        let (initialization_options, settings) = (self.initialization_options.clone(), self.settings.clone());
+        crate::lsp::LspServerToml { command, args, extensions: self.extensions.clone(), language: self.language.clone(), env, initialization_options, settings, sandbox: None, diagnostics_timeout: self.diagnostics_timeout, enabled: true }
     }
 }
 
@@ -646,14 +847,20 @@ impl Filled<'_> {
             };
             format!("MCP server {}: {what}", crate::plugins::server_name(&m.name, n))
         }));
+        out.extend(m.guardrails.iter().map(|(n, g)| format!("guardrail {}.{n} {}{}", m.name, g.about(), g.command.as_ref().map(|_| format!("; {}", self.reach(&g.permissions))).unwrap_or_default())));
+        let line = |c: &String, args: &[String]| [std::slice::from_ref(c), args].concat().join(" ");
+        out.extend(m.checks.iter().map(|(n, c)| {
+            let when = if c.when == crate::checks::When::Edit { "after changes and when the agent is done" } else { "when the agent is done" };
+            format!("check {}.{n}, {when}: runs {}; {}", m.name, line(&c.command, &c.args), self.reach(&c.permissions))
+        }));
+        out.extend(m.lsp_servers.iter().map(|(n, l)| format!("language server {}.{n} for {}: runs {}; {}", m.name, l.extensions.join(", "), line(&l.command, &l.args), self.reach(&l.permissions))));
         out.extend(m.deny.iter().map(|r| format!("deny rule {}", r.id)));
         out
     }
 
     /// Where something can go out to.
     pub fn sends_to(&self) -> Vec<String> {
-        let parts = self.m.tools.values().map(|t| &t.permissions).chain(self.m.hooks.iter().map(|h| &h.permissions)).chain(self.m.mcp_servers.values().map(|s| &s.permissions));
-        let mut out: Vec<String> = parts.flat_map(|p| &p.network).map(|h| if h == "*" { "every host".into() } else { self.or_named(h) }).collect();
+        let mut out: Vec<String> = self.m.all_permissions().flat_map(|p| &p.network).map(|h| if h == "*" { "every host".into() } else { self.or_named(h) }).collect();
         out.extend(self.m.mcp_servers.values().filter_map(|s| s.url.as_ref()).map(|u| self.or_named(u)));
         out.sort();
         out.dedup();

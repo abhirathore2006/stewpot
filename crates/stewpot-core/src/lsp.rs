@@ -120,7 +120,7 @@ impl LspToml {
     pub(crate) fn check(&self) -> Result<(), String> {
         for (name, c) in &self.each {
             let no = |why: &str| Err(format!("[lsp_servers.{name}] {why}"));
-            if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+            if name.is_empty() || name.len() > 40 || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_".contains(ch) || ch == '.' && !c.enabled) {
                 return no("has a name that is not possible; use letters, digits, - and _");
             }
             if !c.enabled {
@@ -152,6 +152,8 @@ pub struct Server {
     pub def: LspServerToml,
     /// Which configuration it is from.
     pub origin: String,
+    /// For one of a plugin: its program, and what that may use.
+    pub program: Option<crate::confine::Program>,
 }
 
 impl Server {
@@ -192,10 +194,23 @@ impl Servers {
             }
             match self.each.get(&name) {
                 Some(c) if weak => left_out.push((name, format!("the {} configuration decides about this language server", c.origin), true)),
-                _ => _ = self.each.insert(name.clone(), Server { name, def, origin: origin.into() }),
+                _ => _ = self.each.insert(name.clone(), Server { name, def, origin: origin.into(), program: None }),
             }
         }
         left_out
+    }
+
+    /// Add one of a plugin, as [`crate::checks::Checks::add_of`].
+    pub(crate) fn add_of(&mut self, mut s: Server) -> bool {
+        s.def.enabled = self.each.get(&s.name).is_none_or(|had| had.def.enabled);
+        let off = !s.def.enabled;
+        self.each.insert(s.name.clone(), s);
+        off
+    }
+
+    /// As [`crate::checks::Checks::of_plugins`].
+    pub(crate) fn of_plugins(&mut self, mut keep: impl FnMut(&str, &mut crate::confine::Program) -> bool) {
+        self.each.retain(|name, s| s.program.as_mut().is_none_or(|p| keep(name, p)));
     }
 
     /// All that are named, also those that are turned off.
@@ -243,6 +258,8 @@ struct Site<'a> {
     deny: Vec<policy::Rule>,
     limits: ResourceLimits,
     idle: Duration,
+    /// What the user lets programs of plugins do.
+    allow: Vec<crate::confine::AllowToml>,
 }
 
 impl Site<'_> {
@@ -279,31 +296,15 @@ impl Site<'_> {
             return Err(r.reason);
         }
 
-        let mut grant = def.sandbox.clone().unwrap_or_default();
-        if closed {
-            grant.network.clear();
-        }
-        grant.read.push(ws.display().to_string());
-        // One folder for a project, so that servers of two of them do not meet there, and one for a copy.
-        let of = self.copy.as_ref().map_or_else(|| self.project.display().to_string(), |c| c.id.clone());
-        let spec = McpServerSpec {
-            name: format!("lsp-{}-{}", server.name, &crate::ids::sha256_hex(of.as_bytes())[..8]),
-            command: Some(command.clone()),
-            args: def.args.clone(),
-            env: env.clone(),
-            url: None,
-            cwd: Some(ws.display().to_string()),
-            headers: BTreeMap::new(),
-            enabled_tools: vec![],
-            trust: "untrusted".into(),
-            instance: "per_session".into(),
-            sandbox: Some(grant),
-        };
-        let around = Around { sandbox: &rt.cfg.sandbox, home: &self.env.home, data_dir: &rt.cfg.data_dir, owner: &self.owner, workspace: ws, deny: &self.deny, limits: self.limits.clone() };
         let lent = self.copy.iter().flat_map(InCopy::lent).collect();
-        // What a project names in its arguments or its `PATH` opens nothing.
-        let from = if server.origin == "project" { Whose::Folder(ws.clone()) } else { Whose::User };
-        let run = crate::confine::lsp_server(&around, &Loaded { spec, from, own: vec![], part: None, seal: None }, &server.name, lent);
+        let around = Around { sandbox: &rt.cfg.sandbox, home: &self.env.home, data_dir: &rt.cfg.data_dir, owner: &self.owner, workspace: ws, deny: &self.deny, limits: self.limits.clone() };
+        let run = match &server.program {
+            Some(p) => {
+                env.extend(p.part.vars());
+                crate::confine::lsp_part(&around, &self.allow, p, lent, rt.cfg.credentials.as_ref(), closed)?
+            }
+            None => crate::confine::lsp_server(&around, &self.loaded(server, (&command, &env), closed), &server.name, lent),
+        };
         if closed && (run.sandbox.is_none() || !rt.cfg.sandbox.is_enforcing()) {
             return Err("untrusted content is in the session or its folder, and no sandbox holds the server".into());
         }
@@ -328,6 +329,36 @@ impl Site<'_> {
             sandbox: run.sandbox.clone(),
         };
         Client::start(around, CommandSpec { program: command, args: def.args.clone(), cwd: ws.clone(), env: all, stdin: None }, &env, run, held)
+    }
+}
+
+impl Site<'_> {
+    /// One of a configuration, as an MCP server is described.
+    fn loaded(&self, server: &Server, (command, env): (&str, &BTreeMap<String, String>), closed: bool) -> Loaded {
+        let (def, ws) = (&server.def, &self.env.workspace);
+        let mut grant = def.sandbox.clone().unwrap_or_default();
+        if closed {
+            grant.network.clear();
+        }
+        grant.read.push(ws.display().to_string());
+        // One folder for a project, so that servers of two of them do not meet there, and one for a copy.
+        let of = self.copy.as_ref().map_or_else(|| self.project.display().to_string(), |c| c.id.clone());
+        let spec = McpServerSpec {
+            name: format!("lsp-{}-{}", server.name, &crate::ids::sha256_hex(of.as_bytes())[..8]),
+            command: Some(command.into()),
+            args: def.args.clone(),
+            env: env.clone(),
+            url: None,
+            cwd: Some(ws.display().to_string()),
+            headers: BTreeMap::new(),
+            enabled_tools: vec![],
+            trust: "untrusted".into(),
+            instance: "per_session".into(),
+            sandbox: Some(grant),
+        };
+        // What a project names in its arguments or its `PATH` opens nothing.
+        let from = if server.origin == "project" { Whose::Folder(ws.clone()) } else { Whose::User };
+        Loaded { spec, from, own: vec![], part: None, seal: None }
     }
 }
 
@@ -439,6 +470,7 @@ impl Slot {
             deny: lock(&s.live).deny_rules.clone(),
             limits: s.cfg.command_limits(),
             idle: s.cfg.lsp_servers.idle(),
+            allow: s.cfg.sandbox_allow.clone(),
         };
         let c = site.start(&self.server, barred(rt, s)).inspect_err(|why| {
             self.faults.fetch_add(1, Ordering::Relaxed);
@@ -963,7 +995,7 @@ impl crate::Engine {
         let profile = crate::session::profile(&cfg, &env, &deny, None, &LspTool.spec());
         let mask = crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key);
         let clean = |t: &str| mask.at(stewpot_protocol::MaskPlace::Stored).text(t).into_owned();
-        let site = Site { rt, project: env.workspace.clone(), env: &env, copy: None, owner: owner.into(), deny, limits: cfg.command_limits(), idle: Duration::from_secs(600) };
+        let site = Site { rt, project: env.workspace.clone(), env: &env, copy: None, owner: owner.into(), deny, limits: cfg.command_limits(), idle: Duration::from_secs(600), allow: cfg.sandbox_allow.clone() };
         // As in a session there: the server runs what is in the project (LSP-4).
         let (careful, roots) = (cfg.after_untrusted != AfterUntrusted::Off, vec![crate::untrusted::key(&env.workspace)]);
         let closed = careful && folder_barred(rt, &roots);
@@ -1113,7 +1145,7 @@ mod tests {
         let t: LspToml = t["lsp_servers"].clone().try_into().unwrap();
         t.check().unwrap();
         assert_eq!(t.each.len(), KNOWN.len(), "{text}");
-        let has: Vec<Server> = t.each.into_iter().filter(|(n, _)| n != "go").map(|(name, def)| Server { name, def, origin: "user".into() }).collect();
+        let has: Vec<Server> = t.each.into_iter().filter(|(n, _)| n != "go").map(|(name, def)| Server { name, def, origin: "user".into(), program: None }).collect();
         let rest = suggest(dir.path(), &has).unwrap();
         assert!(rest.contains("gopls") && !rest.contains("rust-analyzer"), "{rest}");
     }
