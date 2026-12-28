@@ -755,6 +755,8 @@ pub struct LoadedConfig {
     pub limit_caps: LimitsToml,
     /// Instruction texts with their origin label.
     pub instructions: Vec<(String, String)>,
+    /// Rules files that count for some files only (XH-7).
+    pub path_rules: Vec<crate::path_rules::PathRule>,
     /// The files those came from, and those with a project's configuration.
     pub instruction_files: Vec<PathBuf>,
     /// Subagents.

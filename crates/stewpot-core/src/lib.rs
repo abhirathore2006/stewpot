@@ -48,6 +48,7 @@ pub mod memory;
 pub mod limits;
 mod leads;
 pub mod lsp;
+pub mod path_rules;
 pub mod paths;
 pub mod patterns;
 pub mod plugins;

@@ -16,22 +16,55 @@ use stewpot_protocol::ConfigItem;
 use crate::config::{load_instructions, HookDef, LoadedConfig};
 use crate::hooks::{HookExtra, SHARED_EVENTS};
 use crate::ids::sha256_hex;
+use crate::path_rules::{self, Dialect, PathRule, When};
 use crate::tool::PlanEnv;
 
 fn skipped(out: &mut LoadedConfig, kind: &str, name: &str, origin: &str, why: &str) {
     out.skipped.push(ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note: Some(why.into()) });
 }
 
+/// Rules files of a folder and those below it, not through links to folders.
 fn md_files(dir: &Path, exts: &[&str]) -> Vec<std::path::PathBuf> {
-    let mut v: Vec<_> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| exts.iter().any(|e| x == *e)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let (mut v, mut open) = (vec![], vec![(dir.to_path_buf(), 0)]);
+    while let Some((dir, deep)) = open.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if v.len() + open.len() >= MAX_RULES {
+                break;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                open.extend((deep < 8).then(|| (p, deep + 1)));
+            } else if p.extension().is_some_and(|x| exts.iter().any(|e| x == *e)) {
+                v.push(p);
+            }
+        }
+    }
     v.sort();
     v
+}
+
+/// Files with rules in one project.
+const MAX_RULES: usize = 500;
+
+/// Load rules files, or remember which files they are for.
+fn load_rules(out: &mut LoadedConfig, ws: &Path, dir: &str, exts: &[&str], origin: &str, dialect: Dialect) {
+    for f in md_files(&ws.join(dir), exts) {
+        let Some(name) = f.strip_prefix(ws).ok().and_then(Path::to_str).map(|n| n.replace('\\', "/")) else { continue };
+        let short = name.strip_prefix(dir).unwrap_or(&name);
+        let origin = format!("{origin}:rules{short}");
+        let small = std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024);
+        let header = small.then(|| std::fs::read(&f).ok()).flatten().and_then(|b| crate::skills::parse_frontmatter(&String::from_utf8_lossy(&b))).map(|p| p.0);
+        match path_rules::when(header.as_ref(), dialect) {
+            When::Always => load_instructions(out, &f, &origin),
+            When::Named => skipped(out, "instructions", &name, &origin, "it names no files and is to be used only when somebody asks for it"),
+            When::For(written, patterns) if patterns.is_empty() => skipped(out, "instructions", &name, &origin, &format!("none of its patterns can be read: {written}")),
+            When::For(written, patterns) => {
+                let note = format!("given when the agent comes to files like {}", written.chars().take(200).collect::<String>());
+                out.items.push(ConfigItem { kind: "instructions".into(), name: name.clone(), origin, note: Some(note) });
+                out.path_rules.push(PathRule::new(name, patterns));
+            }
+        }
+    }
 }
 
 fn json_mcp_proposals(out: &mut LoadedConfig, path: &Path, origin: &str) {
@@ -56,10 +89,8 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
         }
         "claude" => {
             load_instructions(out, &ws.join("CLAUDE.md"), &format!("{origin}:CLAUDE.md"));
-            for f in md_files(&ws.join(".claude/rules"), &["md"]) {
-                let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                load_instructions(out, &f, &format!("{origin}:rules/{name}"));
-            }
+            load_instructions(out, &ws.join(".claude/CLAUDE.md"), &format!("{origin}:.claude/CLAUDE.md"));
+            load_rules(out, ws, ".claude/rules", &["md"], &origin, Dialect::Claude);
             let settings = ws.join(".claude/settings.json");
             if let Ok(text) = std::fs::read_to_string(&settings) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -90,10 +121,7 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
         }
         "cursor" => {
             load_instructions(out, &ws.join(".cursorrules"), &format!("{origin}:.cursorrules"));
-            for f in md_files(&ws.join(".cursor/rules"), &["md", "mdc"]) {
-                let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                load_instructions(out, &f, &format!("{origin}:rules/{name}"));
-            }
+            load_rules(out, ws, ".cursor/rules", &["md", "mdc"], &origin, Dialect::Cursor);
             json_mcp_proposals(out, &ws.join(".cursor/mcp.json"), &origin);
             if ws.join(".cursor/hooks.json").exists() {
                 skipped(out, "hook", ".cursor/hooks.json", &origin, "Cursor's hooks have their own names and input, which Stewpot does not translate");

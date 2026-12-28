@@ -20,7 +20,7 @@ code and its tests on 27 December 2026.
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 9 | 2 | 6 | 1 |
 | [MCP](#mcp) | 17 | 0 | 6 | 10 |
-| [Other harnesses' files](#other-harnesses-files) | 6 | 1 | 4 | 1 |
+| [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 22 | 2 | 5 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 15 | 1 | 6 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 19 | 1 | 7 | 1 |
@@ -52,7 +52,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 495** | **363** | **16** | **84** | **32** |
+| **All 495** | **364** | **16** | **84** | **31** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -351,7 +351,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-4 | Built | `skills::discovery_precedence_dedupe_and_extras` |
 | XH-5 | Built, not tested |  |
 | XH-6 | Partial | For skills: `skills::discovery_precedence_dedupe_and_extras`. Not for rules files |
-| XH-7 | Missing | Rules files load whole, whatever paths they name |
+| XH-7 | Built | `aside::rules_for_some_files_are_given_when_the_agent_comes_to_one`, `path_rules::each_harness_reads_patterns_in_its_own_way` |
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
 | XH-9 | Partial | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers are only reported |
 | XH-10 | Built | `import::claude_patterns`, `invariants::imported_config_cannot_add_allow_rules` |

@@ -342,6 +342,40 @@ async fn instructions_of_a_folder_are_given_when_the_agent_comes_to_it() {
     assert_eq!(h.given(&id).await.len(), 3);
 }
 
+/// Rules files of Claude Code and Cursor that name their files are given when the agent comes to one, without
+/// their header. The others count from the start.
+#[tokio::test]
+async fn rules_for_some_files_are_given_when_the_agent_comes_to_one() {
+    let claude = json!({"config_sources": [{"kind": "user"}, {"kind": "import", "ecosystem": "claude"}, {"kind": "import", "ecosystem": "cursor"}]});
+    let mut h = harness("[[deny]]\nid = \"closed\"\nmatch = \"path\"\npath = \"**/closed.md\"\n");
+    h.put(".claude/rules/all.md", "rules for all");
+    h.put(".claude/rules/web/api.md", "---\npaths:\n  - \"src/api/**/*.{ts,tsx}\"\n---\nrules for the api");
+    h.put(".claude/rules/mine.md", "---\npaths: \"*.ts\"\n---\nmade by the agent");
+    h.put(".claude/rules/closed.md", "---\npaths: \"*.ts\"\n---\nclosed rules");
+    h.put(".cursor/rules/top.mdc", "---\nglobs: *.ts\nalwaysApply: false\n---\nrules for the top");
+    for f in ["src/api/v1/a.ts", "src/b.rs", "c.ts", "src/AGENTS.md"] {
+        h.put(f, "x");
+    }
+    let id = h.open(claude.clone()).await;
+    h.turn(&id, vec![read("src/b.rs")]).await;
+    assert!(h.given(&id).await.is_empty(), "{:?}", h.given(&id).await);
+    let system = format!("{:?}", h.model.seen.lock().unwrap().last().unwrap().system);
+    assert!(system.contains("rules for all") && !system.contains("rules for the"), "{system}");
+    // What the agent wrote is no rule.
+    h.turn(&id, vec![shell("echo '# more' >> .claude/rules/mine.md"), read("src/api/v1/a.ts")]).await;
+    h.turn(&id, vec![read("src/api/v1/a.ts"), read("c.ts")]).await;
+    assert_eq!(h.given(&id).await, [".claude/rules/web/api.md: rules for the api", ".cursor/rules/top.mdc: rules for the top"]);
+    assert!(h.sent().contains("rules for some of the files"), "{}", h.sent());
+
+    // Nothing without trust.
+    let mut h = harness_as("", false);
+    h.put(".claude/rules/api.md", "---\npaths: \"*.ts\"\n---\nrules");
+    h.put("a.ts", "x");
+    let id = h.open(claude).await;
+    h.turn(&id, vec![read("a.ts")]).await;
+    assert!(h.given(&id).await.is_empty() && !h.sent().contains("rules"));
+}
+
 /// Changed by the user, they are given once more. Changed by the agent, they are not: what it writes is no
 /// instruction of the user.
 #[tokio::test]

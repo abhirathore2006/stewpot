@@ -2,6 +2,8 @@
 //! the start. One further down is given when the agent first reads or changes something in its folder, so
 //! a large project costs only what is used of it.
 //!
+//! Rules of other harnesses that name the files they are for (XH-7) are given in the same way.
+//!
 //! What counts as given is what the log says since the last summary, so it holds after a restart, in a
 //! fork and after a rewind.
 
@@ -57,12 +59,24 @@ pub(crate) async fn give(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta) 
 /// Whether the files of the project say anything to this session. A copy is trusted as its project is.
 fn counts(rt: &Runtime, s: &Session) -> bool {
     let m = lock(&s.meta).clone();
-    m.params.config_sources.contains(&ConfigSource::Project) && crate::config::Trust::new(&rt.cfg.data_dir).is_trusted(Path::new(&m.workspace))
+    (of_project(s) || !s.cfg.path_rules.is_empty()) && crate::config::Trust::new(&rt.cfg.data_dir).is_trusted(Path::new(&m.workspace))
+}
+
+/// Whether the session loads what the project itself says, and not only files of other harnesses.
+fn of_project(s: &Session) -> bool {
+    lock(&s.meta).params.config_sources.contains(&ConfigSource::Project)
 }
 
 fn look(rt: &Runtime, s: &Session, meta: &EventMeta, paths: &BTreeSet<PathBuf>) {
     let Ok(root) = Root::open(&s.env.workspace) else { return };
-    let found: Vec<Found> = folders(&root, paths).into_iter().filter_map(|dir| read(s, &root, &dir)).collect();
+    let dirs = if of_project(s) { folders(&root, paths) } else { vec![] };
+    let mut found: Vec<Found> = dirs.into_iter().filter_map(|dir| read(s, &root, format!("{dir}/{NAME}"))).collect();
+    let files: Vec<String> = paths.iter().filter_map(|p| Some(crate::paths::to_policy_path(p.strip_prefix(root.path()).ok()?))).collect();
+    let rules = s.cfg.path_rules.iter().filter(|r| files.iter().any(|f| r.is_for(f)));
+    found.extend(rules.filter_map(|r| read(s, &root, r.file.clone())).map(|f| match crate::skills::parse_frontmatter(&f.text) {
+        Some((_, body)) => Found { text: body, ..f },
+        None => f,
+    }));
     if found.is_empty() {
         return;
     }
@@ -92,7 +106,8 @@ fn look(rt: &Runtime, s: &Session, meta: &EventMeta, paths: &BTreeSet<PathBuf>) 
 
 /// Whether this file is among the changed ones, also by another spelling: on some disks two are one file.
 fn wrote(root: &Root, changed: &crate::checks::Changed, path: &str) -> bool {
-    let (small, name) = (path.to_lowercase(), NAME.to_lowercase());
+    let small = path.to_lowercase();
+    let name = small.rsplit('/').next().unwrap_or_default().to_string();
     let id = crate::paths::file_id(&root.path().join(path));
     changed.files.keys().any(|f| {
         let f_small = f.to_lowercase();
@@ -144,8 +159,7 @@ struct Found {
     cut: bool,
 }
 
-fn read(s: &Session, root: &Root, dir: &str) -> Option<Found> {
-    let path = format!("{dir}/{NAME}");
+fn read(s: &Session, root: &Root, path: String) -> Option<Found> {
     let mut real = path.clone();
     if root.meta(&path).ok()??.kind == Kind::Link {
         // To another name in the project, and never out of it.
@@ -183,8 +197,11 @@ fn given(events: &[Event]) -> (BTreeMap<&str, &String>, usize) {
 /// What the agent is told.
 pub(crate) fn for_context(kind: &EventKind) -> Option<String> {
     let EventKind::InstructionsLoaded { path, text, again, cut } = kind else { return None };
-    let dir = path.strip_suffix(&format!("/{NAME}")).unwrap_or(path);
     let again = if *again { " They changed: this is instead of what you had from that file." } else { "" };
     let cut = if *cut { " The file is longer; this is its beginning." } else { "" };
-    Some(format!("[The project has instructions for the folder {dir}. They count for the files in it.{again}{cut}]\n<instructions origin=\"project:{path}\">\n{text}\n</instructions>"))
+    let what = match path.strip_suffix(&format!("/{NAME}")) {
+        Some(dir) => format!("instructions for the folder {dir}. They count for the files in it."),
+        None => "rules for some of the files that you just worked with, and for others like them.".into(),
+    };
+    Some(format!("[The project has {what}{again}{cut}]\n<instructions origin=\"project:{path}\">\n{text}\n</instructions>"))
 }

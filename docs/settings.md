@@ -207,6 +207,27 @@ its own. An agent gets it when it first reads or changes a file in that folder o
 
 External agents read such files by their own rules.
 
+### Rules of Claude Code and Cursor
+
+`stewpot run --import claude` and `--import cursor` also read the rules files of these harnesses, `.claude/rules/**/*.md` and `.cursor/rules/**/*.mdc`
+or `.md`. A file that names the files it is for is given when the agent first reads or changes one of them, and all said above
+counts for it too. The others are given from the start.
+
+```markdown
+---
+paths:
+  - "src/api/**/*.{ts,tsx}"
+---
+Every endpoint checks its input.
+```
+
+- **Each is read as its own harness reads it.** Claude Code's `paths: "*.md"` is for such files in every folder, Cursor's `globs: *.md` only for those
+  at the top.
+- **A Cursor rule with only a description** is given from the start. One with neither files nor a description is left out, as Cursor gives it
+  only when somebody names it.
+- **What is left out and why** is printed when `stewpot run` starts. The protocol's `config/explain` also names the files each rule is for.
+- Rules files in subfolders, such as `web/.claude/rules`, and those in your home folder are not read.
+
 ## Projects
 
 `.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,
