@@ -7,6 +7,11 @@ Stewpot is one program, `stewpot`, for macOS and Linux. It needs no root. On Lin
 sandbox, and glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). On a server you can use
 [Docker](https://abhirathore2006.github.io/stewpot/deploy.html) instead. There is no build for Windows.
 
+Ubuntu 23.10 and newer lets `bubblewrap` make the sandbox, but not Stewpot the part of it for commands and plugins that may
+reach some hosts and no others. Those then say "cannot start egress proxy". `sudo sysctl -w
+kernel.apparmor_restrict_unprivileged_userns=0` allows it until the next start, for all programs. An AppArmor profile for
+`stewpot` that has `userns,` allows it for Stewpot alone.
+
 ## From source
 
 You need git and [Rust](https://rustup.rs) 1.89 or newer.

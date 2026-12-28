@@ -34,7 +34,7 @@ served = true
 
 /// It writes down what it gets, and does what the text after the command says.
 const PROGRAM: &str = r#"#!/usr/bin/env python3
-import base64, json, os, subprocess, sys, time
+import base64, fcntl, json, os, subprocess, sys, threading, time
 log = open(os.environ["PLUGIN_DATA"] + "/log", "a")
 def note(x):
     log.write(json.dumps(x) + "\n"); log.flush()
@@ -49,7 +49,20 @@ def call(method, params, then):
     say({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
 def answer(id, **more):
     call("program/answer", {"id": id, **more}, lambda m: note({"answered": m}))
-note({"started": os.getpid(), "env": sorted(os.environ)})
+# Its number in a sandbox says nothing outside. Whoever holds the lock of a name runs.
+def lock(name):
+    f = open(os.environ["PLUGIN_DATA"] + "/lock-%d" % name, "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+def stops():
+    while not os.path.exists(os.environ["PLUGIN_DATA"] + "/stop"):
+        time.sleep(0.1)
+    os.unlink(os.environ["PLUGIN_DATA"] + "/stop")
+    os._exit(3)
+threading.Thread(target=stops, daemon=True).start()
+me = time.time_ns()
+held = lock(me)
+note({"started": me, "env": sorted(os.environ)})
 call("initialize", {}, lambda m: note({"hello": m}))
 for line in sys.stdin:
     m = json.loads(line)
@@ -101,7 +114,10 @@ for line in sys.stdin:
         continue
     if part == "telemetry":
         if "child" in os.listdir(os.environ["PLUGIN_DATA"]):
-            note({"child": subprocess.Popen(["/bin/sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid})
+            child = time.time_ns()
+            with lock(child) as f:
+                subprocess.Popen(["/bin/sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=[f.fileno()])
+            note({"child": child})
         if "full" in os.listdir(os.environ["PLUGIN_DATA"]):
             os.unlink(os.environ["PLUGIN_DATA"] + "/full")
             answer(p["id"], error="full", retry=True)
@@ -175,6 +191,7 @@ for line in sys.stdin:
             os.setsid()
             if os.fork():
                 os._exit(0)
+            held.close()
             for i in range(30):
                 say({"jsonrpc": "2.0", "method": "message/send", "params": {"to": words[1], "text": "still here"}})
                 time.sleep(0.2)
@@ -383,9 +400,10 @@ fn plugins() -> Value {
     json!([{"kind": "plugin", "name": "acme"}])
 }
 
-fn alive(pid: i64) -> bool {
-    // SAFETY: signal 0 only asks whether it is there.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+/// Whether the program that wrote this name down, or a child it gave the lock to, is still there.
+fn alive(p: &Place, name: i64) -> bool {
+    let data = std::fs::read_dir(p.at("data/plugin-data/acme")).unwrap().next().unwrap().unwrap().path();
+    std::fs::File::open(data.join(format!("lock-{name}"))).unwrap().try_lock_shared().is_err()
 }
 
 fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -420,7 +438,7 @@ fn a_program_writes_the_text_of_a_command() {
     assert!(env.contains("PLUGIN_ROOT") && !env.contains("API_KEY"), "{env}");
     // It goes with Stewpot.
     drop(c);
-    until("it goes on without Stewpot", || !alive(started[0]));
+    until("it goes on without Stewpot", || !alive(&p, started[0]));
 }
 
 #[test]
@@ -489,7 +507,7 @@ fn a_program_that_fails_is_told_and_started_again() {
     assert!(c.status(&id, "again").unwrap().contains("Report on again"));
     let last = *p.started().last().unwrap();
     assert!(p.cli(&["plugin", "disable", "acme"]).0);
-    until("it runs on", || !alive(last));
+    until("it runs on", || !alive(&p, last));
     let e = c.status(&id, "again").unwrap_err();
     assert!(e.contains("is off"), "{e}");
 }
@@ -521,23 +539,23 @@ fn a_program_starts_with_the_service_and_is_kept_running() {
     assert!(told.any(|l| l.unwrap().contains("health checks on")));
     let _rest = std::thread::spawn(move || told.map_while(Result::ok).for_each(drop));
     until("it starts, and no session is there", || p.started().len() == 1);
-    // The test ends a program that it started itself, by its number.
-    let first = p.started()[0];
-    assert!(Command::new("kill").arg(first.to_string()).status().unwrap().success());
+    assert!(alive(&p, p.started()[0]));
+    let data = std::fs::read_dir(p.at("data/plugin-data/acme")).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(data.join("stop"), "").unwrap();
     until("it starts again", || p.started().len() == 2);
     // What the user gives it or takes back counts at once.
     std::fs::write(p.at("data/config.toml"), format!("[[sandbox.allow]]\nfrom = \"plugin:acme\"\nprogram = \"main\"\nread = [{:?}]\n", p.at("private.txt"))).unwrap();
     until("it starts with more", || p.started().len() == 3);
     let second = p.started()[2];
     assert!(p.cli(&["plugin", "disable", "acme"]).0);
-    until("it ends with its plugin", || !alive(second));
+    until("it ends with its plugin", || !alive(&p, second));
     // Long enough to try it in vain.
     std::thread::sleep(Duration::from_secs(4));
     assert!(p.cli(&["plugin", "enable", "acme"]).0);
     until("it starts with its plugin", || p.started().len() == 4);
     let third = p.started()[3];
     drop(service);
-    until("it ends with the service", || !alive(third));
+    until("it ends with the service", || !alive(&p, third));
 }
 
 #[test]
@@ -932,7 +950,7 @@ fn a_program_that_reads_nothing_or_left_something_behind_is_ended() {
     until("it is heard", || heard(&mut c) > 0);
     let last = *p.started().last().unwrap();
     assert!(p.cli(&["plugin", "disable", "acme"]).0);
-    until("it ends", || !alive(last));
+    until("it ends", || !alive(&p, last));
     std::thread::sleep(Duration::from_millis(500));
     let before = heard(&mut c);
     std::thread::sleep(Duration::from_millis(1500));
@@ -1043,14 +1061,14 @@ fn a_program_takes_telemetry_once_the_user_chose_it() {
         assert_eq!(got(&p, signal).len(), 1, "{signal}");
     }
     assert!(got(&p, "traces")[0].contains("resourceSpans") && !p.log().iter().any(|l| l.to_string().contains("plums")));
-    let last = *p.started().last().unwrap() as i32;
-    until("its end", || !Command::new("ps").args(["-p", &last.to_string()]).output().unwrap().status.success());
+    let last = *p.started().last().unwrap();
+    until("its end", || !alive(&p, last));
     // Nor of what it started, which would go on by itself.
     let data = std::fs::read_dir(p.at("data/plugin-data/acme")).unwrap().next().unwrap().unwrap().path();
     std::fs::write(data.join("child"), "").unwrap();
     assert!(p.cli(&["run", "hello"]).0);
     let child = p.log().iter().find_map(|l| l["child"].as_i64()).unwrap();
-    assert!(!Command::new("ps").args(["-p", &child.to_string()]).output().unwrap().status.success(), "{child} is still there");
+    assert!(!alive(&p, child), "{child} is still there");
     std::fs::remove_file(data.join("child")).unwrap();
     // What it could not take is sent again.
     assert!(p.cli(&["telemetry", "plugin", "acme.tap", "--include-content"]).0);

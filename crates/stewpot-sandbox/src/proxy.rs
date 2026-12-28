@@ -344,7 +344,7 @@ impl HostFilterProxy {
             }
             (handle, state)
         };
-        let handle = Arc::new(Self::start_with(make, isolated).map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?);
+        let handle = Arc::new(Self::start_with(make, isolated).map_err(cannot_start)?);
         if let Some(r) = profile.refused.as_ref().or(profile.reached.as_ref()) {
             r.keep(handle.clone());
         }
@@ -450,7 +450,7 @@ impl ProxyPool {
             }
             (handle, state)
         };
-        let handle = HostFilterProxy::start_with(make, isolated).map_err(|e| SandboxError(format!("cannot start egress proxy: {e}")))?;
+        let handle = HostFilterProxy::start_with(make, isolated).map_err(cannot_start)?;
         let handle = Arc::new(handle);
         all.push((key, handle.clone()));
         Ok(handle)
@@ -465,6 +465,15 @@ impl ProxyPool {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Ubuntu lets bubblewrap make namespaces, and nobody else. Then all works but what has some network.
+fn cannot_start(e: io::Error) -> SandboxError {
+    let help = match e.kind() {
+        io::ErrorKind::PermissionDenied if cfg!(target_os = "linux") => ". A sandbox that reaches some hosts needs a user namespace of Stewpot's own, which this system does not allow it. On Ubuntu: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or an AppArmor profile for stewpot that has `userns,`",
+        _ => "",
+    };
+    SandboxError(format!("cannot start egress proxy: {e}{help}"))
 }
 
 async fn serve(listener: TcpListener, state: Arc<State>, cancel: CancellationToken) {
