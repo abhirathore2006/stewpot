@@ -213,9 +213,9 @@ stewpot plugin check ./acme                 # what it brings, and what is wrong 
 `telemetry`. The programs are in Python and need nothing else. Any other language does, and the [SDKs](sdks.md#the-program-of-a-plugin) make a
 program shorter.
 
-- **`dev` shows what the plugin wants, and asks.** Then it loads a copy, for new sessions of every client, and again after each change. Changes that
-  want nothing more than before are not asked about, **so an agent that writes in this folder decides what runs with these permissions**. More is
-  asked about. After a mistake the version before goes on.
+- **`dev` shows what the plugin wants, and asks.** Then it loads a copy, for new sessions of every client, and again after each change. It asks
+  again when the plugin wants more, when its manifest changes in more than its texts, and when it has another name. Other changes are not asked
+  about, **so an agent that writes in this folder decides what runs with these permissions**. After a mistake the version before goes on.
 - It starts the plugin's program at once, and shows what that writes to its log.
 - **The draft is gone when the command ends**, with its settings, keys and data. Lists and the log of each session call it a draft. It cannot take the
   place of an installed plugin: uninstall that first.

@@ -424,7 +424,7 @@ command = "echo"
     assert!(items.iter().any(|i| i.contains("mine")) && !items.iter().any(|i| i.contains("plugin:kit")), "{items:?}");
     assert!(skipped.iter().any(|s| s.contains("disabled for this session")) && skipped.iter().any(|s| s.starts_with("plugin:other") && s.contains("not installed")), "{skipped:?}");
     let seen = serde_json::from_value::<PluginListResult>(h.engine.handle(&h.client, "plugin/list", json!({})).await.unwrap()).unwrap().plugins;
-    assert!(seen[0].problem.is_none() && seen[0].does.iter().any(|d| d == "tool plugin.kit.hello"), "{seen:?}");
+    assert!(seen[0].problem.is_none() && seen[0].does.iter().any(|d| d.starts_with("tool plugin.kit.hello, ") && d.contains(": runs echo")), "{seen:?}");
 
     // Disabled: gone, also for a session that names it. Project config can also disable it.
     h.engine.plugin_set_enabled("kit", false).unwrap();

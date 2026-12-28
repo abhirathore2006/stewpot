@@ -11,6 +11,7 @@ def pushes(command):
     """What follows `git push`, for each one in the command."""
     words = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
     words.whitespace_split = True
+    words.commenters = ""
     part = []
     for word in [*words, ";"]:
         if word and set(word) <= set("();<>|&"):

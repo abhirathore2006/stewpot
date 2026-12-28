@@ -282,7 +282,7 @@ async fn again(draft: &mut PluginDraft, seen: PluginComparison, yes: bool, first
         println!("{}", if first { "not loaded" } else { "not loaded; the version before goes on" });
         return Ok(false);
     }
-    let r = tokio::task::block_in_place(|| draft.load(&seen.shown)).map_err(said)?;
+    let r = tokio::task::block_in_place(|| draft.load(&seen)).map_err(said)?;
     println!("\nloaded {} {} as a draft, for new sessions", r.name, one_line(&r.version));
     Ok(true)
 }

@@ -395,7 +395,7 @@ fn a_draft_that_wants_more_is_asked_about() {
     dev.says("as a draft, for new sessions", 2);
     p.edit("kit/stewpot-plugin.toml", |t| t + more);
     dev.says("Load it? [y/N]", 2);
-    assert!(dev.said().contains("It wants more than before:") && dev.said().contains("hook all on PreToolUse"), "{}", dev.said());
+    assert!(dev.said().contains("It wants more than before:") && dev.said().contains("hook all on PreToolUse") && dev.said().contains("in stewpot-plugin.toml: hooks"), "{}", dev.said());
     assert!(!p.ok(&["plugin", "list", "--json"]).contains("PreToolUse"));
     keys.write_all(b"n\n").unwrap();
     dev.says("not loaded; the version before goes on", 1);
@@ -410,10 +410,20 @@ fn a_draft_that_wants_more_is_asked_about() {
     assert!(!p.ok(&["plugin", "list", "--json"]).contains("kit2"));
     keys.write_all(b"n\n").unwrap();
     dev.says("not loaded; the version before goes on", 2);
+    // What changes while the question waits was not shown, and the one that is loaded stays.
+    p.edit("kit/stewpot-plugin.toml", |t| t.replace("0.1.1", "0.1.2"));
+    dev.says("Load it? [y/N]", 5);
+    p.edit("kit/stewpot-plugin.toml", |t| t.replace("0.1.2", "0.1.3"));
+    keys.write_all(b"y\n").unwrap();
+    dev.says("not loaded: it changed since it was shown", 1);
+    assert!(p.ok(&["plugin", "list", "--json"]).contains("0.1.1"));
+    dev.says("Load it? [y/N]", 6);
+    keys.write_all(b"n\n").unwrap();
+    dev.says("not loaded; the version before goes on", 3);
     // One that somebody removed does not come back by itself.
     p.ok(&["plugin", "uninstall", "kit"]);
     p.edit("kit/stewpot-plugin.toml", |t| t.replace("name = \"kit2\"", "name = \"kit\""));
-    dev.says("Load it? [y/N]", 5);
+    dev.says("Load it? [y/N]", 7);
     assert!(!p.ok(&["plugin", "list", "--json"]).contains("PreToolUse"));
 }
 
@@ -429,7 +439,7 @@ fn the_hook_of_the_template_knows_a_push_that_overwrites() {
         child.stdin.take().unwrap().write_all(json!({"tool_input": {"command": command}}).to_string().as_bytes()).unwrap();
         child.wait().unwrap().code() == Some(2)
     };
-    for bad in ["git push --force", "git push -f", "git push -uf origin x", "git push origin +main", "git push --mirror", "git -C repo push --force-with-lease", "cd x && git push -f;ls", "ls\ngit push -f", "git push 'x"] {
+    for bad in ["git push --force", "git push -f", "git push -uf origin x", "git push origin +main", "git push --mirror", "git -C repo push --force-with-lease", "cd x && git push -f;ls", "ls\ngit push -f", "git push 'x", "# publish\ngit push --force", "git push origin fix#12 -f"] {
         assert!(refused(bad), "{bad}");
     }
     for good in ["git push", "git push -u origin main", "git push; rm -f x", "git push\ntail -f log", "git commit -m 'push it'", "ls -f"] {

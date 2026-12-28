@@ -953,7 +953,8 @@ impl GuardV2 {
             GuardV2 { sensitive, .. } if !sensitive.is_empty() => format!("looks for {}", sensitive.join(", ")),
             GuardV2 { words, pattern, .. } => format!("looks for {}", words.iter().chain(pattern).cloned().collect::<Vec<_>>().join(", ")),
         };
-        format!("on {}: {what}, and then {then}", self.at.iter().map(on).collect::<Vec<_>>().join(", "))
+        let tools = if self.tools.is_empty() { String::new() } else { format!(" of {}", self.tools.join(", ")) };
+        format!("on {}{tools}: {what}, and then {then}", self.at.iter().map(on).collect::<Vec<_>>().join(", "))
     }
 }
 
@@ -996,6 +997,11 @@ impl ToolV2 {
             allow_dash_values: self.allow_dash_values,
         })
     }
+}
+
+/// What a hook is limited to. One without a limit gets all of its event.
+pub(crate) fn about_matcher(m: Option<&str>) -> String {
+    m.filter(|m| !matches!(*m, "" | "*")).map(|m| format!(", for {m}")).unwrap_or_default()
 }
 
 /// What the effect of a tool means to the user.
@@ -1174,7 +1180,7 @@ impl Filled<'_> {
             });
         }
         out.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}: {}", m.name, about_effect(t.effect), if t.served { SERVED.into() } else { format!("runs {}; {}", t.command.join(" "), self.reach(&t.permissions)) })));
-        out.extend(m.hooks.iter().map(|h| format!("hook {} on {}: {}", h.name, h.event, if h.served { SERVED.into() } else { format!("runs {}; {}", [std::slice::from_ref(&h.command), &h.args].concat().join(" "), self.reach(&h.permissions)) })));
+        out.extend(m.hooks.iter().map(|h| format!("hook {} on {}{}: {}", h.name, h.event, about_matcher(h.matcher.as_deref()), if h.served { SERVED.into() } else { format!("runs {}; {}", [std::slice::from_ref(&h.command), &h.args].concat().join(" "), self.reach(&h.permissions)) })));
         out.extend(m.mcp_servers.iter().map(|(n, s)| {
             let what = match &s.url {
                 Some(u) => format!("is at {}", self.or_named(u)),

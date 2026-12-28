@@ -279,6 +279,33 @@ fn write_files(root: &crate::tree::Root, name: &str, files: &[(String, String, b
     Ok(())
 }
 
+fn manifest_in(dir: &Path) -> toml::Value {
+    std::fs::read_to_string(dir.join(MANIFEST)).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or(toml::Value::Table(Default::default()))
+}
+
+/// Which entries of a manifest are others than before, but for those that only describe something. The lines about
+/// what a plugin does cannot say everything, and nobody should approve a new version without a word about the rest.
+fn changed(had: &toml::Value, new: &toml::Value) -> Vec<String> {
+    fn walk(had: Option<&toml::Value>, new: Option<&toml::Value>, at: &str, out: &mut Vec<String>) {
+        const TEXT: [&str; 7] = ["version", "description", "about", "title", "input_schema", "timeout_ms", "timeout"];
+        match (had, new) {
+            _ if had == new => {}
+            (Some(toml::Value::Table(a)), Some(toml::Value::Table(b))) => {
+                let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+                keys.into_iter().filter(|k| !TEXT.contains(&k.as_str())).for_each(|k| walk(a.get(k), b.get(k), &if at.is_empty() { k.clone() } else { format!("{at}.{k}") }, out));
+            }
+            (Some(toml::Value::Array(a)), Some(toml::Value::Array(b))) if a.iter().chain(b).all(toml::Value::is_table) => {
+                (0..a.len().max(b.len())).for_each(|i| walk(a.get(i), b.get(i), &format!("{at}.{}", i + 1), out));
+            }
+            _ => out.push(at.into()),
+        }
+    }
+    let mut out = vec![];
+    walk(Some(had), Some(new), "", &mut out);
+    let more = if out.len() > 10 { format!(" and {} more", out.len() - 10) } else { String::new() };
+    if out.is_empty() { vec![] } else { vec![format!("other settings of its own in {MANIFEST}: {}{more}", out[..out.len().min(10)].join(", "))] }
+}
+
 /// Every file of the plugin that a manifest names by `${PLUGIN_ROOT}`, and whether it is a program to start.
 fn named<'a>(v: &'a toml::Value, program: bool, f: &mut impl FnMut(&'a str, bool)) {
     match v {
@@ -734,13 +761,18 @@ impl PluginDraft {
     }
 
     /// Load what was shown. Sessions that are open have the one before, whose files are gone.
-    pub fn load(&mut self, shown: &str) -> Result<PluginRecord, PluginError> {
-        let name = self.look()?.plugin.name;
+    pub fn load(&mut self, seen: &PluginComparison) -> Result<PluginRecord, PluginError> {
+        let now = self.look()?;
+        // Before anything goes. Without the one that it was compared with, only a part was shown.
+        if now.shown != seen.shown || now.replaces.is_some() != seen.replaces.is_some() {
+            return Err(err("it changed since it was shown"));
+        }
+        let name = now.plugin.name;
         // One with another name is another plugin.
         if self.loaded.as_ref().is_some_and(|had| *had != name) {
             self.drop_loaded();
         }
-        let r = self.engine.plugin_install_got(None, &self.got(), Seen::All(shown), Accepted::default(), &admin_now(self.engine.config())?)?;
+        let r = self.engine.plugin_install_got(None, &self.got(), Seen::All(&seen.shown), Accepted::default(), &admin_now(self.engine.config())?)?;
         self.loaded = Some(r.name.clone());
         Ok(r)
     }
@@ -943,8 +975,13 @@ fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
             if !m.hooks.is_empty() {
                 does.push(WIDE_HOOKS.into());
             }
-            does.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}", m.name, crate::plugin_manifest::about_effect(t.capabilities.effect))));
-            does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
+            does.extend(m.tools.iter().map(|(k, t)| {
+                let c = &t.capabilities;
+                let role = t.role.map(|r| format!(", takes the place of the built-in tool for {}", format!("{r:?}").to_lowercase())).unwrap_or_default();
+                let reach: String = [("reads", &c.fs_read), ("changes", &c.fs_write), ("contacts", &c.network)].iter().filter(|(_, l)| !l.is_empty()).map(|(what, l)| format!("; {what} {}", l.join(", "))).collect();
+                format!("tool plugin.{}.{k}{}{role}: runs {}{reach}", m.name, crate::plugin_manifest::about_effect(c.effect), t.command.join(" "))
+            }));
+            does.extend(m.hooks.iter().map(|h| format!("hook on {}{}: runs {}", h.event, crate::plugin_manifest::about_matcher(h.matcher.as_deref()), std::iter::once(&h.command).chain(h.args.iter().flatten()).cloned().collect::<Vec<_>>().join(" "))));
             does.extend(m.mcp_servers.iter().map(|(name, s)| format!("MCP server {}: {}", server_name(&m.name, name), s.url.clone().unwrap_or_else(|| format!("runs {}", s.command.as_deref().unwrap_or("nothing"))))));
             does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
             skill_dirs(&m.skills, root)
@@ -1192,8 +1229,8 @@ fn configure(data_dir: &Path, name: &str, key: &str, value: Option<serde_json::V
 }
 
 /// Remove an installed plugin, with what it stored. Returns it and what could not be removed. `None` when only the
-/// installation with the ID `only` was meant, and it is not there.
-pub(crate) fn uninstall(data_dir: &Path, name: &str, only: Option<&str>) -> Result<Option<(PluginRecord, Vec<String>)>, PluginError> {
+/// installation with the ID `only` was meant, and it is not there. `gone` runs before another can be installed.
+pub(crate) fn uninstall(data_dir: &Path, name: &str, only: Option<&str>, gone: impl FnOnce(&PluginRecord)) -> Result<Option<(PluginRecord, Vec<String>)>, PluginError> {
     let _alone = alone(data_dir)?;
     let mut reg = read_registry(data_dir)?;
     if only.is_some_and(|id| reg.get(name).is_none_or(|r| r.id != id)) {
@@ -1220,6 +1257,7 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str, only: Option<&str>) -> Resu
         aside.iter().for_each(|(from, to)| _ = std::fs::rename(to, from));
         return Err(e);
     }
+    gone(&was);
     Ok(Some((was, aside.iter().filter_map(|(_, p)| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect())))
 }
 
@@ -2072,11 +2110,13 @@ impl crate::Engine {
             if was.as_ref().is_some_and(|r| admin.requires_plugin(r)) {
                 return Err(err(format!("the administrator of this computer requires the plugin {name}")));
             }
-            let Some((was, left)) = uninstall(dir, name, only)? else { return Ok((vec![], vec![])) };
             // Not worth an error: without the plugin nothing can use them.
-            crate::programs::forget_log(&self.config().data_dir, name);
-            let secrets = was.settings.iter().filter(|(_, v)| v.get("id").is_some());
-            secrets.for_each(|(k, _)| drop(self.config().credentials.as_ref().map(|c| c.remove(&secret_name(name, k)))));
+            let gone = |was: &PluginRecord| {
+                crate::programs::forget_log(dir, name);
+                let secrets = was.settings.iter().filter(|(_, v)| v.get("id").is_some());
+                secrets.for_each(|(k, _)| drop(self.config().credentials.as_ref().map(|c| c.remove(&secret_name(name, k)))));
+            };
+            let Some((was, left)) = uninstall(dir, name, only, gone)? else { return Ok((vec![], vec![])) };
             Ok((left, vec![change(ChangeAction::Removed, &was)]))
         })?;
         if left.is_empty() { Ok(()) } else { Err(err(format!("the plugin is uninstalled, but some of what it kept is still there; remove it yourself: {}", left.join(", ")))) }
@@ -2088,7 +2128,8 @@ impl crate::Engine {
     }
 
     pub(crate) fn plugin_compare_got(&self, got: &Got, admin: &crate::admin::Admin) -> Result<PluginComparison, PluginError> {
-        let seen = preview_got(&self.config().data_dir, got)?;
+        let staged = stage(&self.config().data_dir, got, true)?;
+        let (seen, manifest) = (staged.preview.clone(), manifest_in(&staged.dir));
         admin.check_plugin(&seen.record).map_err(err)?;
         let had = load_registry(&self.config().data_dir).remove(&seen.record.name);
         let shown = shown(&seen.record);
@@ -2096,6 +2137,10 @@ impl crate::Engine {
         let other_publisher = had.and_then(|had| other_publisher(&had, &seen.record));
         let replaces = self.plugin_infos()?.into_iter().find(|i| i.name == seen.record.name);
         let new = replaces.iter().flat_map(|had| seen.does.iter().chain(&seen.warning).filter(|d| !had.does.contains(d) && had.warning.as_ref() != Some(d))).cloned().collect();
+        let mut new: Vec<String> = new;
+        if replaces.is_some() {
+            new.extend(changed(&manifest_in(&plugins_dir(&self.config().data_dir).join(&seen.record.name)), &manifest));
+        }
         let plugin = PluginInfo { installed_at: String::new(), ..info(seen) };
         Ok(PluginComparison { plugin, replaces, new, other_publisher, older, shown })
     }
@@ -2150,9 +2195,9 @@ mod tests {
         let (kit, data) = (t.path().join("kit"), t.path().join("data"));
         make_plugin(&kit, MANIFEST_OK);
         let r = install(&data, &Got::folder(&kit), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
-        assert!(uninstall(&data, &r.name, Some("another")).unwrap().is_none() && uninstall(&data, "gone", Some(&r.id)).unwrap().is_none());
+        assert!(uninstall(&data, &r.name, Some("another"), |_| {}).unwrap().is_none() && uninstall(&data, "gone", Some(&r.id), |_| {}).unwrap().is_none());
         assert!(load_registry(&data).contains_key(&r.name));
-        assert_eq!(uninstall(&data, &r.name, Some(&r.id)).unwrap().unwrap().0.id, r.id);
+        assert_eq!(uninstall(&data, &r.name, Some(&r.id), |_| {}).unwrap().unwrap().0.id, r.id);
     }
 
     /// A program can wait for the folder and put a link there.
@@ -2186,10 +2231,23 @@ mod tests {
         };
         assert!(does(MANIFEST_OK).contains(".find, which says that it only reads"));
         assert!(does(&MANIFEST_OK.replace("\"read_only\"", "\"mutating\"")).contains(".find, can change things"));
+        assert!(does(&MANIFEST_OK.replace("[tools.find.capabilities]", "role = \"shell\"\n[tools.find.capabilities]")).contains("takes the place of the built-in tool for shell: runs rg {p}; reads workspace"));
+        let hook = "api_version = 2\nname = \"kit\"\nversion = \"1\"\n[[hooks]]\nname = \"h\"\nevent = \"PostToolUse\"\ncommand = \"${PLUGIN_ROOT}/hook.sh\"\n[guardrails.g]\nat = [\"call\"]\nwords = [\"x\"]\n";
+        assert!(does(hook).contains("on PostToolUse: ") && does(&hook.replace("[guardrails.g]", "matcher = \"Bash\"\n[guardrails.g]")).contains("on PostToolUse, for Bash: "));
+        assert!(does(&format!("{hook}tools = [\"core.shell\"]\n")).contains("on calls of core.shell: "));
         let agent = "api_version = 2\nname = \"kit\"\nversion = \"1\"\n[external_agents.a]\ndescription = \"d\"\ncommand = \"${PLUGIN_ROOT}/hook.sh\"\n";
         assert!(!does(agent).contains("in its mode") && does(&format!("{agent}mode = \"ask\"\n")).contains("in its mode ask"));
         let writes = MANIFEST_OK.replace("[tools.find.capabilities]\n", "[tools.find.capabilities]\nfs_write = [\"workspace\"]\n").replacen("exec = [", "fs_write = [\"workspace\"]\nexec = [", 1);
         assert!(check_manifest(&parse_manifest(&writes).unwrap()).unwrap_err().0.contains("effect is read_only"));
+    }
+
+    #[test]
+    fn a_new_version_says_which_entries_changed() {
+        let of = |t: &str| toml::from_str::<toml::Value>(t).unwrap();
+        let had = of("version = \"1\"\n[tools.t]\ndescription = \"a\"\neffect = \"read_only\"\n[[hooks]]\nmatcher = \"Bash\"\n");
+        assert!(changed(&had, &of("version = \"2\"\n[tools.t]\ndescription = \"b\"\neffect = \"read_only\"\n[[hooks]]\nmatcher = \"Bash\"\n")).is_empty());
+        let said = changed(&had, &of("version = \"1\"\n[tools.t]\neffect = \"mutating\"\n[tools.u]\n[[hooks]]\n"));
+        assert_eq!(said, ["other settings of its own in stewpot-plugin.toml: hooks.1.matcher, tools.t.effect, tools.u"]);
     }
 
     #[test]
@@ -2395,7 +2453,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
 
         set_enabled(&data, "kit", false).unwrap();
         assert!(!list(&data)[0].enabled);
-        assert_eq!(uninstall(&data, "kit", None).unwrap().unwrap().1, Vec::<String>::new());
+        assert_eq!(uninstall(&data, "kit", None, |_| {}).unwrap().unwrap().1, Vec::<String>::new());
         assert!(list(&data).is_empty());
         assert!(!plugins_dir(&data).join("kit").exists());
     }
@@ -2430,7 +2488,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         assert_eq!(std::fs::read_dir(plugins_dir(&data)).unwrap().count(), 2, "nothing is left over");
 
         std::fs::create_dir(&tmp).unwrap();
-        assert!(uninstall(&data, "kit", None).is_err() && hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists(), "all of it is back");
+        assert!(uninstall(&data, "kit", None, |_| {}).is_err() && hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists(), "all of it is back");
         std::fs::remove_dir(&tmp).unwrap();
         #[cfg(unix)]
         for (n, mode) in [("none", 0o000), ("blind", 0o300), ("fixed", 0o500)] {
@@ -2439,7 +2497,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             std::fs::create_dir_all(d.join("in")).unwrap();
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
         }
-        assert_eq!(uninstall(&data, "kit", None).unwrap().unwrap().1, Vec::<String>::new());
+        assert_eq!(uninstall(&data, "kit", None, |_| {}).unwrap().unwrap().1, Vec::<String>::new());
         assert_eq!(std::fs::read_dir(data.join("plugin-data")).unwrap().count(), 0, "nothing stays, whatever its mode");
         install(&data, &Got::folder(&other), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");
