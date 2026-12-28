@@ -351,7 +351,7 @@ async fn a_fault_is_tried_once_more_and_three_failures_pause_the_queue() {
 #[tokio::test]
 async fn a_task_that_asks_gives_its_place_to_another() {
     let h = harness("[checks.tests]\nrun = \"test ! -e broken\"\n");
-    let a = h.task("a", "do: sort src/a.txt -o src/a.txt", json!({"files": ["src"]})).await;
+    let a = h.task("a", "do: sort src/a.txt -o src/sorted.txt", json!({"files": ["src"]})).await;
     let b = h.task("b", "", json!({})).await;
     let c = h.task("c", "", json!({"files": ["src/a.txt"]})).await;
     h.set(json!({"on": true, "slots": 1})).await;
@@ -513,7 +513,7 @@ const SUBAGENTS: &str = "[[allow]]\nid = \"sub\"\nmatch = \"tool\"\ntool = \"cor
 #[tokio::test]
 async fn a_task_asks_when_its_subagent_does() {
     let h = harness(SUBAGENTS);
-    let a = h.task("a", "do: sub sort src/a.txt -o src/a.txt", json!({})).await;
+    let a = h.task("a", "do: sub sort src/a.txt -o src/sorted.txt", json!({})).await;
     h.set(json!({"on": true, "slots": 1})).await;
     let t = h.stands(&a, NeedsYou).await;
     assert!(t.why.as_deref().unwrap().starts_with("it asks for your permission: $ sort"), "{t:?}");
