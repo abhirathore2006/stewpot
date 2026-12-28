@@ -205,6 +205,9 @@ its own. An agent gets it when it first reads or changes a file in that folder o
   a project keeps of others: `node_modules`, `vendor`, `third_party`, `site-packages`, `Carthage` and the like.
 - **At most 64 KiB of each** and 256 KiB of all are given between two summaries.
 
+The files at the top keep to these rules too: a deny rule closes them, a link leads to a file in the project or is left out, and one of more than
+1 MiB is not read. All that are given from the start have 256 KiB together. What is left out is said when `stewpot run` starts.
+
 External agents read such files by their own rules.
 
 ### Rules of Claude Code and Cursor

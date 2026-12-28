@@ -902,6 +902,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
 
     let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
+    crate::instructions::leave_out_closed(&mut cfg, &at_project, &deny_rules);
     let (mut env, mut entered) = (at_project.clone(), None);
     if let Some(place) = &meta.copy {
         let e = crate::copies::enter(rt, &meta, place, deny_rules.clone()).await.map_err(RpcError::conflict)?;

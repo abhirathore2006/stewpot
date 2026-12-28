@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::ConfigItem;
 
-use crate::config::{load_instructions, HookDef, LoadedConfig};
+use crate::config::{add_instructions, load_instructions, HookDef, LoadedConfig};
 use crate::hooks::{HookExtra, SHARED_EVENTS};
 use crate::ids::sha256_hex;
 use crate::path_rules::{self, Dialect, PathRule, When};
@@ -25,11 +25,13 @@ fn skipped(out: &mut LoadedConfig, kind: &str, name: &str, origin: &str, why: &s
 
 /// Rules files of a folder and those below it, not through links to folders.
 fn md_files(dir: &Path, exts: &[&str]) -> Vec<std::path::PathBuf> {
-    let (mut v, mut open) = (vec![], vec![(dir.to_path_buf(), 0)]);
+    let (mut v, mut open, mut looked) = (vec![], vec![(dir.to_path_buf(), 0)], 0);
     while let Some((dir, deep)) = open.pop() {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
-            if v.len() + open.len() >= MAX_RULES {
+            looked += 1;
+            if v.len() >= MAX_RULES || looked > 20 * MAX_RULES {
+                open.clear();
                 break;
             }
             if e.file_type().is_ok_and(|t| t.is_dir()) {
@@ -43,23 +45,43 @@ fn md_files(dir: &Path, exts: &[&str]) -> Vec<std::path::PathBuf> {
     v
 }
 
-/// Files with rules in one project.
+/// Files with rules in one folder for them.
 const MAX_RULES: usize = 500;
+/// Bytes of all of them that are read.
+const MAX_RULES_BYTES: usize = 4 * 1024 * 1024;
 
 /// Load rules files, or remember which files they are for.
 fn load_rules(out: &mut LoadedConfig, ws: &Path, dir: &str, exts: &[&str], origin: &str, dialect: Dialect) {
+    let (mut read, mut work) = (0, path_rules::MAX_WORK);
     for f in md_files(&ws.join(dir), exts) {
         let Some(name) = f.strip_prefix(ws).ok().and_then(Path::to_str).map(|n| n.replace('\\', "/")) else { continue };
         let short = name.strip_prefix(dir).unwrap_or(&name);
         let origin = format!("{origin}:rules{short}");
-        let small = std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024);
-        let header = small.then(|| std::fs::read(&f).ok()).flatten().and_then(|b| crate::skills::parse_frontmatter(&String::from_utf8_lossy(&b))).map(|p| p.0);
-        match path_rules::when(header.as_ref(), dialect) {
-            When::Always => load_instructions(out, &f, &origin),
+        let (text, real) = match crate::instructions::text_of(ws, &name) {
+            Ok(Some(t)) if read + t.0.len() <= MAX_RULES_BYTES => t,
+            Ok(Some(_)) => {
+                skipped(out, "instructions", &name, &origin, "the rules files before it are too long");
+                continue;
+            }
+            Ok(None) => continue,
+            Err(why) => {
+                skipped(out, "instructions", &name, &origin, &why);
+                continue;
+            }
+        };
+        read += text.len();
+        let header = crate::skills::parse_frontmatter(&text).map(|p| p.0);
+        match path_rules::when(header.as_ref(), dialect, &mut work) {
+            When::Always => add_instructions(out, [f, real], text, &origin),
             When::Named => skipped(out, "instructions", &name, &origin, "it names no files and is to be used only when somebody asks for it"),
-            When::For(written, patterns) if patterns.is_empty() => skipped(out, "instructions", &name, &origin, &format!("none of its patterns can be read: {written}")),
             When::For(written, patterns) => {
-                let note = format!("given when the agent comes to files like {}", written.chars().take(200).collect::<String>());
+                let written: String = written.chars().take(200).collect();
+                if patterns.is_empty() {
+                    let why = if work == 0 { "the rules files have too many patterns" } else { "none of its patterns can be read" };
+                    skipped(out, "instructions", &name, &origin, &format!("{why}: {written}"));
+                    continue;
+                }
+                let note = format!("given when the agent comes to files like {written}");
                 out.items.push(ConfigItem { kind: "instructions".into(), name: name.clone(), origin, note: Some(note) });
                 out.path_rules.push(PathRule::new(name, patterns));
             }
@@ -67,8 +89,14 @@ fn load_rules(out: &mut LoadedConfig, ws: &Path, dir: &str, exts: &[&str], origi
     }
 }
 
+/// A settings file. No pipe or device, which would never end.
+fn settings_text(path: &Path) -> Option<String> {
+    std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)?;
+    std::fs::read_to_string(path).ok()
+}
+
 fn json_mcp_proposals(out: &mut LoadedConfig, path: &Path, origin: &str) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let Some(text) = settings_text(path) else { return };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
         skipped(out, "mcp_server", &path.display().to_string(), origin, "could not parse");
         return;
@@ -85,14 +113,14 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
     let origin = format!("import:{ecosystem}");
     match ecosystem {
         "agents" => {
-            load_instructions(out, &ws.join("AGENTS.md"), &format!("{origin}:AGENTS.md"));
+            load_instructions(out, ws, "AGENTS.md", &format!("{origin}:AGENTS.md"));
         }
         "claude" => {
-            load_instructions(out, &ws.join("CLAUDE.md"), &format!("{origin}:CLAUDE.md"));
-            load_instructions(out, &ws.join(".claude/CLAUDE.md"), &format!("{origin}:.claude/CLAUDE.md"));
+            load_instructions(out, ws, "CLAUDE.md", &format!("{origin}:CLAUDE.md"));
+            load_instructions(out, ws, ".claude/CLAUDE.md", &format!("{origin}:.claude/CLAUDE.md"));
             load_rules(out, ws, ".claude/rules", &["md"], &origin, Dialect::Claude);
             let settings = ws.join(".claude/settings.json");
-            if let Ok(text) = std::fs::read_to_string(&settings) {
+            if let Some(text) = settings_text(&settings) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                     if let Some(deny) = v.pointer("/permissions/deny").and_then(|d| d.as_array()) {
                         for (i, d) in deny.iter().filter_map(|d| d.as_str()).enumerate() {
@@ -113,14 +141,14 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
             json_mcp_proposals(out, &ws.join(".mcp.json"), &origin);
         }
         "codex" => {
-            load_instructions(out, &ws.join("AGENTS.md"), &format!("{origin}:AGENTS.md"));
+            load_instructions(out, ws, "AGENTS.md", &format!("{origin}:AGENTS.md"));
             if ws.join(".codex/config.toml").exists() {
                 skipped(out, "config", ".codex/config.toml", &origin, "only its hooks are read; add its MCP servers to Stewpot's own config");
             }
             imported_hooks(out, ecosystem, ws, env, approvals);
         }
         "cursor" => {
-            load_instructions(out, &ws.join(".cursorrules"), &format!("{origin}:.cursorrules"));
+            load_instructions(out, ws, ".cursorrules", &format!("{origin}:.cursorrules"));
             load_rules(out, ws, ".cursor/rules", &["md", "mdc"], &origin, Dialect::Cursor);
             json_mcp_proposals(out, &ws.join(".cursor/mcp.json"), &origin);
             if ws.join(".cursor/hooks.json").exists() {
@@ -211,7 +239,7 @@ pub fn find_hooks(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundHook>, V
         if values.iter().any(|(f, _)| *f == file) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Some(text) = settings_text(&file) else { continue };
         let parsed = match file.extension().is_some_and(|x| x == "toml") {
             true => toml::from_str::<Value>(&text).map_err(|e| e.to_string()),
             false => serde_json::from_str(&text).map_err(|e| e.to_string()),

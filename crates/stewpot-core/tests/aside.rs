@@ -376,6 +376,40 @@ async fn rules_for_some_files_are_given_when_the_agent_comes_to_one() {
     assert!(h.given(&id).await.is_empty() && !h.sent().contains("rules"));
 }
 
+/// What is given from the start keeps to the rules as well: no link leads out of the project, a deny rule closes
+/// it, and nothing in the project holds the start up.
+#[tokio::test]
+async fn instructions_for_the_start_keep_to_the_rules() {
+    let mut h = harness("[[deny]]\nid = \"closed\"\nmatch = \"path\"\npath = \"**/closed*\"\n");
+    std::fs::write(h.dir.path().join("secret"), "private key").unwrap();
+    let out = |to: &str| std::os::unix::fs::symlink(h.dir.path().join("secret"), h.ws(to)).unwrap();
+    for f in [".claude/rules/fine.md", ".stewpot/x", "closed.txt"] {
+        h.put(f, &format!("text of {f}"));
+    }
+    for f in ["AGENTS.md", ".stewpot/instructions.md", ".claude/rules/out.md", ".cursorrules"] {
+        out(f);
+    }
+    std::os::unix::fs::symlink("closed.txt", h.ws("CLAUDE.md")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", h.ws(".claude/rules/zero.md")).unwrap();
+    std::os::unix::fs::symlink("../rules/fine.md", h.ws(".claude/CLAUDE.md")).unwrap();
+    h.put(".claude/rules/closed.md", "text that is closed");
+    h.put(".claude/rules/huge.md", &format!("---\npaths: a\n---\n{}", "h".repeat(1024 * 1024)));
+    let pipe = std::process::Command::new("mkfifo").args([h.ws(".claude/rules/pipe.md"), h.ws(".mcp.json")]).status().unwrap();
+    assert!(pipe.success());
+    let sources = json!([{"kind": "user"}, {"kind": "project"}, {"kind": "import", "ecosystem": "claude"}, {"kind": "import", "ecosystem": "cursor"}]);
+    let id = tokio::time::timeout(std::time::Duration::from_secs(20), h.open(json!({"config_sources": sources}))).await.expect("it does not hang");
+    h.turn(&id, vec![]).await;
+    let system = h.model.seen.lock().unwrap().last().unwrap().system.clone();
+    assert!(system.contains("text of .claude/rules/fine.md"), "{system}");
+    for bad in ["private key", "closed.txt", "that is closed", "hhhh"] {
+        assert!(!system.contains(bad), "{bad}");
+    }
+    let said = h.call("config/explain", json!({"session_id": id})).await.unwrap()["skipped"].to_string();
+    for why in ["leads out of the project", "a deny rule closes it", "more than 1 MiB"] {
+        assert!(said.contains(why), "{why}: {said}");
+    }
+}
+
 /// Changed by the user, they are given once more. Changed by the agent, they are not: what it writes is no
 /// instruction of the user.
 #[tokio::test]

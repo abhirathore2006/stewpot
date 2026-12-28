@@ -763,6 +763,8 @@ pub struct LoadedConfig {
     pub instructions: Vec<(String, String)>,
     /// Rules files that count for some files only (XH-7).
     pub path_rules: Vec<crate::path_rules::PathRule>,
+    /// Origin of each of those, with its file, and with the file that a link there leads to.
+    pub instruction_places: Vec<(String, [PathBuf; 2])>,
     /// The files those came from, and those with a project's configuration.
     pub instruction_files: Vec<PathBuf>,
     /// Subagents.
@@ -983,7 +985,7 @@ impl Loader<'_> {
         let file = dir.join(".stewpot").join("config.toml");
         self.load_file(out, &file, policy::Layer::Project, FlagSource::Project, origin);
         for name in ["AGENTS.md", ".stewpot/instructions.md"] {
-            load_instructions(out, &dir.join(name), &format!("{origin}:{name}"));
+            load_instructions(out, dir, name, &format!("{origin}:{name}"));
         }
     }
 
@@ -1244,10 +1246,18 @@ impl Loader<'_> {
     }
 }
 
-/// Load an instruction file with a size cap and an origin label (CTX-6).
-pub fn load_instructions(out: &mut LoadedConfig, path: &Path, origin: &str) {
-    let Ok(bytes) = std::fs::read(path) else { return };
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+/// Load an instruction file of a folder with a size cap and an origin label (CTX-6).
+pub fn load_instructions(out: &mut LoadedConfig, dir: &Path, name: &str, origin: &str) {
+    match crate::instructions::text_of(dir, name) {
+        Ok(Some((text, real))) => add_instructions(out, [dir.join(name), real], text, origin),
+        Ok(None) => {}
+        Err(why) => out.skipped.push(item("instructions", &dir.join(name).display().to_string(), origin, Some(why))),
+    }
+}
+
+/// The same for one that was read.
+pub(crate) fn add_instructions(out: &mut LoadedConfig, places: [PathBuf; 2], mut text: String, origin: &str) {
+    let path = &places[0];
     let mut note = None;
     if text.len() > MAX_INSTRUCTIONS {
         let mut cut = MAX_INSTRUCTIONS;
@@ -1261,9 +1271,14 @@ pub fn load_instructions(out: &mut LoadedConfig, path: &Path, origin: &str) {
         out.skipped.push(item("instructions", &path.display().to_string(), origin, Some("duplicate content".into())));
         return;
     }
+    if out.instructions.iter().map(|(_, t)| t.len()).sum::<usize>() + text.len() > crate::instructions::MAX_ALL {
+        out.skipped.push(item("instructions", &path.display().to_string(), origin, Some("all instructions together are too long with it".into())));
+        return;
+    }
     out.items.push(item("instructions", &path.display().to_string(), origin, note));
     out.instructions.push((origin.to_string(), text));
     out.instruction_files.push(crate::paths::normalize(path));
+    out.instruction_places.push((origin.to_string(), places));
 }
 
 impl LoadedConfig {
@@ -1694,7 +1709,7 @@ mod tests {
         let path = dir.path().join("AGENTS.md");
         std::fs::write(&path, format!("x{}", "é".repeat(MAX_INSTRUCTIONS))).unwrap();
         let mut out = LoadedConfig::default();
-        load_instructions(&mut out, &path, "project:AGENTS.md");
+        load_instructions(&mut out, dir.path(), "AGENTS.md", "project:AGENTS.md");
         assert_eq!((out.instructions[0].0.as_str(), out.instructions[0].1.len()), ("project:AGENTS.md", MAX_INSTRUCTIONS - 1));
         assert!(out.items[0].note.as_ref().unwrap().contains("truncated"));
     }

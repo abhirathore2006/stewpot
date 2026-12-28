@@ -33,8 +33,8 @@ pub enum When {
     Named,
 }
 
-/// Patterns of one file, with all that braces make of them.
-const MAX_PATTERNS: usize = 1_000;
+/// Patterns of all rules files of a harness in one project, with all that braces make of them on the way.
+pub const MAX_WORK: usize = 2_000;
 /// Characters of one pattern.
 const MAX_PATTERN: usize = 1_000;
 
@@ -50,8 +50,8 @@ impl PathRule {
     }
 }
 
-/// What the header of a rules file says about when it counts.
-pub fn when(header: Option<&Frontmatter>, dialect: Dialect) -> When {
+/// What the header of a rules file says about when it counts. `work` is how many patterns may still be made.
+pub fn when(header: Option<&Frontmatter>, dialect: Dialect, work: &mut usize) -> When {
     let Some(h) = header else { return When::Always };
     let get = |k: &str| h.get(k).map(str::trim).filter(|v| !v.is_empty());
     let written = match dialect {
@@ -66,8 +66,7 @@ pub fn when(header: Option<&Frontmatter>, dialect: Dialect) -> When {
     let all = list(written);
     let mut out = vec![];
     for p in &all {
-        let left = MAX_PATTERNS - out.len();
-        out.extend(braces(p, left).iter().filter_map(|p| pattern(p, dialect)));
+        out.extend(braces(p, work).iter().filter_map(|p| pattern(p, dialect)));
     }
     When::For(all.join(", "), out)
 }
@@ -96,17 +95,18 @@ fn list(raw: &str) -> Vec<String> {
     out
 }
 
-/// `{a,b}` as two patterns. With more than `max` of them, or longer than any path, there is none.
-fn braces(p: &str, max: usize) -> Vec<String> {
+/// `{a,b}` as two patterns. There is none if that takes more than `work`, or one is longer than any path.
+fn braces(p: &str, work: &mut usize) -> Vec<String> {
     let (mut done, mut open) = (vec![], vec![p.to_string()]);
     while let Some(p) = open.pop() {
-        if done.len() + open.len() >= max || p.len() > MAX_PATTERN {
+        if *work == 0 || p.len() > MAX_PATTERN {
             return vec![];
         }
+        *work -= 1;
         // The innermost pair.
         let pair = p.find('}').and_then(|end| Some((p[..end].rfind('{')?, end))).filter(|(a, b)| p[*a..*b].contains(','));
         match pair {
-            Some((a, b)) => open.extend(p[a + 1..b].split(',').map(|part| format!("{}{part}{}", &p[..a], &p[b + 1..]))),
+            Some((a, b)) => open.extend(p[a + 1..b].split(',').take(*work + 1).map(|part| format!("{}{part}{}", &p[..a], &p[b + 1..]))),
             None => done.push(p),
         }
     }
@@ -158,7 +158,7 @@ fn pattern(p: &str, dialect: Dialect) -> Option<Regex> {
     }
     // A folder stands for what is in it.
     re.push_str(if p.ends_with('/') { ".+$" } else { "$" });
-    regex::RegexBuilder::new(&re).size_limit(256 * 1024).build().ok()
+    regex::RegexBuilder::new(&re).size_limit(32 * 1024).dfa_size_limit(32 * 1024).build().ok()
 }
 
 #[cfg(test)]
@@ -167,7 +167,7 @@ mod tests {
 
     fn rule(header: &str, dialect: Dialect) -> PathRule {
         let (h, _) = crate::skills::parse_frontmatter(&format!("---\n{header}\n---\nx")).unwrap();
-        match when(Some(&h), dialect) {
+        match when(Some(&h), dialect, &mut 100) {
             When::For(_, p) => PathRule::new("r.md".into(), p),
             w => panic!("{header}: {w:?}"),
         }
@@ -210,8 +210,8 @@ mod tests {
 
     #[test]
     fn the_header_says_when_a_rule_counts() {
-        let of = |header: &str, d| when(crate::skills::parse_frontmatter(&format!("---\n{header}\n---\nx")).map(|p| p.0).as_ref(), d);
-        assert!(matches!(when(None, Dialect::Claude), When::Always));
+        let of = |header: &str, d| when(crate::skills::parse_frontmatter(&format!("---\n{header}\n---\nx")).map(|p| p.0).as_ref(), d, &mut 100);
+        assert!(matches!(when(None, Dialect::Claude, &mut 100), When::Always));
         assert!(matches!(of("paths:", Dialect::Claude), When::Always));
         assert!(matches!(of("globs: a\nalwaysApply: true", Dialect::Cursor), When::Always));
         assert!(matches!(of("description: for tables\nalwaysApply: false", Dialect::Cursor), When::Always));
@@ -221,10 +221,15 @@ mod tests {
 
     #[test]
     fn braces_do_not_grow_without_end() {
-        assert_eq!(braces("{a,b}/{c,d}", 10).len(), 4);
-        assert!(braces(&"{a,b}".repeat(40), MAX_PATTERNS).is_empty());
-        assert_eq!(braces("{a}", 10), ["{a}"]);
-        let nested: std::collections::BTreeSet<String> = braces("{a,{b,c}}", 10).into_iter().collect();
+        assert_eq!(braces("{a,b}/{c,d}", &mut 10).len(), 4);
+        assert_eq!(braces("{a}", &mut 10), ["{a}"]);
+        // What came to nothing counts too, over all files.
+        let mut work = MAX_WORK;
+        assert!(braces(&"{a,b}".repeat(40), &mut work).is_empty() && work == 0);
+        assert!(braces("a", &mut work).is_empty());
+        // One that takes much memory is none.
+        assert!(pattern(&"?".repeat(900), Dialect::Claude).is_none());
+        let nested: std::collections::BTreeSet<String> = braces("{a,{b,c}}", &mut 10).into_iter().collect();
         assert_eq!(nested.into_iter().collect::<Vec<_>>(), ["a", "b", "c"]);
     }
 }

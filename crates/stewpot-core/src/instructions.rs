@@ -11,25 +11,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use stewpot_protocol::{ConfigSource, Event, EventKind, MaskPlace, Provenance};
+use stewpot_protocol::{ConfigItem, ConfigSource, Event, EventKind, MaskPlace, Provenance};
 
-use crate::config::MAX_INSTRUCTIONS;
+use crate::config::{LoadedConfig, MAX_INSTRUCTIONS};
 use crate::eventlog::EventMeta;
 use crate::runtime::Runtime;
 use crate::session::{lock, Session};
 use crate::shared::{MADE_BY_TOOLS, MARKS};
-use crate::tool::Tool;
+use crate::tool::{PlanEnv, Tool};
 use crate::tree::{Kind, Root};
 
 const NAME: &str = "AGENTS.md";
 /// Bytes of all of them together, until the conversation is summed up.
-const MAX_ALL: usize = 4 * MAX_INSTRUCTIONS;
+pub(crate) const MAX_ALL: usize = 4 * MAX_INSTRUCTIONS;
 /// Folders with the code of others that a project may keep and commit.
 const OF_OTHERS: [&str; 5] = ["vendor", "third_party", "third-party", "site-packages", "carthage"];
 /// Largest file that is opened at all.
 const MAX_FILE: u64 = 1024 * 1024;
 /// Paths of one step that are looked at.
 const MAX_PATHS: usize = 1_000;
+
+/// The text of a file with instructions for the start, and where it is. A link may lead to another file of
+/// the folder and not out of it: the text goes to a model, and who made the link need not be the user.
+pub(crate) fn text_of(dir: &Path, name: &str) -> Result<Option<(String, PathBuf)>, String> {
+    let Ok(to) = std::fs::canonicalize(dir.join(name)) else { return Ok(None) };
+    let top = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    let rel = to.strip_prefix(&top).map_err(|_| "it is a link that leads out of the project")?;
+    let rel = rel.to_str().ok_or("its name is not text")?.replace(std::path::MAIN_SEPARATOR, "/");
+    let read = Root::open(&top).and_then(|r| r.read(&rel, MAX_FILE)).map_err(|e| e.to_string())?;
+    let (bytes, _) = read.ok_or("it is no file, or one of more than 1 MiB")?;
+    Ok(Some((String::from_utf8_lossy(&bytes).into_owned(), dir.join(rel))))
+}
+
+/// Leave out the instructions for the start that a deny rule closes to the agent.
+pub(crate) fn leave_out_closed(cfg: &mut LoadedConfig, env: &PlanEnv, deny_rules: &[crate::policy::Rule]) {
+    let profile = crate::session::profile(cfg, env, deny_rules, None, &crate::tools::ReadTool.spec());
+    for (origin, places) in std::mem::take(&mut cfg.instruction_places) {
+        if !places.iter().any(|p| crate::tool::denied(&profile, p, false)) {
+            cfg.instruction_places.push((origin, places));
+            continue;
+        }
+        let name = places[0].display().to_string();
+        cfg.instructions.retain(|(o, _)| *o != origin);
+        cfg.items.retain(|i| i.kind != "instructions" || i.origin != origin);
+        cfg.skipped.push(ConfigItem { kind: "instructions".into(), name, origin, note: Some("a deny rule closes it".into()) });
+    }
+}
 
 /// The agent read or changed these.
 pub(crate) fn touched<'a>(s: &Session, paths: impl IntoIterator<Item = &'a PathBuf>) {
