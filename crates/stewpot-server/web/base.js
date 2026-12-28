@@ -123,7 +123,7 @@ function age(at) {
 const lasting = (at) => { const t = at ? ago(at) : ''; return t && t !== 'just now' ? ` for ${t.replace(' ago', '')}` : ''; };
 function cost(u) {
   if (!u) return '';
-  if (u.cost_usd !== undefined && u.cost_usd !== null) return `$${u.cost_usd.toFixed(2)}`;
+  if (u.cost_usd !== undefined && u.cost_usd !== null) return dollars(u.cost_usd);
   return tokens(allTokens(u));
 }
 const dollars = (c) => (c === undefined || c === null ? 'cost not known' : `$${c > 0 && c < 0.1 ? c.toFixed(4) : c.toFixed(2)}`);

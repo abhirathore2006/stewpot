@@ -44,6 +44,11 @@ pub struct UsageArgs {
     json: bool,
 }
 
+/// Small amounts with more digits, as in the web app: `$0.00` would read as if it had been free.
+pub fn dollars(c: f64) -> String {
+    if c > 0.0 && c < 0.1 { format!("${c:.4}") } else { format!("${c:.2}") }
+}
+
 fn purpose(p: Option<ModelCallPurpose>) -> &'static str {
     match p {
         Some(ModelCallPurpose::Turn) => "work",
@@ -68,8 +73,8 @@ pub fn short(n: u64) -> String {
 fn cost(u: &Usage, calls: u32, unpriced: u32) -> String {
     match u.cost_usd {
         _ if unpriced == calls => "not known".into(),
-        c if unpriced > 0 => format!("${:.2} + {unpriced} not known", c.unwrap_or(0.0)),
-        c => format!("${:.2}", c.unwrap_or(0.0)),
+        c if unpriced > 0 => format!("{} + {unpriced} not known", dollars(c.unwrap_or(0.0))),
+        c => dollars(c.unwrap_or(0.0)),
     }
 }
 
@@ -212,6 +217,11 @@ pub async fn inbox(common: &Common, seen: Vec<String>, all_seen: bool, as_json: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_cost_does_not_look_free() {
+        assert_eq!([0.0, 0.0013, 0.1, 2.345].map(super::dollars), ["$0.00", "$0.0013", "$0.10", "$2.35"].map(String::from));
+    }
 
     #[test]
     fn a_cost_says_what_is_missing() {

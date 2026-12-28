@@ -20,7 +20,7 @@ fn doing(activity: Activity, detail: &str, waiting_for: Option<&str>) -> String 
 }
 
 fn spent(u: &Usage) -> String {
-    let cost = u.cost_usd.map(|c| format!(", ${c:.2}")).unwrap_or_default();
+    let cost = u.cost_usd.map(|c| format!(", {}", crate::usage::dollars(c))).unwrap_or_default();
     format!("{} tokens{cost}", u.total_tokens())
 }
 

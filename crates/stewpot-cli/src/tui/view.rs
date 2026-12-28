@@ -1538,7 +1538,7 @@ impl App {
             left.push(dim(format!("  {} tokens", count(used))));
         }
         if let Some(c) = self.total.cost_usd.filter(|c| *c > 0.0) {
-            left.push(dim(format!("  ${c:.2}")));
+            left.push(dim(format!("  {}", crate::usage::dollars(c))));
         }
         let right = "shift+tab changes mode   / for commands  ";
         let pad = w.saturating_sub(width(&left) + right.len());
