@@ -558,6 +558,39 @@ impl Mcp<'_> {
     pub async fn list(&self) -> Result<p::McpListResult, Error> {
         self.client.ask("mcp/list", json!({})).await
     }
+
+    /// The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+    /// `mcp/page`, needs the `read_events` scope.
+    pub async fn page(&self, params: p::McpPageParams) -> Result<p::McpPageResult, Error> {
+        self.client.ask("mcp/page", serde_json::to_value(params)?).await
+    }
+
+    /// A page of an MCP server calls a tool of that server, under the policy of the session.
+    /// `mcp/page_call`, needs the `send_turns` scope.
+    pub async fn page_call(&self, params: p::McpPageCallParams) -> Result<p::McpPageCallResult, Error> {
+        self.client.ask("mcp/page_call", serde_json::to_value(params)?).await
+    }
+}
+
+/// `session.mcp()`
+#[derive(Clone, Copy, Debug)]
+pub struct SessionMcp<'a> {
+    client: &'a Client,
+    id: &'a p::SessionId,
+}
+
+impl SessionMcp<'_> {
+    /// The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+    /// `mcp/page`, needs the `read_events` scope.
+    pub async fn page(&self, call_id: impl Into<String>) -> Result<p::McpPageResult, Error> {
+        self.client.ask("mcp/page", json!({"session_id": self.id, "call_id": Into::<String>::into(call_id)})).await
+    }
+
+    /// A page of an MCP server calls a tool of that server, under the policy of the session.
+    /// `mcp/page_call`, needs the `send_turns` scope.
+    pub async fn page_call(&self, params: args::McpPageCall) -> Result<p::McpPageCallResult, Error> {
+        self.client.ask("mcp/page_call", with_session(self.id, &params)?).await
+    }
 }
 
 /// `client.memory()`
@@ -649,6 +682,38 @@ impl Notifications<'_> {
     /// `notification/watching`, needs the `read_events` scope.
     pub async fn watching(&self, params: p::NotificationWatchingParams) -> Result<(), Error> {
         self.client.ask("notification/watching", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
+    }
+}
+
+/// `client.panels()`
+#[derive(Clone, Copy, Debug)]
+pub struct Panels<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Panels<'_> {
+    /// Tell the plugin of a panel that a person pressed a button or sent a form there. Gives what it shows then.
+    /// `panel/act`, needs the `send_turns` scope.
+    pub async fn act(&self, params: p::PanelActParams) -> Result<p::PanelView, Error> {
+        self.client.ask("panel/act", serde_json::to_value(params)?).await
+    }
+
+    /// The panels that plugins have, beside a session or by themselves.
+    /// `panel/list`, needs the `read_events` scope.
+    pub async fn list(&self, params: p::PanelListParams) -> Result<p::PanelListResult, Error> {
+        self.client.ask("panel/list", serde_json::to_value(params)?).await
+    }
+
+    /// The page of a panel that has one, for a frame that keeps it away from everything else.
+    /// `panel/page`, needs the `read_events` scope.
+    pub async fn page(&self, params: p::PanelShowParams) -> Result<p::PanelPageResult, Error> {
+        self.client.ask("panel/page", serde_json::to_value(params)?).await
+    }
+
+    /// What a panel shows now. The program of the plugin is asked.
+    /// `panel/show`, needs the `read_events` scope.
+    pub async fn show(&self, params: p::PanelShowParams) -> Result<p::PanelView, Error> {
+        self.client.ask("panel/show", serde_json::to_value(params)?).await
     }
 }
 
@@ -1364,6 +1429,11 @@ impl Client {
         Notifications { client: self }
     }
 
+    /// The functions about panels.
+    pub fn panels(&self) -> Panels<'_> {
+        Panels { client: self }
+    }
+
     /// The functions about plugins.
     pub fn plugins(&self) -> Plugins<'_> {
         Plugins { client: self }
@@ -1486,6 +1556,11 @@ impl Session {
         SessionFiles { client: self.client(), id: self.id() }
     }
 
+    /// The functions about mcp of this session.
+    pub fn mcp(&self) -> SessionMcp<'_> {
+        SessionMcp { client: self.client(), id: self.id() }
+    }
+
     /// The functions about policy of this session.
     pub fn policy(&self) -> SessionPolicy<'_> {
         SessionPolicy { client: self.client(), id: self.id() }
@@ -1606,6 +1681,18 @@ pub mod args {
         /// Path relative to the folder of the session, with `/` between names. Empty for the folder itself.
         #[serde(default)]
         pub path: String,
+    }
+
+    /// Parameters of `session.mcp().page_call`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct McpPageCall {
+        /// The call that the page is for.
+        pub call_id: String,
+        /// The tool, by the server's name for it. The server must offer it to pages.
+        pub name: String,
+        /// Arguments: an object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub arguments: Option<Value>,
     }
 
     /// Parameters of `session.policy().explain`.
@@ -1776,6 +1863,8 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("inbox/seen", "inbox.seen", None),
     ("masking/try", "masking.check", None),
     ("mcp/list", "mcp.list", None),
+    ("mcp/page", "mcp.page", Some("mcp.page")),
+    ("mcp/page_call", "mcp.page_call", Some("mcp.page_call")),
     ("memory/add", "memory.add", None),
     ("memory/erase", "memory.erase", None),
     ("memory/list", "memory.list", None),
@@ -1786,6 +1875,10 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("notification/set", "notifications.set", None),
     ("notification/test", "notifications.test", None),
     ("notification/watching", "notifications.watching", None),
+    ("panel/act", "panels.act", None),
+    ("panel/list", "panels.list", None),
+    ("panel/page", "panels.page", None),
+    ("panel/show", "panels.show", None),
     ("plugin/list", "plugins.list", None),
     ("policy/explain", "policy.explain", Some("policy.explain")),
     ("policy/get", "policy.get", Some("policy.get")),

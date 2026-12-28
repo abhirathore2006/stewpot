@@ -108,7 +108,9 @@ const Logic = (() => {
     const turns = [], calls = new Map();
     let turn = null;
     const open = (e, start) => { turn = { id: e.turn_id || `before-${e.seq}`, asked: [], steps: [], answer: null, start: start ? at(e.ts) : null, end: null, state: start ? 'working' : 'none', files: new Map(), streaming: '' }; turns.push(turn); return turn; };
-    const now = (e) => turn || open(e, false);
+    /** What a page of an MCP server asks for belongs to the turn that the page is in, whatever goes on now. */
+    const home = new Map();
+    const now = (e) => home.get(e.call_id) || turn || open(e, false);
     const say = (e, text, look, more) => { if (text) now(e).steps.push({ kind: 'note', key: `n${e.seq}-${now(e).steps.length}`, text, look, at: at(e.ts), ...more }); };
     /** What was taken for the answer was not the last word. */
     const demote = () => { if (turn?.answer) { turn.steps.push(turn.answer); turn.answer = null; } };
@@ -131,8 +133,9 @@ const Logic = (() => {
           break;
         }
         case 'tool.requested': {
-          demote();
-          const c = { kind: 'call', key: `c${e.call_id}`, id: e.call_id, tool: e.tool, input: e.input, state: 'waiting', at: at(e.ts), started: null, ms: null, plus: 0, minus: 0, changes: [], event: e };
+          const of = e.cause === 'mcp_page' && turns.findLast((t) => t.steps.some((s) => s.kind === 'call' && e.call_id.startsWith(`${s.id}.`)));
+          if (of) home.set(e.call_id, of); else demote();
+          const c = { from: e.cause === 'mcp_page' ? 'asked by a page' : '', kind: 'call', key: `c${e.call_id}`, id: e.call_id, tool: e.tool, input: e.input, state: 'waiting', at: at(e.ts), started: null, ms: null, plus: 0, minus: 0, changes: [], event: e };
           calls.set(e.call_id, c);
           now(e).steps.push(c);
           break;
@@ -142,7 +145,7 @@ const Logic = (() => {
         case 'tool.finished': {
           const c = calls.get(e.call_id);
           if (!c) break;
-          Object.assign(c, { state: e.outcome, ms: e.duration_ms || (c.started ? at(e.ts) - c.started : null), output: e.output, output_ref: e.output_ref, live: '' });
+          Object.assign(c, { state: e.outcome, ms: e.duration_ms || (c.started ? at(e.ts) - c.started : null), output: e.output, output_ref: e.output_ref, page: !!e.page, live: '' });
           break;
         }
         case 'file.changed': {
@@ -179,7 +182,7 @@ const Logic = (() => {
   /** The steps that are seen while the work of a turn is folded: what failed, what somebody has to
    *  know, and while it goes on what is done now. */
   function inSight(turn) {
-    const keep = turn.steps.filter((s) => s.kind === 'you' || (s.kind === 'note' && (s.look === 'bad' || s.look === 'loud')) || (s.kind === 'call' && (FAILED.has(s.state) || s.state === 'waiting' || s.state === 'running')));
+    const keep = turn.steps.filter((s) => s.kind === 'you' || (s.kind === 'note' && (s.look === 'bad' || s.look === 'loud')) || (s.kind === 'call' && (s.page || FAILED.has(s.state) || s.state === 'waiting' || s.state === 'running')));
     if (turn.state !== 'working') return keep;
     const said = turn.steps.findLast((s) => s.kind === 'says'), last = turn.steps.findLast((s) => s.kind === 'call');
     return turn.steps.filter((s) => keep.includes(s) || s === said || s === last);

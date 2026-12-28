@@ -1,5 +1,6 @@
 // What the web app works out from sessions and events (web/logic.js): node --test this file.
 
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -368,4 +369,117 @@ test("a server that ended and a changed plugin are told in words", () => {
   const change = { by: 'user', user: 'me', kind: 'plugin', action: 'installed', name: 'kit', version: '1.0', capabilities: { exec: ['git', 'make'], network: ['example.org'] } };
   assert.deepEqual(L.changeText(change), { did: 'Plugin kit 1.0 installed', by: 'me', can: 'Runs git, make. Contacts example.org.' });
   assert.deepEqual(L.changeText({ ...change, by: 'c_1', kind: 'hook', action: 'revoked', name: 'PreToolUse', capabilities: {} }), { did: 'Hook on PreToolUse no longer approved', by: 'client c_1', can: '' });
+});
+
+test('a panel of a plugin is text, says its tone in words, and only offers a command', async () => {
+  const el = (tag, props, ...kids) => ({ tag, ...props, kids: kids.flat(Infinity).filter((k) => k || k === 0) });
+  const words = (n) => (typeof n === 'object' ? n.kids.map(words).join('') : String(n));
+  const done = [], g = {
+    el, button: (label, work) => el('button', { work }, label), toast: () => {}, icon: () => '',
+    ask: async ({ body }) => { done.push(['asked', words(body)]); return done.yes ? {} : null; },
+  };
+  const block = new Function(...Object.keys(g), `${readFileSync(new URL('../web/plugin-panels.js', import.meta.url), 'utf8')}\nreturn panelBlock;`)(...Object.values(g));
+  const to = { act: async (a, v) => done.push(['act', a, v]), put: (c) => done.push(['put', c]) };
+  const text = block({ type: 'text', text: '<b>late</b>', tone: 'bad' }, 0, to);
+  assert.equal(words(text), 'Problem: ✕ <b>late</b>');
+  const buttons = { type: 'buttons', buttons: [{ label: 'Notes', command: '/acme.notes 1' }, { label: 'Stop', act: 'stop', confirm: 'Really?' }] };
+  const [notes, stop] = block(buttons, 1, to).kids;
+  await notes.work(); await stop.work();
+  assert.deepEqual([...done], [['put', '/acme.notes 1'], ['asked', 'Really?']], 'without a yes nothing is told');
+  done.yes = true; await stop.work();
+  assert.deepEqual(done.at(-1), ['act', 'stop', {}]);
+  assert.equal(block(buttons, 1, { act: to.act }).kids.length, 1, 'without a message box there is no command');
+  assert.match(words(block({ type: 'hologram' }, 2, to)), /cannot be shown here/);
+  const fields = [{ name: 'to', label: 'To', kind: 'choice', options: ['test', 'live'] }, { name: 'try', label: 'Try', kind: 'switch' }];
+  const form = block({ type: 'form', act: 'plan', label: 'Plan', fields }, 3, to);
+  await form.on.submit({ preventDefault() {}, currentTarget: { elements: { f0: { value: 'live' }, f1: { checked: true } }, querySelector: () => ({}) } });
+  assert.deepEqual(done.at(-1), ['act', 'plan', { to: 'live', try: 'true' }]);
+});
+
+test('a page in a frame may ask for a few things and for nothing else', async () => {
+  const { host } = new Function(`${readFileSync(new URL('../web/page-frame.js', import.meta.url), 'utf8')}\nreturn PageFrame;`)();
+  const did = [];
+  let open, wait = new Promise((r) => { open = r; });
+  const on = {
+    context: () => ({ theme: 'dark' }), begun: () => did.push('begun'), grown: (h) => did.push(h), offer: (t) => did.push(t), link: async (u) => { did.push(u.href); return u.host === 'yes.example'; },
+    call: async (name, given) => { if (name === 'slow') await wait; if (name === 'bad') throw new Error('no soup'); return { structuredContent: given }; },
+  };
+  const hear = host(on);
+  const ask = async (method, params) => { const a = await hear({ jsonrpc: '2.0', id: 7, method, params }); assert.equal(a.id, 7); return a.result ?? a.error; };
+  assert.deepEqual((await ask('ui/initialize', {})).hostContext, { theme: 'dark' });
+  assert.deepEqual(await ask('tools/call', { name: 'go', arguments: { a: 1 } }), { structuredContent: { a: 1 } });
+  assert.equal((await ask('tools/call', { name: 'bad' })).message, 'no soup');
+  for (const no of ['approval/respond', 'session/list', 'panel/act', 'resources/read', 'sampling/createMessage', 'constructor', '__proto__']) assert.equal((await ask(no, {})).code, -32601, no);
+  for (const url of ['http://yes.example', 'javascript:alert(1)', 'https://a:b@yes.example', 'file:///etc/passwd', 'x', undefined]) assert.ok((await ask('ui/open-link', { url })).message, String(url));
+  assert.ok((await ask('ui/open-link', { url: 'https://no.example' })).message && !(await ask('ui/open-link', { url: 'https://yes.example' })).message);
+  assert.deepEqual(did.splice(0), ['https://no.example/', 'https://yes.example/']);
+  await ask('ui/message', { role: 'user', content: { type: 'text', text: 'hello' } });
+  assert.ok((await ask('ui/message', { content: [{ type: 'image' }] })).message);
+  for (const m of [null, 'x', { id: 1 }, { jsonrpc: '2.0', method: 'ui/open-link', params: { url: 'https://yes.example' } }, { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 'x' } }]) assert.equal(await hear(m), null);
+  await hear({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 300 } });
+  assert.deepEqual(did, ['hello', 300], 'and a page that asks for no answer gets nothing done');
+  const many = Array.from({ length: 9 }, () => ask('tools/call', { name: 'slow' }));
+  assert.match((await many[8]).message, /under way/);
+  open(); await Promise.all(many);
+  assert.ok((await host({ ...on, offer: undefined })({ jsonrpc: '2.0', id: 1, method: 'ui/message', params: { content: { type: 'text', text: 'x' } } })).error);
+});
+
+test('a page cannot write a frame with a text of its own, whatever it changes first', () => {
+  const script = readFileSync(new URL('../web/frame.html', import.meta.url), 'utf8').match(/<script>([^]*)<\/script>/)[1];
+  // A world of its own, as what is changed below would count for all tests.
+  const world = (holds) => JSON.parse(runInNewContext(`
+    var holds = ${holds};
+    var policy, told, RTCPeerConnection = 1, window = globalThis, parent = { postMessage(m) { told = m.stewpotFrame; } }, addEventListener = () => {};
+    class Element {} class ShadowRoot {} class Document {}
+    var trustedTypes = { createPolicy(name, p) { policy = p; } }, document = { createElement: () => ({ set srcdoc(v) { throw new Error('no'); }, setAttribute() { if (!holds) return; throw new Error('no'); } }) };
+    ${script}
+    const html = policy.createHTML, out = {};
+    String.prototype.replace = String.prototype.slice = String.prototype.toLowerCase = function () { return '' + this; };
+    String.prototype.indexOf = () => -1; RegExp.prototype.test = RegExp.prototype.exec = () => null; Function.prototype.call = Function.prototype.apply = Function.prototype.bind = () => () => '';
+    Array.prototype[Symbol.iterator] = undefined;
+    const say = (n, s, sink) => { out[n] = html(s, 'TrustedHTML', sink); };
+    say('inner', 'a <b>x</b><IFrame srcdoc=x><p>"<iframe/srcdoc>', 'Element innerHTML');
+    say('prefix', '<h:iframe srcdoc=x>', 'DOMParser parseFromString');
+    say('entity', '<!Entity e "x">', 'DOMParser parseFromString');
+    say('srcdoc', 'x', 'HTMLIFrameElement srcdoc');
+    say('half', '<b>x</b><ifr', 'Document write');
+    say('one', 'x<', 'Document writeln');
+    say('half elsewhere', '<ifr', 'Element innerHTML');
+    say('page', '<p>if (a<b) "iframe" <iframes></p>\\n', 'Document write');
+    out.link = policy.createScript('x', '', 'Location href'); out.script = policy.createScript('x', '', 'HTMLScriptElement text');
+    out.gone = typeof window.RTCPeerConnection + ' ' + typeof trustedTypes; out.told = told;
+    JSON.stringify(out);`, {}));
+  assert.equal(world(false).told, 'open', 'a browser that lets one way through gets no page');
+  assert.deepEqual(world(true), {
+    inner: 'a <b>x</b><no-IFrame srcdoc=x><p>"<no-iframe/srcdoc>', prefix: '<no-h:iframe srcdoc=x>', entity: null, srcdoc: null, half: null, one: null, 'half elsewhere': '<ifr',
+    page: '<p>if (a<b) "iframe" <iframes></p>\n', link: null, script: 'x', gone: 'undefined undefined', told: 'ready',
+  });
+});
+
+test('a page has the keyboard only after a press in it or the tab key', () => {
+  const { mayHold } = new Function(`${readFileSync(new URL('../web/page-frame.js', import.meta.url), 'utf8')}\nreturn PageFrame;`)();
+  const press = { next: false, pressed: true, last: true, ago: 60000 };
+  assert.ok(mayHold(press) && mayHold({ ...press, pressed: false, next: true }));
+  assert.ok(!mayHold({ ...press, ago: 3000 }), 'somebody typed just now, and that counts as a press for a browser');
+  assert.ok(mayHold({ ...press, last: false, ago: 100 }), 'nothing was being typed');
+  assert.ok(!mayHold({ ...press, pressed: false }) && !mayHold({ ...press, pressed: false, last: false }));
+});
+
+test('what a page of an MCP server asks for is in the turn of that page', () => {
+  const talk = L.conversation(() => null), ts = '2026-01-01T00:00:00Z';
+  let seq = 0;
+  const say = (type, more) => talk.add({ type, seq: seq += 1, ts, ...more });
+  say('turn.started', { text: 'go', provenance: 'user' });
+  say('tool.requested', { call_id: 'c1', tool: 'mcp.t.chart', input: {} });
+  say('tool.finished', { call_id: 'c1', outcome: 'ok', output: 'x', page: true });
+  say('model.message', { message: { content: [{ type: 'text', text: 'Here it is.' }] } });
+  say('turn.finished', { reason: 'end_turn' });
+  say('turn.started', { text: 'more', provenance: 'user' });
+  say('tool.requested', { call_id: 'c1.page_1', cause: 'mcp_page', tool: 'mcp.t.refresh', input: {} });
+  say('tool.finished', { call_id: 'c1.page_1', cause: 'mcp_page', outcome: 'ok', output: 'y' });
+  assert.equal(talk.turns.length, 2);
+  const [first, second] = talk.turns;
+  assert.deepEqual(first.steps.map((s) => [s.id, s.from, s.state]), [['c1', '', 'ok'], ['c1.page_1', 'asked by a page', 'ok']]);
+  assert.ok(first.answer.text === 'Here it is.' && !second.steps.length, 'and the answer stays the answer');
+  assert.ok(L.inSight(first).some((s) => s.id === 'c1'), 'a result with a page stays in sight');
 });

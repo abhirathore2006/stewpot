@@ -1725,7 +1725,7 @@ impl Host {
     fn closed(&self, t: &mut Tally, id: &str, outcome: ToolOutcome, output: String) {
         let Some((call, _, began)) = t.open.remove(id) else { return };
         let meta = EventMeta { call_id: Some(call), ..self.meta.clone() }.with_provenance(Provenance::Tool);
-        self.log(t, EventKind::ToolFinished { tool: REPORTED.into(), outcome, output, output_ref: None, task_id: None, duration_ms: began.elapsed().as_millis() as u64 }, meta);
+        self.log(t, EventKind::ToolFinished { tool: REPORTED.into(), outcome, output, output_ref: None, task_id: None, duration_ms: began.elapsed().as_millis() as u64, page: false }, meta);
     }
 
     /// One request of the program, as a call through the whole pipeline.

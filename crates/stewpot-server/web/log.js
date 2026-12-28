@@ -56,7 +56,7 @@ const STEP_LOOK = { waiting: 'wait', running: 'run', ok: 'ok', task: 'ok', error
 const PIECE = 200;
 
 /** Draws the turns of one session into a column that scrolls. */
-function conversationView(id, { info, onFile }) {
+function conversationView(id, { info, onFile, offer }) {
   const talk = Logic.conversation(noteOf(info));
   const column = el('div', { class: 'column', role: 'log', 'aria-live': 'polite', 'aria-relevant': 'additions' });
   const open = el('div', { class: 'column tickets', 'aria-live': 'assertive' });
@@ -64,6 +64,7 @@ function conversationView(id, { info, onFile }) {
   const scroll = el('div', { class: 'scroller', tabIndex: -1, on: { scroll: () => { newest.hidden = atEnd(); } } }, early, column, open);
   const newest = el('button', { type: 'button', class: 'newest', hidden: true, on: { click: () => toEnd(true) } }, icon('latest'), 'Newest');
   const views = new Map(); // turn -> its nodes
+  const pages = new Set();
   let dirty = new Set(), timer = 0;
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -100,13 +101,38 @@ function conversationView(id, { info, onFile }) {
     const root = info()?.copy?.path || info()?.workspace;
     const line = el('button', { type: 'button', class: 'line', 'aria-expanded': 'false', on: { click: () => { inside.hidden = !inside.hidden; line.setAttribute('aria-expanded', String(!inside.hidden)); show(); } } },
       mark, el('strong', null, Logic.verbOf(s.tool)), el('span', { class: 'target' }, Logic.targetOf(s.tool, s.input, root)), counts, how, time);
-    const node = el('div', { class: 'step' }, line, live, inside);
+    const place = el('div', { class: 'result-page', hidden: true }), node = el('div', { class: 'step' }, line, live, inside, place);
+    let page = null;
+    const closePage = () => { page?.close(); pages.delete(closePage); page = null; };
+    /** The page that the MCP server has for this result. */
+    async function openPage() {
+      place.hidden = false;
+      place.replaceChildren(el('p', { class: 'small quiet' }, 'Loading its page…'));
+      const again = (text) => button(text, openPage, 'plain');
+      try {
+        const of = { session_id: id, call_id: s.id }, p = await call('mcp/page', of), whose = `the MCP server ${p.server}`;
+        closePage();
+        page = PageFrame.show({
+          html: p.html, title: p.title, whose, offer: offer && ((t) => offer(clean(t).replace(/\p{Cf}/gu, '').slice(0, 4000))),
+          call: async (name, given) => {
+            if (!may('send_turns')) throw new Error('This browser may look at this, but do nothing here.');
+            return (await call('mcp/page_call', { ...of, name, arguments: given })).result;
+          },
+        });
+        pages.add(closePage);
+        page.say('ui/notifications/tool-input', { arguments: p.arguments });
+        page.say('ui/notifications/tool-result', p.result);
+        place.replaceChildren(el('p', { class: 'small quiet' }, `${p.title}, a page from ${whose} `, button('Hide it', () => { closePage(); place.replaceChildren(again('Show its page')); }, 'plain')), page.node);
+      } catch (e) { place.replaceChildren(el('p', { class: 'small quiet' }, `${e.message} `, again('Try again'))); }
+    }
     const update = () => {
+      // Those of results that come while somebody looks open by themselves.
+      if (s.page && place.hidden) { if (s.fresh) openPage(); else { place.hidden = false; place.replaceChildren(button('Show its page', openPage, 'plain')); } }
       node.dataset.look = STEP_LOOK[s.state] || 'off';
       mark.replaceChildren(...({ bad: [icon('close')], wait: [icon('requests')] }[node.dataset.look] || []));
       counts.replaceChildren(...[plusMinus(s.plus, s.minus)].filter(Boolean));
       const word = s.state === 'ok' ? '' : s.state === 'waiting' ? 'not started' : s.state === 'running' ? 'running' : Logic.OUTCOMES[s.state] || s.state;
-      how.textContent = clean([word, s.by].filter(Boolean).join(', '));
+      how.textContent = clean([word, s.from, s.by].filter(Boolean).join(', '));
       time.textContent = s.ms ? lasted(s.ms) : '';
       live.hidden = !s.live;
       // The end of what it prints, which is what somebody waits for.
@@ -198,6 +224,7 @@ function conversationView(id, { info, onFile }) {
     talk.add(e);
     const t = talk.turns.at(-1), s = e.call_id && talk.calls.get(e.call_id);
     for (const x of [before, t]) if (x) dirty.add(x);
+    if (s && e.type === 'tool.finished') s.fresh = true;
     if (s) { const of = talk.turns.findLast((x) => x.steps.includes(s)); if (of) { viewOf(of).dirty.add(s); dirty.add(of); } }
     later();
   }
@@ -207,6 +234,7 @@ function conversationView(id, { info, onFile }) {
     talk.turns.length = 0;
     talk.calls.clear();
     views.clear();
+    for (const close of [...pages]) close();
     column.replaceChildren();
     for (const e of events) talk.add(e);
     early.hidden = !from;
@@ -224,6 +252,6 @@ function conversationView(id, { info, onFile }) {
     node: el('div', { class: 'talk' }, scroll, newest), open, talk, add, begin, toEnd, note: (text) => { column.append(el('p', { class: 'note' }, text)); },
     /** The turn has no end in the log when the program was stopped in the middle of it. */
     settle(busy) { const t = talk.turns.at(-1); if (t?.state === 'working' && !busy) { t.state = 'cut off'; dirty.add(t); later(); } },
-    close() { clearInterval(ticking); },
+    close() { clearInterval(ticking); for (const close of [...pages]) close(); },
   };
 }

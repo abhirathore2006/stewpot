@@ -409,6 +409,7 @@ mod tests {
                     output_ref: None,
                     task_id: None,
                     duration_ms: 1,
+                    page: false,
                 },
             ),
         ];

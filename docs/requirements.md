@@ -317,7 +317,7 @@ The core exposes twelve interfaces; hooks, plugins and skills are the three pack
 |PLG-15 |A plugin MUST be able to bring a program that starts with Stewpot or when it is first used, is watched and started again, and speaks the client protocol. What it may ask for is a list of its own, enforced for each call. |
 |PLG-16 |Such a program MUST be able to serve commands, notification channels, tools, hooks, model providers, speech to text, telemetry, memory and views. |
 |PLG-17 |A plugin MUST be able to declare settings. A secret MUST go only to its declared hosts, and not to the program. |
-|PLG-18 |A plugin MUST be able to bring panels: as data that every client draws, and as pages in a sandboxed frame from another address. Approvals MUST be drawn by Stewpot alone. |
+|PLG-18 |A plugin MUST be able to bring panels: as data that every client draws, and as pages in a sandboxed frame with an origin of its own and no network. Approvals MUST be drawn by Stewpot alone. |
 |PLG-19 |Plugins MUST be installable from a folder, a git repository and a catalogue, with the commit and hash kept. A signature, if there is one, MUST be checked. Updates MUST NOT install by themselves. |
 |PLG-20 |All of it MUST be there in the command line, the web app, the desktop app and the three SDKs, and a plugin MUST be possible to make, check and try with Stewpot's own commands. |
 
@@ -367,7 +367,7 @@ The harness targets MCP revision 2026-07-28 with the Tasks and Skills extensions
 
 ### Other
 |ID |Requirement |
-|MCP-18 |MCP Apps content SHOULD be forwarded as ui.block events to clients that declare they can render it. |
+|MCP-18 |A page that an MCP server brings for a result (MCP Apps) SHOULD reach every client that can show one. The result says that there is a page, and its text stays for all others. |
 |MCP-19 |File Uploads MAY be implemented behind a flag while it remains experimental. |
 |MCP-20 |The harness SHOULD run as an MCP server, exposing session start and control as tools and long runs as Tasks. |
 
@@ -562,7 +562,7 @@ A2A reached version 1.0.0 on 12 March 2026, with a 1.0.1 patch on 26 May 2026 (A
 |ADP-4 |The A2A adapter SHOULD target version 1.0, publish an agent card at /.well-known/agent-card.json, and map sessions and background tasks to A2A tasks. |
 |ADP-5 |As an A2A client, the harness SHOULD reach remote agents either as a tool or as a messaging peer. |
 |ADP-6 |The AG-UI adapter MAY map the event stream to AG-UI events over server-sent events or WebSocket. |
-|ADP-7 |A2UI and MCP Apps content MUST travel as typed ui.block events. A client that cannot render one falls back to its text form. |
+|ADP-7 |A2UI content MUST travel as typed ui.block events, and pages of MCP Apps as MCP-18 says. A client that cannot render one falls back to its text form. |
 |ADP-8 |Approval and question requests MUST carry through every adapter: an interactive event in AG-UI, an input-required state in A2A, a permission request in ACP. |
 |ADP-9 |Adapters that listen on a network MUST authenticate callers. Content from remote agents is untrusted input. |
 |ADP-10 |Each adapter MUST pin the protocol version it implements and SHOULD run the protocol’s conformance kit where one exists. |

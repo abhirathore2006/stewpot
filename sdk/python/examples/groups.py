@@ -193,6 +193,10 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # -- plugins
     for plugin in (await client.plugins.list())["plugins"]:
         print(plugin["name"], plugin["enabled"], plugin["does"], plugin.get("problem"))
+    # -- panels
+    for p in (await client.panels.list())["panels"]:
+        shown = await client.panels.show(plugin=p["plugin"], name=p["name"])
+        print(p["title"], "from the plugin", p["plugin"], [b["text"] if b["type"] == "text" else b["type"] for b in shown.get("blocks", [])])
     # -- telemetry
     for to in (await client.telemetry.get())["to"]:
         print(to["host"], to["signals"], to.get("content"))

@@ -13,6 +13,7 @@ use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, At
 use crate::changes::{ChangeListParams, ChangeListResult};
 use crate::commands::{CommandListParams, CommandListResult};
 use crate::plugins::PluginListResult;
+use crate::panels::{PanelActParams, PanelListParams, PanelListResult, PanelPageResult, PanelShowParams, PanelView};
 use crate::programs::{ProgramAnswerParams, ProgramNotifyParams, ProgramStreamParams};
 use crate::content::Usage;
 use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
@@ -2649,6 +2650,55 @@ pub struct McpListResult {
     pub servers: Vec<McpServerInfo>,
 }
 
+/// `mcp/page` parameters: a tool call whose result comes with a page of its MCP server (MCP Apps).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpPageParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// The call. Its `tool.finished` has `page`.
+    pub call_id: String,
+}
+
+/// `mcp/page` result. All of it is from the server or made for it. Show the page only in a frame with an origin of
+/// its own and without network.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpPageResult {
+    /// The page.
+    pub html: String,
+    /// Name of the server.
+    pub server: String,
+    /// The tool, by the server's name for it.
+    pub tool: String,
+    /// What to call it.
+    pub title: String,
+    /// The arguments of the call, for `ui/notifications/tool-input`.
+    pub arguments: serde_json::Value,
+    /// Its result, for `ui/notifications/tool-result`: `content`, `structuredContent` if it was kept, `isError`.
+    pub result: serde_json::Value,
+}
+
+/// `mcp/page_call` parameters: a page calls a tool of its own server. The call goes through the policy of the session,
+/// so it can wait for the user. The model does not see it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpPageCallParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// The call that the page is for.
+    pub call_id: String,
+    /// The tool, by the server's name for it. The server must offer it to pages.
+    pub name: String,
+    /// Arguments: an object.
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
+/// `mcp/page_call` result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpPageCallResult {
+    /// `content`, `structuredContent` and `isError`, as a page expects them. A refusal is an error in here.
+    pub result: serde_json::Value,
+}
+
 /// `external_agent/list` result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExternalListResult {
@@ -2939,11 +2989,17 @@ methods! {
     AgentPauseAll = "agent/pause_all", Some(Scope::SendTurns), Empty => AgentListResult;
     AgentDelete = "agent/delete", Some(Scope::ManageConfig), AgentRef => Empty;
     McpList = "mcp/list", Some(Scope::ReadEvents), Empty => McpListResult;
+    McpPage = "mcp/page", Some(Scope::ReadEvents), McpPageParams => McpPageResult;
+    McpPageCall = "mcp/page_call", Some(Scope::SendTurns), McpPageCallParams => McpPageCallResult;
     ExternalList = "external_agent/list", Some(Scope::ReadEvents), Empty => ExternalListResult;
     UsageGet = "usage/get", Some(Scope::ReadEvents), UsageGetParams => UsageGetResult;
     ContextGet = "context/get", Some(Scope::ReadEvents), SessionRef => ContextGetResult;
     InboxList = "inbox/list", Some(Scope::ReadEvents), Empty => InboxListResult;
     InboxSeen = "inbox/seen", Some(Scope::SendTurns), InboxSeenParams => Empty;
+    PanelList = "panel/list", Some(Scope::ReadEvents), PanelListParams => PanelListResult;
+    PanelShow = "panel/show", Some(Scope::ReadEvents), PanelShowParams => PanelView;
+    PanelPage = "panel/page", Some(Scope::ReadEvents), PanelShowParams => PanelPageResult;
+    PanelAct = "panel/act", Some(Scope::SendTurns), PanelActParams => PanelView;
     ProgramAnswer = "program/answer", Some(Scope::Administer), ProgramAnswerParams => Empty;
     ProgramStream = "program/stream", Some(Scope::Administer), ProgramStreamParams => Empty;
     ProgramNotify = "program/notify", Some(Scope::Administer), ProgramNotifyParams => Empty;

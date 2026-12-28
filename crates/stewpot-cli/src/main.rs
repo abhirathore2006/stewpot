@@ -27,6 +27,7 @@ mod masking;
 mod untrusted;
 mod usage;
 mod network;
+mod panels;
 mod notifications;
 mod external_agents;
 mod remote;
@@ -670,6 +671,8 @@ enum PluginCmd {
         /// Plugin name.
         name: String,
     },
+    /// Show what a plugin's panel shows, or use a button or form in it.
+    Panel(panels::PanelArgs),
     /// Show the log of a plugin's program: what it wrote for people, when it started and why it ended.
     Logs {
         /// Plugin name.
@@ -1428,6 +1431,11 @@ fn print_needed(p: &PluginInfo) {
 }
 
 async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
+    if let PluginCmd::Panel(a) = cmd {
+        // Unlike the others, it can be for a Stewpot elsewhere.
+        panels::main(common, a).await?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     let engine = setup::engine_for_changes(setup::engine_config(common)?)?;
     match cmd {
         PluginCmd::Install { path, yes } => {
@@ -1492,6 +1500,7 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
             }
             print_needed(p);
         }
+        PluginCmd::Panel(_) => {}
         PluginCmd::Logs { name, lines } => {
             // Only a name that is installed is part of a path.
             anyhow::ensure!(engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?.iter().any(|p| p.name == name), "no plugin named {} is installed", one_line(&name));

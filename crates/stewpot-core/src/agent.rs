@@ -189,6 +189,7 @@ pub fn recover(s: &Session, cut: Cut) {
                 output_ref: None,
                 task_id: None,
                 duration_ms: 0,
+                page: false,
             },
             EventMeta { turn_id: turn, call_id: Some(call), ..Default::default() },
         );
@@ -745,7 +746,7 @@ pub async fn run_turn(
                 let why = if stopped.is_some() { "Not run: a hook ended the turn." } else { "Cancelled by an interrupt." };
                 for (id2, name2, _) in &uses[i..] {
                     s.emit(
-                        EventKind::ToolFinished { tool: name2.clone(), outcome: ToolOutcome::Cancelled, output: why.into(), output_ref: None, task_id: None, duration_ms: 0 },
+                        EventKind::ToolFinished { tool: name2.clone(), outcome: ToolOutcome::Cancelled, output: why.into(), output_ref: None, task_id: None, duration_ms: 0, page: false },
                         EventMeta::call(&turn_id, id2),
                     );
                 }
@@ -1347,7 +1348,7 @@ fn for_the_call(s: &Session, spec: &ToolSpec, input: &mut Value) -> Result<(), S
 /// Record a call that ended without running, and return its text.
 fn finished(s: &Session, meta: &EventMeta, tool: &str, outcome: ToolOutcome, output: String, started: Instant) -> String {
     s.emit(
-        EventKind::ToolFinished { tool: tool.into(), outcome, output: output.clone(), output_ref: None, task_id: None, duration_ms: started.elapsed().as_millis() as u64 },
+        EventKind::ToolFinished { tool: tool.into(), outcome, output: output.clone(), output_ref: None, task_id: None, duration_ms: started.elapsed().as_millis() as u64, page: false },
         meta.clone(),
     );
     output
@@ -1402,11 +1403,28 @@ async fn handle_call(
         let output = finished(s, &meta, name, ToolOutcome::Error, format!("Unknown tool {name}."), started);
         return CallDone::unrun(signature(name, &input), output);
     };
+    // On the heap: the stack of a thread that somebody else made may be small.
+    Box::pin(call_of(rt, s, turn, call_id, tool, input, cancel)).await
+}
+
+/// One call of a tool that is known.
+pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMeta, call_id: &str, tool: Arc<dyn Tool>, input: Value, cancel: &CancellationToken) -> CallDone {
+    let started = Instant::now();
+    let meta = EventMeta { call_id: Some(call_id.into()), provenance: None, ..turn.clone() };
     let spec = tool.spec();
+    // What happens at the call of a page is not told to the agent, and neither counts for its turn nor stops it.
+    let of_page = turn.cause.as_deref() == Some(crate::mcp_pages::CAUSE);
+    let tell = |text: String, from: Provenance| {
+        if !of_page {
+            s.queue(text, from, None);
+        }
+    };
     let mut input = input;
     let given = for_the_call(s, &spec, &mut input);
     let sig = signature(&spec.name, &input);
-    lock(&s.live).loaded.insert(spec.name.clone());
+    if !of_page {
+        lock(&s.live).loaded.insert(spec.name.clone());
+    }
     let client_side = spec.kind == ToolKind::Client && s.replay.is_none();
     if !client_side {
         s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input: input.clone(), client_side: false }, meta.clone());
@@ -1491,7 +1509,7 @@ async fn handle_call(
         }
     }
     for c in said {
-        s.queue(c, Provenance::Hook, None);
+        tell(c, Provenance::Hook);
     }
     if let Some(hook) = changed {
         hook_says(s, &hook, "changed the input of a tool call before it was checked", &format!("{}: {input}", spec.name));
@@ -1518,7 +1536,7 @@ async fn handle_call(
                     Ok(p) => {
                         (input, plan) = (i, p);
                         call = hooks::shared_call(&spec, &input, &s.env);
-                        s.queue(format!("[Stewpot: a guardrail hid a part of the input of your call to {} before it was made.]", spec.name), Provenance::System, None);
+                        tell(format!("[Stewpot: a guardrail hid a part of the input of your call to {} before it was made.]", spec.name), Provenance::System);
                     }
                     Err(e) => verdicts.push(policy::HookVerdict { name: "guardrail".into(), outcome: policy::HookOutcome::Reject(format!("without the hidden part the call cannot be made: {e}")) }),
                 }
@@ -1644,6 +1662,10 @@ async fn handle_call(
                             (Some(care), "") => care.to_string(),
                             (Some(care), _) => format!("{reason}. Also, {care}"),
                         };
+                        let reason = match tool.of_server().filter(|_| turn.cause.as_deref() == Some(crate::mcp_pages::CAUSE)) {
+                            Some(o) => format!("a page of the MCP server {} asks for this, not the agent: {reason}", o.server),
+                            None => reason,
+                        };
                         let only_person = p.by_hook() || p.care().is_some();
                         // Only a service comes back to the call, and only to one the model made itself.
                         let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
@@ -1686,7 +1708,7 @@ async fn handle_call(
         }
     };
 
-    {
+    if !of_page {
         let mut live = lock(&s.live);
         match &decision {
             Decision::Rejected(_) => live.rejection_count += 1,
@@ -1761,7 +1783,7 @@ async fn handle_call(
     crate::checkpoint::after(rt, s, guard, ok, result.as_ref().ok().and_then(|r| r.task_id.clone())).await;
     let changed = |c: &FileChange| (c.path.clone(), c.hash_before.clone().unwrap_or_default(), c.hash_after.clone().unwrap_or_default());
     let changes = result.as_ref().map(|r| r.changes.iter().map(changed).collect()).unwrap_or_default();
-    let output = deliver(rt, s, &meta, &spec, result, outcome, started, cancel).await;
+    let output = deliver(rt, s, &meta, &spec, &input, result, outcome, started, cancel).await;
 
     let mut result = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id, "tool_result": output});
     if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), Some((&output, ok))) {
@@ -1779,7 +1801,7 @@ async fn handle_call(
     };
     for run in hooks::fire(rt, s, &meta, cancel, moment).await {
         if let Some(c) = run.add_context {
-            s.queue(c, Provenance::Hook, None);
+            tell(c, Provenance::Hook);
         }
         if let (policy::HookOutcome::Reject(why), true) = (&run.verdict, run.event_is_shared) {
             hook_says(s, &run.name, &format!("looked at the result of {}", spec.name), why);
@@ -1788,7 +1810,7 @@ async fn handle_call(
     }
     client_hooks::after(rt, s, &meta, &spec.name, &input, outcome, &output);
     crate::checkpoint::after_hooks(s, writes).await;
-    if let Some(why) = stop {
+    if let Some(why) = stop.filter(|_| !of_page) {
         lock(&s.live).hook_stop.get_or_insert(why);
     }
     CallDone { ok, kind: Some(spec.kind), ran, changes, ..CallDone::unrun(sig, output) }
@@ -2058,6 +2080,7 @@ async fn deliver(
     s: &Arc<Session>,
     meta: &EventMeta,
     spec: &ToolSpec,
+    input: &Value,
     result: Result<ToolResult, ToolError>,
     outcome: ToolOutcome,
     started: Instant,
@@ -2065,15 +2088,30 @@ async fn deliver(
 ) -> String {
     // What Stewpot says itself about a call that ended is no result.
     let own = matches!(result, Err(ToolError::Timeout | ToolError::Cancelled));
-    let (raw, changes, task_id, provenance) = match result {
-        Ok(r) => (r.output, r.changes, r.task_id, r.provenance),
-        Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None, None),
-        Err(e) => (e.to_string(), vec![], None, None),
+    let (raw, changes, task_id, provenance, data) = match result {
+        Ok(r) => (r.output, r.changes, r.task_id, r.provenance, r.data),
+        Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None, None, None),
+        Err(e) => (e.to_string(), vec![], None, None, None),
     };
     let mut text = s.clean(&raw);
+    let whole = text.clone();
     if !own {
         let of = Some((spec.name.as_str(), guardrails::reaches_out(s, spec)));
         text = guardrails::text(rt, s, meta, cancel, GuardMoment::Result, of, text, true).await.text;
+    }
+    // The page that asks gets the result itself. With one more for that, a page could open pages without end.
+    let of_page = meta.cause.as_deref() == Some(crate::mcp_pages::CAUSE);
+    let page = outcome == ToolOutcome::Ok && !of_page && crate::mcp_pages::has_page(s, &spec.name);
+    if page || of_page {
+        // The guardrails look at the data too, as it need not say what the text says. It is all or nothing.
+        let mut data = data.filter(|_| text == whole);
+        if let Some(said) = data.as_ref().map(|d| s.clean(&d.to_string())) {
+            let of = Some((spec.name.as_str(), guardrails::reaches_out(s, spec)));
+            if guardrails::text(rt, s, meta, cancel, GuardMoment::Result, of, said.clone(), true).await.text != said {
+                data = None;
+            }
+        }
+        crate::mcp_pages::keep(s, meta.call_id.as_deref().unwrap_or_default(), input, data);
     }
     let cap = spec.capabilities.max_output.unwrap_or(256 * 1024) as usize;
     let (output, output_ref) = truncate_output(s, &text, cap, meta.call_id.as_deref().unwrap_or_default());
@@ -2081,7 +2119,7 @@ async fn deliver(
         s.emit(EventKind::FileChanged { change: c }, meta.clone());
     }
     s.emit(
-        EventKind::ToolFinished { tool: spec.name.clone(), outcome, output: output.clone(), output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64 },
+        EventKind::ToolFinished { tool: spec.name.clone(), outcome, output: output.clone(), output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64, page },
         meta.clone().with_provenance(match spec.kind {
             ToolKind::Mcp => Provenance::McpServer,
             ToolKind::Client => Provenance::ClientTool,

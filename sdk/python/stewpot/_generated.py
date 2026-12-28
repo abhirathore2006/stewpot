@@ -1807,6 +1807,9 @@ class _EventToolFinishedOptional(TypedDict, total=False):
     #: Pointer to the full output when it was truncated (TOOL-11).
     output_ref: Optional[str]
 
+    #: The MCP server brings a page for this result: `mcp/page`.
+    page: bool
+
     #: Task handle for long-running tools.
     task_id: Optional[str]
 
@@ -3929,6 +3932,67 @@ class McpListResult(TypedDict):
     servers: List[McpServerInfo]
 
 
+class _McpPageCallParamsOptional(TypedDict, total=False):
+    #: Arguments: an object.
+    arguments: Any
+
+
+class McpPageCallParams(_McpPageCallParamsOptional):
+    """`mcp/page_call` parameters: a page calls a tool of its own server. The call goes through the policy of the session,
+    so it can wait for the user. The model does not see it.
+    """
+
+    #: Session.
+    session_id: SessionId
+
+    #: The call that the page is for.
+    call_id: str
+
+    #: The tool, by the server's name for it. The server must offer it to pages.
+    name: str
+
+
+class McpPageCallResult(TypedDict):
+    """`mcp/page_call` result."""
+
+    #: `content`, `structuredContent` and `isError`, as a page expects them. A refusal is an error in here.
+    result: Any
+
+
+class McpPageParams(TypedDict):
+    """`mcp/page` parameters: a tool call whose result comes with a page of its MCP server (MCP Apps)."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: The call. Its `tool.finished` has `page`.
+    call_id: str
+
+
+class McpPageResult(TypedDict):
+    """`mcp/page` result. All of it is from the server or made for it. Show the page only in a frame with an origin of
+    its own and without network.
+    """
+
+    #: The page.
+    html: str
+
+    #: Name of the server.
+    server: str
+
+    #: The tool, by the server's name for it.
+    tool: str
+
+    #: What to call it.
+    title: str
+
+    #: The arguments of the call, for `ui/notifications/tool-input`.
+    arguments: Any
+
+    #: Its result, for `ui/notifications/tool-result`: `content`, `structuredContent` if it was kept, `isError`.
+    result: Any
+
+
 class McpServerInfo(TypedDict):
     """One MCP server, as `mcp/list` shows it (MCP-33)."""
 
@@ -4497,6 +4561,285 @@ class OwnHookOutput(TypedDict, total=False):
     reason: Optional[str]
 
 
+class _PanelActParamsOptional(TypedDict, total=False):
+    #: The session it is beside.
+    session_id: Optional[SessionId]
+
+    #: What was filled in, by the names of the fields. A switch is `true` or `false`.
+    values: Dict[str, str]
+
+
+class PanelActParams(_PanelActParamsOptional):
+    """`panel/act` parameters: a person pressed a button or sent a form."""
+
+    #: The plugin.
+    plugin: str
+
+    #: The panel.
+    name: str
+
+    #: The `act` of the button or form.
+    act: str
+
+
+class PanelBlockHeading(TypedDict):
+    """A heading."""
+
+    type: Literal["heading"]
+
+    #: The words.
+    text: str
+
+
+class _PanelBlockTextOptional(TypedDict, total=False):
+    #: What they say besides.
+    tone: PanelTone
+
+
+class PanelBlockText(_PanelBlockTextOptional):
+    """A paragraph. Line breaks count."""
+
+    type: Literal["text"]
+
+    #: The words.
+    text: str
+
+
+class PanelBlockList(TypedDict):
+    """Items below each other."""
+
+    type: Literal["list"]
+
+    #: The items.
+    items: List[PanelItem]
+
+
+class PanelBlockTable(TypedDict):
+    """A table."""
+
+    type: Literal["table"]
+
+    #: The heads of the columns.
+    columns: List[str]
+
+    #: The rows, each with a cell for every column.
+    rows: List[List[PanelText]]
+
+
+class PanelBlockProgress(TypedDict):
+    """How far something is."""
+
+    type: Literal["progress"]
+
+    #: What it is about.
+    label: str
+
+    #: From 0 to 1.
+    value: float
+
+
+class PanelBlockButtons(TypedDict):
+    """Buttons beside each other."""
+
+    type: Literal["buttons"]
+
+    #: The buttons.
+    buttons: List[PanelButton]
+
+
+class PanelBlockForm(TypedDict):
+    """Fields, and a button that sends them."""
+
+    type: Literal["form"]
+
+    #: Given to `panel/act`.
+    act: str
+
+    #: What the button says.
+    label: str
+
+    #: The fields.
+    fields: List[PanelField]
+
+
+# A part of a panel.
+PanelBlock = Union[
+    "PanelBlockHeading",
+    "PanelBlockText",
+    "PanelBlockList",
+    "PanelBlockTable",
+    "PanelBlockProgress",
+    "PanelBlockButtons",
+    "PanelBlockForm",
+]
+
+
+class _PanelButtonOptional(TypedDict, total=False):
+    #: Given to `panel/act`, which tells the plugin and nobody else.
+    act: Optional[str]
+
+    #: Put this into the message box, such as `/acme.release 1.4`. It is one of the plugin's own commands, and a person
+    #: sends it, never the client.
+    command: Optional[str]
+
+    #: Ask this before it is done.
+    confirm: Optional[str]
+
+
+class PanelButton(_PanelButtonOptional):
+    """A button. It has either `act` or `command`."""
+
+    #: What it says.
+    label: str
+
+
+class _PanelFieldOptional(TypedDict, total=False):
+    #: What kind it is.
+    kind: PanelFieldKind
+
+    #: For a choice.
+    options: List[str]
+
+    #: What is in it.
+    value: str
+
+
+class PanelField(_PanelFieldOptional):
+    """A field of a form."""
+
+    #: Its name in the `values`.
+    name: str
+
+    #: What it is for.
+    label: str
+
+
+# What kind of field it is.
+PanelFieldKind = Literal[
+    "text",  # A line of text. There is none for passwords: a plugin gets secrets as settings, and never sees them.
+    "lines",  # Several lines.
+    "switch",  # On or off.
+    "choice",  # One of the `options`.
+]
+
+
+class _PanelInfoOptional(TypedDict, total=False):
+    #: It has a page as well, which `panel/page` gives. A client that cannot keep a page away from everything else shows
+    #: what `panel/show` gives.
+    page: bool
+
+
+class PanelInfo(_PanelInfoOptional):
+    """A panel that a plugin has."""
+
+    #: The plugin. Show it with the panel, always.
+    plugin: str
+
+    #: Its name in the plugin.
+    name: str
+
+    #: Its title, for people. Show it as text.
+    title: str
+
+    #: Where it is shown.
+    place: PanelPlace
+
+
+class _PanelItemOptional(TypedDict, total=False):
+    #: More about it.
+    note: Optional[str]
+
+    #: What they say besides.
+    tone: PanelTone
+
+
+class PanelItem(_PanelItemOptional):
+    """Something in a list."""
+
+    #: The words.
+    text: str
+
+
+class PanelListParams(TypedDict, total=False):
+    """`panel/list` parameters."""
+
+    #: Those beside this session. Without it, those that are by themselves.
+    session_id: Optional[SessionId]
+
+
+class PanelListResult(TypedDict):
+    """`panel/list` result."""
+
+    #: The panels.
+    panels: List[PanelInfo]
+
+
+class PanelPageResult(TypedDict):
+    """`panel/page` result."""
+
+    #: The page, with scripts and styles in it. Show it only in a frame with an origin of its own and no network. It
+    #: speaks as a view of MCP Apps does: `tools/call` is `panel/act`, and `structuredContent` is the `data` of what
+    #: comes back.
+    html: str
+
+
+# Where a panel is shown.
+PanelPlace = Literal[
+    "session",  # Beside the conversation of a session that has the plugin.
+    "page",  # By itself, for all sessions.
+]
+
+
+class _PanelShowParamsOptional(TypedDict, total=False):
+    #: The session it is beside. Needed for one with the place `session`, and only there.
+    session_id: Optional[SessionId]
+
+
+class PanelShowParams(_PanelShowParamsOptional):
+    """`panel/show` parameters."""
+
+    #: The plugin.
+    plugin: str
+
+    #: The panel.
+    name: str
+
+
+class _PanelTextOptional(TypedDict, total=False):
+    #: What they say besides.
+    tone: PanelTone
+
+
+class PanelText(_PanelTextOptional):
+    """A text with a tone."""
+
+    #: The words.
+    text: str
+
+
+# What a text says besides its words. Never only by its colour.
+PanelTone = Literal[
+    "plain",  # Nothing more.
+    "quiet",  # Less important.
+    "good",  # It went well.
+    "warning",  # Look at it.
+    "bad",  # It went wrong.
+]
+
+
+class PanelView(TypedDict, total=False):
+    """What a panel shows now. All of it is text from a plugin: show it as text, and not as HTML or Markdown."""
+
+    #: Ask again after so many seconds, while a person can see it. 5 at least. Without it, only when they ask.
+    again_secs: Optional[int]
+
+    #: From top to bottom.
+    blocks: List[PanelBlock]
+
+    #: For the page of the panel, if it has one. Nothing else shows it.
+    data: Any
+
+
 # Kind of parent link.
 ParentKind = Literal[
     "fork",  # Forked from an earlier event.
@@ -4737,6 +5080,7 @@ ProgramPart = Literal[
     "provider",  # A model. The input is the request: `model`, `system`, `messages`, `tools`, `max_tokens`, `temperature` and
     "memory",  # Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
     "telemetry",  # Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
+    "panel",  # A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
 ]
 
 
@@ -6933,6 +7277,8 @@ METHODS: Dict[str, MethodSpec] = {
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
     "masking/try": MethodSpec("MaskingTryParams", "MaskingTryResult", "read_events"),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
+    "mcp/page": MethodSpec("McpPageParams", "McpPageResult", "read_events"),
+    "mcp/page_call": MethodSpec("McpPageCallParams", "McpPageCallResult", "send_turns"),
     "memory/add": MethodSpec("MemoryAddParams", "MemoryItem", "manage_config"),
     "memory/erase": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "memory/list": MethodSpec("MemoryListParams", "MemoryListResult", "read_events"),
@@ -6944,6 +7290,10 @@ METHODS: Dict[str, MethodSpec] = {
     "notification/set": MethodSpec("NotificationSetParams", "NotificationSetResult", "administer"),
     "notification/test": MethodSpec("Empty", "Empty", "administer"),
     "notification/watching": MethodSpec("NotificationWatchingParams", "Empty", "read_events"),
+    "panel/act": MethodSpec("PanelActParams", "PanelView", "send_turns"),
+    "panel/list": MethodSpec("PanelListParams", "PanelListResult", "read_events"),
+    "panel/page": MethodSpec("PanelShowParams", "PanelPageResult", "read_events"),
+    "panel/show": MethodSpec("PanelShowParams", "PanelView", "read_events"),
     "plugin/list": MethodSpec("Empty", "PluginListResult", "manage_config"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
@@ -7272,6 +7622,16 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["mcp/page"], params: McpPageParams
+    ) -> McpPageResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["mcp/page_call"], params: McpPageCallParams
+    ) -> McpPageCallResult: ...
+
+    @overload
+    async def request(
         self, method: Literal["memory/add"], params: MemoryAddParams
     ) -> MemoryItem: ...
 
@@ -7324,6 +7684,26 @@ class TypedRequests:
     async def request(
         self, method: Literal["notification/watching"], params: Optional[NotificationWatchingParams] = None
     ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["panel/act"], params: PanelActParams
+    ) -> PanelView: ...
+
+    @overload
+    async def request(
+        self, method: Literal["panel/list"], params: Optional[PanelListParams] = None
+    ) -> PanelListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["panel/page"], params: PanelShowParams
+    ) -> PanelPageResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["panel/show"], params: PanelShowParams
+    ) -> PanelView: ...
 
     @overload
     async def request(

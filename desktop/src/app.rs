@@ -342,7 +342,7 @@ pub fn pot_window<R: Runtime>(app: &AppHandle<R>, url: Url) -> tauri::Result<Web
     let (nav, new, load, down) = (app.clone(), app.clone(), app.clone(), app.clone());
     let system = if cfg!(target_os = "macos") { "Macintosh; Intel Mac OS X 10_15_7" } else if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else { "X11; Linux x86_64" };
     let look = bar(&lock(&app.state::<State>().saved).look);
-    WebviewWindowBuilder::new(app, POT, WebviewUrl::External(url))
+    let window = WebviewWindowBuilder::new(app, POT, WebviewUrl::External(url))
         .title("Stewpot")
         .theme(look)
         .inner_size(1100.0, 760.0)
@@ -381,7 +381,28 @@ pub fn pot_window<R: Runtime>(app: &AppHandle<R>, url: Url) -> tauri::Result<Web
             }
             _ => true,
         })
-        .build()
+        .build()?;
+    #[cfg(target_os = "macos")]
+    window.with_webview(|v| no_calls(&v))?;
+    Ok(window)
+}
+
+/// Turn WebRTC off for all that is shown. Nothing here uses it, and it would be a way to the network for the pages of plugins,
+/// as this window has no Trusted Types when it is built for an older macOS (see `frame.html`). On Linux it is off by itself.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn no_calls(view: &tauri::webview::PlatformWebview) {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel};
+    let view: *mut AnyObject = view.inner().cast();
+    // SAFETY: on the main thread, where Tauri calls this, and with a web view that is alive. The setter is Apple's own and not public, so it is asked for first.
+    unsafe {
+        let set: Retained<AnyObject> = msg_send![view, configuration];
+        let set: Retained<AnyObject> = msg_send![&set, preferences];
+        let known: bool = msg_send![&set, respondsToSelector: sel!(_setPeerConnectionEnabled:)];
+        if known {
+            let _: () = msg_send![&set, _setPeerConnectionEnabled: false];
+        }
+    }
 }
 
 /// What a page may ask the system for: the microphone, for dictation, and then the person is asked. Nothing else.

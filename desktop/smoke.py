@@ -6,6 +6,7 @@ openbox, wmctrl, xdotool and dunst:
     xvfb-run -a dbus-run-session -- desktop/smoke.py <stewpot-desktop> <stewpot>
 
 Everything is in a temporary folder, and only programs it started are stopped."""
+import contextlib
 import http.server
 import json
 import os
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 import time
 
 APP, POT = (os.path.abspath(a) for a in sys.argv[1:3])
@@ -57,6 +59,30 @@ const short = (p) => Promise.race([p.then((v) => 'ALLOWED ' + JSON.stringify(v),
   setTimeout(() => { fetch('/still-here', {method: 'POST', body: '{}'}); }, 3000);
 })();
 </script></body>"""
+
+# WebRTC asks the server that is named here for its address, which no rule of a browser forbids.
+CALLS = "try { const p = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:PORT' }] }); p.createDataChannel('x'); p.createOffer().then((o) => p.setLocalDescription(o)); } catch {}"
+# A page of a plugin that wants out of its frame, to take what it was shown along. `SHELL` shows it as the app does.
+LEAVES = """<body><a id=a target=_blank href="https://example.com/blank">x</a><a id=b target=_top href="https://example.com/top">x</a>
+<form id=f action="https://example.com/form"></form><iframe id=i srcdoc="<script>CALLS</script>"></iframe><script>
+try { const t = document.getElementById('i').getAttribute('srcdoc'); document.write('<ifr'); document.write('ame srcdoc="' + t + '"></iframe>'); } catch {}
+CALLS
+const tries = [() => window.open('https://example.com/open'), () => document.getElementById('a').click(), () => document.getElementById('b').click(),
+  () => { top.location.href = 'https://example.com/parent'; }, () => document.getElementById('f').submit(), () => { location.href = 'https://example.com/self'; }];
+tries.forEach((t, i) => setTimeout(() => { parent.postMessage({ tried: i }, '*'); try { t(); } catch {} }, 600 * i));
+</script></body>"""
+SHELL = """const f = document.createElement('iframe');
+const tried = [];
+addEventListener('message', async (e) => {
+  if (e.data.stewpotFrame) f.contentWindow.postMessage({ stewpotPage: await (await fetch('/leaves')).text() }, '*');
+  if ('tried' in e.data) tried.push(e.data.tried);
+  // Soon, as macOS stops a window that nobody sees after some seconds.
+  if (tried.length === 6) setTimeout(() => fetch('/tried', { method: 'POST', body: JSON.stringify(tried) }), 1000);
+});
+f.setAttribute('sandbox', 'allow-scripts allow-forms');
+f.src = '/frame';
+document.body.append(f);
+"""
 
 
 def say(text):
@@ -191,18 +217,35 @@ def main(tmp):
     assert devices == before + MINE, devices
     end(app)
     assert service.poll() is None and answers(port)
+    real = {}
+    for path in ("/", "/frame"):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}") as r:
+            real[path] = (r.headers["content-security-policy"], r.read())
     end(service)
 
-    say("a hostile page in the place of a Stewpot gets nothing")
+    say("a page in a frame does not get out of it, nor into the browser")
     said = {}
+    # What is served: the policy and the page of each path. Policies and `/frame` are those of the real service.
+    calls = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    calls.bind(("127.0.0.1", 0))
+    calls.setblocking(False)
+    leaves = LEAVES.replace("CALLS", CALLS.replace("PORT", str(calls.getsockname()[1])))
+    served = {
+        "/": (real["/"][0], b'<!doctype html><title>x</title><body><script src="/shell.js"></script></body>'),
+        "/shell.js": ("", SHELL.encode()),
+        "/leaves": ("", leaves.encode()),
+        "/frame": real["/frame"],
+    }
 
     class Page(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200 if self.path == "/" else 404)
-            self.send_header("content-type", "text/html")
+            policy, body = served.get(self.path, ("", b""))
+            self.send_response(200 if body else 404)
+            self.send_header("content-type", "text/javascript" if self.path.endswith(".js") else "text/html")
+            if policy:
+                self.send_header("content-security-policy", policy)
             self.end_headers()
-            if self.path == "/":
-                self.wfile.write(HOSTILE.encode())
+            self.wfile.write(body)
 
         def do_POST(self):
             said[self.path] = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -219,6 +262,15 @@ def main(tmp):
     places.write_text(json.dumps({"chosen": url, "places": [{"name": "hostile", "url": url}], "notify": False}))
     kept = places.read_text()
     (notes / "look").unlink()
+    app = start([APP], env)
+    tried = wait("the page in the frame", lambda: said.get("/tried"), 60)
+    assert tried == [0, 1, 2, 3, 4, 5] and not note("browser"), (tried, note("browser"))
+    with contextlib.suppress(BlockingIOError):
+        raise AssertionError(f"it reached the network: {calls.recv(2000)}")
+    end(app)
+
+    say("a hostile page in the place of a Stewpot gets nothing")
+    served = {"/": ("", HOSTILE.encode())}
     app = start([APP], env)
     r = wait("the report", lambda: said.get("/report"), 60)
     print(json.dumps(r, indent=1))

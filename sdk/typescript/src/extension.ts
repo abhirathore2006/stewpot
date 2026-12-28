@@ -1,4 +1,4 @@
-import type { Event, Message, Methods, NotificationInfo, ProgramAsked, StopReason, Usage } from "./generated.js";
+import type { Event, Message, Methods, NotificationInfo, PanelBlock, PanelView, ProgramAsked, StopReason, Usage } from "./generated.js";
 import { StewpotError, TransportError } from "./errors.js";
 import { RpcConnection } from "./rpc.js";
 import { LineSplitter, type Transport } from "./transport.js";
@@ -57,6 +57,16 @@ export interface GuardrailLook {
 
 /** A notification, and its page in the web app. */
 export type ChannelNotification = NotificationInfo & { url?: string };
+
+/** What a panel is asked. */
+export interface PanelCall {
+  /** What a person pressed or sent there, or nothing. */
+  act: string;
+  /** What they filled in, by the names of the fields. */
+  values: Record<string, string>;
+  /** The session it is beside. */
+  sessionId?: string;
+}
 
 /** A recording to turn into text. */
 export interface SpeechCall {
@@ -175,6 +185,14 @@ export class Extension {
     return this.serve("channel", name, async (n) => {
       await handler(n as ChannelNotification);
       return null;
+    });
+  }
+
+  /** Say what a panel in the manifest shows now: its blocks, or a whole view. */
+  panel(name: string, handler: (call: PanelCall) => Later<PanelBlock[] | PanelView>): this {
+    return this.serve("panel", name, async ({ act, values }, session) => {
+      const shown = await handler({ act: act ?? "", values: values ?? {}, sessionId: session });
+      return Array.isArray(shown) ? { blocks: shown } : shown;
     });
   }
 

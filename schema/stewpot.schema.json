@@ -3445,6 +3445,10 @@
                 "null"
               ]
             },
+            "page": {
+              "description": "The MCP server brings a page for this result: `mcp/page`.",
+              "type": "boolean"
+            },
             "task_id": {
               "description": "Task handle for long-running tools.",
               "type": [
@@ -7547,6 +7551,99 @@
       ],
       "type": "object"
     },
+    "McpPageCallParams": {
+      "description": "`mcp/page_call` parameters: a page calls a tool of its own server. The call goes through the policy of the session,\nso it can wait for the user. The model does not see it.",
+      "properties": {
+        "arguments": {
+          "default": null,
+          "description": "Arguments: an object."
+        },
+        "call_id": {
+          "description": "The call that the page is for.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The tool, by the server's name for it. The server must offer it to pages.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "call_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "McpPageCallResult": {
+      "description": "`mcp/page_call` result.",
+      "properties": {
+        "result": {
+          "description": "`content`, `structuredContent` and `isError`, as a page expects them. A refusal is an error in here."
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object"
+    },
+    "McpPageParams": {
+      "description": "`mcp/page` parameters: a tool call whose result comes with a page of its MCP server (MCP Apps).",
+      "properties": {
+        "call_id": {
+          "description": "The call. Its `tool.finished` has `page`.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id",
+        "call_id"
+      ],
+      "type": "object"
+    },
+    "McpPageResult": {
+      "description": "`mcp/page` result. All of it is from the server or made for it. Show the page only in a frame with an origin of\nits own and without network.",
+      "properties": {
+        "arguments": {
+          "description": "The arguments of the call, for `ui/notifications/tool-input`."
+        },
+        "html": {
+          "description": "The page.",
+          "type": "string"
+        },
+        "result": {
+          "description": "Its result, for `ui/notifications/tool-result`: `content`, `structuredContent` if it was kept, `isError`."
+        },
+        "server": {
+          "description": "Name of the server.",
+          "type": "string"
+        },
+        "title": {
+          "description": "What to call it.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool, by the server's name for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "html",
+        "server",
+        "tool",
+        "title",
+        "arguments",
+        "result"
+      ],
+      "type": "object"
+    },
     "McpServerInfo": {
       "description": "One MCP server, as `mcp/list` shows it (MCP-33).",
       "properties": {
@@ -8691,6 +8788,538 @@
       },
       "type": "object"
     },
+    "PanelActParams": {
+      "description": "`panel/act` parameters: a person pressed a button or sent a form.",
+      "properties": {
+        "act": {
+          "description": "The `act` of the button or form.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The panel.",
+          "type": "string"
+        },
+        "plugin": {
+          "description": "The plugin.",
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session it is beside."
+        },
+        "values": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "What was filled in, by the names of the fields. A switch is `true` or `false`.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "plugin",
+        "name",
+        "act"
+      ],
+      "type": "object"
+    },
+    "PanelBlock": {
+      "description": "A part of a panel.",
+      "oneOf": [
+        {
+          "description": "A heading.",
+          "properties": {
+            "text": {
+              "description": "The words.",
+              "type": "string"
+            },
+            "type": {
+              "const": "heading",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A paragraph. Line breaks count.",
+          "properties": {
+            "text": {
+              "description": "The words.",
+              "type": "string"
+            },
+            "tone": {
+              "$ref": "#/$defs/PanelTone",
+              "default": "plain",
+              "description": "What they say besides."
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Items below each other.",
+          "properties": {
+            "items": {
+              "description": "The items.",
+              "items": {
+                "$ref": "#/$defs/PanelItem"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A table.",
+          "properties": {
+            "columns": {
+              "description": "The heads of the columns.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rows": {
+              "description": "The rows, each with a cell for every column.",
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/PanelText"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "table",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "columns",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How far something is.",
+          "properties": {
+            "label": {
+              "description": "What it is about.",
+              "type": "string"
+            },
+            "type": {
+              "const": "progress",
+              "type": "string"
+            },
+            "value": {
+              "description": "From 0 to 1.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Buttons beside each other.",
+          "properties": {
+            "buttons": {
+              "description": "The buttons.",
+              "items": {
+                "$ref": "#/$defs/PanelButton"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "buttons",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "buttons"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Fields, and a button that sends them.",
+          "properties": {
+            "act": {
+              "description": "Given to `panel/act`.",
+              "type": "string"
+            },
+            "fields": {
+              "description": "The fields.",
+              "items": {
+                "$ref": "#/$defs/PanelField"
+              },
+              "type": "array"
+            },
+            "label": {
+              "description": "What the button says.",
+              "type": "string"
+            },
+            "type": {
+              "const": "form",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "act",
+            "label",
+            "fields"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PanelButton": {
+      "description": "A button. It has either `act` or `command`.",
+      "properties": {
+        "act": {
+          "description": "Given to `panel/act`, which tells the plugin and nobody else.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "Put this into the message box, such as `/acme.release 1.4`. It is one of the plugin's own commands, and a person\nsends it, never the client.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirm": {
+          "description": "Ask this before it is done.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "What it says.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "PanelField": {
+      "description": "A field of a form.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PanelFieldKind",
+          "default": "text",
+          "description": "What kind it is."
+        },
+        "label": {
+          "description": "What it is for.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name in the `values`.",
+          "type": "string"
+        },
+        "options": {
+          "description": "For a choice.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "value": {
+          "default": "",
+          "description": "What is in it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PanelFieldKind": {
+      "description": "What kind of field it is.",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "A line of text. There is none for passwords: a plugin gets secrets as settings, and never sees them.",
+          "type": "string"
+        },
+        {
+          "const": "lines",
+          "description": "Several lines.",
+          "type": "string"
+        },
+        {
+          "const": "switch",
+          "description": "On or off.",
+          "type": "string"
+        },
+        {
+          "const": "choice",
+          "description": "One of the `options`.",
+          "type": "string"
+        }
+      ]
+    },
+    "PanelInfo": {
+      "description": "A panel that a plugin has.",
+      "properties": {
+        "name": {
+          "description": "Its name in the plugin.",
+          "type": "string"
+        },
+        "page": {
+          "default": false,
+          "description": "It has a page as well, which `panel/page` gives. A client that cannot keep a page away from everything else shows\nwhat `panel/show` gives.",
+          "type": "boolean"
+        },
+        "place": {
+          "$ref": "#/$defs/PanelPlace",
+          "description": "Where it is shown."
+        },
+        "plugin": {
+          "description": "The plugin. Show it with the panel, always.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title, for people. Show it as text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin",
+        "name",
+        "title",
+        "place"
+      ],
+      "type": "object"
+    },
+    "PanelItem": {
+      "description": "Something in a list.",
+      "properties": {
+        "note": {
+          "description": "More about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The words.",
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/PanelTone",
+          "default": "plain",
+          "description": "What they say besides."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "PanelListParams": {
+      "description": "`panel/list` parameters.",
+      "properties": {
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Those beside this session. Without it, those that are by themselves."
+        }
+      },
+      "type": "object"
+    },
+    "PanelListResult": {
+      "description": "`panel/list` result.",
+      "properties": {
+        "panels": {
+          "description": "The panels.",
+          "items": {
+            "$ref": "#/$defs/PanelInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "panels"
+      ],
+      "type": "object"
+    },
+    "PanelPageResult": {
+      "description": "`panel/page` result.",
+      "properties": {
+        "html": {
+          "description": "The page, with scripts and styles in it. Show it only in a frame with an origin of its own and no network. It\nspeaks as a view of MCP Apps does: `tools/call` is `panel/act`, and `structuredContent` is the `data` of what\ncomes back.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "html"
+      ],
+      "type": "object"
+    },
+    "PanelPlace": {
+      "description": "Where a panel is shown.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "Beside the conversation of a session that has the plugin.",
+          "type": "string"
+        },
+        {
+          "const": "page",
+          "description": "By itself, for all sessions.",
+          "type": "string"
+        }
+      ]
+    },
+    "PanelShowParams": {
+      "description": "`panel/show` parameters.",
+      "properties": {
+        "name": {
+          "description": "The panel.",
+          "type": "string"
+        },
+        "plugin": {
+          "description": "The plugin.",
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session it is beside. Needed for one with the place `session`, and only there."
+        }
+      },
+      "required": [
+        "plugin",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PanelText": {
+      "description": "A text with a tone.",
+      "properties": {
+        "text": {
+          "description": "The words.",
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/PanelTone",
+          "default": "plain",
+          "description": "What they say besides."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "PanelTone": {
+      "description": "What a text says besides its words. Never only by its colour.",
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "Nothing more.",
+          "type": "string"
+        },
+        {
+          "const": "quiet",
+          "description": "Less important.",
+          "type": "string"
+        },
+        {
+          "const": "good",
+          "description": "It went well.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Look at it.",
+          "type": "string"
+        },
+        {
+          "const": "bad",
+          "description": "It went wrong.",
+          "type": "string"
+        }
+      ]
+    },
+    "PanelView": {
+      "description": "What a panel shows now. All of it is text from a plugin: show it as text, and not as HTML or Markdown.",
+      "properties": {
+        "again_secs": {
+          "description": "Ask again after so many seconds, while a person can see it. 5 at least. Without it, only when they ask.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blocks": {
+          "default": [],
+          "description": "From top to bottom.",
+          "items": {
+            "$ref": "#/$defs/PanelBlock"
+          },
+          "type": "array"
+        },
+        "data": {
+          "description": "For the page of the panel, if it has one. Nothing else shows it."
+        }
+      },
+      "type": "object"
+    },
     "ParentKind": {
       "description": "Kind of parent link.",
       "oneOf": [
@@ -9167,6 +9796,11 @@
         {
           "const": "telemetry",
           "description": "Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON\nform. Any answer without an error says that it got there; one with `retry` has it sent again.",
+          "type": "string"
+        },
+        {
+          "const": "panel",
+          "description": "A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The\noutput is what it shows now.",
           "type": "string"
         }
       ]
@@ -13294,6 +13928,14 @@
     },
     {
       "default": true,
+      "description": "Show the pages that MCP servers bring for the results of their tools",
+      "name": "mcp.pages",
+      "owner": "core",
+      "remove_by": "1.0",
+      "stage": "beta"
+    },
+    {
+      "default": true,
       "description": "Discover and load Agent Skills",
       "name": "skills",
       "owner": "core",
@@ -14009,6 +14651,28 @@
       },
       "scope": "read_events"
     },
+    "mcp/page": {
+      "about": "The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/McpPageParams"
+      },
+      "result": {
+        "$ref": "#/$defs/McpPageResult"
+      },
+      "scope": "read_events"
+    },
+    "mcp/page_call": {
+      "about": "A page of an MCP server calls a tool of that server, under the policy of the session.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/McpPageCallParams"
+      },
+      "result": {
+        "$ref": "#/$defs/McpPageCallResult"
+      },
+      "scope": "send_turns"
+    },
     "memory/add": {
       "about": "Remember something, as the user's own words.",
       "keyed": true,
@@ -14127,6 +14791,50 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
+      },
+      "scope": "read_events"
+    },
+    "panel/act": {
+      "about": "Tell the plugin of a panel that a person pressed a button or sent a form there. Gives what it shows then.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/PanelActParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PanelView"
+      },
+      "scope": "send_turns"
+    },
+    "panel/list": {
+      "about": "The panels that plugins have, beside a session or by themselves.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/PanelListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PanelListResult"
+      },
+      "scope": "read_events"
+    },
+    "panel/page": {
+      "about": "The page of a panel that has one, for a frame that keeps it away from everything else.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/PanelShowParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PanelPageResult"
+      },
+      "scope": "read_events"
+    },
+    "panel/show": {
+      "about": "What a panel shows now. The program of the plugin is asked.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/PanelShowParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PanelView"
       },
       "scope": "read_events"
     },

@@ -577,7 +577,7 @@ struct SessionHandle {
 #[async_trait]
 impl CallTarget for SessionHandle {
     async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError> {
-        let mut result = self.call(tool, arguments, opts).await.map_err(|e| self.inst.explained(e))?;
+        let mut result = self.call(What::Tool(tool, arguments), opts).await.map_err(|e| self.inst.explained(e))?;
         if let (Some(sandbox), Some(true)) = (&self.inst.config.client.run.sandbox, result.get("isError").and_then(Value::as_bool)) {
             let text = result["content"].to_string().replace("\\n", "\n");
             if let Some(parts) = result["content"].as_array_mut().filter(|_| sandbox.looks_refused(&text)) {
@@ -586,10 +586,20 @@ impl CallTarget for SessionHandle {
         }
         Ok(result)
     }
+
+    async fn read_resource(&self, uri: &str, opts: CallOptions) -> Result<Value, McpError> {
+        self.call(What::Resource(uri), opts).await.map_err(|e| self.inst.explained(e))
+    }
+}
+
+/// What a server is asked for.
+enum What<'a> {
+    Tool(&'a str, Value),
+    Resource(&'a str),
 }
 
 impl SessionHandle {
-    async fn call(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError> {
+    async fn call(&self, what: What<'_>, opts: CallOptions) -> Result<Value, McpError> {
         let inst = &self.inst;
         if !inst.has_session(&self.session) {
             return Err(McpError::Detached(inst.name.clone()));
@@ -630,7 +640,11 @@ impl SessionHandle {
         let place = Arc::new(Mutex::new(Some(permit)));
         let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), semaphore: inst.semaphore.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
         let mut busy = Busy::new(inst);
-        let r = client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask }).await;
+        let opts = CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask };
+        let r = match what {
+            What::Tool(tool, arguments) => client.call_tool(tool, arguments, &opts).await,
+            What::Resource(uri) => client.read_resource(uri, &opts).await,
+        };
         busy.answered = !matches!(r, Err(McpError::Timeout | McpError::Transport(_) | McpError::Cancelled | McpError::Closed(_)));
         drop(busy);
         lock(&place).take();

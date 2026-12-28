@@ -29,18 +29,20 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 21] = [
+const SCRIPTS: [(&str, &str); 23] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
     ("/code.js", include_str!("../web/code.js")),
     ("/attach.js", include_str!("../web/attach.js")),
     ("/tickets.js", include_str!("../web/tickets.js")),
+    ("/page-frame.js", include_str!("../web/page-frame.js")),
     ("/log.js", include_str!("../web/log.js")),
     ("/dictation.js", include_str!("../web/dictation.js")),
     ("/composer.js", include_str!("../web/composer.js")),
     ("/trace.js", include_str!("../web/trace.js")),
     ("/panel.js", include_str!("../web/panel.js")),
+    ("/plugin-panels.js", include_str!("../web/plugin-panels.js")),
     ("/session.js", include_str!("../web/session.js")),
     ("/usage.js", include_str!("../web/usage.js")),
     ("/pages.js", include_str!("../web/pages.js")),
@@ -370,6 +372,27 @@ async fn only_the_apps_own_page_may_use_the_microphone() {
     }
 }
 
+/// Pages of plugins and MCP servers run in a frame that has nothing: no origin, no network, and nobody else may show it.
+#[tokio::test]
+async fn a_page_of_somebody_else_gets_a_frame_with_nothing_in_it() {
+    let w = start(None).await;
+    let (cookie, _) = w.sign_in("laptop").await;
+    let (status, head, body) = w.get("/frame", "").await;
+    let policy = head.lines().find_map(|l| l.strip_prefix("content-security-policy: ")).unwrap();
+    let rules: Vec<&str> = policy.split(';').map(str::trim).collect();
+    for rule in ["sandbox allow-scripts allow-forms", "default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'", "require-trusted-types-for 'script'", "trusted-types default"] {
+        assert!(rules.contains(&rule), "{rule}: {policy}");
+    }
+    assert!(status == 200 && !policy.contains("same-origin") && !policy.contains("http") && !policy.contains("frame-src"), "{policy}");
+    assert!(head.contains("x-frame-options: SAMEORIGIN") && head.contains("microphone=()"), "{head}");
+    assert!(body.contains("e.source !== parent"), "only the app fills it: {body}");
+    // No policy of a browser holds WebRTC. That this does is tried in a real window, by desktop/smoke.py.
+    assert!(body.contains("'RTCPeerConnection'") && body.contains("srcdoc"), "{body}");
+    // The app shows frames of its own address and of no other, and is in none itself.
+    let head = w.get("/", &cookie).await.1;
+    assert!(head.contains("frame-src 'self';") && head.contains("frame-ancestors 'none'") && head.contains("x-frame-options: DENY"), "{head}");
+}
+
 /// Text of models and tools goes in as text, and nothing in a page is a style or a script of its own.
 #[test]
 fn no_script_of_the_app_makes_markup_from_text() {
@@ -464,8 +487,8 @@ async fn the_browser_may_call_all_that_the_app_calls() {
         "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "change/list", "task/list", "session/fork", "session/ask", "attachment/read", "dictation/get", "dictation/transcribe"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
-    // A placeholder and media types.
-    let missing: Vec<_> = used.iter().filter(|m| !methods.contains(m) && !["provider/model", "application/json", "text/html", "text/plain", "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"].contains(m)).collect();
+    // A placeholder, media types, and what a page in a frame asks for by the names of MCP Apps.
+    let missing: Vec<_> = used.iter().filter(|m| !methods.contains(m) && !["tools/call", "ui/initialize", "ui/message", "provider/model", "application/json", "text/html", "text/plain", "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"].contains(m)).collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
 

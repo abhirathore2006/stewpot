@@ -122,6 +122,25 @@ pub struct ToolResult {
     pub task_id: Option<String>,
     /// Where the output came from, when that is not the tool itself.
     pub provenance: Option<stewpot_protocol::Provenance>,
+    /// The result as data, for a page. The model gets `output`.
+    pub data: Option<Value>,
+}
+
+/// What an MCP server says about a tool of its own (MCP Apps).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OfServer {
+    /// Name of the server.
+    pub server: String,
+    /// The server's name for the tool.
+    pub name: String,
+    /// What to call it.
+    pub title: String,
+    /// The address of the page for its results: `ui://…`.
+    pub page: Option<String>,
+    /// The model may call it.
+    pub for_model: bool,
+    /// Pages of this server may call it.
+    pub for_pages: bool,
 }
 
 impl ToolResult {
@@ -150,6 +169,16 @@ pub trait Tool: Send + Sync {
     /// `run` has to do the same. `None` for any other tool.
     fn would_write(&self, _input: &Value, _before: Option<&str>, _mask: Option<&crate::masking::Masker>) -> Option<Result<String, String>> {
         None
+    }
+
+    /// Which MCP server it is from. `None` for any other tool.
+    fn of_server(&self) -> Option<&OfServer> {
+        None
+    }
+
+    /// The page for its results, read from the server.
+    async fn page(&self) -> Result<String, String> {
+        Err("this tool has no page".into())
     }
 
     /// Run an approved call.

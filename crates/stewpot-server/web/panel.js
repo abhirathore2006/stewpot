@@ -1,7 +1,7 @@
 'use strict';
-// The panel at the side of a session: Changes, Files, Calls, Agents, Details.
+// The panel at the side of a session: Changes, Files, Calls, Agents, Plugins, Details.
 
-const TABS = { changes: 'Changes', files: 'Files', calls: 'Calls', agents: 'Agents', details: 'Details' };
+const TABS = { changes: 'Changes', files: 'Files', calls: 'Calls', agents: 'Agents', plugins: 'Plugins', details: 'Details' };
 const COPY_DOES = { create: 'new', replace: 'changed', remove: 'removed' };
 const placeOf = (c) => (c.line ? `${c.path}, line ${c.line}${c.side === 'old' ? ' of the earlier text' : ''}` : c.path);
 const sessionLink = (id, tab, rest) => `#/session/${encodeURIComponent(id)}${tab ? `/${tab}${rest ? `/${encodeURIComponent(rest)}` : ''}` : ''}`;
@@ -37,7 +37,7 @@ function sessionPanel(id, ctx) {
   const shut = el('a', { class: 'icon-button not-phone', href: sessionLink(id), title: 'Close the panel', 'aria-label': 'Close the panel' }, icon('close'));
   let name = null, tab = null;
   box.replaceChildren(grip(), el('div', { class: 'panel-head' }, back, tabs, tools, wide, shut), body);
-  const MAKE = { changes: () => changesTab(id, ctx), files: () => filesTab(id, ctx), calls: () => callsTab(id, ctx), agents: () => agentsTab(id, ctx), details: () => detailsTab(id, ctx) };
+  const MAKE = { changes: () => changesTab(id, ctx), files: () => filesTab(id, ctx), calls: () => callsTab(id, ctx), agents: () => agentsTab(id, ctx), plugins: () => pluginsTab(id, ctx), details: () => detailsTab(id, ctx) };
   return {
     show(now, rest) {
       const open = !!TABS[now];

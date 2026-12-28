@@ -115,6 +115,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "turn/interrupt" => {
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
+            crate::mcp_pages::stop(rt, &s);
             let turn = lock(&s.turn).as_ref().map(|t| {
                 t.cancel.cancel();
                 t.turn_id.clone()
@@ -229,6 +230,19 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let s = live_session(rt, client, &r.session_id).await?;
             let tools = lock(&s.live).tools.values().map(|t| t.spec()).collect();
             ok(ToolListResult { tools })
+        }
+        "panel/list" => ok(crate::panels::list(rt, client, params(p)?).await?),
+        "panel/show" => {
+            let r: PanelShowParams = params(p)?;
+            ok(crate::panels::show(rt, client, PanelActParams { plugin: r.plugin, name: r.name, session_id: r.session_id, act: String::new(), values: Default::default() }).await?)
+        }
+        "panel/page" => ok(crate::panels::page(rt, client, params(p)?).await?),
+        "panel/act" => {
+            let r: PanelActParams = params(p)?;
+            if r.act.is_empty() {
+                return Err(RpcError::invalid_params("act is empty"));
+            }
+            ok(crate::panels::show(rt, client, r).await?)
         }
         "program/answer" | "program/stream" | "program/notify" => Err(crate::programs::not_for_clients()),
         "tool/result" => {
@@ -512,6 +526,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         }
         "external_agent/list" => ok(ExternalListResult { agents: crate::external_agents::list(rt).map_err(RpcError::conflict)? }),
         "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner)).unwrap_or_default() }),
+        "mcp/page" => ok(Box::pin(crate::mcp_pages::page(rt, client, params(p)?)).await?),
+        "mcp/page_call" => ok(Box::pin(crate::mcp_pages::call(rt, client, params(p)?)).await?),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
     }
 }
@@ -545,7 +561,8 @@ pub async fn live_session(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId)
     if m.closed {
         return Err(RpcError::conflict("the session is closed; resume it first"));
     }
-    resume_inner(rt, client, m, false).await
+    // On the heap: `dispatch` has this in most of its arms, and the stack of a thread may be small.
+    Box::pin(resume_inner(rt, client, m, false)).await
 }
 
 pub(crate) async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: SessionMeta, confirm_dangerous: bool) -> Result<Arc<Session>, RpcError> {
@@ -1143,6 +1160,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     if let Some(c) = lock(&s.aside).as_ref() {
         c.cancel();
     }
+    crate::mcp_pages::stop(rt, &s);
     let moment = crate::hooks::Moment {
         own: Some(OwnHookEvent::SessionEnd {}),
         shared: (!crate::hooks::is_subagent(&s)).then(|| HookEvent::SessionEnd { reason: "other".into() }),
@@ -1153,6 +1171,8 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     s.emit(EventKind::SessionClosed {}, EventMeta::default().with_client(Some(client.client_id.clone())));
     lock(&s.meta).closed = true;
     lock(&s.live).state = SessionState::Closed;
+    // Once more, for a call that began while the hooks ran. From here on none begins.
+    crate::mcp_pages::stop(rt, &s);
     s.save_meta();
     let _ = s.log.sync();
     if let Some(mcp) = &rt.cfg.mcp {

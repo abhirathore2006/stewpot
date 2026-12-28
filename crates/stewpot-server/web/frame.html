@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Page of a plugin</title>
+<script>
+// Empty, until the app sends the page that belongs here. The rules that came with this file go on for it.
+(() => {
+  const gone = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'XSLTProcessor'];
+  const had = gone.some((n) => n.startsWith('XSLT') ? false : n in window);
+  // No rule of a browser holds WebRTC, so a page could reach the network with it. It is taken away here, and with it all
+  // that makes a frame inside of this one, which would have it again: a frame needs a text, and each text passes here.
+  let held = false;
+  // The page can change the functions of texts, so these are taken before it is there, and nothing else is used below: no
+  // expression, no list, no method.
+  const taken = (f) => Function.prototype.call.bind(f);
+  const cut = taken(''.slice), find = taken(''.indexOf), low = taken(''.toLowerCase);
+  const has = (text, word) => find(low(text), word) !== -1;
+  const ends = (c) => c === ' ' || c === '\n' || c === '\t' || c === '\f' || c === '\r' || c === '/' || c === '>' || c === '<';
+  const withoutFrames = (s, _, sink) => {
+    if (has(sink, 'srcdoc') || (has(sink, 'parse') && has(s, '<!entity'))) return null;
+    let out = '', from = 0;
+    for (let i = find(s, '<', 0); i !== -1; i = find(s, '<', i + 1)) {
+      let name = i + 1, end = name;
+      // In XML it can have a prefix.
+      for (; end < s.length && !ends(s[end]); end += 1) if (s[end] === ':') name = end + 1;
+      // What is written goes on where the last text ended, so none may end inside the name of a tag.
+      if (end === s.length && has(sink, 'write')) return null;
+      if (low(cut(s, name, end)) === 'iframe') { out += `${cut(s, from, i + 1)}no-`; from = i + 1; }
+    }
+    return out + cut(s, from);
+  };
+  try {
+    trustedTypes.createPolicy('default', { createHTML: withoutFrames, createScript: (s, _, sink) => (has(sink, 'location') ? null : s), createScriptURL: () => null });
+    const f = document.createElement('iframe');
+    // Both ways, as older browsers name the second one otherwise.
+    try { f.srcdoc = 'x'; } catch { try { f.setAttribute('srcdoc', 'x'); } catch { held = true; } }
+  } catch { /* A browser without them. */ }
+  const close = (of, n) => Object.defineProperty(of, n, { value: undefined, writable: false, configurable: false });
+  // Without `trustedTypes`, libraries that would make a policy of their own use plain texts, which pass here as well.
+  for (const n of [...gone, 'trustedTypes']) close(window, n);
+  // Newer ways to write a text in pieces.
+  for (const p of [Element, ShadowRoot, Document].flatMap((c) => [c, c.prototype])) Object.getOwnPropertyNames(p).filter((n) => /^stream/i.test(n)).forEach((n) => close(p, n));
+  if (had && !held) { parent.postMessage({ stewpotFrame: 'open' }, '*'); return; }
+  addEventListener('message', function put(e) {
+    if (e.source !== parent || typeof e.data?.stewpotPage !== 'string') return;
+    removeEventListener('message', put);
+    document.open();
+    document.write(e.data.stewpotPage);
+    document.close();
+  });
+  parent.postMessage({ stewpotFrame: 'ready' }, '*');
+})();
+</script>
+</html>

@@ -300,6 +300,8 @@ pub(crate) struct ManifestV2 {
     pub memory: BTreeMap<String, ChosenV2>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub telemetry: BTreeMap<String, ChosenV2>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub panels: BTreeMap<String, crate::panels::PanelV2>,
     #[serde(default)]
     pub program: Option<ProgramV2>,
     #[serde(default)]
@@ -703,7 +705,7 @@ impl ManifestV2 {
                 _ => return Err(at("it has either a file or served = true".into())),
             }
         }
-        for (what, n) in [("commands", self.commands.len()), ("channels", self.channels.len()), ("speech", self.speech.len()), ("memory", self.memory.len()), ("telemetry", self.telemetry.len())] {
+        for (what, n) in [("commands", self.commands.len()), ("channels", self.channels.len()), ("speech", self.speech.len()), ("memory", self.memory.len()), ("telemetry", self.telemetry.len()), ("panels", self.panels.len())] {
             if n > MAX_SETTINGS {
                 return Err((what.into(), format!("there can be {MAX_SETTINGS}")));
             }
@@ -717,7 +719,16 @@ impl ManifestV2 {
                 _ => {}
             }
         }
-        let files = self.themes.iter().map(|(n, f)| ("theme", n, Some(&f.file))).chain(self.commands.iter().map(|(n, c)| ("command", n, c.file.as_ref()))).chain(self.chosen().map(|(what, n, _)| (what, n, None)));
+        for (name, p) in &self.panels {
+            let at = |e: String| (format!("panel {name}"), e);
+            crate::commands::check_line(&p.title, "title").map_err(at)?;
+            match () {
+                _ if self.program.is_none() => return Err(at("it needs a [program], which serves it".into())),
+                _ if p.title.trim().is_empty() => return Err(at("it has no title".into())),
+                _ => {}
+            }
+        }
+        let files = self.themes.iter().map(|(n, f)| ("theme", n, Some(&f.file))).chain(self.commands.iter().map(|(n, c)| ("command", n, c.file.as_ref()))).chain(self.chosen().map(|(what, n, _)| (what, n, None))).chain(self.panels.iter().map(|(n, p)| ("panel", n, p.page.as_ref())));
         for (what, name, file) in files {
             let at = |e: &str| (format!("{what} {name}"), e.to_string());
             if !crate::commands::is_name(name) {
@@ -743,6 +754,11 @@ impl ManifestV2 {
             let of = crate::themes::Origin::Plugin { plugin: self.name.clone(), name: name.clone(), root: root.into() };
             let t = crate::themes::load(&root.join(&f.file), &of).map_err(|e| err(format!("plugin {}: theme {name}: {e}", self.name)))?;
             out.push(format!("theme {}.{name}: {}", self.name, t.info.name));
+        }
+        for (name, p) in &self.panels {
+            if let Some(file) = &p.page {
+                crate::panels::read_page(&root.join(file)).map_err(|e| err(format!("plugin {}: panel {name}: {e}", self.name)))?;
+            }
         }
         for (name, c) in &self.commands {
             let Some(file) = &c.file else {
@@ -1167,6 +1183,7 @@ impl Filled<'_> {
         out.extend(m.speech.iter().map(|(n, c)| format!("speech {}.{n}: {}. What you say in dictation goes to its program once your config.toml has plugin = \"{0}.{n}\" under [dictation]", m.name, c.about.trim_end_matches('.'))));
         out.extend(m.memory.iter().map(|(n, c)| format!("memory {}.{n}: {}. What is remembered of you and your projects goes to its program, and what it gives back into your sessions, once you choose it: stewpot memory store {0}.{n}", m.name, c.about.trim_end_matches('.'))));
         out.extend(m.telemetry.iter().map(|(n, c)| format!("telemetry {}.{n}: {}. Your telemetry goes to its program once you choose it: stewpot telemetry plugin {0}.{n}", m.name, c.about.trim_end_matches('.'))));
+        out.extend(m.panels.iter().map(|(n, p)| format!("panel {}.{n}, {}: {}. Its program is told what you press and fill in there{}", m.name, if p.place == stewpot_protocol::PanelPlace::Page { "a page of its own" } else { "beside sessions" }, p.title.trim_end_matches('.'), if p.page.is_some() { ". Browsers show a page of the plugin for it, in a frame without network" } else { "" })));
         let line = |c: &String, args: &[String]| [std::slice::from_ref(c), args].concat().join(" ");
         out.extend(m.program.iter().map(|p| {
             let when = if p.start == crate::programs::Start::Startup { "with Stewpot's service, or else with the first session," } else { "when a part of it is used" };

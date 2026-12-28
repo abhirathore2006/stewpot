@@ -31,6 +31,7 @@ test("a program answers what it is asked, and says why when it cannot", async (t
   pot.channel("pager", async (n) => void paged.push(`${n.message} ${n.url}`));
   pot.channel("mute", () => { throw new Error("nobody is on duty"); });
   pot.speech("scribe", ({ data, mediaType, language }) => `${data.length} of ${mediaType} in ${language}`);
+  pot.panel("status", ({ act, values, sessionId }) => [{ type: "text", text: `${act} ${JSON.stringify(values)} ${sessionId}` }]);
   await assert.rejects(pot.call("session/list", {}), /does not run yet/);
   let ready;
   const over = pot.run(async () => void (ready = await pot.call("session/list", {})));
@@ -48,11 +49,15 @@ test("a program answers what it is asked, and says why when it cannot", async (t
   more("i", "channel", "pager", { message: "A session finished", url: "http://x/" });
   more("j", "channel", "mute", { message: "A session finished" });
   more("k", "speech", "scribe", { data: "UklGRg==", media_type: "audio/wav", language: null });
+  more("l", "panel", "status", {});
+  more("m", "panel", "status", { act: "go", values: { a: "1" } });
   const answers = () => peer.sent.filter((m) => m.method === "program/answer").map((m) => m.params);
-  await until(() => answers().length === 11 && events.length === 1);
+  await until(() => answers().length === 13 && events.length === 1);
   const by = Object.fromEntries(answers().map((a) => [a.id, a]));
   assert.deepEqual(by.a, { id: "a", output: { text: "Report on soup in s1" } });
   assert.equal(by.b.error, "no soup");
+  assert.match(by.l.output.blocks[0].text, /^ {} /);
+  assert.match(by.m.output.blocks[0].text, /^go {"a":"1"} /);
   assert.match(by.c.error, /does not serve the command other/);
   assert.deepEqual(by.d.output, { text: "soup for c1 in s1" });
   assert.deepEqual([by.e.output, by.f.output], [{ decision: "reject", reason: "no" }, null]);

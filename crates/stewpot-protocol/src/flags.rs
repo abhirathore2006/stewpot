@@ -74,6 +74,7 @@ pub fn registry() -> Vec<FlagDef> {
         def("tools.search", "Show large tool catalogues on demand through a search tool", Experimental, false),
         def("mcp.client", "Connect to MCP servers", Beta, true),
         def("mcp.shared_instances", "Share one instance of a global MCP server across sessions", Beta, true),
+        def("mcp.pages", "Show the pages that MCP servers bring for the results of their tools", Beta, true),
         def("skills", "Discover and load Agent Skills", Beta, true),
         def("memory", "Cross-session memory store and tools", Beta, true),
         def("import.cross_harness", "Read configuration and skills written for other harnesses", Beta, true),

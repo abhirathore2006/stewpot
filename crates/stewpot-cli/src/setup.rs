@@ -200,7 +200,7 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(stewpot_mcp::BrokerConfig {
         sign_ins_of: Some(stewpot_server::current_user()),
-        client: stewpot_mcp::ClientOptions { sign_ins: Some(sign_ins), ..Default::default() },
+        client: stewpot_mcp::ClientOptions { sign_ins: Some(sign_ins), pages: true, ..Default::default() },
         ..Default::default()
     })));
     cfg.external = Some(Arc::new(stewpot_adapters::ExternalAgents::default()));

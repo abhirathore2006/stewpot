@@ -18,8 +18,8 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 18 | 2 | 9 | 4 |
-| [MCP](#mcp) | 18 | 0 | 5 | 10 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 23 | 2 | 7 | 1 |
+| [MCP](#mcp) | 19 | 0 | 5 | 9 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 16 | 1 | 5 | 1 |
@@ -54,7 +54,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 536** | **393** | **16** | **81** | **46** |
+| **All 536** | **399** | **16** | **79** | **42** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -72,7 +72,7 @@ medium up to a week, large more.
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
 
-After these: MCP tasks, server skills and MCP Apps (MCP-11 to 19), and denied files that appear while a command runs on Linux (POL-5).
+After these: MCP tasks and server skills (MCP-11 to 17), and denied files that appear while a command runs on Linux (POL-5).
 
 ## Only tried with a stand-in
 
@@ -295,9 +295,9 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-3 | Partial | Declarative and out-of-process: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says`. No WASM or in-process Rust |
 | PLG-4 | Built | Per user and project: `plugins::install_load_tamper_disable`. For one session: `ecosystem::plugins_install_load_and_stay_governed` |
 | PLG-5 | Built | `plugins::api_version_and_capabilities_are_enforced` |
-| PLG-6 | Partial | Tools, hooks and servers run in a sandbox with what each declares: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else`, `unconfined-plugin::without_a_sandbox_no_part_of_a_plugin_starts_by_itself`, `cli-plugins::what_a_manifest_cannot_say`. With version 1 of the manifest, tools and hooks run in the one of the agent. Not yet: pages. The rest is designed in [extensions.md](extensions.md) |
-| PLG-7 | Missing | Designed in [extensions.md](extensions.md) |
-| PLG-8 | Missing | Designed in [extensions.md](extensions.md) |
+| PLG-6 | Built | Tools, hooks and servers run in a sandbox with what each declares: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else`, `unconfined-plugin::without_a_sandbox_no_part_of_a_plugin_starts_by_itself`, `cli-plugins::what_a_manifest_cannot_say`. With version 1 of the manifest, tools and hooks run in the one of the agent. Pages: `web::a_page_of_somebody_else_gets_a_frame_with_nothing_in_it` |
+| PLG-7 | Built | What its program may not call, the mode and limits of its sessions, and whose words its messages are: `cli-plugin-programs::a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions`. `cli-plugins::what_a_manifest_cannot_say`, `cli-plugin-models::a_model_of_a_plugin_does_not_allow_its_own_calls`, `ecosystem::a_subagent_of_a_plugin_gets_no_more_than_the_session_has` |
+| PLG-8 | Built | Memory, telemetry, channels and speech: `cli-plugin-programs::a_program_keeps_memory_once_the_user_chose_it`, `cli-plugin-programs::a_program_takes_telemetry_once_the_user_chose_it`, `cli-plugin-programs::a_program_passes_notifications_on_once_the_user_turned_its_channel_on`, `cli-plugin-programs::a_program_turns_speech_into_text_once_the_user_chose_it`. What is already chosen by its name is said at install: `cli-plugin-models::the_install_says_what_is_already_chosen` |
 | PLG-9 | Partial | Which plugins may be used: `admin::only_approved_plugins_are_installed_and_loaded`. Not yet: requiring one. The rest is designed in [extensions.md](extensions.md) |
 | PLG-10 | Built | `plugins::an_update_is_whole_and_from_the_same_place`, `plugins::install_load_tamper_disable`; at each start of a program: `cli-plugins::files_changed_during_a_session_do_not_run`; what is new is shown: `cli::plugin_install_shows_what_it_does_and_asks` |
 | PLG-11 | Built | A session whose model came from a plugin that is off, gone or changed: `cli-plugin-models::a_plugin_that_is_off_or_changed_answers_nothing_more` |
@@ -305,9 +305,9 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-13 | Built | From the user, a trusted project and a plugin, with whose words they are: `ecosystem::commands_come_from_three_places_and_say_whose_words_they_are`. In the terminal: `tui-words::a_command_made_of_a_prompt_is_listed_and_started`, in the web app `web-logic::a command made of a prompt starts only with its whole name, and never takes one of the app`, in editors `acp::an_editor_sees_the_commands_and_starts_one`, in the SDKs and scripts `cli-commands::a_script_starts_a_command` |
 | PLG-14 | Built | Guardrails, checks and language servers, each in a sandbox of its own: `cli-plugins::guardrails_checks_and_language_servers_of_a_plugin`. The administrator's locks hold for them: `config::of_locked_lists_only_the_administrators_part_stays`. Model providers: `cli-plugin-models::a_model_of_a_plugin_answers_with_the_key_of_the_user`. External agents, on this computer and elsewhere: `external-agents::one_of_a_plugin_works_only_when_the_user_turns_it_on`, `external-agents::the_sandbox_gives_one_of_a_plugin_what_it_declares`, `a2a-client::one_of_a_plugin_gets_its_own_key` |
 | PLG-15 | Built | One program for all sessions, in a sandbox of its own: `cli-plugin-programs::a_program_writes_the_text_of_a_command`, `cli-plugin-programs::a_program_reads_only_what_it_may`. It starts with the service and is kept running: `cli-plugin-programs::a_program_starts_with_the_service_and_is_kept_running`; one that ends is started again, five times: `cli-plugin-programs::a_program_that_fails_is_told_and_started_again`, `cli-plugin-programs::a_program_that_ends_five_times_stays_off`. What it may ask for: `cli-plugin-programs::a_program_sees_the_sessions_that_have_its_plugin`, `cli-plugin-programs::a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions`, `cli-plugin-programs::a_program_tells_the_user_something_a_few_times_in_an_hour` |
-| PLG-16 | Partial | Tools, hooks and guardrails: `cli-plugin-programs::a_program_does_the_work_of_a_tool`, `cli-plugin-programs::a_program_that_serves_a_hook_can_refuse_and_nothing_goes_on_without_it`, `cli-plugin-programs::a_program_that_serves_a_guardrail_can_refuse_and_nothing_goes_on_without_it`. Models: `cli-plugin-programs::a_program_answers_for_its_models`. Channels, speech, memory and telemetry, once the user chose them: `cli-plugin-programs::a_program_passes_notifications_on_once_the_user_turned_its_channel_on`, `cli-plugin-programs::a_program_turns_speech_into_text_once_the_user_chose_it`, `cli-plugin-programs::a_program_keeps_memory_once_the_user_chose_it`, `cli-plugin-programs::a_program_takes_telemetry_once_the_user_chose_it`. The administrator is above it: `admin-file::a_plugin_is_no_way_around_where_memory_and_telemetry_may_go`. Not yet: views |
+| PLG-16 | Built | Tools, hooks and guardrails: `cli-plugin-programs::a_program_does_the_work_of_a_tool`, `cli-plugin-programs::a_program_that_serves_a_hook_can_refuse_and_nothing_goes_on_without_it`, `cli-plugin-programs::a_program_that_serves_a_guardrail_can_refuse_and_nothing_goes_on_without_it`. Models: `cli-plugin-programs::a_program_answers_for_its_models`. Channels, speech, memory and telemetry, once the user chose them: `cli-plugin-programs::a_program_passes_notifications_on_once_the_user_turned_its_channel_on`, `cli-plugin-programs::a_program_turns_speech_into_text_once_the_user_chose_it`, `cli-plugin-programs::a_program_keeps_memory_once_the_user_chose_it`, `cli-plugin-programs::a_program_takes_telemetry_once_the_user_chose_it`. The administrator is above it: `admin-file::a_plugin_is_no_way_around_where_memory_and_telemetry_may_go`. Panels: `cli-plugin-programs::a_panel_shows_what_the_program_says_and_tells_it_what_was_pressed` |
 | PLG-17 | Built | `cli-plugins::a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said` |
-| PLG-18 | Missing | Designed in [extensions.md](extensions.md) |
+| PLG-18 | Built | Panels made of data, in the web and desktop apps, the terminal, the command line and the SDKs: `cli-plugin-programs::a_panel_shows_what_the_program_says_and_tells_it_what_was_pressed`, `sdk_conformance`. Pages: `cli-plugin-programs::a_page_of_a_panel_is_the_one_that_was_approved`, `web::a_page_of_somebody_else_gets_a_frame_with_nothing_in_it`. Results of MCP servers: MCP-18 |
 | PLG-19 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-20 | Partial | Command line; web and desktop apps: `web::a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown`; the list in the three SDKs: `sdk_conformance`. Not yet: commands to write one |
 | SKL-1 | Built | `skills::frontmatter_subset`, `ecosystem::skills_disclose_progressively_and_record_loads` |
@@ -340,7 +340,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-15 | Missing |  |
 | MCP-16 | Missing |  |
 | MCP-17 | Missing | Local skills are pinned; there are none from servers |
-| MCP-18 | Missing |  |
+| MCP-18 | Built | `cli-mcp-pages::a_result_comes_with_its_page_and_the_page_can_ask_for_calls`, `cli-mcp-pages::only_pages_of_mcp_apps_are_taken_and_only_while_they_are_on`, `web::a_page_of_somebody_else_gets_a_frame_with_nothing_in_it`, `web-logic::a page in a frame may ask for a few things and for nothing else`. No network for a page, also not to hosts that its server names |
 | MCP-19 | Missing |  |
 | MCP-20 | Built | `mcp-server::it_speaks_the_current_revision`, `mcp-server::long_work_is_a_task`, `mcp-server::only_the_user_gives_permission`, `mcp-server::it_stays_in_its_folders_and_out_of_the_users_sessions`, `cli::a_program_gives_work_and_the_user_allows_it`. With test programs and Stewpot's own client only: no other program has used it |
 | MCP-21 | Built | `longrun::only_an_administrator_brings_mcp_servers_and_only_who_answers_brings_allow_rules`, `config::parses_full_file` |
@@ -1131,6 +1131,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | themes | [crates/stewpot-core/src/themes/tests.rs](../crates/stewpot-core/src/themes/tests.rs) |
 | theme-methods | [crates/stewpot-core/tests/themes.rs](../crates/stewpot-core/tests/themes.rs) |
 | cli-plugin-models | [crates/stewpot-cli/tests/plugin_models.rs](../crates/stewpot-cli/tests/plugin_models.rs) |
+| cli-mcp-pages | [crates/stewpot-cli/tests/mcp_pages.rs](../crates/stewpot-cli/tests/mcp_pages.rs) |
 | cli-plugin-programs | [crates/stewpot-cli/tests/plugin_programs.rs](../crates/stewpot-cli/tests/plugin_programs.rs) |
 | cli-plugins | [crates/stewpot-cli/tests/plugins.rs](../crates/stewpot-cli/tests/plugins.rs) |
 | cli-commands | [crates/stewpot-cli/tests/commands.rs](../crates/stewpot-cli/tests/commands.rs) |

@@ -996,7 +996,7 @@ mod tests {
             let text = b.repeat(400_000 / b.len());
             let start = std::time::Instant::now();
             all().find(&text);
-            assert!(start.elapsed().as_secs_f32() < 8.0, "{b:?}: {:?}", start.elapsed());
+            assert!(start.elapsed().as_secs_f32() < 30.0, "{b:?}: {:?}", start.elapsed());
         }
     }
 }

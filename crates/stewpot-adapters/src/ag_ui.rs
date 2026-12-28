@@ -586,7 +586,7 @@ mod tests {
         all.extend(m.map(&ev(EventKind::ModelDelta { text: "lo".into(), thinking: false })));
         all.extend(m.map(&ev(EventKind::ModelMessage { message: Message::assistant_text("Hello"), stop_reason: StopReason::ToolUse, model: "m".into() })));
         all.extend(m.map(&ev(EventKind::ToolRequested { tool: "core.read".into(), input: json!({"path": "a"}), client_side: false })));
-        all.extend(m.map(&ev(EventKind::ToolFinished { tool: "core.read".into(), outcome: ToolOutcome::Ok, output: "x".into(), output_ref: None, task_id: None, duration_ms: 1 })));
+        all.extend(m.map(&ev(EventKind::ToolFinished { tool: "core.read".into(), outcome: ToolOutcome::Ok, output: "x".into(), output_ref: None, task_id: None, duration_ms: 1, page: false })));
         all.extend(m.map(&ev(EventKind::ModelMessage { message: Message::assistant_text("done"), stop_reason: StopReason::EndTurn, model: "m".into() })));
         all.extend(m.map(&ev(EventKind::TurnFinished { reason: "end_turn".into(), result: Some("done".into()), structured: None })));
         assert_eq!(

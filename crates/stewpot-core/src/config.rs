@@ -1766,7 +1766,7 @@ mod tests {
             let own = |what| crate::confine::Program { part: part(what), args: vec![], seal: std::sync::Arc::new(crate::plugins::Seal::new(Path::new("/r"), "h")) };
             let rule = stewpot_protocol::GuardrailRule { name: "q.g".into(), at: vec![stewpot_protocol::GuardMoment::Call], run: Some("true".into()), ..Default::default() };
             out.guardrails.add_of("q", rule, Some(own("guardrail")), None).unwrap();
-            let program = crate::programs::OfPlugin { program: own("program"), api: vec![], start: Default::default() };
+            let program = crate::programs::OfPlugin { program: own("program"), api: vec![], start: Default::default(), panels: Default::default() };
             out.programs.insert("q.program".into(), std::sync::Arc::new(program));
             let check = crate::checks::Check { name: "q.c".into(), def: toml::from_str("run = 'true'").unwrap(), origin: "plugin:q".into(), program: Some(own("check")) };
             assert!(!out.checks.add_of(check));

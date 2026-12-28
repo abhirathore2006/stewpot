@@ -64,6 +64,18 @@ pub struct ChannelNotification {
     pub url: Option<String>,
 }
 
+/// What a panel is asked.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PanelCall {
+    /// What a person pressed or sent there, if they did.
+    pub act: Option<String>,
+    /// What they filled in, by the names of the fields.
+    pub values: std::collections::BTreeMap<String, String>,
+    /// The session it is beside.
+    pub session_id: Option<SessionId>,
+}
+
 /// A recording to turn into text.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -306,6 +318,19 @@ impl Extension {
         });
     }
 
+    /// Say what a panel in the manifest shows now.
+    pub fn panel<F, R>(&self, name: &str, handler: F)
+    where
+        F: Fn(Extension, PanelCall) -> R + Send + Sync + 'static,
+        R: Future<Output = Result<stewpot_protocol::PanelView, String>> + Send + 'static,
+    {
+        self.serve(ProgramPart::Panel, name, move |pot, i, session_id| {
+            let values = serde_json::from_value(i["values"].clone()).unwrap_or_default();
+            let done = handler(pot, PanelCall { act: i["act"].as_str().map(String::from), values, session_id });
+            async move { Ok(json!(done.await?)) }
+        });
+    }
+
     /// Turn a recording into text, for a `[speech]` part in the manifest.
     pub fn speech<F, R>(&self, name: &str, handler: F)
     where
@@ -500,6 +525,7 @@ mod tests {
         pot.guardrail("words", |_, g| async move { Ok(g.text.contains("secret").then(|| format!("a secret in the {}", g.at))) });
         pot.channel("pager", |_, n| async move { Err(format!("{} {:?}", n.notification.message, n.url)) });
         pot.speech("scribe", |_, c| async move { Ok(format!("{} of {} in {:?}", c.data.len(), c.media_type, c.language)) });
+        pot.panel("status", |_, c| async move { Ok(stewpot_protocol::PanelView { blocks: vec![stewpot_protocol::PanelBlock::Heading { text: format!("{:?} {:?}", c.act, c.values) }], again_secs: None, data: None }) });
         struct One;
         impl MemoryKeeper for One {
             async fn list(&self, spaces: Vec<String>) -> Result<Vec<KeptEntry>, String> {
@@ -533,6 +559,7 @@ mod tests {
             ("m", "memory", "one", json!({"op": "write", "entry": {"space": "user", "id": "b", "text": "t", "origin": "o", "created_at": ""}})),
             ("n", "memory", "one", json!({"op": "erase", "space": "user", "id": "a"})), ("o", "memory", "one", json!({"op": "undo", "space": "user", "id": "a"})),
             ("p", "telemetry", "tap", json!({"signal": "traces", "body": {}})), ("q", "telemetry", "tap", json!({"signal": "logs", "body": {"a": 1}})),
+            ("r", "panel", "status", json!({})), ("s", "panel", "status", json!({"act": "go", "values": {"a": "1"}})),
         ];
         for (id, part, name, input) in &asked {
             let q = json!({"jsonrpc": "2.0", "method": "program.asked", "params": {"id": id, "part": part, "name": name, "input": input}});
@@ -549,6 +576,8 @@ mod tests {
         }
         assert_eq!(answers["a"]["output"]["text"], "Report on soup, 0 sessions");
         assert_eq!(answers["b"]["error"], "no soup");
+        assert_eq!(answers["r"]["output"]["blocks"][0]["text"], "None {}");
+        assert_eq!(answers["s"]["output"]["blocks"][0]["text"], "Some(\"go\") {\"a\": \"1\"}");
         assert!(answers["c"]["error"].as_str().unwrap().contains("does not serve the command other"));
         assert_eq!(answers["d"]["output"]["text"], "1 for c1");
         assert_eq!((&answers["e"]["output"]["decision"], &answers["f"]["output"]), (&json!("reject"), &Value::Null));

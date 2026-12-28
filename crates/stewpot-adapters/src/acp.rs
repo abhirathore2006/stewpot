@@ -1286,7 +1286,7 @@ mod tests {
         assert_eq!(u[0]["content"][0]["oldText"], "a\n");
         assert_eq!(u[0]["content"][0]["newText"], "b\n");
         let u = m.map(&ev(
-            EventKind::ToolFinished { tool: "core.edit".into(), outcome: ToolOutcome::Ok, output: "ok".into(), output_ref: None, task_id: None, duration_ms: 1 },
+            EventKind::ToolFinished { tool: "core.edit".into(), outcome: ToolOutcome::Ok, output: "ok".into(), output_ref: None, task_id: None, duration_ms: 1, page: false },
             Some("c1"),
         ));
         assert_eq!(u[0]["status"], "completed");

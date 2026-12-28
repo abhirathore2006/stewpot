@@ -90,6 +90,9 @@ class ExtensionTests(unittest.IsolatedAsyncioTestCase):
 
         pot.speech("scribe")(lambda c: f"{c.data!r} of {c.media_type} in {c.language}")
 
+        pot.panel("status")(lambda c: [{"type": "text", "text": f"{c.act} {c.values}"}])
+        pot.panel("slow")(lambda c: {"blocks": [], "again_secs": 60})
+
         with self.assertRaises(TransportError):
             await pot.call("session/list")
 
@@ -107,11 +110,14 @@ class ExtensionTests(unittest.IsolatedAsyncioTestCase):
                 ("g", "guardrail", "words", {"text": "a secret", "at": "request"}), ("h", "guardrail", "words", {"text": "hello", "at": "request"}),
                 ("i", "channel", "pager", {"message": "A session finished", "url": "http://x/"}), ("j", "channel", "mute", {"message": "m"}),
                 ("k", "speech", "scribe", {"data": "UklGRg==", "media_type": "audio/wav", "language": "en"}),
+                ("l", "panel", "status", {}), ("m", "panel", "status", {"act": "go", "values": {"a": "1"}}), ("n", "panel", "slow", {}),
             ):
                 t.peer.push({"jsonrpc": "2.0", "method": "program.asked", "params": {"id": id, "part": part, "name": name, "input": given}})
             t.peer.push({"jsonrpc": "2.0", "method": "event", "params": {"event": ev({"type": "turn.started"})}})
             answers = lambda: {m["params"]["id"]: m["params"] for m in t.peer.sent if m["method"] == "program/answer"}
-            await _support.until(lambda: len(answers()) == 11 and events)
+            await _support.until(lambda: len(answers()) == 14 and events)
+        self.assertEqual([answers()[i]["output"]["blocks"][0]["text"] for i in "lm"], [" {}", "go {'a': '1'}"])
+        self.assertEqual(answers()["n"]["output"], {"blocks": [], "again_secs": 60})
         self.assertEqual(answers()["a"], {"id": "a", "output": {"text": "Report on soup in s1"}})
         self.assertEqual(answers()["b"]["error"], "no soup")
         self.assertIn("does not serve the command other", answers()["c"]["error"])

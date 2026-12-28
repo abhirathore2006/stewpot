@@ -1271,7 +1271,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
                     out.items.push(item("tool", &t.spec.name, &origin, Some("served by the program".into())));
                     out.served_tools.push(t);
                 }
-                out.programs.insert(rec.name.clone(), Arc::new(crate::programs::OfPlugin { program, api: p.api.clone(), start: p.start }));
+                out.programs.insert(rec.name.clone(), Arc::new(crate::programs::OfPlugin { program, api: p.api.clone(), start: p.start, panels: m.panels.clone() }));
                 out.served_commands.extend(m.commands.iter().filter(|(_, c)| c.served).map(|(n, c)| (rec.name.clone(), n.clone(), c.description.clone(), c.hint.clone())));
             }
             Err(why) => out.skipped.push(item("program", &rec.name, &origin, Some(why))),
@@ -1329,6 +1329,24 @@ pub(crate) fn offered_memory(data_dir: &Path, admin: &crate::admin::Admin) -> Of
 /// What of them takes telemetry.
 pub(crate) fn offered_telemetry(data_dir: &Path, admin: &crate::admin::Admin) -> Offered {
     offered(data_dir, admin, |m| m.telemetry)
+}
+
+/// Their panels.
+pub(crate) fn offered_panels(data_dir: &Path, admin: &crate::admin::Admin) -> Vec<(String, String, crate::panels::PanelV2)> {
+    let all = in_use(data_dir, admin).unwrap_or_default().into_iter().filter_map(|r| approved_v2(data_dir, &r).ok().flatten());
+    all.flat_map(|(_, m)| m.panels.into_iter().map(move |(n, p)| (m.name.clone(), n, p))).collect()
+}
+
+/// The page of a panel. `hash`: only of the plugin as a session has it.
+pub(crate) fn panel_page(data_dir: &Path, admin: &crate::admin::Admin, plugin: &str, name: &str, hash: Option<&str>) -> Result<String, String> {
+    let gone = || format!("the plugin {plugin} is off, or has no such page any more");
+    let rec = in_use(data_dir, admin)?.into_iter().find(|r| r.name == plugin).ok_or_else(gone)?;
+    if hash.is_some_and(|h| h != rec.hash) {
+        return Err(format!("the plugin {plugin} is another one than when this session began; start a new session"));
+    }
+    let (root, m) = approved_v2(data_dir, &rec)?.ok_or_else(gone)?;
+    let file = m.panels.get(name).and_then(|p| p.page.as_ref()).ok_or_else(gone)?;
+    crate::panels::read_page(&root.join(file))
 }
 
 /// Those whose program starts with Stewpot.

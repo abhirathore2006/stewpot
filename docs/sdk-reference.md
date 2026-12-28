@@ -743,6 +743,22 @@ for server in client.mcp().list().await?.servers {
 
 Returns `McpListResult`: `servers`.
 
+**`client.mcp.page`, `session.mcp.page`**: The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Needs `read_events`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `call_id`, text: The call. Its `tool.finished` has `page`.
+
+Returns `McpPageResult`: `html`, `server`, `tool`, `title`, `arguments`, `result`.
+
+**`client.mcp.page_call`, `session.mcp.page_call`**: A page of an MCP server calls a tool of that server, under the policy of the session. Needs `send_turns`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `call_id`, text: The call that the page is for.
+- `name`, text: The tool, by the server's name for it. The server must offer it to pages.
+- `arguments`, any JSON, may be left out: Arguments: an object.
+
+Returns `McpPageCallResult`: `result`.
+
 ## memory
 
 ```ts
@@ -887,6 +903,60 @@ Returns nothing.
 - `session_id`, `SessionId`, may be left out: The session on the screen. Absent: none any more.
 
 Returns nothing.
+
+## panels
+
+```ts
+for (const p of (await client.panels.list()).panels) {
+  const { blocks = [] } = await client.panels.show({ plugin: p.plugin, name: p.name });
+  console.log(`${p.title}, from the plugin ${p.plugin}:`, blocks.map((b) => (b.type === "text" ? b.text : b.type)));
+}
+```
+
+```python
+for p in (await client.panels.list())["panels"]:
+    shown = await client.panels.show(plugin=p["plugin"], name=p["name"])
+    print(p["title"], "from the plugin", p["plugin"], [b["text"] if b["type"] == "text" else b["type"] for b in shown.get("blocks", [])])
+```
+
+```rust,ignore
+for p in client.panels().list(Default::default()).await?.panels {
+    let shown = client.panels().show(PanelShowParams { plugin: p.plugin.clone(), name: p.name, session_id: None }).await?;
+    said.push(format!("{} from the plugin {}: {} parts", p.title, p.plugin, shown.blocks.len()));
+}
+```
+
+**`client.panels.act`**: Tell the plugin of a panel that a person pressed a button or sent a form there. Gives what it shows then. Needs `send_turns`.
+
+- `plugin`, text: The plugin.
+- `name`, text: The panel.
+- `act`, text: The `act` of the button or form.
+- `session_id`, `SessionId`, may be left out: The session it is beside.
+- `values`, map to text, may be left out: What was filled in, by the names of the fields. A switch is `true` or `false`.
+
+Returns `PanelView`: `again_secs`, `blocks`, `data`.
+
+**`client.panels.list`**: The panels that plugins have, beside a session or by themselves. Needs `read_events`.
+
+- `session_id`, `SessionId`, may be left out: Those beside this session. Without it, those that are by themselves.
+
+Returns `PanelListResult`: `panels`.
+
+**`client.panels.page`**: The page of a panel that has one, for a frame that keeps it away from everything else. Needs `read_events`.
+
+- `plugin`, text: The plugin.
+- `name`, text: The panel.
+- `session_id`, `SessionId`, may be left out: The session it is beside. Needed for one with the place `session`, and only there.
+
+Returns `PanelPageResult`: `html`.
+
+**`client.panels.show`**: What a panel shows now. The program of the plugin is asked. Needs `read_events`.
+
+- `plugin`, text: The plugin.
+- `name`, text: The panel.
+- `session_id`, `SessionId`, may be left out: The session it is beside. Needed for one with the place `session`, and only there.
+
+Returns `PanelView`: `again_secs`, `blocks`, `data`.
 
 ## plugins
 

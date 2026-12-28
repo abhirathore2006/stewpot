@@ -1,7 +1,7 @@
 # Extending Stewpot: the design
 
 This page says how plugins extend every part of Stewpot, what holds them, and in which order that is built.
-**Steps 1 to 3 of [the work](#order-of-the-work) are built; panels, sharing and the tools to write one are not.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
+**Steps 1 to 4 of [the work](#order-of-the-work) are built. Sharing and the tools to write a plugin are not.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
 in [themes.md](themes.md), and
 [capabilities.md](capabilities.md#hooks-plugins-and-skills) says for each requirement (PLG-6 to PLG-20) whether it is there.
 
@@ -90,10 +90,7 @@ about = "Calls whoever is on duty"
 
 [panels.board]
 title = "Release board"
-view = "main"                       # described as data, for every client
-page = "ui/board.html"              # instead of it, in the web and desktop apps
-[panels.board.permissions]
-network = []
+place = "page"                      # a page of its own; "session", beside sessions, is the default
 ```
 
 `permissions` has `network`, `read` and `write`. Nothing is allowed that is not there. A command, tool, hook, guardrail or provider with
@@ -156,7 +153,7 @@ Stewpot that runs, and it outlives sessions. It speaks the [protocol](../schema/
 output, and the three SDKs have a class for it. [How to use it](hooks-and-plugins.md#a-program-that-goes-on-running) has the manifest, the code and
 the limits.
 
-It can serve commands, tools, hooks, guardrails, model providers, notification channels, speech to text, memory and telemetry; views come with step 4.
+It can serve commands, tools, hooks, guardrails, model providers, notification channels, speech to text, memory, telemetry and [panels](#panels-pages-and-results).
 Each has to be in the manifest, so the install shows all of them.
 
 **What it may ask for** is a list of its own, finer than the scopes of tokens: `sessions.read`, `sessions.send`, `sessions.start`, `files.read`, `memory`
@@ -189,9 +186,10 @@ There are two ways, and the first is the usual one.
 - **A view is data:** headings, text, tables, lists, progress, forms and buttons. A button tells the plugin's own program, or puts one of its
   commands into the message box, where you read it and send it. Every client draws it
   with its own parts, so it works in the terminal, follows the theme and can be used with a keyboard and a screen reader.
-- **A page is HTML** for what a view cannot do. It is shown in the web and desktop apps, in a sandboxed frame from another address without the
-  sign-in, as [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) describes. It has no network unless the manifest declares hosts. It
-  talks to its own plugin and not to Stewpot. The terminal shows the view, or says where the page is.
+- **A page is HTML** for what a view cannot do. It is shown in the web and desktop apps, in a sandboxed frame to which the browser gives an
+  origin of its own, so it has neither the sign-in nor storage. It speaks [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). It has no
+  network at all: its program gets what it needs, with the hosts that the manifest names. It talks to its own plugin and not to Stewpot. The
+  terminal shows the view.
 
 A panel always has a frame with the plugin's name. Approvals are drawn by Stewpot alone, never in or over a panel, and a frame cannot take the
 keyboard by itself. With the same parts, results of MCP servers that bring a page are shown too, which has its own switch.
@@ -242,12 +240,12 @@ gone when the command ends. An example of each kind is tested with Stewpot itsel
 | A good plugin turns bad in an update | No silent updates, the commit and hash, the publisher's key, and a new question when it wants more |
 | It changes its files after the approval | The hash is compared at each start and at each load. The folder is closed to agents and to the plugin |
 | It reads keys or your files | The sandbox. Secrets go to declared hosts through Stewpot's proxy, not to the program |
-| It sends out what it may read | Only to declared hosts. The install works out from all parts whether the plugin sees conversations (`sessions.read`, a hook, a provider, telemetry, speech, memory) and whether it can send something out (a host of a program or page, a remote server, artifacts), and says so when both hold |
+| It sends out what it may read | Only to declared hosts. The install works out from all parts whether the plugin sees conversations (`sessions.read`, a hook, a provider, telemetry, speech, memory) and whether it can send something out (a host of a program, a remote server, artifacts), and says so when both hold |
 | Another plugin takes its name | Who a plugin is includes where it comes from |
 | It starts a session to do what it may not | Such a session has the plugin's limits, not yours |
 | A text of it tells the agent what to do | It is marked as untrusted, and risky calls are checked more strictly afterwards |
 | A panel imitates an approval | The frame with the name; approvals outside frames only |
-| A page reaches the API with your sign-in | Another address, no cookies, no credentials, and messages only through a checked bridge |
+| A page reaches the API with your sign-in | An origin of its own, no network, no cookies, and messages only through a checked bridge |
 | It floods or hangs | Limits on calls, output, notifications, processes and memory; time limits; the restarts end |
 | Without a sandbox (Windows, Linux without Bubblewrap) | Programs of a plugin do not start, unless you allow that for the one plugin. Data works |
 

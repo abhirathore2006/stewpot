@@ -385,6 +385,45 @@ impl Ui {
         }
     }
 
+    /// `/panel`, `/panel PLUGIN.NAME`, and `/panel PLUGIN.NAME BUTTON [yes | NAME=VALUE…]`.
+    async fn panel(&mut self, arg: &str, id: &str) -> Result<()> {
+        let all: Vec<stewpot_protocol::PanelInfo> = serde_json::from_value(self.call("panel/list", json!({"session_id": id})).await?["panels"].clone())?;
+        let word = |s: &str| s.split_once(char::is_whitespace).map_or((s.to_string(), String::new()), |(a, b)| (a.into(), b.trim().into()));
+        let (name, rest) = word(arg);
+        if all.is_empty() {
+            self.app.note("No plugin of this session has a panel.");
+            return Ok(());
+        }
+        if name.is_empty() && all.len() > 1 {
+            let rows: Vec<_> = all.iter().map(|i| (format!("/panel {}.{}", i.plugin, i.name), i.title.clone())).collect();
+            self.app.table(&rows);
+            return Ok(());
+        }
+        let i = if name.is_empty() { &all[0] } else { crate::panels::named(&all, &name).map_err(anyhow::Error::msg)? };
+        let (at, typed) = (json!({"plugin": i.plugin, "name": i.name, "session_id": id}), format!("/panel {}.{}", i.plugin, i.name));
+        let mut said = self.call("panel/show", at.clone()).await?;
+        let (act, more) = word(&rest);
+        if !act.is_empty() {
+            let view = serde_json::from_value(said)?;
+            let sure = more == "yes";
+            let values = match crate::panels::press(&view, &act, crate::panels::Typed::Line(if sure { "" } else { &more }), sure).map_err(anyhow::Error::msg)? {
+                crate::panels::Press::Do(v) => v,
+                crate::panels::Press::Ask(q) => {
+                    self.app.note(&format!("The plugin {} asks: {q} If you want it: {typed} {act} yes", i.plugin));
+                    return Ok(());
+                }
+            };
+            let mut p = at;
+            p["act"] = json!(act);
+            p["values"] = json!(values);
+            said = self.call("panel/act", p).await?;
+        }
+        for l in crate::panels::lines(i, &serde_json::from_value(said)?, &typed) {
+            self.app.say(vec![text::plain(l)]);
+        }
+        Ok(())
+    }
+
     async fn command(&mut self, name: &str, arg: &str) -> Result<()> {
         let id = self.session().to_string();
         match name {
@@ -414,6 +453,7 @@ impl Ui {
                     self.app.table(&rows);
                 }
             }
+            "panel" => self.panel(arg.trim(), &id).await?,
             "sessions" => {
                 let r = self.call("session/list", json!({"workspace": self.app.info.project()})).await?;
                 let all = r["sessions"].as_array().cloned().unwrap_or_default();

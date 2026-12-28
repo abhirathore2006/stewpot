@@ -146,6 +146,16 @@ for line in sys.stdin:
             json.dump(kept, open(at, "w"))
             answer(p["id"], output={"done": op == "write" or len(kept) < was})
         continue
+    if part == "panel":
+        act, values = given.get("act"), given.get("values", {})
+        if act == "odd":
+            answer(p["id"], output={"blocks": [{"type": "buttons", "buttons": [{"label": "Go", "command": "/other.thing"}]}]})
+        else:
+            answer(p["id"], output={"blocks": [
+                {"type": "text", "text": "\u202eshown to %s, %s %s" % ("a session" if p.get("session_id") else "all", act, json.dumps(values))},
+                {"type": "buttons", "buttons": [{"label": "Stop", "act": "stop", "confirm": "Really?"}]},
+                {"type": "form", "act": "plan", "label": "Plan", "fields": [{"name": "version", "label": "Version"}]}], "again_secs": 1})
+        continue
     if part == "speech":
         sound = base64.b64decode(given["data"])
         answer(p["id"], output={"text": "/heard %s %s %s" % (sound[:4].decode(), given["media_type"], given["language"])} if given["language"] != "xx" else {})
@@ -999,6 +1009,68 @@ fn a_program_that_asks_for_many_sessions_at_once_gets_four() {
     let id = c.session(&p, plugins());
     let said = c.status(&id, &format!("many session/create {}", json!({"workspace": p.at("ws")}))).unwrap();
     assert!(said.contains("4 were done"), "{said}");
+}
+
+#[test]
+fn a_page_of_a_panel_is_the_one_that_was_approved() {
+    let Some(p) = Place::new("") else { return };
+    let panels = format!("{PANELS}[panels.chart]\ntitle = \"Chart\"\npage = \"ui/chart.html\"\n");
+    p.manifest("", &panels);
+    let no = p.cli(&["plugin", "install", p.at("kit").to_str().unwrap(), "--yes"]);
+    assert!(!no.0 && no.1.contains("panel chart: its page cannot be read"), "{}", no.1);
+    std::fs::create_dir_all(p.at("kit/ui")).unwrap();
+    std::fs::write(p.at("kit/ui/chart.html"), "<h1>Chart</h1>").unwrap();
+    assert!(p.install().contains("Browsers show a page of the plugin for it, in a frame without network"));
+    let mut c = p.serve();
+    let id = c.session(&p, plugins());
+    let all = c.ok("panel/list", json!({"session_id": id}));
+    assert_eq!(all["panels"].as_array().unwrap().iter().map(|i| i["page"].as_bool().unwrap()).collect::<Vec<_>>(), [true, false], "{all}");
+    let at = |name: &str| json!({"plugin": "acme", "name": name, "session_id": id});
+    assert_eq!(c.ok("panel/page", at("chart"))["html"], "<h1>Chart</h1>");
+    assert!(c.call("panel/page", at("status")).unwrap_err().contains("no such page"));
+    // Another plugin with the same name is not what this session has.
+    std::fs::write(p.at("kit/ui/chart.html"), "<h1>Other</h1>").unwrap();
+    p.install();
+    let e = c.call("panel/page", at("chart")).unwrap_err();
+    assert!(e.contains("start a new session"), "{e}");
+}
+
+const PANELS: &str = "[panels.status]\ntitle = \"Releases\"\n[panels.board]\ntitle = \"All releases\"\nplace = \"page\"\n";
+
+#[test]
+fn a_panel_shows_what_the_program_says_and_tells_it_what_was_pressed() {
+    let Some(p) = Place::new("") else { return };
+    p.manifest("", PANELS);
+    let said = p.install();
+    assert!(said.contains("panel acme.status, beside sessions: Releases. Its program is told"), "{said}");
+    let mut c = p.serve();
+    let (id, bare) = (c.session(&p, plugins()), c.session(&p, json!([])));
+    let names = |v: &Value| v["panels"].as_array().unwrap().iter().map(|i| format!("{}.{} {}", i["plugin"].as_str().unwrap(), i["name"].as_str().unwrap(), i["place"].as_str().unwrap())).collect::<Vec<_>>();
+    assert_eq!(names(&c.ok("panel/list", json!({"session_id": id}))), ["acme.status session"]);
+    assert_eq!(names(&c.ok("panel/list", json!({}))), ["acme.board page"]);
+    assert!(names(&c.ok("panel/list", json!({"session_id": bare}))).is_empty(), "a session without plugins has none");
+    let at = |name: &str, id: Option<&str>| json!({"plugin": "acme", "name": name, "session_id": id});
+    let v = c.ok("panel/show", at("status", Some(&id)));
+    assert_eq!((&v["blocks"][0]["text"], &v["again_secs"]), (&json!("shown to a session, None {}"), &json!(5)), "{v}");
+    assert_eq!(c.ok("panel/show", at("board", None))["blocks"][0]["text"], "shown to all, None {}");
+    // One is only where it belongs.
+    for wrong in [at("status", None), at("board", Some(&id)), at("status", Some(&bare)), at("other", Some(&id))] {
+        assert!(c.call("panel/show", wrong.clone()).unwrap_err().contains("no such panel"), "{wrong}");
+    }
+    let act = |c: &mut Client, act: &str, values: Value| { let mut q = at("status", Some(&id)); q["act"] = json!(act); q["values"] = values; c.call("panel/act", q) };
+    assert_eq!(act(&mut c, "plan", json!({"version": "1.4"})).unwrap()["blocks"][0]["text"], "shown to a session, plan {\"version\": \"1.4\"}");
+    assert!(act(&mut c, "", json!({})).unwrap_err().contains("act is empty"));
+    assert!(act(&mut c, "odd", json!({})).unwrap_err().contains("only a command of the plugin"));
+    assert!(act(&mut c, "plan", json!({"version": "x".repeat(70_000)})).unwrap_err().contains("bytes"));
+    drop(c);
+    // The same in text.
+    let cli = |a: &[&str]| p.cli(&[&["plugin", "panel"], a].concat());
+    assert!(cli(&[]).1.contains("acme.board  All releases"));
+    let (ok, said) = cli(&["acme.board", "plan", "version=1.4 beta"]);
+    assert!(ok && said.contains("All releases, from the plugin acme") && said.contains("plan {\"version\": \"1.4 beta\"}"), "{said}");
+    let (ok, said) = cli(&["acme.board", "stop"]);
+    assert!(!ok && said.contains("Really?") && said.contains("--yes"), "{said}");
+    assert!(cli(&["acme.board", "stop", "--yes"]).1.contains("shown to all, stop"));
 }
 
 #[test]

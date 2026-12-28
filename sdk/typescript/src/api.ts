@@ -33,6 +33,8 @@ import type {
   InboxListResult,
   MaskingTryResult,
   McpListResult,
+  McpPageCallResult,
+  McpPageResult,
   MemoryItem,
   MemoryListResult,
   MessageSendResult,
@@ -41,6 +43,9 @@ import type {
   ModelListResult,
   NotificationListResult,
   NotificationSetResult,
+  PanelListResult,
+  PanelPageResult,
+  PanelView,
   PluginListResult,
   PolicyExplainResult,
   PolicyGetResult,
@@ -674,6 +679,46 @@ export class Mcp {
   async list(): Promise<McpListResult> {
     return this.client.request("mcp/list", {});
   }
+
+  /**
+   * The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+   * `mcp/page`, needs the `read_events` scope.
+   */
+  async page(params: Methods["mcp/page"]["params"]): Promise<McpPageResult> {
+    return this.client.request("mcp/page", params);
+  }
+
+  /**
+   * A page of an MCP server calls a tool of that server, under the policy of the session.
+   * `mcp/page_call`, needs the `send_turns` scope.
+   */
+  async pageCall(params: Methods["mcp/page_call"]["params"]): Promise<McpPageCallResult> {
+    return this.client.request("mcp/page_call", params);
+  }
+}
+
+/** `session.mcp` */
+export class SessionMcp {
+  constructor(
+    private readonly client: Caller,
+    private readonly id: string,
+  ) {}
+
+  /**
+   * The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+   * `mcp/page`, needs the `read_events` scope.
+   */
+  async page(params: Omit<Methods["mcp/page"]["params"], "session_id"> | string): Promise<McpPageResult> {
+    return this.client.request("mcp/page", { ...(typeof params === "string" ? { call_id: params } : params), session_id: this.id } as Methods["mcp/page"]["params"]);
+  }
+
+  /**
+   * A page of an MCP server calls a tool of that server, under the policy of the session.
+   * `mcp/page_call`, needs the `send_turns` scope.
+   */
+  async pageCall(params: Omit<Methods["mcp/page_call"]["params"], "session_id">): Promise<McpPageCallResult> {
+    return this.client.request("mcp/page_call", { ...params, session_id: this.id });
+  }
 }
 
 /** `client.memory` */
@@ -773,6 +818,43 @@ export class Notifications {
    */
   async watching(params: Methods["notification/watching"]["params"] = {}): Promise<void> {
     await this.client.request("notification/watching", params);
+  }
+}
+
+/** `client.panels` */
+export class Panels {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Tell the plugin of a panel that a person pressed a button or sent a form there. Gives what it shows then.
+   * `panel/act`, needs the `send_turns` scope.
+   */
+  async act(params: Methods["panel/act"]["params"]): Promise<PanelView> {
+    return this.client.request("panel/act", params);
+  }
+
+  /**
+   * The panels that plugins have, beside a session or by themselves.
+   * `panel/list`, needs the `read_events` scope.
+   */
+  async list(params: Methods["panel/list"]["params"] = {}): Promise<PanelListResult> {
+    return this.client.request("panel/list", params);
+  }
+
+  /**
+   * The page of a panel that has one, for a frame that keeps it away from everything else.
+   * `panel/page`, needs the `read_events` scope.
+   */
+  async page(params: Methods["panel/page"]["params"]): Promise<PanelPageResult> {
+    return this.client.request("panel/page", params);
+  }
+
+  /**
+   * What a panel shows now. The program of the plugin is asked.
+   * `panel/show`, needs the `read_events` scope.
+   */
+  async show(params: Methods["panel/show"]["params"]): Promise<PanelView> {
+    return this.client.request("panel/show", params);
   }
 }
 
@@ -1477,6 +1559,7 @@ export abstract class ClientApi implements Caller {
   readonly messages: Messages = new Messages(this);
   readonly models: Models = new Models(this);
   readonly notifications: Notifications = new Notifications(this);
+  readonly panels: Panels = new Panels(this);
   readonly plugins: Plugins = new Plugins(this);
   readonly policy: Policy = new Policy(this);
   readonly programs: Programs = new Programs(this);
@@ -1507,6 +1590,7 @@ export abstract class SessionApi {
   readonly config: SessionConfig;
   readonly context: SessionContext;
   readonly files: SessionFiles;
+  readonly mcp: SessionMcp;
   readonly policy: SessionPolicy;
   readonly questions: SessionQuestions;
   readonly review: SessionReview;
@@ -1526,6 +1610,7 @@ export abstract class SessionApi {
     this.config = new SessionConfig(client, id);
     this.context = new SessionContext(client, id);
     this.files = new SessionFiles(client, id);
+    this.mcp = new SessionMcp(client, id);
     this.policy = new SessionPolicy(client, id);
     this.questions = new SessionQuestions(client, id);
     this.review = new SessionReview(client, id);
@@ -1631,6 +1716,8 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "inbox/seen": { client: "inbox.seen" },
   "masking/try": { client: "masking.check" },
   "mcp/list": { client: "mcp.list" },
+  "mcp/page": { client: "mcp.page", session: "mcp.page" },
+  "mcp/page_call": { client: "mcp.pageCall", session: "mcp.pageCall" },
   "memory/add": { client: "memory.add" },
   "memory/erase": { client: "memory.erase" },
   "memory/list": { client: "memory.list" },
@@ -1641,6 +1728,10 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "notification/set": { client: "notifications.set" },
   "notification/test": { client: "notifications.test" },
   "notification/watching": { client: "notifications.watching" },
+  "panel/act": { client: "panels.act" },
+  "panel/list": { client: "panels.list" },
+  "panel/page": { client: "panels.page" },
+  "panel/show": { client: "panels.show" },
   "plugin/list": { client: "plugins.list" },
   "policy/explain": { client: "policy.explain", session: "policy.explain" },
   "policy/get": { client: "policy.get", session: "policy.get" },

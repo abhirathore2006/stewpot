@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use serde_json::{json, Value};
-use stewpot_core::tool::{compile_schema, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+use stewpot_core::tool::{compile_schema, CallPlan, OfServer, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_protocol::{CapabilityDecl, Effect, ExecDecl, McpServerSpec, ToolKind, ToolSpec};
 
 use crate::client::CallOptions;
@@ -20,6 +21,10 @@ use crate::jsonrpc::truncate;
 
 /// Longest tool description kept from a server.
 const MAX_DESCRIPTION: usize = 4096;
+/// What a page of MCP Apps says it is.
+pub const PAGE_TYPE: &str = "text/html;profile=mcp-app";
+/// Largest page taken from a server.
+const MAX_PAGE: usize = 4 * 1024 * 1024;
 /// Longest sanitized name segment.
 const MAX_SEGMENT: usize = 64;
 
@@ -51,6 +56,12 @@ pub struct RemoteTool {
     pub output_schema: Option<Value>,
     /// Annotations.
     pub annotations: ToolAnnotations,
+    /// The page for its results (MCP Apps): `ui://…`.
+    pub page: Option<String>,
+    /// The model may call it.
+    pub for_model: bool,
+    /// Pages of the server may call it.
+    pub for_pages: bool,
 }
 
 /// The input schema. `None`: it is there but cannot be used, and then neither can the tool. Taking
@@ -81,7 +92,14 @@ impl RemoteTool {
             Some(s @ Value::Object(_)) if compile_schema(s).is_ok() => Some(s.clone()),
             _ => None,
         };
+        let ui = v.pointer("/_meta/ui");
+        let page = ui.and_then(|u| u.get("resourceUri")).or_else(|| v.pointer("/_meta/ui~1resourceUri")).and_then(Value::as_str);
+        // What it says about who may call it cannot be read: then nobody does.
+        let may = |who: &str| ui.and_then(|u| u.get("visibility")).is_none_or(|l| l.as_array().is_some_and(|l| l.iter().any(|x| x == who)));
         Some(RemoteTool {
+            page: page.filter(|p| p.starts_with("ui://") && p.len() <= 2048).map(Into::into),
+            for_model: may("model"),
+            for_pages: may("app"),
             name: name.to_string(),
             title,
             description: truncate(v.get("description").and_then(Value::as_str).unwrap_or(""), MAX_DESCRIPTION),
@@ -175,7 +193,7 @@ pub fn map_call_result(v: &Value) -> ToolResult {
             text = truncate(&sc.to_string(), 1024 * 1024);
         }
     }
-    ToolResult { output: text, is_error: v.get("isError").and_then(Value::as_bool) == Some(true), ..Default::default() }
+    ToolResult { data: v.get("structuredContent").filter(|d| d.is_object()).cloned(), output: text, is_error: v.get("isError").and_then(Value::as_bool) == Some(true), ..Default::default() }
 }
 
 fn content_text(v: &Value) -> String {
@@ -219,6 +237,30 @@ fn content_text(v: &Value) -> String {
 pub trait CallTarget: Send + Sync {
     /// Call `tool` with `arguments`; returns the raw result object.
     async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError>;
+    /// Read a resource; returns the raw result object.
+    async fn read_resource(&self, uri: &str, opts: CallOptions) -> Result<Value, McpError>;
+}
+
+/// The page in a result of `resources/read`.
+fn page_in(v: &Value) -> Result<String, String> {
+    let c = v.pointer("/contents/0").ok_or("the server has no page there")?;
+    let kind = c.get("mimeType").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase().replace([' ', '"'], "");
+    if kind != PAGE_TYPE {
+        return Err(format!("what the server has there is no page but {}", truncate(&kind, 100)));
+    }
+    let html = match (c.get("text").and_then(Value::as_str), c.get("blob").and_then(Value::as_str)) {
+        (Some(t), _) => t.to_string(),
+        (None, Some(b)) => {
+            let raw = base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "the page is not base64")?;
+            String::from_utf8(raw).map_err(|_| "the page is not text")?
+        }
+        _ => return Err("the page is empty".into()),
+    };
+    match html.len() {
+        0 => Err("the page is empty".into()),
+        n if n > MAX_PAGE => Err(format!("the page has {n} bytes, and {MAX_PAGE} are taken")),
+        _ => Ok(html),
+    }
 }
 
 /// Settings for wrapping.
@@ -237,8 +279,7 @@ impl Default for WrapOptions {
 /// A server tool exposed as a Stewpot tool.
 pub struct McpTool {
     spec: ToolSpec,
-    server: String,
-    remote: String,
+    of: OfServer,
     policy_tool: String,
     host: Option<String>,
     timeout: Duration,
@@ -248,7 +289,7 @@ pub struct McpTool {
 impl McpTool {
     /// The server's own name for this tool.
     pub fn remote_name(&self) -> &str {
-        &self.remote
+        &self.of.name
     }
 }
 
@@ -291,8 +332,14 @@ pub fn wrap_tools(spec: &McpServerSpec, remote: &[RemoteTool], target: Arc<dyn C
                 role: None,
                 kind: ToolKind::Mcp,
             },
-            server: spec.name.clone(),
-            remote: rt.name.clone(),
+            of: OfServer {
+                server: spec.name.clone(),
+                name: rt.name.clone(),
+                title: rt.title.clone().unwrap_or_else(|| truncate(&rt.name, 200)),
+                page: rt.page.clone(),
+                for_model: rt.for_model,
+                for_pages: rt.for_pages,
+            },
             policy_tool,
             host: host.clone(),
             timeout: opts.timeout,
@@ -316,10 +363,20 @@ impl Tool for McpTool {
         Ok(CallPlan {
             hosts: self.host.iter().cloned().collect(),
             effect: Some(self.spec.capabilities.effect),
-            summary: format!("MCP {}: {} {}", self.server, self.remote, args),
-            mcp: Some((self.server.clone(), self.policy_tool.clone())),
+            summary: format!("MCP {}: {} {}", self.of.server, self.of.name, args),
+            mcp: Some((self.of.server.clone(), self.policy_tool.clone())),
             ..Default::default()
         })
+    }
+
+    fn of_server(&self) -> Option<&OfServer> {
+        Some(&self.of)
+    }
+
+    async fn page(&self) -> Result<String, String> {
+        let uri = self.of.page.as_deref().ok_or("this tool has no page")?;
+        let opts = CallOptions { timeout: Some(self.timeout.min(Duration::from_secs(30))), ..Default::default() };
+        page_in(&self.target.read_resource(uri, opts).await.map_err(|e| e.to_string())?)
     }
 
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
@@ -327,11 +384,11 @@ impl Tool for McpTool {
         let ctx_timeout = ctx.timeout();
         let timeout = if ctx_timeout.is_zero() { self.timeout } else { ctx_timeout.min(self.timeout) };
         let opts = CallOptions { timeout: Some(timeout), cancel: Some(ctx.cancel.clone()), traceparent: ctx.traceparent.clone(), ask: ctx.ask.clone() };
-        match self.target.call_tool(&self.remote, args, opts).await {
+        match self.target.call_tool(&self.of.name, args, opts).await {
             Ok(v) => Ok(map_call_result(&v)),
             Err(McpError::Timeout) => Err(ToolError::Timeout),
             Err(McpError::Cancelled) => Err(ToolError::Cancelled),
-            Err(e @ McpError::Rpc { .. }) => Ok(ToolResult::error(format!("MCP server {} rejected the call: {e}", self.server))),
+            Err(e @ McpError::Rpc { .. }) => Ok(ToolResult::error(format!("MCP server {} rejected the call: {e}", self.of.server))),
             Err(e) => Err(ToolError::Failed(e.to_string())),
         }
     }
@@ -393,6 +450,30 @@ mod tests {
         for bad in [json!("not a schema"), json!({"type": 12}), json!({"$schema": "https://example.com/mine", "type": "object"}), json!({"$ref": "https://example.com/s.json"})] {
             assert!(RemoteTool::parse(&json!({"name": "t", "inputSchema": bad})).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_tool_says_who_may_call_it_and_which_page_it_has() {
+        let of = |meta: Value| RemoteTool::parse(&json!({"name": "t", "_meta": meta})).map(|t| (t.page, t.for_model, t.for_pages)).unwrap();
+        assert_eq!(of(json!({})), (None, true, true));
+        assert_eq!(of(json!({"ui": {"resourceUri": "ui://a/b", "visibility": ["app"]}})), (Some("ui://a/b".into()), false, true));
+        assert_eq!(of(json!({"ui": {"visibility": ["model"]}})), (None, true, false));
+        assert_eq!(of(json!({"ui/resourceUri": "ui://old"})), (Some("ui://old".into()), true, true));
+        // What cannot be read allows nobody, and an address of the web is no page.
+        for v in [json!("app"), json!([]), json!([1]), Value::Null] {
+            assert_eq!(of(json!({"ui": {"resourceUri": "https://example.com", "visibility": v}})), (None, false, false), "{v}");
+        }
+    }
+
+    #[test]
+    fn only_a_page_of_mcp_apps_is_taken() {
+        let of = |c: Value| page_in(&json!({"contents": [c]}));
+        assert_eq!(of(json!({"mimeType": "text/html; profile=\"mcp-app\"", "text": "<p>"})).unwrap(), "<p>");
+        assert_eq!(of(json!({"mimeType": PAGE_TYPE, "blob": "PHA+"})).unwrap(), "<p>");
+        for bad in [json!({"text": "<p>"}), json!({"mimeType": "text/html", "text": "<p>"}), json!({"mimeType": PAGE_TYPE}), json!({"mimeType": PAGE_TYPE, "text": ""}), json!({"mimeType": PAGE_TYPE, "blob": "/w=="}), json!({"mimeType": PAGE_TYPE, "text": "x".repeat(MAX_PAGE + 1)})] {
+            assert!(of(bad.clone()).is_err(), "{}", truncate(&bad.to_string(), 80));
+        }
+        assert!(page_in(&json!({"contents": []})).is_err());
     }
 
     #[test]

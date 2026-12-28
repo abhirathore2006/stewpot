@@ -3364,6 +3364,7 @@ dependencies = [
  "futures",
  "libc",
  "notify-rust",
+ "objc2",
  "open",
  "rand",
  "rustls-native-certs",

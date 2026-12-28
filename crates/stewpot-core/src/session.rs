@@ -188,6 +188,8 @@ pub struct Live {
     pub deny_rules: Vec<policy::Rule>,
     /// Active tools by name.
     pub tools: BTreeMap<String, Arc<dyn Tool>>,
+    /// Tools that only the pages of their MCP server may call. The model never hears of them.
+    pub(crate) page_tools: Vec<Arc<dyn Tool>>,
     /// Total usage.
     pub usage: Usage,
     /// What the last model call left in the provider's cache.
@@ -382,6 +384,10 @@ pub struct Session {
     pub inbox: Mutex<VecDeque<Input>>,
     /// The running turn.
     pub turn: Mutex<Option<TurnHandle>>,
+    /// Places for calls that pages of MCP servers make.
+    pub(crate) page_calls: tokio::sync::Semaphore,
+    /// Ends them.
+    pub(crate) page_stop: Mutex<CancellationToken>,
     /// Background tasks.
     pub tasks: Mutex<BTreeMap<String, TaskInfo>>,
     /// Idempotency keys for turn/send (PROTO-12).
@@ -1117,6 +1123,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         None => select_tools(builtins, custom, wanted.as_deref(), &mut cfg.items),
     };
 
+    let (tools, page_tools): (BTreeMap<_, _>, BTreeMap<_, _>) = tools.into_iter().partition(|(_, t)| t.of_server().is_none_or(|o| o.for_model));
+
     let sandbox_name = rt.cfg.sandbox.name().to_string();
     let mut prompt = system_prompt(&env, &cfg, meta.params.system_prompt.as_deref(), &sandbox_name);
     prompt.push_str(&crate::toolsearch::notice(&tools).unwrap_or_default());
@@ -1148,11 +1156,14 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         mask,
         found: Default::default(),
         guard_usage: Default::default(),
+        page_calls: tokio::sync::Semaphore::new(crate::mcp_pages::MAX_CALLS),
+        page_stop: Mutex::new(rt.stopping.child_token()),
         env,
         live: Mutex::new(Live {
             policy: pol,
             deny_rules,
             tools,
+            page_tools: page_tools.into_values().collect(),
             usage: Usage::default(),
             cached: None,
             room: None,

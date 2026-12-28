@@ -174,5 +174,7 @@ function composer(of) {
   files.changed = draw;
   requestAnimationFrame(grow);
   draw();
-  return { node: form, box, draw, held: () => sending || Dictation.busy, full: (c) => context.replaceChildren(...[ring(c)].filter(Boolean)), put: (text) => { Dictation.put(box, text); box.focus(); } };
+  return { node: form, box, draw, held: () => sending || Dictation.busy, full: (c) => context.replaceChildren(...[ring(c)].filter(Boolean)), put: (text) => { Dictation.put(box, text); box.focus(); },
+    /** A whole command. Words of a person that wait in the box are not lost for it. */
+    offer: (command) => { if (box.value.trim()) throw new Error('Send or clear what is in the message box first.'); box.value = command; changed(); box.focus(); } };
 }

@@ -37,6 +37,9 @@ pub enum ProgramPart {
     /// Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
     /// form. Any answer without an error says that it got there; one with `retry` has it sent again.
     Telemetry,
+    /// A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
+    /// output is what it shows now.
+    Panel,
 }
 
 /// Parameters of the notification `program.asked`, which goes to the program that serves the part and to nobody else.

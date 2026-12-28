@@ -56,6 +56,8 @@ const SCRIPTS: &[(&str, &[u8])] = &[
     ("/session.js", include_bytes!("../web/session.js")),
     ("/usage.js", include_bytes!("../web/usage.js")),
     ("/pages.js", include_bytes!("../web/pages.js")),
+    ("/plugin-panels.js", include_bytes!("../web/plugin-panels.js")),
+    ("/page-frame.js", include_bytes!("../web/page-frame.js")),
     ("/attempts.js", include_bytes!("../web/attempts.js")),
     ("/agents.js", include_bytes!("../web/agents.js")),
     ("/schedules.js", include_bytes!("../web/schedules.js")),
@@ -68,6 +70,13 @@ const SCRIPTS: &[(&str, &[u8])] = &[
 /// dictation, and the browser asks the person first.
 const NOTHING: &str = "camera=(), microphone=(), geolocation=()";
 const DICTATION: &str = "camera=(), microphone=(self), geolocation=()";
+
+/// The rules for pages of plugins and MCP servers. The browser gives them an origin that belongs to nobody, so they reach
+/// neither the app around them nor its cookie, and lets them load and send nothing. `frame-src` of the app keeps them from
+/// going elsewhere.
+const FRAMED: &str = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+                      img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; \
+                      base-uri 'none'; frame-ancestors 'self'; require-trusted-types-for 'script'; trusted-types default";
 
 /// Settings of the web app's address.
 #[derive(Clone, Default)]
@@ -271,16 +280,18 @@ struct Reply {
     media_type: &'static str,
     cookie: Option<String>,
     permissions: &'static str,
+    /// The page in which pages of others are shown, and no other one, goes into a frame.
+    framed: bool,
     body: Vec<u8>,
 }
 
 impl Reply {
     fn file(media_type: &'static str, body: &'static [u8]) -> Reply {
-        Reply { status: "200 OK", media_type, cookie: None, permissions: NOTHING, body: body.into() }
+        Reply { status: "200 OK", media_type, cookie: None, permissions: NOTHING, framed: false, body: body.into() }
     }
 
     fn json(status: &'static str, body: Value) -> Reply {
-        Reply { status, media_type: "application/json", cookie: None, permissions: NOTHING, body: body.to_string().into() }
+        Reply { status, media_type: "application/json", cookie: None, permissions: NOTHING, framed: false, body: body.to_string().into() }
     }
 
     fn error(status: &'static str, message: &str) -> Reply {
@@ -378,6 +389,8 @@ impl App {
             ("GET", "/app.css") => Reply::file(CSS, include_bytes!("../web/app.css")),
             ("GET", "/code.css") => Reply::file(CSS, include_bytes!("../web/code.css")),
             ("GET", "/signin.js") => Reply::file(JS, include_bytes!("../web/signin.js")),
+            // Anybody gets it, as it is empty: a frame with an origin of its own has no cookie to show.
+            ("GET", "/frame") => Reply { framed: true, ..Reply::file(HTML, include_bytes!("../web/frame.html")) },
             ("GET", "/mark.svg") => Reply::file("image/svg+xml", include_bytes!("../web/mark.svg")),
             // Without anything of the user's: browsers ask for the manifest without the cookie.
             ("GET", "/manifest.webmanifest") => Reply::file("application/manifest+json", include_bytes!("../web/manifest.webmanifest")),
@@ -628,7 +641,7 @@ impl App {
         let sockets: Vec<String> = named.map(|o| o.replacen("http", "ws", 1)).collect();
         format!(
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' {}; \
-             manifest-src 'self'; worker-src 'self'; \
+             manifest-src 'self'; worker-src 'self'; frame-src 'self'; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types stewpot-worker",
             sockets.join(" ")
         )
@@ -726,13 +739,14 @@ async fn send<S: AsyncWrite + Unpin>(app: &App, stream: &mut S, r: Reply) -> std
     let cookie = r.cookie.map(|c| format!("set-cookie: {c}\r\n")).unwrap_or_default();
     let head = format!(
         "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{cookie}content-security-policy: {}\r\n\
-         x-content-type-options: nosniff\r\nx-frame-options: DENY\r\nreferrer-policy: no-referrer\r\nx-robots-tag: noindex\r\n\
+         x-content-type-options: nosniff\r\nx-frame-options: {}\r\nreferrer-policy: no-referrer\r\nx-robots-tag: noindex\r\n\
          cross-origin-opener-policy: same-origin\r\ncross-origin-resource-policy: same-origin\r\n\
          permissions-policy: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
         r.status,
         r.media_type,
         r.body.len(),
-        app.policy(),
+        if r.framed { FRAMED.into() } else { app.policy() },
+        if r.framed { "SAMEORIGIN" } else { "DENY" },
         r.permissions,
     );
     let write = async {

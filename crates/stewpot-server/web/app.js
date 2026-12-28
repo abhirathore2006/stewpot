@@ -1,9 +1,9 @@
 'use strict';
 // The frame: the list at the side, which page is shown, finding everything, and keys.
 
-const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, attempts: attemptsAll, copies, untrusted, devices, more: morePage() };
+const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, attempts: attemptsAll, copies, untrusted, panels: panelsPage(), devices, more: morePage() };
 /** The pages at the bottom of the side, and those that are found under More. */
-const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['attempts', 'copies', 'untrusted', 'devices'];
+const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['attempts', 'copies', 'panels', 'untrusted', 'devices'];
 /** Screens about one thing. */
 const ONE = { artifact, copy, rewind, attempts: attemptsOf };
 let screen = null, shown = '', round = 0, waitingCount = 0;
@@ -192,7 +192,7 @@ function requestsPage() {
   };
 }
 function morePage() {
-  const about = { attempts: 'Tasks that several models or agents did at once, side by side', copies: 'Separate copies of a project in which sessions work', untrusted: 'Files that were changed after untrusted content was read', devices: 'Browsers that are signed in here' };
+  const about = { attempts: 'Tasks that several models or agents did at once, side by side', copies: 'Separate copies of a project in which sessions work', panels: 'What plugins show by themselves, for all sessions', untrusted: 'Files that were changed after untrusted content was read', devices: 'Browsers that are signed in here' };
   return { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, EXTRA.map((k) => el('li', null, el('a', { class: 'open with-icon', href: `#/${k}` }, icon(k), el('span', null, el('h3', null, SCREENS[k].title), el('p', { class: 'small quiet' }, about[k])))))), el('p', null, button('Keys of this app', showKeys, 'plain'))] };
 }
 

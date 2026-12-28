@@ -74,6 +74,18 @@ class GuardrailLook:
 
 
 @dataclass(frozen=True)
+class PanelCall:
+    """What a panel is asked."""
+
+    act: str
+    """What a person pressed or sent, or nothing."""
+    values: Dict[str, str]
+    """What they filled in."""
+    session_id: Optional[str] = None
+    """The session it is beside."""
+
+
+@dataclass(frozen=True)
 class SpeechCall:
     """A recording to turn into text: ``audio/wav``, ``audio/flac``, ``audio/ogg`` or ``audio/mpeg``."""
 
@@ -106,6 +118,7 @@ ToolHandler = Callable[[Dict[str, Any]], Union[str, Awaitable[str]]]
 HookHandler = Callable[[Dict[str, Any]], Union[None, Dict[str, Any], Awaitable[Optional[Dict[str, Any]]]]]
 GuardrailHandler = Callable[[GuardrailLook], Union[str, bool, None, Awaitable[Union[str, bool, None]]]]
 ChannelHandler = Callable[[Dict[str, Any]], Any]
+PanelHandler = Callable[[PanelCall], Union[List[Any], Dict[str, Any], Awaitable[Union[List[Any], Dict[str, Any]]]]]
 SpeechHandler = Callable[[SpeechCall], Union[str, Awaitable[str]]]
 TelemetryHandler = Callable[[str, Dict[str, Any]], Union[None, Awaitable[None]]]
 ModelHandler = Callable[[Dict[str, Any], ModelStream], Union[str, Dict[str, Any], Awaitable[Union[str, Dict[str, Any]]]]]
@@ -182,6 +195,18 @@ class Extension:
             await _done(fn(given))
 
         return self._serve("channel", name, ask)
+
+    def panel(self, name: str) -> Callable[[PanelHandler], PanelHandler]:
+        """Say what a panel in the manifest shows now, as its blocks or a whole view with ``blocks`` and ``again_secs``.
+
+        ``call.act`` names the button or form that a person used there, or is empty.
+        """
+
+        async def ask(fn: PanelHandler, given: Dict[str, Any], session: Optional[str]) -> Any:
+            shown = await _done(fn(PanelCall(given.get("act") or "", given.get("values") or {}, session)))
+            return {"blocks": shown} if isinstance(shown, list) else shown
+
+        return self._serve("panel", name, ask)
 
     def speech(self, name: str) -> Callable[[SpeechHandler], SpeechHandler]:
         """Turn a recording into text, for a ``[speech]`` part in the manifest."""

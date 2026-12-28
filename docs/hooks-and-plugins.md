@@ -387,6 +387,60 @@ await pot.run();
 
 [Python and Rust](sdks.md#the-program-of-a-plugin) have the same.
 
+**It can show something.** A panel is described as data, and every client draws it with its own parts:
+
+```toml
+[panels.status]
+title = "Releases"                   # beside the conversation, under Plugins
+
+[panels.board]
+title = "All releases"
+place = "page"                       # by itself, under More
+```
+
+```ts
+pot.panel('status', async ({ act, values }) => {
+  if (act === 'plan') await plan(values.version);
+  return [
+    { type: 'text', text: 'Version 1.4 waits for its tests', tone: 'warning' },
+    { type: 'table', columns: ['Step', 'State'], rows: [[{ text: 'build' }, { text: 'done', tone: 'good' }]] },
+    { type: 'buttons', buttons: [{ label: 'Write the notes', command: '/acme.notes 1.4' }] },
+    { type: 'form', act: 'plan', label: 'Plan a release', fields: [{ name: 'version', label: 'Version' }] },
+  ];
+});
+```
+
+There are headings, texts, lists, tables, progress, buttons and forms. A button or form with an `act` is told to the plugin's program and to
+nobody else. One with a `command` puts a command of the same plugin into the message box, where you send it or not. The plugin is always
+named, all of it is shown as text, and nothing in a panel can approve anything. To have it asked again while somebody looks, give
+`{ blocks, again_secs: 30 }`; 5 is the least. Forms have no field for passwords: ask for a secret in the
+[settings](#settings-of-a-plugin) instead.
+
+In the terminal the same panel is `/panel acme.status`, and `/panel acme.status plan version=1.4` sends the form. Outside of it,
+`stewpot plugin panel acme.board` does this. Programs use `panel/list`, `panel/show` and `panel/act`.
+
+**A page of its own** is for what these parts cannot draw, such as a chart. Name an HTML file with all of its scripts and styles in it, up to
+4 MB:
+
+```toml
+[panels.status]
+title = "Releases"
+page = "ui/status.html"
+```
+
+The web and desktop apps show it in place of the parts, and the terminal goes on with those. The page speaks
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps), so its libraries work here:
+
+- It gets what the program gives as `data`, `{ blocks, data: { days: [3, 5] } }`, as `structuredContent` of `ui/notifications/tool-result`: at the start,
+  and again at each `again_secs`.
+- `tools/call` with the name of an act tells the program, as a button does, and gives back its `data`.
+- `ui/message` puts a command of the same plugin into the message box. `ui/open-link` shows you an address with `https://` and opens it if you agree.
+  Both only right after a click or a key.
+- The colours of your theme come as the standard's variables, such as `--color-text-primary`.
+
+The browser gives the page an origin of its own, without your sign-in, without storage and **without any network**. What it needs from elsewhere, its
+program gets. It cannot take the keyboard by itself. The file is part of what you approve at install.
+
 **You choose these four.** They get what is yours, so installing the plugin does not turn them on:
 
 | Part | It gets | You choose it with |

@@ -85,7 +85,7 @@ function sessionScreen(id) {
   const title = el('h1', { class: 'target' }, 'Session'), status = el('p', { class: 'sub' }), marks = el('span', { class: 'marks' });
   const parts = el('div', { class: 'parts', role: 'group', 'aria-label': 'Parts of the session' }, Object.entries(TABS).map(([k, t]) => el('a', { class: 'part', href: sessionLink(id, k), title: t, 'data-part': k }, icon(k), el('span', null, t))));
   const need = el('p', { class: 'problem', hidden: true }, 'No model is set up, so nothing answers here. ', el('a', { href: '#/new' }, 'How to set one up'));
-  const talk = conversationView(id, { info: () => info, onFile: (path) => { location.hash = sessionLink(id, 'changes', path); } });
+  const talk = conversationView(id, { info: () => info, onFile: (path) => { location.hash = sessionLink(id, 'changes', path); }, offer: may('send_turns') && ((text) => { write.offer(text); toast('The page wrote this message. Read it before you send it.'); }) });
   const external = () => info?.external_agent;
   const change = async (method, params) => { await listen(id); info = await call(method, { session_id: id, ...params }); drawAll(); };
 
@@ -170,7 +170,8 @@ function sessionScreen(id) {
     need.hidden = usualModel !== null;
     write.draw();
     write.full(Logic.contextOf(l.events, list?.models));
-    const tickets = busy && may('answer_approvals') ? [...pending.values()].map((e) => (e.type === 'approval.requested' ? approvalTicket : questionTicket)({ ...e, requested_at: e.ts, agent: info.agent }, () => {})) : [];
+    // A page can ask while the agent does nothing. Other requests end with the turn.
+    const tickets = may('answer_approvals') ? [...pending.values()].filter((e) => busy || e.cause === 'mcp_page').map((e) => (e.type === 'approval.requested' ? approvalTicket : questionTicket)({ ...e, requested_at: e.ts, agent: info.agent }, () => {})) : [];
     // Putting the same form back would take the keyboard away from it.
     if (tickets.length !== talk.open.children.length || tickets.some((t, i) => t !== talk.open.children[i])) talk.open.replaceChildren(...tickets);
     if (!screenIsPage()) document.title = `${waitingCount ? `(${waitingCount}) ` : ''}${title.textContent} - Stewpot`;
@@ -178,10 +179,11 @@ function sessionScreen(id) {
   function follow(e) {
     switch (e.type) {
       case 'turn.started': busy = true; if (info) info.state = 'running'; break;
-      case 'turn.finished': busy = false; pending.clear(); if (info) info.state = 'idle'; break;
+      case 'turn.finished': busy = false; for (const [k, p] of pending) if (p.cause !== 'mcp_page') pending.delete(k); if (info) info.state = 'idle'; break;
       case 'session.closed': busy = false; if (info) info.state = 'closed'; break;
       case 'mode.changed': if (info) info.mode = e.to; break;
       case 'approval.requested': case 'question.requested': pending.set(e.request_id, e); break;
+      case 'tool.finished': for (const [k, p] of pending) if (p.call_id && p.call_id === e.call_id) pending.delete(k); break;
       case 'approval.resolved': pending.delete(e.request_id); approvalNodes.delete(e.request_id); break;
       case 'question.resolved': pending.delete(e.request_id); questionNodes.delete(e.request_id); break;
       default: return false;
@@ -196,6 +198,8 @@ function sessionScreen(id) {
   };
   ears.add(hear);
 
+  /** A session also waits when a page asked and no turn runs. That is no work to stop or to add to. */
+  const works = (i) => i.state === 'running' || (i.state === 'waiting' && (busy || ![...pending.values()].some((p) => p.cause === 'mcp_page')));
   async function load(all) {
     info = await call('session/get', { session_id: id });
     await readLog(id, all);
@@ -205,7 +209,7 @@ function sessionScreen(id) {
     for (const e of l.events) follow(e);
     // A turn that was cut off has no end in the log.
     info = await call('session/get', { session_id: id });
-    busy = info.state === 'running' || info.state === 'waiting';
+    busy = works(info);
     talk.begin(l.events, { from: l.from, older: () => load(true) });
     talk.settle(busy);
     if (notPutBack.has(id)) talk.note(`Not put back to how it was before the first run: ${leftOutText(notPutBack.get(id))}`);
@@ -213,20 +217,27 @@ function sessionScreen(id) {
     talk.toEnd();
     models().then((m) => { list = m; drawAll(); }).catch(() => {});
     learn();
-    if (busy && may('read_events')) await listen(id);
+    if ((busy || pending.size) && may('read_events')) await listen(id);
   }
   async function poll() {
     if (loading) { await load(); return; }
     if (l.live) return;
     const now = await call('session/get', { session_id: id });
-    if (now.state === 'running' || now.state === 'waiting') { info = now; busy = true; await listen(id); drawAll(); return; }
+    if (now.state === 'running' || now.state === 'waiting') {
+      // What it waits for is in the events that come with this.
+      await listen(id);
+      info = await call('session/get', { session_id: id });
+      busy = works(info);
+      drawAll();
+      return;
+    }
     await catchUp(id);
   }
 
   const back = el('a', { class: 'icon-button only-phone', href: '#/sessions', 'aria-label': 'All sessions' }, icon('back'));
   const node = el('div', { class: 'session' }, el('header', { class: 'top' }, back, el('div', { class: 'names' }, title, status), parts), talk.node,
     el('div', { class: 'write' }, need, may('send_turns') ? write.node : el('p', { class: 'quiet' }, 'This browser may read this session, but not write to it.')));
-  const ctx = { mention: (path) => write.put(`@${path}`), began: () => poll().catch(() => {}) };
+  const ctx = { mention: (path) => write.put(`@${path}`), offer: may('send_turns') && ((command) => { write.offer(command); if (phone.matches) location.hash = sessionLink(id); }), began: () => poll().catch(() => {}) };
   const panel = sessionPanel(id, ctx);
   view = { id };
   $('screen').replaceChildren(node);

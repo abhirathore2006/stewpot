@@ -1357,6 +1357,8 @@ export interface EventToolFinished extends EventBase {
   duration_ms: number;
   /** Pointer to the full output when it was truncated (TOOL-11). */
   output_ref?: string | null;
+  /** The MCP server brings a page for this result: `mcp/page`. */
+  page?: boolean;
   /** Task handle for long-running tools. */
   task_id?: string | null;
 }
@@ -2914,6 +2916,54 @@ export interface McpListResult {
   servers: McpServerInfo[];
 }
 
+/**
+ * `mcp/page_call` parameters: a page calls a tool of its own server. The call goes through the policy of the session,
+ * so it can wait for the user. The model does not see it.
+ */
+export interface McpPageCallParams {
+  /** Session. */
+  session_id: SessionId;
+  /** The call that the page is for. */
+  call_id: string;
+  /** The tool, by the server's name for it. The server must offer it to pages. */
+  name: string;
+  /** Arguments: an object. */
+  arguments?: unknown;
+}
+
+/** `mcp/page_call` result. */
+export interface McpPageCallResult {
+  /** `content`, `structuredContent` and `isError`, as a page expects them. A refusal is an error in here. */
+  result: unknown;
+}
+
+/** `mcp/page` parameters: a tool call whose result comes with a page of its MCP server (MCP Apps). */
+export interface McpPageParams {
+  /** Session. */
+  session_id: SessionId;
+  /** The call. Its `tool.finished` has `page`. */
+  call_id: string;
+}
+
+/**
+ * `mcp/page` result. All of it is from the server or made for it. Show the page only in a frame with an origin of
+ * its own and without network.
+ */
+export interface McpPageResult {
+  /** The page. */
+  html: string;
+  /** Name of the server. */
+  server: string;
+  /** The tool, by the server's name for it. */
+  tool: string;
+  /** What to call it. */
+  title: string;
+  /** The arguments of the call, for `ui/notifications/tool-input`. */
+  arguments: unknown;
+  /** Its result, for `ui/notifications/tool-result`: `content`, `structuredContent` if it was kept, `isError`. */
+  result: unknown;
+}
+
 /** One MCP server, as `mcp/list` shows it (MCP-33). */
 export interface McpServerInfo {
   /** Name. */
@@ -3330,6 +3380,215 @@ export interface OwnHookOutput {
   reason?: string | null;
 }
 
+/** `panel/act` parameters: a person pressed a button or sent a form. */
+export interface PanelActParams {
+  /** The plugin. */
+  plugin: string;
+  /** The panel. */
+  name: string;
+  /** The `act` of the button or form. */
+  act: string;
+  /** The session it is beside. */
+  session_id?: SessionId | null;
+  /** What was filled in, by the names of the fields. A switch is `true` or `false`. */
+  values?: { [key: string]: string };
+}
+
+/** A heading. */
+export interface PanelBlockHeading {
+  type: "heading";
+  /** The words. */
+  text: string;
+}
+
+/** A paragraph. Line breaks count. */
+export interface PanelBlockText {
+  type: "text";
+  /** The words. */
+  text: string;
+  /** What they say besides. */
+  tone?: PanelTone;
+}
+
+/** Items below each other. */
+export interface PanelBlockList {
+  type: "list";
+  /** The items. */
+  items: PanelItem[];
+}
+
+/** A table. */
+export interface PanelBlockTable {
+  type: "table";
+  /** The heads of the columns. */
+  columns: string[];
+  /** The rows, each with a cell for every column. */
+  rows: PanelText[][];
+}
+
+/** How far something is. */
+export interface PanelBlockProgress {
+  type: "progress";
+  /** What it is about. */
+  label: string;
+  /** From 0 to 1. */
+  value: number;
+}
+
+/** Buttons beside each other. */
+export interface PanelBlockButtons {
+  type: "buttons";
+  /** The buttons. */
+  buttons: PanelButton[];
+}
+
+/** Fields, and a button that sends them. */
+export interface PanelBlockForm {
+  type: "form";
+  /** Given to `panel/act`. */
+  act: string;
+  /** What the button says. */
+  label: string;
+  /** The fields. */
+  fields: PanelField[];
+}
+
+/** A part of a panel. */
+export type PanelBlock =
+  | PanelBlockHeading
+  | PanelBlockText
+  | PanelBlockList
+  | PanelBlockTable
+  | PanelBlockProgress
+  | PanelBlockButtons
+  | PanelBlockForm;
+
+/** A button. It has either `act` or `command`. */
+export interface PanelButton {
+  /** What it says. */
+  label: string;
+  /** Given to `panel/act`, which tells the plugin and nobody else. */
+  act?: string | null;
+  /**
+   * Put this into the message box, such as `/acme.release 1.4`. It is one of the plugin's own commands, and a person
+   * sends it, never the client.
+   */
+  command?: string | null;
+  /** Ask this before it is done. */
+  confirm?: string | null;
+}
+
+/** A field of a form. */
+export interface PanelField {
+  /** Its name in the `values`. */
+  name: string;
+  /** What it is for. */
+  label: string;
+  /** What kind it is. */
+  kind?: PanelFieldKind;
+  /** For a choice. */
+  options?: string[];
+  /** What is in it. */
+  value?: string;
+}
+
+/** What kind of field it is. */
+export type PanelFieldKind =
+  | "text" // A line of text. There is none for passwords: a plugin gets secrets as settings, and never sees them.
+  | "lines" // Several lines.
+  | "switch" // On or off.
+  | "choice"; // One of the `options`.
+
+/** A panel that a plugin has. */
+export interface PanelInfo {
+  /** The plugin. Show it with the panel, always. */
+  plugin: string;
+  /** Its name in the plugin. */
+  name: string;
+  /** Its title, for people. Show it as text. */
+  title: string;
+  /** Where it is shown. */
+  place: PanelPlace;
+  /**
+   * It has a page as well, which `panel/page` gives. A client that cannot keep a page away from everything else shows
+   * what `panel/show` gives.
+   */
+  page?: boolean;
+}
+
+/** Something in a list. */
+export interface PanelItem {
+  /** The words. */
+  text: string;
+  /** More about it. */
+  note?: string | null;
+  /** What they say besides. */
+  tone?: PanelTone;
+}
+
+/** `panel/list` parameters. */
+export interface PanelListParams {
+  /** Those beside this session. Without it, those that are by themselves. */
+  session_id?: SessionId | null;
+}
+
+/** `panel/list` result. */
+export interface PanelListResult {
+  /** The panels. */
+  panels: PanelInfo[];
+}
+
+/** `panel/page` result. */
+export interface PanelPageResult {
+  /**
+   * The page, with scripts and styles in it. Show it only in a frame with an origin of its own and no network. It
+   * speaks as a view of MCP Apps does: `tools/call` is `panel/act`, and `structuredContent` is the `data` of what
+   * comes back.
+   */
+  html: string;
+}
+
+/** Where a panel is shown. */
+export type PanelPlace =
+  | "session" // Beside the conversation of a session that has the plugin.
+  | "page"; // By itself, for all sessions.
+
+/** `panel/show` parameters. */
+export interface PanelShowParams {
+  /** The plugin. */
+  plugin: string;
+  /** The panel. */
+  name: string;
+  /** The session it is beside. Needed for one with the place `session`, and only there. */
+  session_id?: SessionId | null;
+}
+
+/** A text with a tone. */
+export interface PanelText {
+  /** The words. */
+  text: string;
+  /** What they say besides. */
+  tone?: PanelTone;
+}
+
+/** What a text says besides its words. Never only by its colour. */
+export type PanelTone =
+  | "plain" // Nothing more.
+  | "quiet" // Less important.
+  | "good" // It went well.
+  | "warning" // Look at it.
+  | "bad"; // It went wrong.
+
+/** What a panel shows now. All of it is text from a plugin: show it as text, and not as HTML or Markdown. */
+export interface PanelView {
+  /** Ask again after so many seconds, while a person can see it. 5 at least. Without it, only when they ask. */
+  again_secs?: number | null;
+  /** From top to bottom. */
+  blocks?: PanelBlock[];
+  /** For the page of the panel, if it has one. Nothing else shows it. */
+  data?: unknown;
+}
+
 /** Kind of parent link. */
 export type ParentKind =
   | "fork" // Forked from an earlier event.
@@ -3499,7 +3758,8 @@ export type ProgramPart =
   | "speech" // Speech to text. The input has the recording as `data` in base64, its `media_type`, and the `language` if it is
   | "provider" // A model. The input is the request: `model`, `system`, `messages`, `tools`, `max_tokens`, `temperature` and
   | "memory" // Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
-  | "telemetry"; // Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
+  | "telemetry" // Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
+  | "panel"; // A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
 
 /** `program/stream` parameters: a piece of a model's answer, before all of it is there. */
 export interface ProgramStreamParams {
@@ -5143,6 +5403,8 @@ export interface Methods {
   "initialize": { params: InitializeParams; result: InitializeResult };
   "masking/try": { params: MaskingTryParams; result: MaskingTryResult };
   "mcp/list": { params: Empty; result: McpListResult };
+  "mcp/page": { params: McpPageParams; result: McpPageResult };
+  "mcp/page_call": { params: McpPageCallParams; result: McpPageCallResult };
   "memory/add": { params: MemoryAddParams & IdempotencyKey; result: MemoryItem };
   "memory/erase": { params: MemoryRef & IdempotencyKey; result: Empty };
   "memory/list": { params: MemoryListParams; result: MemoryListResult };
@@ -5154,6 +5416,10 @@ export interface Methods {
   "notification/set": { params: NotificationSetParams; result: NotificationSetResult };
   "notification/test": { params: Empty; result: Empty };
   "notification/watching": { params: NotificationWatchingParams; result: Empty };
+  "panel/act": { params: PanelActParams; result: PanelView };
+  "panel/list": { params: PanelListParams; result: PanelListResult };
+  "panel/page": { params: PanelShowParams; result: PanelPageResult };
+  "panel/show": { params: PanelShowParams; result: PanelView };
   "plugin/list": { params: Empty; result: PluginListResult };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
@@ -5267,6 +5533,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "initialize": null,
   "masking/try": "read_events",
   "mcp/list": "read_events",
+  "mcp/page": "read_events",
+  "mcp/page_call": "send_turns",
   "memory/add": "manage_config",
   "memory/erase": "manage_config",
   "memory/list": "read_events",
@@ -5278,6 +5546,10 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "notification/set": "administer",
   "notification/test": "administer",
   "notification/watching": "read_events",
+  "panel/act": "send_turns",
+  "panel/list": "read_events",
+  "panel/page": "read_events",
+  "panel/show": "read_events",
   "plugin/list": "manage_config",
   "policy/explain": "read_events",
   "policy/get": "read_events",

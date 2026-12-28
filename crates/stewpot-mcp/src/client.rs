@@ -46,6 +46,8 @@ pub struct ClientOptions {
     pub env_allow: Vec<String>,
     /// Where the user's sign-ins to servers over HTTP are kept (MCP-8). Without it, none is used.
     pub sign_ins: Option<SignIns>,
+    /// Say that pages of MCP Apps are shown.
+    pub pages: bool,
     /// How a server on this computer is started.
     pub run: ServerRun,
     /// `clientInfo.name`.
@@ -62,6 +64,7 @@ impl Default for ClientOptions {
             try_stateless: true,
             env_allow: Vec::new(),
             sign_ins: None,
+            pages: false,
             run: ServerRun::default(),
             client_name: "stewpot".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
@@ -269,6 +272,11 @@ impl McpClient {
         Ok(out)
     }
 
+    /// Read a resource and return the raw result object.
+    pub async fn read_resource(&self, uri: &str, opts: &CallOptions) -> Result<Value, McpError> {
+        self.request("resources/read", Some(json!({ "uri": uri })), opts).await
+    }
+
     /// Call a tool and return the raw result object.
     pub async fn call_tool(&self, name: &str, arguments: Value, opts: &CallOptions) -> Result<Value, McpError> {
         let mut until = tokio::time::Instant::now() + opts.timeout.unwrap_or(self.opts.request_timeout);
@@ -331,5 +339,9 @@ impl McpClient {
 impl CallTarget for McpClient {
     async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError> {
         McpClient::call_tool(self, tool, arguments, &opts).await
+    }
+
+    async fn read_resource(&self, uri: &str, opts: CallOptions) -> Result<Value, McpError> {
+        McpClient::read_resource(self, uri, &opts).await
     }
 }

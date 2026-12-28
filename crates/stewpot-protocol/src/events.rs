@@ -391,6 +391,9 @@ pub enum EventKind {
         task_id: Option<String>,
         /// Duration in milliseconds.
         duration_ms: u64,
+        /// The MCP server brings a page for this result: `mcp/page`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        page: bool,
     },
     /// A file changed (TOOL-4).
     #[serde(rename = "file.changed")]

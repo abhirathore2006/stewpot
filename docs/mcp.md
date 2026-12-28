@@ -142,6 +142,33 @@ in your `config.toml`, like `stewpot run`, but cannot bring others. Runs of a sc
 [spec]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 [cimd]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration
 
+## Pages for results
+
+Some servers bring a page for the result of a tool, such as a chart or a form ([MCP Apps][apps]). The web and desktop apps show it at the call,
+with the server's name. The agent and the terminal get the text of the result, as before.
+
+- The page is in a frame with an origin of its own. It has **no network**, no storage and none of your sign-in. Hosts and permissions that a server
+  asks for its page are not given, so a page that loads its scripts from elsewhere stays empty. Most have everything in one file. A browser that is too old to
+  hold a page off the network (Safari before 26, or an older Firefox) shows no pages.
+- It can call tools of its own server, and no others. These calls go through the same rules, hooks and guardrails as those of the agent. If you are
+  asked, the request says that a page asks. As the result was read from a server, a rule needs `after_untrusted = true` to allow
+  such calls [without asking](untrusted-content.md). They are in the log, and the agent does not hear of them. While the agent works, they have to wait.
+- Tools that a server has for its pages alone are never offered to the agent.
+- It can put a text into the empty message box, right after you pressed something in it. **Read it before you send it**: the agent takes what you send as
+  your own words.
+- It can ask to open an address with `https://`. You see the address first.
+
+To turn this off, write what follows in `config.toml`. Servers are then still told that pages can be shown, but none is.
+
+```toml
+[flags]
+"mcp.pages" = false
+```
+
+Programs find `page: true` in the event `tool.finished`, and use `mcp/page` and `mcp/page_call`. Show such a page only in a frame as strict as this one.
+
+[apps]: https://github.com/modelcontextprotocol/ext-apps
+
 ## When a server ends
 
 Every session that uses the server gets an event at once: its name, a short reason, and whether it is started again. The session

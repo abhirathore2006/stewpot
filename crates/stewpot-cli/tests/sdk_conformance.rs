@@ -112,8 +112,14 @@ fn the_scenarios_use_every_function() {
     }
 }
 
-#[tokio::test]
-async fn the_shared_scenarios_pass() {
+/// `call` is one large match over every function, which needs more than the stack of a test.
+#[test]
+fn the_shared_scenarios_pass() {
+    let run = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(all_pass());
+    std::thread::Builder::new().stack_size(16 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+async fn all_pass() {
     for s in scenarios() {
         if s["service"] == true {
             let pot = Pot::start(&s["model"], &[]).await;

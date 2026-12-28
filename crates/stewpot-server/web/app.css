@@ -710,3 +710,17 @@ dt { font-weight: 600; margin-bottom: .125rem; }
   .attempt-picks li { grid-template-columns: auto minmax(0, 1fr) 2rem; }
   .attempt-picks .limit { grid-row: 2; grid-column: 2; }
 }
+
+/* ------------------------------------------------------------------ panels of plugins */
+.only-read { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.plugin-panels { display: grid; gap: 1.5rem; }
+.panel-body > .plugin-panels { padding: 1rem; }
+.plugin-panel { min-width: 0; }
+.plugin-panel + .plugin-panel { border-top: 1px solid var(--line); padding-top: 1.5rem; }
+.plugin-panel .stack, .plugin-panel form { min-width: 0; }
+.plugin-panel progress { width: 100%; accent-color: var(--strong); }
+.plugin-panel .problem { padding: 0; }
+.plugin-table { border-collapse: collapse; }
+.plugin-table th, .plugin-table td { padding: .375rem .75rem .375rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.page-frame { display: block; width: 100%; height: 20rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--ground); }
+.result-page { margin: .25rem 0 .75rem; }

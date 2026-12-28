@@ -133,6 +133,7 @@ pub struct OfPlugin {
     pub(crate) program: Program,
     pub(crate) api: Vec<Api>,
     pub(crate) start: Start,
+    pub(crate) panels: std::collections::BTreeMap<String, crate::panels::PanelV2>,
 }
 
 /// What was done, and when.
@@ -581,7 +582,7 @@ fn start(rt: &Arc<Runtime>, (plugin, owner): (&str, &str), of: &OfPlugin, (mut c
             }
         }
     });
-    tokio::spawn({
+    let words = tokio::spawn({
         let r = r.clone();
         async move {
             let mut buf = [0u8; 4096];
@@ -596,7 +597,7 @@ fn start(rt: &Arc<Runtime>, (plugin, owner): (&str, &str), of: &OfPlugin, (mut c
     });
     r.say(&format!("started, process {}", child.id().unwrap_or(0)));
     let read = tokio::spawn(r.clone().read(rt.clone(), BufReader::new(stdout)));
-    tokio::spawn(r.clone().keep(rt.clone(), child, read, run, (of.program.seal.hash().to_string(), key, at)));
+    tokio::spawn(r.clone().keep(rt.clone(), child, (read, words), run, (of.program.seal.hash().to_string(), key, at)));
     Ok(r)
 }
 
@@ -939,7 +940,7 @@ impl Running {
         }
     }
 
-    async fn keep(self: Arc<Self>, rt: Arc<Runtime>, mut child: tokio::process::Child, read: tokio::task::JoinHandle<Option<&'static str>>, run: crate::confine::ServerRun, (hash, key, at): (String, String, SettingsAt)) {
+    async fn keep(self: Arc<Self>, rt: Arc<Runtime>, mut child: tokio::process::Child, (read, words): (tokio::task::JoinHandle<Option<&'static str>>, tokio::task::JoinHandle<()>), run: crate::confine::ServerRun, (hash, key, at): (String, String, SettingsAt)) {
         let pid = child.id().unwrap_or(0);
         let told = Arc::new(OnceLock::new());
         let off = async {
@@ -994,6 +995,8 @@ impl Running {
             Some(st) => format!("it ended by itself ({st})"),
             None => "it ended by itself".into(),
         });
+        // What it said last may still be on its way. Something that it started can hold that open for long.
+        let _ = tokio::time::timeout(Duration::from_secs(1), words).await;
         let tail = String::from_utf8_lossy(&lock(&self.tail)).lines().last().map(|l| l.chars().take(300).collect::<String>()).filter(|l| !l.trim().is_empty());
         let _ = self.over.set((tail.map_or(why.clone(), |t| format!("{why}. It said last: {t}")), true, Instant::now()));
         self.stop.cancel();

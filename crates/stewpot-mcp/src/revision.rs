@@ -69,9 +69,13 @@ pub struct Negotiated {
     pub instructions: Option<String>,
 }
 
-/// Capabilities this client advertises, except in a tool call that can ask the user: none (MCP-4).
-pub fn client_capabilities() -> Value {
-    json!({})
+/// Capabilities this client advertises, except in a tool call that can ask the user: pages of MCP Apps, if
+/// somebody shows them (MCP-4).
+pub fn client_capabilities(opts: &ClientOptions) -> Value {
+    match opts.pages {
+        true => json!({ "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": [crate::tools::PAGE_TYPE] } } }),
+        false => json!({}),
+    }
 }
 
 /// The `_meta` carried by every stateless request.
@@ -79,7 +83,7 @@ pub fn request_meta(opts: &ClientOptions) -> Value {
     json!({
         META_PROTOCOL_VERSION: STATELESS_REVISION,
         META_CLIENT_INFO: { "name": opts.client_name, "version": opts.client_version },
-        META_CLIENT_CAPABILITIES: client_capabilities(),
+        META_CLIENT_CAPABILITIES: client_capabilities(opts),
     })
 }
 
@@ -96,7 +100,10 @@ pub(crate) fn decorate(neg: Option<&Negotiated>, opts: &ClientOptions, params: O
     let meta = obj.entry("_meta").or_insert_with(|| Value::Object(Map::new()));
     if let (Value::Object(m), Value::Object(mut add)) = (meta, request_meta(opts)) {
         if let Some(own) = m.remove(META_CLIENT_CAPABILITIES) {
-            add.insert(META_CLIENT_CAPABILITIES.into(), own);
+            // On top of what every request says.
+            if let (Some(all), Value::Object(own)) = (add.get_mut(META_CLIENT_CAPABILITIES).and_then(Value::as_object_mut), own) {
+                all.extend(own);
+            }
         }
         m.extend(add);
     }
@@ -184,7 +191,7 @@ async fn handshake(client: &McpClient, opts: &ClientOptions) -> Result<Negotiate
     client.transport().set_protocol_version(None);
     let params = json!({
         "protocolVersion": HANDSHAKE_REVISION,
-        "capabilities": client_capabilities(),
+        "capabilities": client_capabilities(opts),
         "clientInfo": { "name": opts.client_name, "version": opts.client_version },
     });
     // `initialize` must not be cancelled.

@@ -47,6 +47,8 @@ from ._generated import (
     MaskingSpec,
     MaskingTryResult,
     McpListResult,
+    McpPageCallResult,
+    McpPageResult,
     MemoryItem,
     MemoryListResult,
     MessageSendResult,
@@ -55,6 +57,9 @@ from ._generated import (
     NotificationListResult,
     NotificationSetResult,
     NotificationType,
+    PanelListResult,
+    PanelPageResult,
+    PanelView,
     PluginListResult,
     PolicyExplainResult,
     PolicyGetResult,
@@ -695,6 +700,38 @@ class Mcp:
         """
         return cast(McpListResult, await self._client.request("mcp/list", {}))
 
+    async def page(self, *, session_id: SessionId, call_id: str) -> McpPageResult:
+        """The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+        `mcp/page`, needs the `read_events` scope.
+        """
+        return cast(McpPageResult, await self._client.request("mcp/page", {"session_id": session_id, "call_id": call_id}))
+
+    async def page_call(self, *, session_id: SessionId, call_id: str, name: str, arguments: Any = None) -> McpPageCallResult:
+        """A page of an MCP server calls a tool of that server, under the policy of the session.
+        `mcp/page_call`, needs the `send_turns` scope.
+        """
+        return cast(McpPageCallResult, await self._client.request("mcp/page_call", {"session_id": session_id, "call_id": call_id, "name": name, **_given({"arguments": arguments})}))
+
+
+class SessionMcp:
+    """``session.mcp``"""
+
+    def __init__(self, client: Caller, session_id: str) -> None:
+        self._client = client
+        self._id = session_id
+
+    async def page(self, call_id: str) -> McpPageResult:
+        """The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+        `mcp/page`, needs the `read_events` scope.
+        """
+        return cast(McpPageResult, await self._client.request("mcp/page", {"session_id": self._id, "call_id": call_id}))
+
+    async def page_call(self, *, call_id: str, name: str, arguments: Any = None) -> McpPageCallResult:
+        """A page of an MCP server calls a tool of that server, under the policy of the session.
+        `mcp/page_call`, needs the `send_turns` scope.
+        """
+        return cast(McpPageCallResult, await self._client.request("mcp/page_call", {"session_id": self._id, "call_id": call_id, "name": name, **_given({"arguments": arguments})}))
+
 
 class Memory:
     """``client.memory``"""
@@ -823,6 +860,45 @@ class Notifications:
         `notification/watching`, needs the `read_events` scope.
         """
         await self._client.request("notification/watching", _given({"session_id": session_id}))
+
+
+class Panels:
+    """``client.panels``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def act(
+        self,
+        *,
+        plugin: str,
+        name: str,
+        act: str,
+        session_id: Optional[SessionId] = None,
+        values: Optional[Dict[str, str]] = None,
+    ) -> PanelView:
+        """Tell the plugin of a panel that a person pressed a button or sent a form there. Gives what it shows then.
+        `panel/act`, needs the `send_turns` scope.
+        """
+        return cast(PanelView, await self._client.request("panel/act", {"plugin": plugin, "name": name, "act": act, **_given({"session_id": session_id, "values": values})}))
+
+    async def list(self, *, session_id: Optional[SessionId] = None) -> PanelListResult:
+        """The panels that plugins have, beside a session or by themselves.
+        `panel/list`, needs the `read_events` scope.
+        """
+        return cast(PanelListResult, await self._client.request("panel/list", _given({"session_id": session_id})))
+
+    async def page(self, *, plugin: str, name: str, session_id: Optional[SessionId] = None) -> PanelPageResult:
+        """The page of a panel that has one, for a frame that keeps it away from everything else.
+        `panel/page`, needs the `read_events` scope.
+        """
+        return cast(PanelPageResult, await self._client.request("panel/page", {"plugin": plugin, "name": name, **_given({"session_id": session_id})}))
+
+    async def show(self, *, plugin: str, name: str, session_id: Optional[SessionId] = None) -> PanelView:
+        """What a panel shows now. The program of the plugin is asked.
+        `panel/show`, needs the `read_events` scope.
+        """
+        return cast(PanelView, await self._client.request("panel/show", {"plugin": plugin, "name": name, **_given({"session_id": session_id})}))
 
 
 class Plugins:
@@ -1571,6 +1647,7 @@ class ClientApi:
         self.messages = Messages(client)
         self.models = Models(client)
         self.notifications = Notifications(client)
+        self.panels = Panels(client)
         self.plugins = Plugins(client)
         self.policy = Policy(client)
         self.programs = Programs(client)
@@ -1603,6 +1680,7 @@ class SessionApi:
         self.config = SessionConfig(client, session_id)
         self.context = SessionContext(client, session_id)
         self.files = SessionFiles(client, session_id)
+        self.mcp = SessionMcp(client, session_id)
         self.policy = SessionPolicy(client, session_id)
         self.questions = SessionQuestions(client, session_id)
         self.review = SessionReview(client, session_id)
@@ -1716,6 +1794,8 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "inbox/seen": ("inbox.seen", None),
     "masking/try": ("masking.check", None),
     "mcp/list": ("mcp.list", None),
+    "mcp/page": ("mcp.page", "mcp.page"),
+    "mcp/page_call": ("mcp.page_call", "mcp.page_call"),
     "memory/add": ("memory.add", None),
     "memory/erase": ("memory.erase", None),
     "memory/list": ("memory.list", None),
@@ -1726,6 +1806,10 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "notification/set": ("notifications.set", None),
     "notification/test": ("notifications.test", None),
     "notification/watching": ("notifications.watching", None),
+    "panel/act": ("panels.act", None),
+    "panel/list": ("panels.list", None),
+    "panel/page": ("panels.page", None),
+    "panel/show": ("panels.show", None),
     "plugin/list": ("plugins.list", None),
     "policy/explain": ("policy.explain", "policy.explain"),
     "policy/get": ("policy.get", "policy.get"),

@@ -35,7 +35,7 @@ from .client import (
     tool,
 )
 from .errors import StewpotError, TransportError
-from .extension import CommandCall, Extension, GuardrailLook, ModelStream, RetryLater, SpeechCall
+from .extension import CommandCall, Extension, GuardrailLook, ModelStream, PanelCall, RetryLater, SpeechCall
 from .fold import FoldedMessage, MessageFolder, fold_messages
 from .link import LinkConnection
 from .router import EventRouter

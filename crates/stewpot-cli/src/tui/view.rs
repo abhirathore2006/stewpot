@@ -41,6 +41,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("sessions", "Switch to another session in this folder, or to a subagent"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
+    ("panel", "What plugins show beside this session: /panel acme.status"),
     ("team", "What your named agents are doing, and what they cost"),
     ("output", "Show the last step's output in full (ctrl+o)"),
     ("quit", "Leave; you can resume the session later"),
@@ -747,7 +748,10 @@ impl App {
                     None => self.note(&format!("{path} changed")),
                 }
             }
-            EventKind::ToolFinished { tool, outcome, output, duration_ms, .. } => {
+            EventKind::ToolFinished { tool, outcome, output, duration_ms, page, .. } => {
+                if *page {
+                    self.note("This result comes with a page, which the web and desktop apps show.");
+                }
                 if let Some(s) = self.step(call) {
                     s.outcome = Some(*outcome);
                     s.output = output.clone();

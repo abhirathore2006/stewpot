@@ -218,6 +218,11 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     for p in client.plugins().list().await?.plugins {
         said.push(format!("{} {} {:?} {:?}", p.name, p.enabled, p.does, p.problem));
     }
+    // -- panels
+    for p in client.panels().list(Default::default()).await?.panels {
+        let shown = client.panels().show(PanelShowParams { plugin: p.plugin.clone(), name: p.name, session_id: None }).await?;
+        said.push(format!("{} from the plugin {}: {} parts", p.title, p.plugin, shown.blocks.len()));
+    }
     // -- telemetry
     for to in client.telemetry().get().await?.to {
         said.push(format!("{} {:?}", to.host, to.signals));

@@ -138,7 +138,7 @@ def check_capabilities():
     shapes = {
         ".rs": r"#\[(?:tokio::)?test\b[^\]]*\]\s*(?:(?:#\[(?!ignore)[^\]]*\]|//[^\n]*)\s*)*(?:async )?fn %s\(",
         ".py": r"(?:def %s\(|say\(\"%s\"\))",
-        ".mjs": r"^test\(\"%s\"",
+        ".mjs": r"^test\([\"']%s[\"']",
         ".sh": r"^say \"%s\"$",
     }
 

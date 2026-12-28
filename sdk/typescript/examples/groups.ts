@@ -154,6 +154,11 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   for (const c of (await client.changes.list({ limit: 20 })).changes) console.log(c.ts, c.user, c.action, c.kind, c.name, c.hash);
   // -- plugins
   for (const p of (await client.plugins.list()).plugins) console.log(p.name, p.enabled, p.does, p.problem);
+  // -- panels
+  for (const p of (await client.panels.list()).panels) {
+    const { blocks = [] } = await client.panels.show({ plugin: p.plugin, name: p.name });
+    console.log(`${p.title}, from the plugin ${p.plugin}:`, blocks.map((b) => (b.type === "text" ? b.text : b.type)));
+  }
   // -- telemetry
   for (const to of (await client.telemetry.get()).to) console.log(to.host, to.signals, to.content);
   // -- settings
