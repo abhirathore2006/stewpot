@@ -210,7 +210,8 @@ fn paths(line: &str, home: &Path) -> Vec<PathBuf> {
     out
 }
 
-#[cfg(test)]
+// With the paths of Unix. Elsewhere no push starts, as `git` is not found by that name.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
