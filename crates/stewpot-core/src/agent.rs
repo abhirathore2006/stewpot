@@ -1121,7 +1121,11 @@ fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, reason: &str, r
         m.unseen = crate::inbox::news(rt, &m, reason);
     }
     s.save_notes();
-    lock(&s.live).state = SessionState::Idle;
+    {
+        let mut live = lock(&s.live);
+        // A call of a page after it is not held to the time of this turn.
+        (live.state, live.time) = (SessionState::Idle, None);
+    }
     crate::subagent::turn_over(rt, s);
     let ended = lock(&s.turn).take();
     let _ = s.log.sync();
@@ -2183,7 +2187,10 @@ mod tests {
         let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: "/h".into(), project: None };
         let wall = |spec: &ToolSpec| crate::session::profile(&Default::default(), &env, &[], None, spec).limits.wall.as_secs();
         let long = |mut s: ToolSpec| { s.capabilities.timeout_ms = Some(3_600_000); s };
-        assert_eq!((wall(&crate::subagent::AgentTool.spec()), wall(&long(spec.clone()))), (3600, 600));
+        assert_eq!((wall(&crate::subagent::AgentTool.spec()), wall(&long(spec.clone()))), (3600, 3600));
+        let set = crate::config::LoadedConfig { limits: crate::limits::LimitsToml { time: Some(600), ..Default::default() }, ..Default::default() };
+        let held = |spec: &ToolSpec| crate::session::profile(&set, &env, &[], None, spec).limits.wall.as_secs();
+        assert_eq!((held(&crate::subagent::AgentTool.spec()), held(&long(spec.clone()))), (3600, 600));
         // Another tool may mean something else by the word.
         assert_eq!(of(&ToolSpec { name: "acme.wait".into(), ..spec }, json!({"timeout_ms": 500_000})), 120);
     }

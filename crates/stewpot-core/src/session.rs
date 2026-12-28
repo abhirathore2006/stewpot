@@ -824,8 +824,9 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         scratch: pad,
         ..cfg.command_limits()
     };
-    // The setting is about commands. A subagent or a script may take longer.
-    if decl.exec.allowed {
+    // The setting is about commands: a subagent or a script may take longer. And without one, a tool of the user's
+    // has the time that they gave it.
+    if decl.exec.allowed && (cfg.limits.time.is_some() || cfg.limit_caps.time.is_some()) {
         limits = limits.within();
     }
     let mut profile = SandboxProfile {

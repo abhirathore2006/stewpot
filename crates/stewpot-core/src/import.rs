@@ -124,7 +124,7 @@ fn imported_servers(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Pl
             // What it may use is as if it stood in Stewpot's own file at the same place.
             let from = if s.file.starts_with(ws) { Whose::Folder(ws.into()) } else { Whose::User };
             out.items.push(ConfigItem { kind: "mcp_server".into(), name, origin: origin.clone(), note: None });
-            let seal = std::sync::Arc::new(crate::plugins::Seal::of_files(&s.id, s.pinned));
+            let seal = std::sync::Arc::new(crate::plugins::Seal::of_server(&s.id, crate::plugins::Named { spec: s.spec.clone(), workspace: ws.into(), home: env.home.clone(), files: s.pinned }));
             out.mcp_servers.push(Loaded { spec: s.spec, from, own: vec![], part: None, seal: Some(seal) });
         }
     }
@@ -158,9 +158,7 @@ pub fn find_servers(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundServer
         for (name, s) in v.get(if toml { "mcp_servers" } else { "mcpServers" }).and_then(Value::as_object).into_iter().flatten() {
             match server(name, s, ws) {
                 Ok(spec) => {
-                    // Also what stands inside an argument or a variable, such as `--require ./x.js`.
-                    let words = spec.command.iter().chain(&spec.args).chain(spec.env.values()).flat_map(|w| std::iter::once(w.clone()).chain(words_in(w)));
-                    let pinned = if spec.command.is_some() { files_of(words.collect(), &ws.join(spec.cwd.as_deref().unwrap_or_default()), ws, home) } else { vec![] };
+                    let pinned = files_named(&spec, ws, home);
                     let id = sha256_hex(json!(["mcp_server", ws, file, spec, pinned]).to_string().as_bytes());
                     found.push(FoundServer { spec, file: file.clone(), pinned, id });
                 }
@@ -169,6 +167,22 @@ pub fn find_servers(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundServer
         }
     }
     (found, not)
+}
+
+/// The files in the project or the user's folder that a server's command names, with their hashes: also inside an
+/// argument or a variable, such as `--require ./x.js`.
+pub(crate) fn files_named(spec: &McpServerSpec, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
+    if spec.command.is_none() {
+        return vec![];
+    }
+    let mut words = vec![];
+    for w in spec.command.iter().chain(&spec.args).chain(spec.env.values()) {
+        words.push(w.clone());
+        // With a space in it, too.
+        words.extend(w.split_once('=').map(|(_, path)| path.to_string()));
+        words.extend(words_in(w));
+    }
+    files_of(words, &ws.join(spec.cwd.as_deref().unwrap_or_default()), ws, home)
 }
 
 /// One server as Claude Code, Codex and Cursor write it. What Stewpot would do otherwise than they is refused.
@@ -651,6 +665,15 @@ mod tests {
         std::fs::write(ws.join("serve.js"), "2").unwrap();
         assert!(seal.check().unwrap_err().contains("serve.js changed"));
         std::fs::write(ws.join("serve.js"), "1").unwrap();
+        // One that was not there when it was approved is as new as a changed one.
+        gh("\"serve.js\", \"--env-file-if-exists=.env\"");
+        approvals.set(&[find_servers("claude", ws, &home).0[0].id.clone()], true).unwrap();
+        let seal = load("claude")[0].seal.clone().unwrap();
+        assert!(seal.check().is_ok());
+        std::fs::write(ws.join(".env"), "NODE_OPTIONS=--require ./x.js").unwrap();
+        assert!(seal.check().unwrap_err().contains(".env changed"));
+        std::fs::remove_file(ws.join(".env")).unwrap();
+        gh("\"serve.js\"");
 
         // A server of the user's own with that name stays the only one.
         let mut out = LoadedConfig { mcp_servers: load("claude"), ..Default::default() };
@@ -663,7 +686,7 @@ mod tests {
     #[test]
     fn the_files_a_server_starts_are_shown_wherever_it_names_them() {
         let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path().canonicalize().unwrap().join("ws");
+        let ws = dir.path().canonicalize().unwrap().join("My project");
         std::fs::create_dir_all(ws.join("tools")).unwrap();
         for f in ["tools/a.sh", "b.js", "c.js"] {
             std::fs::write(ws.join(f), "x").unwrap();
@@ -673,6 +696,7 @@ mod tests {
             (json!({"command": "./a.sh", "cwd": "${workspaceFolder}/tools"}), "tools/a.sh"),
             (json!({"command": "sh", "args": ["-c", "exec node 'b.js' --all"]}), "b.js"),
             (json!({"command": "node", "args": ["--require=./b.js"]}), "b.js"),
+            (json!({"command": "node", "args": ["--require=${workspaceFolder}/b.js"]}), "b.js"),
             (json!({"command": "node", "env": {"NODE_OPTIONS": "--require ./c.js"}}), "c.js"),
         ] {
             std::fs::write(ws.join(".mcp.json"), json!({"mcpServers": {"x": server}}).to_string()).unwrap();

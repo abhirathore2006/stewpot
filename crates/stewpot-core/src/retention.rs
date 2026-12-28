@@ -54,8 +54,14 @@ async fn sweep(rt: &Weak<Runtime>, keep: Duration) -> io::Result<()> {
                 continue;
             }
             for m in metas.into_iter().rev() {
-                if !rt.store.delete_session(&m.session_id)? {
-                    break;
+                // The others are looked at all the same, and what is gone already is cleared.
+                match rt.store.delete_session(&m.session_id) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => {
+                        tracing::error!(session = %m.session_id, "could not delete an old session: {e}");
+                        break;
+                    }
                 }
                 tracing::info!(session = %m.session_id, "deleted a session that was not used for {} days", keep.as_secs() / DAY.as_secs());
                 gone.push(m);
@@ -80,7 +86,8 @@ fn needed(rt: &Runtime, metas: &[SessionMeta]) -> io::Result<bool> {
     let tasks: crate::shared_tasks::File = crate::store::json_if_there(&*rt.store, crate::store::SHARED_TASKS_RECORD)?.unwrap_or_default();
     let (agents, scheduled) = (crate::agents::sessions(rt)?, crate::schedule::go_on_with(rt)?);
     Ok(metas.iter().any(|m| {
-        m.unfinished
+        // As the service sees it, which goes on with those only.
+        m.unfinished && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
             || agents.contains(&m.session_id)
             || crate::timers::any(rt, &m.session_id)
             || scheduled.iter().any(|(owner, name)| *owner == m.owner && Some(name) == m.name.as_ref())

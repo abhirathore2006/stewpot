@@ -686,8 +686,17 @@ pub struct Seal {
     hash: String,
     /// How the files looked when they last had that hash.
     seen: std::sync::Mutex<Option<String>>,
-    /// Only these files instead, each with its hash: what an approved server of another harness names (XH-9).
-    files: Option<Vec<(PathBuf, String)>>,
+    /// Instead of a folder, what an approved server of another harness names (XH-9).
+    named: Option<Named>,
+}
+
+/// The files that a server names, each with its hash.
+#[derive(Debug)]
+pub(crate) struct Named {
+    pub spec: McpServerSpec,
+    pub workspace: PathBuf,
+    pub home: PathBuf,
+    pub files: Vec<(PathBuf, String)>,
 }
 
 impl PartialEq for Seal {
@@ -700,12 +709,12 @@ impl Eq for Seal {}
 
 impl Seal {
     pub(crate) fn new(root: &Path, hash: &str) -> Seal {
-        Seal { root: root.into(), hash: hash.into(), seen: Default::default(), files: None }
+        Seal { root: root.into(), hash: hash.into(), seen: Default::default(), named: None }
     }
 
-    /// For single files, approved together as `id`.
-    pub(crate) fn of_files(id: &str, files: Vec<(PathBuf, String)>) -> Seal {
-        Seal { files: Some(files), ..Seal::new(Path::new(""), id) }
+    /// For a server and the files it names, approved together as `id`.
+    pub(crate) fn of_server(id: &str, named: Named) -> Seal {
+        Seal { named: Some(named), ..Seal::new(Path::new(""), id) }
     }
 
     /// The hash that was approved.
@@ -715,10 +724,11 @@ impl Seal {
 
     /// Whether the files are still the same.
     pub fn check(&self) -> Result<(), String> {
-        if let Some(files) = &self.files {
-            let other = |(f, hash): &&(PathBuf, String)| std::fs::read(f).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash);
-            let changed = files.iter().find(other);
-            return changed.map_or(Ok(()), |(f, _)| Err(format!("{} changed since you approved this server; run `stewpot mcp list` to look at it again", f.display())));
+        if let Some(n) = &self.named {
+            // Looked for again: one that was not there can be by now.
+            let now = crate::import::files_named(&n.spec, &n.workspace, &n.home);
+            let other = now.iter().find(|f| !n.files.contains(f)).or_else(|| n.files.iter().find(|f| !now.contains(f)));
+            return other.map_or(Ok(()), |(f, _)| Err(format!("{} changed since you approved this server; run `stewpot mcp list` to look at it again", f.display())));
         }
         // Looked at before the files are read, so that a change in between is seen the next time.
         let looks = looks(&self.root);

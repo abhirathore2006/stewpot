@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 const SERVER: &str = r#"
-import json, sys
+import json, sys, time
 UI = "io.modelcontextprotocol/ui"
 def tool(name, **ui):
     return {"name": name, "title": name.title(), "description": name, "inputSchema": {"type": "object"}, "_meta": {"ui": ui}}
@@ -27,6 +27,7 @@ for line in sys.stdin:
     elif m["method"] == "tools/list":
         r = {"tools": TOOLS}
     elif m["method"] == "tools/call":
+        time.sleep(p["arguments"].get("wait", 0))
         r = {"content": [{"type": "text", "text": "%s ran, shown as %s, since %s" % (p["name"], json.dumps(sees), p["arguments"].get("since"))}], "structuredContent": {"days": [3, 5], "of": p["arguments"]}}
     elif m["method"] == "resources/read":
         kind = "text/html;profile=mcp-app" if p["uri"].endswith("chart") else "text/html"
@@ -117,10 +118,14 @@ impl Client {
     }
 
     fn session(&mut self, flags: Value) -> String {
+        self.session_with(flags, json!({}))
+    }
+
+    fn session_with(&mut self, flags: Value, budgets: Value) -> String {
         let at = |p: &str| self.dir.path().canonicalize().unwrap().join(p);
         let all: Vec<_> = ["chart", "odd", "web", "nobody"].iter().map(|t| json!({"id": t, "match": "mcp", "server": "tracker", "tool": t, "after_untrusted": true})).collect();
         let servers = ["other", "tracker"].map(|n| json!({"name": n, "command": "python3", "args": ["-c", SERVER]}));
-        let p = json!({"workspace": at("ws"), "allow": all, "flags": flags, "config_sources": [{"kind": "user"}],
+        let p = json!({"workspace": at("ws"), "allow": all, "flags": flags, "budgets": budgets, "config_sources": [{"kind": "user"}],
             "mcp_servers": servers});
         let made = self.call("session/create", p).unwrap();
         let id = made["session_id"].as_str().unwrap().to_string();
@@ -244,4 +249,14 @@ fn a_call_of_a_page_ends_with_its_session_and_when_the_user_stops() {
     c.call("events/subscribe", json!({"session_id": id})).unwrap();
     c.send("mcp/page_call", json!({"session_id": id, "call_id": call, "name": "refresh"}));
     c.event("approval.requested");
+}
+
+/// The time of a turn is over with the turn. A page that somebody uses later has the usual time for its calls.
+#[test]
+fn a_call_of_a_page_is_not_held_to_the_time_of_the_last_turn() {
+    let Some(mut c) = Client::new(&[("mcp.tracker.chart", json!({}))]) else { return };
+    let id = c.session_with(json!([]), json!({"max_wall_secs": 3}));
+    let done = c.turn(&id);
+    let r = c.call("mcp/page_call", json!({"session_id": id, "call_id": done["call_id"], "name": "chart", "arguments": {"wait": 10}})).unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
 }

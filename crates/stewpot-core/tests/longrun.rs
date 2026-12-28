@@ -1229,6 +1229,8 @@ async fn a_crashed_turn_is_continued_a_few_times() {
         assert_eq!(running(&log), start < 3, "start {start}: {log}");
         assert_eq!(log.contains("3 times in a row"), start >= 3);
         assert_eq!(log.matches("\"outcome\":\"unknown\"").count(), start.min(3), "each cut-off call is reported");
+        // Also the last one, that is given up on: what waits for its end sees that it failed.
+        assert_eq!(log.matches("\"reason\":\"error\"").count(), start.min(3));
         store = store.snapshot();
         engines.push(h);
     }
@@ -3175,6 +3177,9 @@ async fn old_sessions_are_deleted_only_when_the_configuration_says_so() {
     for id in all.iter().filter(|id| **id != below) {
         edit_meta(dir.path(), id, json!({"created_at": "2020-01-01T00:00:00.000Z", "active_at": "2020-01-01T00:00:00.000Z", "unfinished": *id == *unfinished}));
     }
+    // The service does not go on with a subagent, so one that was cut short holds nothing up.
+    let of_old = all.iter().find(|id| ![old, timer, unfinished, lead, opened, &report, &agent, &below].contains(id)).unwrap();
+    edit_meta(dir.path(), of_old, json!({"unfinished": true}));
     let records = ["agents.json", "schedules.json", "shared_tasks.json"].map(|f| dir.path().join("data").join(f));
     let day = Duration::from_secs(24 * 3600);
     // Nothing goes while it is not known what is needed.
