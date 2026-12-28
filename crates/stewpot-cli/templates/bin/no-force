@@ -1,10 +1,37 @@
 #!/usr/bin/env python3
-"""Asks for a reason before a push that overwrites. It gets the call as JSON, and refuses it with exit code 2."""
+"""Asks for a reason before a push that overwrites. It gets the call as JSON, and refuses it with exit code 2.
+
+It reads the text of a command, which can say the same in other ways: a reminder for the agent, and no barrier."""
 import json
+import shlex
 import sys
+
+
+def pushes(command):
+    """What follows `git push`, for each one in the command."""
+    words = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
+    words.whitespace_split = True
+    part = []
+    for word in [*words, ";"]:
+        if word and set(word) <= set("();<>|&"):
+            if "git" in part and "push" in part[part.index("git"):]:
+                yield part[part.index("push", part.index("git")) + 1:]
+            part = []
+        else:
+            part.append(word)
+
+
+def overwrites(word):
+    short = word.startswith("-") and not word.startswith("--")
+    return word.startswith(("--force", "--mirror", "+")) or (short and "f" in word)
+
 
 given = json.load(sys.stdin)
 command = str((given.get("tool_input") or {}).get("command", ""))
-if "git push" in command and "--force" in command:
+try:
+    bad = any(overwrites(word) for push in pushes(command) for word in push)
+except ValueError:  # a quote without its end
+    bad = "push" in command
+if bad:
     print("say first why this push has to overwrite what is there", file=sys.stderr)
     sys.exit(2)

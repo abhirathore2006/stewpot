@@ -22,6 +22,8 @@
     const box = document.getElementById('days');
     box.setAttribute('aria-label', `Days: ${days.join(', ')}`);
     box.replaceChildren(...days.map((n) => Object.assign(document.createElement('div'), { style: `height: ${10 * n}%` })));
+    // So that the frame is as high as the page.
+    send({ method: 'ui/notifications/size-changed', params: { height: document.body.scrollHeight } });
   }
 
   addEventListener('message', ({ source, data: m }) => {

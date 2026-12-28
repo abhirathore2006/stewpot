@@ -998,6 +998,15 @@ impl ToolV2 {
     }
 }
 
+/// What the effect of a tool means to the user.
+pub(crate) fn about_effect(e: Option<Effect>) -> &'static str {
+    match e.unwrap_or(Effect::Mutating) {
+        Effect::ReadOnly => ", which says that it only reads and so runs without asking you",
+        Effect::Mutating => ", can change things",
+        Effect::Destructive => ", can delete or publish things",
+    }
+}
+
 impl Filled<'_> {
     fn is(&self, name: &str) -> Option<Value> {
         let d = self.m.settings.get(name)?;
@@ -1164,12 +1173,7 @@ impl Filled<'_> {
                 _ => format!("has the setting {n}"),
             });
         }
-        let effect = |e: Option<Effect>| match e.unwrap_or(Effect::Mutating) {
-            Effect::ReadOnly => ", which says that it only reads and so runs without asking you",
-            Effect::Mutating => ", can change things",
-            Effect::Destructive => ", can delete or publish things",
-        };
-        out.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}: {}", m.name, effect(t.effect), if t.served { SERVED.into() } else { format!("runs {}; {}", t.command.join(" "), self.reach(&t.permissions)) })));
+        out.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}: {}", m.name, about_effect(t.effect), if t.served { SERVED.into() } else { format!("runs {}; {}", t.command.join(" "), self.reach(&t.permissions)) })));
         out.extend(m.hooks.iter().map(|h| format!("hook {} on {}: {}", h.name, h.event, if h.served { SERVED.into() } else { format!("runs {}; {}", [std::slice::from_ref(&h.command), &h.args].concat().join(" "), self.reach(&h.permissions)) })));
         out.extend(m.mcp_servers.iter().map(|(n, s)| {
             let what = match &s.url {
@@ -1205,7 +1209,8 @@ impl Filled<'_> {
                 Some(u) => format!("is at {}, and gets the tasks you give it", self.or_named(u)),
                 None => format!("runs {} in the project of its session, and can change that; {}", a.command.iter().chain(&a.args).map(String::as_str).collect::<Vec<_>>().join(" "), self.reach(&a.permissions)),
             };
-            format!("external agent plugin.{}.{n}, off until you turn it on: {what}", m.name)
+            let mode = a.mode.as_ref().map(|x| format!(", in its mode {x}")).unwrap_or_default();
+            format!("external agent plugin.{}.{n}, off until you turn it on: {what}{mode}", m.name)
         }));
         out.extend(m.deny.iter().map(|r| format!("deny rule {}", r.id)));
         out

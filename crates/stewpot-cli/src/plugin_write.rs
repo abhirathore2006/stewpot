@@ -228,22 +228,6 @@ fn files(name: &str, kinds: &[Kind]) -> Vec<(String, String, bool)> {
     out.into_iter().map(|(at, text, runs)| (at, text.replace("{{name}}", name), runs)).collect()
 }
 
-fn write(dir: &Path, all: &[(String, String, bool)]) -> std::io::Result<()> {
-    for (at, text, runs) in all {
-        let at = dir.join(at);
-        std::fs::create_dir_all(at.parent().unwrap_or(dir))?;
-        std::fs::write(&at, text)?;
-        #[cfg(unix)]
-        if *runs {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755))?;
-        }
-        #[cfg(not(unix))]
-        let _ = runs;
-    }
-    Ok(())
-}
-
 fn said(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("{}", tui::text::reveal(&e.to_string()))
 }
@@ -256,10 +240,8 @@ pub fn new(engine: &Engine, a: &NewArgs) -> Result<()> {
     if let Some(p) = &a.place {
         std::fs::create_dir_all(p).with_context(|| p.display().to_string())?;
     }
-    // Never into one that is there.
-    std::fs::create_dir(&dir).with_context(|| dir.display().to_string())?;
     let all = files(&a.name, &a.kinds);
-    write(&dir, &all).with_context(|| dir.display().to_string())?;
+    stewpot_core::plugins::write_new(a.place.as_deref().unwrap_or(Path::new(".")), &a.name, &all).with_context(|| dir.display().to_string())?;
     engine.plugin_check(&dir).map_err(said)?;
     let shown = tui::text::reveal(&dir.display().to_string());
     println!("{shown} has:");
@@ -287,14 +269,16 @@ pub async fn check(engine: &Engine, a: &CheckArgs) -> Result<()> {
 
 /// Look at the folder, and load what is there if somebody wants that. Gives back whether it is loaded.
 async fn again(draft: &mut PluginDraft, seen: PluginComparison, yes: bool, first: bool) -> Result<bool> {
-    // The first time all of it is new. Later only what it could not do before is asked about.
-    if first {
+    // The first time all of it is new, and also when it has another name or was removed: then there is nothing to
+    // compare it with. Later only what it could not do before is asked about.
+    let whole = first || seen.replaces.is_none();
+    if whole {
         show_plugin(&seen.plugin);
         println!("\nWhatever is in this folder runs with these permissions as long as this command does, also when an agent changes it.");
     } else if !seen.new.is_empty() {
         print_list("It wants more than before:", &seen.new);
     }
-    if (first || !seen.new.is_empty()) && !agreed(yes).await? {
+    if (whole || !seen.new.is_empty()) && !agreed(yes).await? {
         println!("{}", if first { "not loaded" } else { "not loaded; the version before goes on" });
         return Ok(false);
     }

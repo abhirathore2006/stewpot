@@ -404,6 +404,37 @@ fn a_draft_that_wants_more_is_asked_about() {
     keys.write_all(b"y\n").unwrap();
     dev.says("loaded kit 0.1.1 as a draft", 1);
     assert!(p.ok(&["plugin", "list", "--json"]).contains("PreToolUse"));
+    // Another name makes it another plugin, and nothing was agreed to for that.
+    p.edit("kit/stewpot-plugin.toml", |t| t.replace("name = \"kit\"", "name = \"kit2\""));
+    dev.says("Load it? [y/N]", 4);
+    assert!(!p.ok(&["plugin", "list", "--json"]).contains("kit2"));
+    keys.write_all(b"n\n").unwrap();
+    dev.says("not loaded; the version before goes on", 2);
+    // One that somebody removed does not come back by itself.
+    p.ok(&["plugin", "uninstall", "kit"]);
+    p.edit("kit/stewpot-plugin.toml", |t| t.replace("name = \"kit2\"", "name = \"kit\""));
+    dev.says("Load it? [y/N]", 5);
+    assert!(!p.ok(&["plugin", "list", "--json"]).contains("PreToolUse"));
+}
+
+/// People copy it, so it must know the usual ways.
+#[test]
+fn the_hook_of_the_template_knows_a_push_that_overwrites() {
+    if !runs_here() {
+        return;
+    }
+    let refused = |command: &str| {
+        let hook = concat!(env!("CARGO_MANIFEST_DIR"), "/templates/bin/no-force");
+        let mut child = Command::new("python3").arg(hook).stdin(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(json!({"tool_input": {"command": command}}).to_string().as_bytes()).unwrap();
+        child.wait().unwrap().code() == Some(2)
+    };
+    for bad in ["git push --force", "git push -f", "git push -uf origin x", "git push origin +main", "git push --mirror", "git -C repo push --force-with-lease", "cd x && git push -f;ls", "ls\ngit push -f", "git push 'x"] {
+        assert!(refused(bad), "{bad}");
+    }
+    for good in ["git push", "git push -u origin main", "git push; rm -f x", "git push\ntail -f log", "git commit -m 'push it'", "ls -f"] {
+        assert!(!refused(good), "{good}");
+    }
 }
 
 /// The administrator meant the one that everybody has, and no draft.

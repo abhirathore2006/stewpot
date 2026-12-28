@@ -249,12 +249,34 @@ fn load_registry(data_dir: &Path) -> BTreeMap<String, PluginRecord> {
 /// The registry without the drafts whose command ended.
 fn now(data_dir: &Path) -> Result<BTreeMap<String, PluginRecord>, PluginError> {
     let mut all = read_registry(data_dir)?;
-    all.retain(|_, r| !r.draft || draft_lock(data_dir, &r.id).is_ok_and(|l| l.is_none()));
+    all.retain(|_, r| !r.draft || matches!(draft_ended(data_dir, &r.id), Ok(None)));
     Ok(all)
 }
 
 fn new_install_id() -> String {
     hex::encode(rand::random::<[u8; 8]>())
+}
+
+/// Write the files of a new plugin, given by path, text and whether they can be started, into a new folder. An agent
+/// can work in the same place: a link that it puts there meanwhile is not followed.
+pub fn write_new(place: &Path, name: &str, files: &[(String, String, bool)]) -> std::io::Result<()> {
+    let root = crate::tree::Root::open(place)?;
+    // Never into one that is there.
+    root.make_dir(name)?;
+    write_files(&root, name, files)
+}
+
+fn write_files(root: &crate::tree::Root, name: &str, files: &[(String, String, bool)]) -> std::io::Result<()> {
+    for (at, text, runs) in files {
+        for (i, _) in at.match_indices('/') {
+            match root.make_dir(&format!("{name}/{}", &at[..i])) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        root.write(&format!("{name}/{at}"), text.as_bytes(), if *runs { 0o755 } else { 0o644 })?;
+    }
+    Ok(())
 }
 
 /// Every file of the plugin that a manifest names by `${PLUGIN_ROOT}`, and whether it is a program to start.
@@ -272,12 +294,29 @@ fn draft_file(data_dir: &Path, id: &str) -> PathBuf {
     plugins_dir(data_dir).join(format!("draft-{id}.lock"))
 }
 
-/// The lock that the command with a draft holds until it ends, however that happens. `None` while it does.
+/// The lock that the command with a draft holds until it ends, however that happens.
 fn draft_lock(data_dir: &Path, id: &str) -> std::io::Result<Option<Box<dyn crate::store::StoreLock>>> {
     if !valid_name(id) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     crate::store::Store::try_lock(&crate::store::FileStore::new(plugins_dir(data_dir)), &format!("draft-{id}"))
+}
+
+/// Something to hold when the command with a draft ended, and `None` while it goes on. It is a shared lock, so
+/// that two who look at the same time do not take each other for that command.
+fn draft_ended(data_dir: &Path, id: &str) -> std::io::Result<Option<Option<std::fs::File>>> {
+    if !valid_name(id) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let f = match std::fs::File::open(draft_file(data_dir, id)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(None)),
+        f => f?,
+    };
+    match f.try_lock_shared() {
+        Ok(()) => Ok(Some(Some(f))),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// The registry, to change it. One that is damaged is an error, or the change would forget every plugin in it.
@@ -379,6 +418,9 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
         }
         if !exec_within(&t.command[0], &caps.exec) {
             return Err(ctx(&what, format!("program {} is not declared in capabilities.exec", t.command[0])));
+        }
+        if t.capabilities.effect == Some(Effect::ReadOnly) && !t.capabilities.fs_write.is_empty() {
+            return Err(ctx(&what, "effect is read_only, and it has fs_write".into()));
         }
         if t.capabilities.effect.unwrap_or(Effect::Mutating) > max_effect {
             return Err(ctx(&what, format!("effect exceeds the declared {max_effect:?}")));
@@ -710,9 +752,7 @@ impl PluginDraft {
 
     fn drop_loaded(&mut self) {
         let Some(name) = self.loaded.take() else { return };
-        // Somebody may have removed it, and installed another.
-        let mine = load_registry(&self.engine.config().data_dir).get(&name).is_some_and(|r| r.id == self.id);
-        if let Err(e) = if mine { self.engine.plugin_uninstall(&name) } else { Ok(()) } {
+        if let Err(e) = self.engine.uninstall_only(None, &name, Some(&self.id)) {
             tracing::warn!("the draft {name} could not be removed: {e}");
         }
     }
@@ -903,7 +943,7 @@ fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
             if !m.hooks.is_empty() {
                 does.push(WIDE_HOOKS.into());
             }
-            does.extend(m.tools.keys().map(|t| format!("tool plugin.{}.{t}", m.name)));
+            does.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}", m.name, crate::plugin_manifest::about_effect(t.capabilities.effect))));
             does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
             does.extend(m.mcp_servers.iter().map(|(name, s)| format!("MCP server {}: {}", server_name(&m.name, name), s.url.clone().unwrap_or_else(|| format!("runs {}", s.command.as_deref().unwrap_or("nothing"))))));
             does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
@@ -1151,13 +1191,15 @@ fn configure(data_dir: &Path, name: &str, key: &str, value: Option<serde_json::V
     Ok(out)
 }
 
-/// Remove an installed plugin, with what it stored. Returns what could not be removed.
-pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<Vec<String>, PluginError> {
+/// Remove an installed plugin, with what it stored. Returns it and what could not be removed. `None` when only the
+/// installation with the ID `only` was meant, and it is not there.
+pub(crate) fn uninstall(data_dir: &Path, name: &str, only: Option<&str>) -> Result<Option<(PluginRecord, Vec<String>)>, PluginError> {
     let _alone = alone(data_dir)?;
     let mut reg = read_registry(data_dir)?;
-    if reg.remove(name).is_none() {
-        return Err(err(format!("no plugin named {name} is installed")));
+    if only.is_some_and(|id| reg.get(name).is_none_or(|r| r.id != id)) {
+        return Ok(None);
     }
+    let Some(was) = reg.remove(name) else { return Err(err(format!("no plugin named {name} is installed"))) };
     let mut aside = vec![];
     if valid_folder(name) {
         // Another plugin can have the name next, and must not find what this one's programs kept. A program can
@@ -1178,7 +1220,7 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<Vec<String>, Plug
         aside.iter().for_each(|(from, to)| _ = std::fs::rename(to, from));
         return Err(e);
     }
-    Ok(aside.iter().filter_map(|(_, p)| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect())
+    Ok(Some((was, aside.iter().filter_map(|(_, p)| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect())))
 }
 
 /// Remove a folder, also one whose programs took away the right to look into it or to change it.
@@ -1915,9 +1957,8 @@ impl crate::Engine {
     pub(crate) fn drop_ended_drafts(&self) {
         let dir = &self.config().data_dir;
         for (name, r) in read_registry(dir).unwrap_or_default().into_iter().filter(|(_, r)| r.draft) {
-            // Held meanwhile, so that no other command does the same.
-            if let Ok(Some(_held)) = draft_lock(dir, &r.id) {
-                match self.plugin_uninstall(&name) {
+            if let Ok(Some(_held)) = draft_ended(dir, &r.id) {
+                match self.uninstall_only(None, &name, Some(&r.id)) {
                     Ok(()) => _ = std::fs::remove_file(draft_file(dir, &r.id)),
                     Err(e) => tracing::warn!("the draft {name} could not be removed: {e}"),
                 }
@@ -2019,6 +2060,11 @@ impl crate::Engine {
 
     /// The same, asked for in the web app.
     pub fn plugin_uninstall_by(&self, by: Option<&str>, name: &str) -> Result<(), PluginError> {
+        self.uninstall_only(by, name, None)
+    }
+
+    /// The same. With `only`, nothing happens when the plugin of that name is another installation by now.
+    fn uninstall_only(&self, by: Option<&str>, name: &str, only: Option<&str>) -> Result<(), PluginError> {
         let admin = admin_now(self.config())?;
         let left = self.recorded(by, |dir| {
             // Also a draft whose command ended.
@@ -2026,12 +2072,12 @@ impl crate::Engine {
             if was.as_ref().is_some_and(|r| admin.requires_plugin(r)) {
                 return Err(err(format!("the administrator of this computer requires the plugin {name}")));
             }
-            let left = uninstall(dir, name)?;
+            let Some((was, left)) = uninstall(dir, name, only)? else { return Ok((vec![], vec![])) };
             // Not worth an error: without the plugin nothing can use them.
             crate::programs::forget_log(&self.config().data_dir, name);
-            let secrets = was.iter().flat_map(|r| &r.settings).filter(|(_, v)| v.get("id").is_some());
+            let secrets = was.settings.iter().filter(|(_, v)| v.get("id").is_some());
             secrets.for_each(|(k, _)| drop(self.config().credentials.as_ref().map(|c| c.remove(&secret_name(name, k)))));
-            Ok((left, was.iter().map(|r| change(ChangeAction::Removed, r)).collect()))
+            Ok((left, vec![change(ChangeAction::Removed, &was)]))
         })?;
         if left.is_empty() { Ok(()) } else { Err(err(format!("the plugin is uninstalled, but some of what it kept is still there; remove it yourself: {}", left.join(", ")))) }
     }
@@ -2082,6 +2128,68 @@ mod tests {
         for (a, b, is) in [("1.10.0", "1.9", Some(true)), ("1.0", "1.0.1", Some(false)), ("2.0.0", "2.0.0-rc.1", Some(true)), ("2.0.0-rc.2", "2.0.0-rc.10", Some(false)), ("2.0.0-rc.1", "2.0.0-rc", Some(true)), ("v2", "1", Some(true)), ("1.0+b", "1.0.0", Some(false)), ("", "1", None), ("1.x", "1", None)] {
             assert_eq!(newer(a, b), is, "{a} {b}");
         }
+    }
+
+    /// Two who look at the same time do not take each other for the command that has it.
+    #[test]
+    fn a_draft_lives_as_long_as_its_command() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plugins_dir(t.path())).unwrap();
+        let held = draft_lock(t.path(), "d1").unwrap().unwrap();
+        assert!(draft_ended(t.path(), "d1").unwrap().is_none());
+        drop(held);
+        let one = draft_ended(t.path(), "d1").unwrap();
+        assert!(one.is_some() && draft_ended(t.path(), "d1").unwrap().is_some());
+        assert!(draft_ended(t.path(), "none").unwrap().is_some() && draft_ended(t.path(), "../x").is_err());
+    }
+
+    /// Whoever cleans up after a draft must not take the plugin that somebody installed in its place.
+    #[test]
+    fn only_the_installation_that_was_meant_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let (kit, data) = (t.path().join("kit"), t.path().join("data"));
+        make_plugin(&kit, MANIFEST_OK);
+        let r = install(&data, &Got::folder(&kit), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
+        assert!(uninstall(&data, &r.name, Some("another")).unwrap().is_none() && uninstall(&data, "gone", Some(&r.id)).unwrap().is_none());
+        assert!(load_registry(&data).contains_key(&r.name));
+        assert_eq!(uninstall(&data, &r.name, Some(&r.id)).unwrap().unwrap().0.id, r.id);
+    }
+
+    /// A program can wait for the folder and put a link there.
+    #[cfg(unix)]
+    #[test]
+    fn the_files_of_a_new_plugin_go_through_no_link() {
+        let t = tempfile::tempdir().unwrap();
+        let (place, other) = (t.path().join("p"), t.path().join("other"));
+        [&place, &other].iter().for_each(|d| std::fs::create_dir(d).unwrap());
+        std::os::unix::fs::symlink(&other, place.join("there")).unwrap();
+        let file = |at: &str| (at.to_string(), "x".to_string(), true);
+        assert!(write_new(&place, "there", &[file("a")]).is_err());
+        // One folder of the plugin stands for a link that came meanwhile.
+        let root = crate::tree::Root::open(&place).unwrap();
+        root.make_dir("kit").unwrap();
+        root.put_link("kit/bin", &other.display().to_string()).unwrap();
+        assert!(write_files(&root, "kit", &[file("bin/count")]).is_err());
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+        write_new(&place, "kit2", &[file("bin/a"), file("bin/b")]).unwrap();
+        assert_eq!(std::fs::read_to_string(place.join("kit2/bin/b")).unwrap(), "x");
+    }
+
+    /// The question about a new version is made of these lines.
+    #[test]
+    fn what_a_plugin_does_names_what_decides_about_questions() {
+        let t = tempfile::tempdir().unwrap();
+        let (kit, data) = (t.path().join("kit"), t.path().join("data"));
+        let does = |manifest: &str| {
+            make_plugin(&kit, manifest);
+            preview(&data, &kit).unwrap().does.join("\n")
+        };
+        assert!(does(MANIFEST_OK).contains(".find, which says that it only reads"));
+        assert!(does(&MANIFEST_OK.replace("\"read_only\"", "\"mutating\"")).contains(".find, can change things"));
+        let agent = "api_version = 2\nname = \"kit\"\nversion = \"1\"\n[external_agents.a]\ndescription = \"d\"\ncommand = \"${PLUGIN_ROOT}/hook.sh\"\n";
+        assert!(!does(agent).contains("in its mode") && does(&format!("{agent}mode = \"ask\"\n")).contains("in its mode ask"));
+        let writes = MANIFEST_OK.replace("[tools.find.capabilities]\n", "[tools.find.capabilities]\nfs_write = [\"workspace\"]\n").replacen("exec = [", "fs_write = [\"workspace\"]\nexec = [", 1);
+        assert!(check_manifest(&parse_manifest(&writes).unwrap()).unwrap_err().0.contains("effect is read_only"));
     }
 
     #[test]
@@ -2287,7 +2395,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
 
         set_enabled(&data, "kit", false).unwrap();
         assert!(!list(&data)[0].enabled);
-        assert_eq!(uninstall(&data, "kit").unwrap(), Vec::<String>::new());
+        assert_eq!(uninstall(&data, "kit", None).unwrap().unwrap().1, Vec::<String>::new());
         assert!(list(&data).is_empty());
         assert!(!plugins_dir(&data).join("kit").exists());
     }
@@ -2322,7 +2430,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         assert_eq!(std::fs::read_dir(plugins_dir(&data)).unwrap().count(), 2, "nothing is left over");
 
         std::fs::create_dir(&tmp).unwrap();
-        assert!(uninstall(&data, "kit").is_err() && hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists(), "all of it is back");
+        assert!(uninstall(&data, "kit", None).is_err() && hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists(), "all of it is back");
         std::fs::remove_dir(&tmp).unwrap();
         #[cfg(unix)]
         for (n, mode) in [("none", 0o000), ("blind", 0o300), ("fixed", 0o500)] {
@@ -2331,7 +2439,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             std::fs::create_dir_all(d.join("in")).unwrap();
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
         }
-        assert_eq!(uninstall(&data, "kit").unwrap(), Vec::<String>::new());
+        assert_eq!(uninstall(&data, "kit", None).unwrap().unwrap().1, Vec::<String>::new());
         assert_eq!(std::fs::read_dir(data.join("plugin-data")).unwrap().count(), 0, "nothing stays, whatever its mode");
         install(&data, &Got::folder(&other), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");
