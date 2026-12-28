@@ -245,7 +245,7 @@ permissions = { write = ["workspace/notes"] }
   ```toml
   [[sandbox.allow]]
   from = "plugin:acme"
-  tool = "tickets"                   # or hook = "notes", or server = "docs"
+  tool = "tickets"                   # or hook, server, guardrail, check or lsp_server, with its name
   read = ["~/tickets"]
   ```
 - The install says so when hooks of a plugin see your conversations and it can also send something out.
@@ -264,6 +264,40 @@ file = "commands/release.md"
 
 A [theme](themes.md) is called `acme.dusk`, a [command](commands.md) `/acme.release`. The install lists them, and refuses a plugin with one that cannot
 be used. A theme changes nothing before you choose it.
+
+### Guardrails, checks and language servers
+
+```toml
+[guardrails.codenames]               # acme.codenames
+at = ["request", "answer"]
+words = ["project heron"]
+then = "ask"
+
+[guardrails.licence]                 # a program instead: 0 is well, 2 found something
+at = ["result"]
+command = "${PLUGIN_ROOT}/bin/licence"
+args = ["--strict"]
+
+[checks.style]                       # acme.style
+command = "${PLUGIN_ROOT}/bin/style"
+files = ["*.css"]
+permissions = { read = ["workspace"] }
+
+[lsp_servers.css]                    # acme.css
+command = "${PLUGIN_ROOT}/bin/css-server"
+args = ["--stdio"]
+extensions = [".css"]
+permissions = { read = ["workspace"] }
+```
+
+- They work as the [guardrails](guardrails.md), [checks](checks.md) and [language servers](language-servers.md) in your `config.toml`, with the
+  same fields. Only `run`, a line for a shell, is not there: a program has `command` and `args`, and `permissions` like every part.
+- **A guardrail is added to yours** and can only make things stricter. It cannot choose the model that answers its question. One whose program
+  cannot run refuses, as with your own.
+- The log, the web app and `stewpot guardrails`, `checks` and `lsp` say which plugin each is from.
+- **Turn off one check or language server** by its whole name in your `config.toml`: `[checks."acme.style"]` with `enabled = false`. Guardrails go
+  only with their plugin.
+- A check or language server of a plugin gets no network while [untrusted content](untrusted-content.md) is about, also when you allowed it some.
 
 ### Settings of a plugin
 

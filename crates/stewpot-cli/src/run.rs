@@ -1243,6 +1243,9 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
     if !opts.files.is_empty() {
         bail!("files cannot go with a review; send them with a message, such as: stewpot resume {session} --file shot.png \"...\"");
     }
+    if opts.command.is_some() {
+        bail!("a command cannot go with a review: it starts a turn of its own");
+    }
     let files = opts.read_files(common, None)?;
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let id = find(&backend, session).await?;

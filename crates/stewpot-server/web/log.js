@@ -80,6 +80,7 @@ function conversationView(id, { info, onFile }) {
     if (s.kind === 'says') return { node: el('div', { class: 'says between' }, rich(s.text)) };
     if (s.kind === 'note') {
       if (s.report) return { node: replayReport(s.report, info()) };
+      if (s.fold) return { node: el('details', { class: 'note' }, el('summary', null, s.fold), el('div', { class: 'text wrap' }, s.text)) };
       return { node: el('p', { class: `note text ${s.look || ''}` }, s.look === 'bad' && icon('warn'), el('span', null, s.text, s.session && [' ', el('a', { href: `#/session/${encodeURIComponent(s.session)}` }, 'Open it')])) };
     }
     const mark = el('span', { class: 'mark', 'aria-hidden': 'true' }), counts = el('span', { class: 'n' }), time = el('span', { class: 'n quiet' }), how = el('span', { class: 'how' }), live = el('pre', { class: 'live', hidden: true });

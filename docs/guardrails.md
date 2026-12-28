@@ -98,6 +98,7 @@ answer, a limit that is used up.
 All of them. The administrator's file, `/etc/stewpot/config.toml`, yours, that of a project you [trust](hooks-and-plugins.md) and
 those a client gives in `session/create` each add to the list, and none takes one of another away, also not with the same name.
 
+- A [plugin](hooks-and-plugins.md#guardrails-checks-and-language-servers) that is on adds its own, named `PLUGIN.NAME`, where a session loads your plugins.
 - The least of all limits counts. A question is put to the model its own file names, so nobody can put a worse one in its place.
 - A project cannot choose the model. A client cannot name a program to run.
 - A session that names no configuration, as SDKs do, follows the administrator's. With `user_limits` it follows yours too.
