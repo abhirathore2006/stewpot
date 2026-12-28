@@ -122,15 +122,45 @@ impl crate::Engine {
 }
 
 fn new_hook(action: ChangeAction, h: &FoundHook) -> Change {
-    // Only the program: arguments and variables set before it can hold a key.
-    let program = h.def.command.split_whitespace().find(|w| !w.contains('=')).unwrap_or_default().to_string();
-    let exec = std::iter::once(program).chain(h.def.extra.pinned.iter().map(|(f, _)| f.display().to_string())).collect();
+    let exec = std::iter::once(program(&h.def.command)).chain(h.def.extra.pinned.iter().map(|(f, _)| f.display().to_string())).collect();
     new(ChangeKind::Hook, action, &h.def.event, &h.id, &h.file.display().to_string(), ChangeCapabilities { exec, ..Default::default() })
+}
+
+/// Only the program: arguments and variables set before it can hold a key. What cannot be told apart for
+/// certain is left out.
+fn program(command: &str) -> String {
+    let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "/\\._-+~:@ ".contains(c));
+    let simple = !command.contains(['\\', '`', '$', '(', ';', '&', '|', '<', '>', '\n']);
+    let words = crate::review::shell_words(command);
+    let first = words.iter().find(|w| !w.contains('=')).filter(|w| plain(w));
+    match (first, command.split_whitespace().next()) {
+        (Some(w), _) if simple => w.clone(),
+        // The first word is the program whatever follows, if no variable is set before it.
+        (Some(w), Some(first)) if w == first => w.clone(),
+        _ => "(a command line)".into(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_part_of_a_key_is_taken_for_the_program() {
+        for (command, shown) in [
+            ("node hook.js --key sk-1", "node"),
+            ("A=b node hook.js", "node"),
+            ("AUTH=\"Bearer sk-1\" node hook.js", "node"),
+            ("AUTH='x sk-1' '/my tools/run' x", "/my tools/run"),
+            ("~/bin/check | tee log", "~/bin/check"),
+            ("AUTH=x\\ sk-1 node", "(a command line)"),
+            ("AUTH=$(echo sk-1 x) node", "(a command line)"),
+            ("AUTH=x; sk-1", "(a command line)"),
+            ("", "(a command line)"),
+        ] {
+            assert_eq!(program(command), shown, "{command}");
+        }
+    }
 
     #[test]
     fn it_only_grows_and_survives_half_a_line() {

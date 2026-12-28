@@ -321,7 +321,7 @@ async fn a_server_that_does_not_answer_is_ended_and_started_again() {
     for by_itself in [true, false] {
         let every = if by_itself { Duration::from_millis(100) } else { Duration::from_secs(600) };
         let client = ClientOptions { request_timeout: Duration::from_secs(2), ..config().client };
-        let broker = McpBroker::new(BrokerConfig { check_every: every, answer_within: Duration::from_millis(1500), restart_initial_backoff: Duration::from_millis(20), client, ..config() });
+        let broker = McpBroker::new(BrokerConfig { check_every: every, answer_within: Duration::from_millis(1500), finish_within: Duration::from_millis(500), restart_initial_backoff: Duration::from_millis(20), client, ..config() });
         let told = Told::by(&broker);
         let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
         let pid = pid_of(&tools, "fake").await;
@@ -347,6 +347,55 @@ async fn a_server_at_work_is_not_taken_for_one_that_hangs() {
     // It does one thing at a time, and does not answer anything else meanwhile.
     assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"text": "at last", "busy_ms": 1000})).await, "at last");
     assert_eq!(told.0.lock().unwrap().len(), 1);
+    broker.shutdown().await;
+}
+
+/// It may still be at work on a call that nobody waits for any more.
+#[tokio::test]
+async fn a_server_may_finish_what_nobody_waits_for() {
+    let client = ClientOptions { request_timeout: Duration::from_millis(300), ..config().client };
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_millis(50), answer_within: Duration::from_millis(100), client, ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    let pid = pid_of(&tools, "fake").await;
+    assert!(find(&tools, "mcp.fake.echo").run(json!({"text": "x", "busy_ms": 1500}), ctx()).await.is_err());
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_eq!(pid_of(&tools, "fake").await, pid);
+    assert_eq!(told.0.lock().unwrap().len(), 1);
+    broker.shutdown().await;
+}
+
+/// Some do not know the question, and say nothing. They work all the same.
+#[tokio::test]
+async fn a_server_that_never_answers_a_ping_is_let_alone() {
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_millis(50), answer_within: Duration::from_millis(100), ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &["--no-ping"]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"text": "here"})).await, "here");
+    assert_eq!(told.0.lock().unwrap().len(), 1);
+    broker.shutdown().await;
+}
+
+/// Nor does one hold up its own end that writes without end and reads nothing, however often it is called.
+#[tokio::test]
+async fn a_server_that_reads_nothing_is_ended_while_an_agent_tries_again() {
+    let client = ClientOptions { request_timeout: Duration::from_millis(400), ..config().client };
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_secs(600), answer_within: Duration::from_millis(500), finish_within: Duration::from_millis(1000), restart_initial_backoff: Duration::from_millis(20), client, ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    let pid = pid_of(&tools, "fake").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = find(&tools, "mcp.fake.echo").run(json!({"floods": true}), ctx()).await;
+    let again = async {
+        while told.0.lock().unwrap().len() < 2 {
+            let _ = find(&tools, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), again).await.expect("trying again keeps it alive");
+    assert_eq!(why(&told.next(1).await.2), "it stopped answering");
+    assert_eq!(told.next(2).await.2, ServerNotice::Runs);
+    assert!(!std::process::Command::new("kill").args(["-0", &pid.to_string()]).output().unwrap().status.success(), "the old one is gone");
     broker.shutdown().await;
 }
 

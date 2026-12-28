@@ -740,7 +740,9 @@ async fn a_lead_counts_what_its_subagents_use_meanwhile() {
 #[tokio::test]
 async fn use_that_nobody_was_charged_with_counts() {
     let none = json!({"input_tokens": 0, "output_tokens": 0});
-    for (n, left) in [json!({"billed": none, "closed": false}), json!({"owes": {"input_tokens": 10, "output_tokens": 5}})].into_iter().enumerate() {
+    let owes = json!({"input_tokens": 10, "output_tokens": 5});
+    // The log of the last one cannot be read.
+    for (n, left) in [json!({"billed": none, "closed": false}), json!({"owes": owes}), json!({"billed": none, "owes": owes, "closed": false})].into_iter().enumerate() {
         let h = harness(vec![start(), say("ok"), say("too much")], vec![say("blue")]);
         let id = h.create(json!({"budgets": {"max_tokens": 60}})).await;
         assert_eq!(h.turn(&id, "go").await, "ok");
@@ -749,6 +751,9 @@ async fn use_that_nobody_was_charged_with_counts() {
         let mut meta: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         meta.as_object_mut().unwrap().extend(left.as_object().unwrap().clone());
         std::fs::write(&file, meta.to_string()).unwrap();
+        if n == 2 {
+            std::fs::write(file.with_file_name("events.jsonl"), "{}\n{}\n").unwrap();
+        }
         assert!(h.turn(&id, "more").await.contains("the tokens budget was reached"), "{n}");
         // Also when it is closed without being opened.
         h.call("session/close", json!({"session_id": h.sub(&id).await})).await.unwrap();

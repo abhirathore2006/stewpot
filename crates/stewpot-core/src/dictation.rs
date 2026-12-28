@@ -606,6 +606,8 @@ mod tests {
         assert!(none.forbidden && none.by == DictationBy::Nobody && none.why.unwrap().contains("administrator"));
     }
 
+    // On Windows the file has to belong to the administrators.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_administrator_can_forbid_it() {
         let dir = tempfile::tempdir().unwrap();

@@ -31,6 +31,8 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 type Stdin = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
 
 const STDERR_TAIL_LINES: usize = 20;
+/// Answers to requests of the server that wait to be written.
+const MAX_REPLIES: usize = 64;
 
 /// A server running as a child process.
 pub(crate) struct StdioTransport {
@@ -158,6 +160,7 @@ impl StdioTransport {
             let closed_tx = closed_tx.clone();
             let child = child.clone();
             let shutting_down = shutting_down.clone();
+            let replies = Arc::new(tokio::sync::Semaphore::new(MAX_REPLIES));
             tokio::spawn(async move {
                 let mut lines = FramedRead::new(stdout, LinesCodec::new_with_max_length(MAX_MESSAGE_BYTES));
                 let mut io_error = None;
@@ -190,8 +193,11 @@ impl StdioTransport {
                             }
                             Incoming::Request { id, method } => {
                                 let reply = jsonrpc::reply_to_server_request(&id, &method);
+                                // One that asks and does not read gets no more answers than this.
+                                let Ok(place) = replies.clone().try_acquire_owned() else { continue };
                                 let stdin = stdin.clone();
                                 tokio::spawn(async move {
+                                    let _place = place;
                                     let _ = write_line(&stdin, &reply).await;
                                 });
                             }
@@ -299,7 +305,10 @@ impl Transport for StdioTransport {
     async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         // Closing stdin asks the server to exit (the stdio shutdown sequence).
-        self.stdin.lock().await.take();
+        // One that does not read may have a writer wait for ever, who then keeps it until the server is gone.
+        if let Ok(mut stdin) = tokio::time::timeout(Duration::from_secs(1), self.stdin.lock()).await {
+            stdin.take();
+        }
         if let Some(mut c) = self.child.lock().await.take() {
             #[cfg(unix)]
             if let Some(pid) = self.pid.filter(|_| c.id().is_some()) {

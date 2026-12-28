@@ -332,9 +332,10 @@ fn repo_root(start: &Path) -> Option<PathBuf> {
 /// user has for all projects, and no deny rule may close it. `dir` is where it was found.
 pub(crate) fn refused(cfg: &LoadedConfig, closed: &crate::sandbox::SandboxProfile, dir: &Path, file: &Path, canon: &Path) -> Option<&'static str> {
     let (_, top) = cfg.project_skills.iter().find(|(d, _)| d == dir)?;
-    let real = |p: &Path| std::fs::canonicalize(p).ok();
-    let users = || cfg.skill_dirs.iter().filter(|(_, d)| !cfg.project_skills.iter().any(|(p, _)| p == d)).any(|(_, d)| real(d).is_some_and(|d| canon.starts_with(d)));
-    if !real(top).is_some_and(|t| canon.starts_with(t)) && !users() {
+    // Written like `canon`: Windows puts something before a whole path.
+    let real = |p: &Path| crate::paths::normalize(p);
+    let users = || cfg.skill_dirs.iter().filter(|(_, d)| !cfg.project_skills.iter().any(|(p, _)| p == d)).any(|(_, d)| canon.starts_with(real(d)));
+    if !canon.starts_with(real(top)) && !users() {
         return Some("it is a link that leads out of the project");
     }
     [file, canon].iter().any(|p| crate::tool::denied(closed, p, false)).then_some("a deny rule closes it")

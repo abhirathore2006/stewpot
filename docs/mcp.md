@@ -148,8 +148,9 @@ goes on. The agent is told at its next step that the server ended, in Stewpot's 
 the server runs again, calls to its tools fail. Another event says when it is back.
 
 - **On this computer**, Stewpot notices when the program ends. It also asks a server that has nothing to do once a minute
-  whether it still answers, and after a call that took too long. One that says nothing for 30 seconds is ended and started again. While
-  it works on a call it is not asked.
+  whether it still answers, and after a call that took too long. One that says nothing for 30 seconds is ended and started again.
+  After a call that nobody waits for any more it has 3 minutes, as it can still be at work on that. While it works on a call that
+  somebody waits for it is not asked, and one that never answers this question is let alone.
 - **Elsewhere**, Stewpot asks only after a call that failed or took too long. A server that goes away between two calls is
   noticed by the next one.
 - Stewpot tries to start it five times, waiting longer each time. After that it stays off until an agent uses it.

@@ -133,7 +133,7 @@ fn under(p: &PathPattern) -> Option<PathBuf> {
 }
 
 /// The words of a line as a shell splits it, without quotes.
-pub(in crate::review) fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let (mut out, mut word, mut some, mut quote) = (vec![], String::new(), false, None);
     let mut chars = line.chars();
     while let Some(c) = chars.next() {

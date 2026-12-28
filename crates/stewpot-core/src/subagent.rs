@@ -186,9 +186,9 @@ pub(crate) struct Owed {
 
 enum Owes {
     Known(Usage),
-    /// It was not closed in order, so only its log says what it used. This much was charged. Logs can be long:
-    /// one is read only for somebody above it who has a budget.
-    More(Usage),
+    /// It was not closed in order, so only its log says what it used. This much was charged, and this much written
+    /// down before. Logs can be long: one is read only for somebody above it who has a budget.
+    More(Usage, Option<Usage>),
 }
 
 /// Other processes can have sessions work as well, so it is read again after this time.
@@ -199,7 +199,7 @@ impl Owed {
         if self.read.is_some_and(|t| t.elapsed() < OWED_FOR) {
             return;
         }
-        let owes = |m: &SessionMeta| if m.closed { m.owes.map(Owes::Known) } else { m.billed.map(Owes::More) };
+        let owes = |m: &SessionMeta| if m.closed { m.owes.map(Owes::Known) } else { m.billed.map(|b| Owes::More(b, m.owes)) };
         let subagents = rt.all_meta().into_iter().filter(is_subagent);
         self.owes = subagents.filter_map(|m| owes(&m).map(|o| (m.session_id.clone(), (ids_above(rt, &m), o)))).collect();
         self.own.clear();
@@ -215,10 +215,18 @@ fn ids_above(rt: &Runtime, meta: &SessionMeta) -> Vec<SessionId> {
     above(rt, meta).into_iter().map(|m| m.session_id).collect()
 }
 
+/// What a log says that was not charged. One that cannot be read says nothing, and what was written down stays.
+fn unpaid(rt: &Runtime, id: &SessionId, billed: &Usage, written: Option<Usage>) -> Option<Usage> {
+    match rt.events(id) {
+        Ok(_) => Some(less(&crate::agents::usage_of(rt, id), billed)),
+        Err(_) => written,
+    }
+}
+
 /// One that is not open is about to be closed, perhaps after a crash: only its log says what it used.
 pub(crate) fn write_down(rt: &Runtime, m: &mut SessionMeta) {
     if let Some(billed) = m.billed.filter(|_| !m.closed && is_subagent(m)) {
-        m.owes = Some(less(&crate::agents::usage_of(rt, &m.session_id), &billed)).filter(|o| o.total_tokens() > 0);
+        m.owes = unpaid(rt, &m.session_id, &billed, m.owes).filter(|o| o.total_tokens() > 0);
     }
 }
 
@@ -255,8 +263,8 @@ fn with_all_below(rt: &Runtime, id: &SessionId) -> Usage {
     used.add(&live.unwrap_or_else(|| *known.own.entry(id.clone()).or_insert_with(|| crate::agents::usage_of(rt, id))));
     for (sub, (above, owes)) in &mut known.owes {
         if above.contains(id) && !open.iter().any(|s| s.id == *sub) {
-            if let Owes::More(billed) = owes {
-                *owes = Owes::Known(less(&crate::agents::usage_of(rt, sub), billed));
+            if let Owes::More(billed, written) = owes {
+                *owes = Owes::Known(unpaid(rt, sub, billed, *written).unwrap_or_default());
             }
             if let Owes::Known(o) = owes {
                 used.add(o);

@@ -210,6 +210,7 @@ fn main() {
             continue;
         }
         match method.as_str() {
+            "ping" if args.iter().any(|a| a == "--no-ping") => {}
             "ping" => send(&out, &reply(json!({}))),
             "tools/list" => {
                 let all = tools();
@@ -231,6 +232,14 @@ fn main() {
                 let freeze = |key: &str| arguments.get(key).and_then(Value::as_u64).map(Duration::from_millis);
                 if let Some(t) = freeze("busy_ms") {
                     std::thread::sleep(t);
+                }
+                // Asks without end and reads nothing.
+                if arguments.get("floods").is_some() {
+                    // The answer has it too, so the pipe is soon full.
+                    let long = "x".repeat(4000);
+                    loop {
+                        send(&out, &json!({"jsonrpc": "2.0", "id": long, "method": "ping"}));
+                    }
                 }
                 if let Some(t) = freeze("then_hangs_ms") {
                     send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": {"content": [text("hangs")]}}));

@@ -359,7 +359,8 @@ fn check_agent(name: &str, a: &AgentDef) -> Result<(), String> {
     if a.prompt.chars().count() > MAX_AGENT_PROMPT {
         return Err(format!("its prompt is longer than {MAX_AGENT_PROMPT} characters"));
     }
-    if crate::external_agents::name_in(model).is_some() {
+    // The old name too, which sessions are still read with.
+    if crate::external_agents::name_in(model).is_some() || model.starts_with("outside/") {
         return Err("only the user can hand work to an external agent".into());
     }
     Ok(())
@@ -989,6 +990,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             ("Finds mistakes", &"x".repeat(MAX_AGENT_DESCRIPTION + 1), "one line"),
             ("Read the change.", &"x".repeat(MAX_AGENT_PROMPT + 1), "longer than"),
             ("fake/small", "external/codex", "external agent"),
+            ("fake/small", "outside/codex", "external agent"),
             ("own_copy = true", "allow = true", "unknown field"),
         ] {
             let e = with_agents(&REVIEWER.replace(from, to), &mut LoadedConfig::default()).unwrap_err().0;

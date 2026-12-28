@@ -10,6 +10,7 @@
 mod commit;
 mod share;
 mod theirs;
+pub(crate) use theirs::words as shell_words;
 
 use std::io;
 use std::path::{Path, PathBuf};

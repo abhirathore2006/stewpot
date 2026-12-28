@@ -1115,6 +1115,8 @@ fn session_list(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionListParams) -> 
 async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<(), RpcError> {
     check_visible(rt, client, id)?;
     let by_lead = crate::subagent::is_lead(client);
+    // Nobody opens it, or charges it to one that opens, while its description is changed.
+    let held = if rt.live(id).is_none() { Some(rt.open_lock.lock().await) } else { None };
     let Some(s) = rt.live(id) else {
         if let Some(mut m) = rt.meta(id) {
             crate::subagent::write_down(rt, &mut m);
@@ -1125,6 +1127,7 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
         }
         return Ok(());
     };
+    drop(held);
     // Before anything is waited for: its lead may be closing it at the same time.
     lock(&s.meta).kept_closed |= !by_lead;
     if let Some(t) = lock(&s.turn).as_ref() {
