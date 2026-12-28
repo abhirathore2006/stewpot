@@ -649,7 +649,7 @@ mod tests {
         assert_eq!((claude[0].from.clone(), &*claude[0].spec.trust, claude[0].spec.env.len()), (Whose::Folder(ws.into()), "untrusted", 1));
         assert_eq!((codex[0].spec.url.as_deref(), codex[0].spec.headers.len()), (Some("https://docs.test/mcp"), 1));
         assert_eq!(cursor.iter().map(|s| s.from.clone()).collect::<Vec<_>>(), [Whose::Folder(ws.into()), Whose::User]);
-        assert_eq!(cursor[0].spec.command, Some(ws.join("x").display().to_string()));
+        assert_eq!(cursor[0].spec.command.as_ref().map(Path::new), Some(&*ws.join("x")));
 
         gh("\"serve.js\", \"--all\"");
         assert!(load("claude").is_empty());
@@ -701,7 +701,7 @@ mod tests {
         ] {
             std::fs::write(ws.join(".mcp.json"), json!({"mcpServers": {"x": server}}).to_string()).unwrap();
             let (found, _) = find_servers("claude", &ws, dir.path());
-            assert_eq!(found[0].pinned.iter().map(|p| p.0.clone()).collect::<Vec<_>>(), [ws.join(file)], "{server}");
+            assert_eq!(found[0].pinned.iter().map(|p| p.0.clone()).collect::<Vec<_>>(), [crate::paths::normalize(&ws.join(file))], "{server}");
         }
     }
 

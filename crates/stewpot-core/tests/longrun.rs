@@ -1158,6 +1158,7 @@ async fn a_scratchpad_follows_its_session() {
     assert_eq!(log.matches("scratchpad was deleted").count(), 1);
 }
 
+#[cfg(unix)] // runs a Unix shell command
 #[tokio::test]
 async fn a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad() {
     let dir = tempfile::tempdir().unwrap();
@@ -2785,6 +2786,7 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
     assert!(notifications_of(&h).await.notifications.is_empty(), "a hook does not turn notifications on");
 }
 
+#[cfg(unix)] // runs a Unix shell command
 #[tokio::test]
 async fn hooks_hear_of_background_tasks_and_of_messages() {
     let dir = tempfile::tempdir().unwrap();
