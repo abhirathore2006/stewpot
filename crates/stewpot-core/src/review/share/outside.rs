@@ -44,20 +44,6 @@ fn folders(rt: &Runtime, theirs: &Theirs) -> OsString {
     std::env::join_paths(std::env::split_paths(&path).filter(fine)).unwrap_or_default()
 }
 
-/// A program in these folders that does not lead back there.
-fn find(name: &str, path: &OsString, theirs: &Theirs) -> Option<PathBuf> {
-    let runs = |p: &Path| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        }
-        #[cfg(not(unix))]
-        p.is_file()
-    };
-    std::env::split_paths(path).map(|d| d.join(name)).find(|p| runs(p) && theirs.has(p).is_none())
-}
-
 /// Hold a server to the lists of the administrator and the user, before anything is started. The program
 /// looks the name up again itself, so an address that changes in between is not noticed.
 fn allowed(host: &str, port: u16, proxied: bool) -> Result<(), RpcError> {
@@ -92,6 +78,18 @@ fn proxy_host(p: &str) -> Option<String> {
 /// with `includeIf`, so those that count in the project are taken along.
 fn reaches(key: &str) -> bool {
     ["core.sshcommand", "core.gitproxy", "core.askpass"].contains(&key) || ["credential.", "url.", "http.", "https.", "ssh."].iter().any(|g| key.starts_with(g))
+}
+
+/// The command line that Git makes of a setting, if it is one that starts something.
+fn command(key: &str, value: &str) -> Option<String> {
+    let v = value.trim();
+    match key {
+        // `corp` stands for `git credential-corp`.
+        k if k.starts_with("credential.") && k.ends_with(".helper") => Some(if v.is_empty() || v.starts_with(['!', '/']) { v.into() } else { format!("git-credential-{v}") }),
+        "core.sshcommand" | "core.gitproxy" | "core.askpass" => Some(v.into()),
+        k if k.starts_with("alias.credential-") => Some(if v.starts_with('!') { v.into() } else { format!("git-{v}") }),
+        _ => None,
+    }
 }
 
 /// A setting as a line for a configuration file.
@@ -131,15 +129,19 @@ pub(super) struct Outside<'r> {
     pub dir: PathBuf,
     env: BTreeMap<String, String>,
     git: PathBuf,
-    gh: Option<PathBuf>,
+    /// Or why it is not started.
+    gh: Result<Option<PathBuf>, String>,
     ssh: Option<PathBuf>,
+    /// Where Git and what it starts look for programs: its own folder first, then the `PATH`.
+    path: OsString,
     theirs: Theirs,
     /// The user's settings that count.
     users: Vec<Scoped>,
 }
 
 impl<'r> Outside<'r> {
-    /// Make the folder below that of `repo`, and find the programs. Starts nothing outside the sandbox.
+    /// Make the folder below that of `repo`, and find the programs. Outside the sandbox
+    /// it only asks Git where its own programs are.
     pub fn new(rt: &'r Runtime, repo: &Repo<'_>) -> Result<Outside<'r>, RpcError> {
         let dir = repo.tmp.0.join("outside");
         for d in ["", "objects", "objects/info", "refs", "refs/heads"] {
@@ -149,9 +151,9 @@ impl<'r> Outside<'r> {
         fs::write(dir.join("objects/info/alternates"), format!("{}\n", repo.common.join("objects").display())).map_err(failed)?;
         let theirs = repo.open_to_agents();
         let path = folders(rt, &theirs);
-        let git = find("git", &path, &theirs).ok_or_else(|| failed("Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens"))?;
-        let gh = find("gh", &path, &theirs);
-        let ssh = find("ssh", &path, &theirs);
+        let no = |why: String| failed(format!("Stewpot does not push here: {why}"));
+        let git = theirs.program("git", &path).map_err(no)?.ok_or_else(|| failed("Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens"))?;
+        let gh = theirs.program("gh", &path);
         // What sign-in helpers need: where the user's files are, and the way to an agent or a keychain
         // that runs already. A token in a variable is not passed on.
         let mut env = allowlisted_env(&["SSH_AUTH_SOCK", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"].map(String::from));
@@ -167,6 +169,20 @@ impl<'r> Outside<'r> {
                 env.extend(std::env::var(k).ok().map(|v| (k.to_string(), v)));
             }
         }
+        let said = run(&dir, &git, &["--exec-path"], env.clone(), None, 30, false)?;
+        let own = PathBuf::from(String::from_utf8_lossy(&said.out).trim());
+        if said.status != Some(0) || !own.is_absolute() {
+            return Err(failed("Git does not say where its own programs are"));
+        }
+        if let Some(why) = theirs.has(&own) {
+            return Err(no(format!("Git's own programs are in {}", theirs.says(&own, why))));
+        }
+        let path = std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&path))).map_err(failed)?;
+        // Git starts these by their names. A program of the user's may start ssh as well.
+        for name in ["git", "git-remote-https"] {
+            theirs.program(name, &path).map_err(no)?;
+        }
+        let ssh = theirs.program("ssh", &path).map_err(no)?;
         // The user's settings as they count for the project, and here. Those that only count there are
         // taken along. Git reads the files again each time, so none may be where an agent can write.
         let users = |from: &Path| -> Result<Vec<Scoped>, RpcError> {
@@ -175,8 +191,9 @@ impl<'r> Outside<'r> {
                 return Err(failed(format!("Stewpot does not push here: {why}")));
             }
             // Programs and files that they name, such as a helper for the sign-in.
-            for s in all.iter().filter(|s| !s.is_projects() && reaches(&s.key) && !s.key.starts_with("url.")) {
-                if let Some(at) = s.value.as_deref().and_then(|v| theirs.named(v, &rt.cfg.home)) {
+            for s in all.iter().filter(|s| !s.is_projects() && (reaches(&s.key) && !s.key.starts_with("url.") || s.key.starts_with("alias.credential-"))) {
+                let v = s.value.as_deref().unwrap_or_default();
+                if let Some(at) = theirs.named(v, &rt.cfg.home).or_else(|| theirs.started(&command(&s.key, v)?, &path)) {
                     return Err(failed(format!("Stewpot does not push here: {} in your own Git settings names {at}", stewpot_protocol::file_shown(&s.key))));
                 }
             }
@@ -197,7 +214,7 @@ impl<'r> Outside<'r> {
             // They come after those that count here anyway, so the last one of each is that of the project.
             false => there.into_iter().map(|s| Scoped { scope: "taken".into(), ..s }).collect(),
         };
-        Ok(Outside { rt, dir, env, git, gh, ssh, theirs, users })
+        Ok(Outside { rt, dir, env, git, gh, ssh, path, theirs, users })
     }
 
     pub fn git_is(&self) -> String {
@@ -205,20 +222,16 @@ impl<'r> Outside<'r> {
     }
 
     pub fn gh_is(&self) -> Option<String> {
-        self.gh.as_ref().map(|g| g.display().to_string())
+        self.gh.as_ref().ok()?.as_ref().map(|g| g.display().to_string())
     }
 
     /// The program for ssh, or the user's own command as it is written when that is none on the `PATH`.
     pub fn ssh_is(&self) -> Option<String> {
         let own = self.ssh().map(|c| (c, words(c).into_iter().next().unwrap_or_default()));
         match own {
-            Some((c, first)) => Some(find(&first, &self.path(), &self.theirs).map_or_else(|| stewpot_protocol::file_shown(c), |p| p.display().to_string())),
+            Some((c, first)) => Some(self.theirs.program(&first, &self.path).ok().flatten().map_or_else(|| stewpot_protocol::file_shown(c), |p| p.display().to_string())),
             None => self.ssh.as_ref().map(|s| s.display().to_string()),
         }
-    }
-
-    fn path(&self) -> OsString {
-        self.env.get("PATH").map(OsString::from).unwrap_or_default()
     }
 
     /// Where an address of the project leads with the user's settings, if a push may go there.
@@ -230,7 +243,7 @@ impl<'r> Outside<'r> {
             return Err(no(format!("your own Git settings have {}, which says something else for it", stewpot_protocol::file_shown(&s.key))));
         }
         if address.ssh {
-            if let Some(why) = super::ssh::wrong(self.ssh(), &self.rt.cfg.home, &self.theirs) {
+            if let Some(why) = super::ssh::wrong(self.ssh(), &self.rt.cfg.home, &self.theirs, &self.path) {
                 return Err(no(why));
             }
             if self.ssh().is_none() && self.ssh.is_none() {
@@ -294,12 +307,14 @@ impl<'r> Outside<'r> {
         let own = self.ssh().unwrap_or(&found);
         let first = words(own).into_iter().next().unwrap_or_default();
         if Path::new(&first).file_name().is_some_and(|n| n == "ssh") {
-            // It leaves no connection open that outlives this. The user's ssh settings can lead a name
+            // It leaves no connection open that outlives this, and takes none that is open: who made the
+            // socket could play the server. Of `-o` the first counts, which can be the user's, but `-S` wins
+            // over all before it. The user's ssh settings can lead a name
             // elsewhere, so with lists of hosts it has to be the one that was checked.
-            let held = if crate::reach::network().is_open() { String::new() } else { format!(" -oHostName={} -oProxyCommand=none -oControlPath=none", address.host) };
-            env.insert("GIT_SSH_COMMAND".into(), format!("{own} -oBatchMode=yes -oControlMaster=no{held}"));
+            let held = if crate::reach::network().is_open() { String::new() } else { format!(" -oHostName={} -oProxyCommand=none", address.host) };
+            env.insert("GIT_SSH_COMMAND".into(), format!("{own} -oBatchMode=yes -oControlMaster=no -oControlPath=none -Snone{held}"));
         }
-        self.run(&self.git, args, env, None, wall, false)
+        run(&self.dir, &self.git, args, env, None, wall, false)
     }
 
     /// Which files of the user's Git reads.
@@ -310,7 +325,7 @@ impl<'r> Outside<'r> {
 
     /// Ask GitHub through `gh`. `tail`: keep the end of the answer and not its start.
     pub fn hub(&self, host: &str, method: &str, path: &str, body: Option<Vec<u8>>, tail: bool) -> Result<Said, RpcError> {
-        let Some(gh) = &self.gh else {
+        let Some(gh) = self.gh.as_ref().map_err(|why| failed(format!("Stewpot does not start gh: {why}")))? else {
             return Err(RpcError::conflict(format!("GitHub's own program gh is needed for pull requests, and it is not installed, or not where programs are looked for. Install it from https://cli.github.com, and sign in with `gh auth login --hostname {host}`")));
         };
         if !crate::reach::network().is_open() {
@@ -331,33 +346,34 @@ impl<'r> Outside<'r> {
         if body.is_some() {
             args.extend(["--input", "-"]);
         }
-        self.run(gh, &args, env, body, 60, tail)
+        run(&self.dir, gh, &args, env, body, 60, tail)
     }
+}
 
-    fn run(&self, program: &Path, args: &[&str], env: BTreeMap<String, String>, stdin: Option<Vec<u8>>, wall: u64, tail: bool) -> Result<Said, RpcError> {
-        let spec = CommandSpec { program: program.display().to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: self.dir.clone(), env, stdin };
-        let limits = ResourceLimits { wall: Duration::from_secs(wall), max_output: 0, ..Default::default() };
-        let (mut out, mut err, mut cut) = (vec![], vec![], false);
-        let sink = |is_err: bool, b: &[u8]| {
-            let (to, most) = if is_err { (&mut err, MAX_COMPLAINT) } else { (&mut out, MAX_SAID) };
-            if tail && !is_err {
-                to.extend_from_slice(b);
-                if to.len() > 2 * MAX_SAID {
-                    to.drain(..to.len() - MAX_SAID);
-                    cut = true;
-                }
-                return;
+/// Run one of them in the private folder.
+fn run(dir: &Path, program: &Path, args: &[&str], env: BTreeMap<String, String>, stdin: Option<Vec<u8>>, wall: u64, tail: bool) -> Result<Said, RpcError> {
+    let spec = CommandSpec { program: program.display().to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: dir.into(), env, stdin };
+    let limits = ResourceLimits { wall: Duration::from_secs(wall), max_output: 0, ..Default::default() };
+    let (mut out, mut err, mut cut) = (vec![], vec![], false);
+    let sink = |is_err: bool, b: &[u8]| {
+        let (to, most) = if is_err { (&mut err, MAX_COMPLAINT) } else { (&mut out, MAX_SAID) };
+        if tail && !is_err {
+            to.extend_from_slice(b);
+            if to.len() > 2 * MAX_SAID {
+                to.drain(..to.len() - MAX_SAID);
+                cut = true;
             }
-            let room = most - to.len();
-            cut |= !is_err && b.len() > room;
-            to.extend_from_slice(&b[..b.len().min(room)]);
-        };
-        let cancel = Default::default();
-        // Without `linger`, a helper that stays in the background would be waited for.
-        let ran = run_streams(&spec, &limits, &cancel, Some(Duration::from_secs(5)), &|| Duration::ZERO, sink);
-        let r = tokio::runtime::Handle::current().block_on(ran).map_err(|e| failed(format!("{} could not be started: {e}", program.display())))?;
-        Ok(Said { status: r.status, out, cut, err: String::from_utf8_lossy(&err).into_owned(), late: r.timed_out })
-    }
+            return;
+        }
+        let room = most - to.len();
+        cut |= !is_err && b.len() > room;
+        to.extend_from_slice(&b[..b.len().min(room)]);
+    };
+    let cancel = Default::default();
+    // Without `linger`, a helper that stays in the background would be waited for.
+    let ran = run_streams(&spec, &limits, &cancel, Some(Duration::from_secs(5)), &|| Duration::ZERO, sink);
+    let r = tokio::runtime::Handle::current().block_on(ran).map_err(|e| failed(format!("{} could not be started: {e}", program.display())))?;
+    Ok(Said { status: r.status, out, cut, err: String::from_utf8_lossy(&err).into_owned(), late: r.timed_out })
 }
 
 #[cfg(test)]
