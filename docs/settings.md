@@ -108,7 +108,7 @@ limited = ["mode", "storage.scratch_max"]
 - **A default** counts until a user, an option or a client chooses otherwise.
 - **`locked`** gives everybody the value of this file, or the built-in one if the file has none. For `allow`, `hooks`, `checks`, `setup`, `lsp_servers`, `tools`,
   `agents`, `external_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
-  `sandbox.allow` it covers what a server, hook or setup command says about itself too. A new session that asks for something else is refused
+  `sandbox.allow` it covers what a server, hook, setup command or part of a plugin says about itself too. A new session that asks for something else is refused
   with the reason; flags and budgets it asks for do not count instead.
   `dictation` that is locked without a value [forbids it](dictation.md#choose-who-does-it).
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`

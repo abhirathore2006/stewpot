@@ -325,6 +325,13 @@ impl Admin {
         out.agents.retain(|name, _| !lock(&format!("agents.{name}")) || self.cfg.agents.contains_key(name) || { gone.push(("subagent", name.clone(), "other".into())); false });
         // What a server or hook may use can stand in `sandbox.allow`, or with the server or hook.
         if self.locked("sandbox.allow") {
+            out.mcp_servers.iter_mut().filter_map(|s| s.part.as_mut()).for_each(|p| _ = p.hold());
+            let hooks = out.hooks.iter_mut().filter_map(|h| Some((h.extra.part.as_mut()?, &h.extra.origin)));
+            for (p, origin) in hooks.chain(out.command_tools.iter_mut().filter_map(|t| Some((t.part.as_mut()?, &t.origin)))) {
+                if p.hold() {
+                    gone.push(("sandbox", p.name.clone(), origin.clone()));
+                }
+            }
             for s in out.mcp_servers.iter_mut().filter(|s| s.spec.sandbox.is_some()) {
                 if !self.has_server(&s.spec) {
                     s.spec.sandbox = None;

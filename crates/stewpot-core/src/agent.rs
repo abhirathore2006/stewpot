@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::context::{assemble, by_user, estimate_tokens, user_requests, waiting_calls, WAITED};
 use crate::eventlog::EventMeta;
 use crate::client_hooks;
+use crate::confine::PartRun;
 use crate::hooks::{self, Moment};
 use crate::interfaces::{CallPurpose, ModelCall};
 use crate::loops::{Circle, Seen, Watch};
@@ -1945,16 +1946,15 @@ async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stre
 }
 
 /// How a tool of a plugin starts that says what it may use, or why it cannot. `None` for all others.
-fn confined(rt: &Runtime, s: &Session, spec: &ToolSpec, profile: &crate::sandbox::SandboxProfile) -> Option<Result<crate::confine::Confined, String>> {
+fn confined(rt: &Runtime, s: &Session, spec: &ToolSpec, profile: &crate::sandbox::SandboxProfile) -> Option<Result<PartRun, String>> {
     let p = s.cfg.command_tools.iter().find(|d| d.name == spec.name)?.part.as_ref()?;
     let deny = lock(&s.live).deny_rules.clone();
     let owner = lock(&s.meta).owner.clone();
     let around = crate::confine::Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, workspace: &s.env.workspace, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: profile.limits.clone() };
-    match crate::confine::part(&around, &s.cfg.sandbox_allow, p, rt.cfg.credentials.as_ref()) {
-        // Without one the user let it out, and it runs as other tools do.
-        Ok(run) => run.sandbox.map(Ok),
-        Err(why) => Some(Err(why)),
-    }
+    Some(crate::confine::part(&around, &s.cfg.sandbox_allow, p, rt.cfg.credentials.as_ref()).map(|run| match run.sandbox {
+        Some(c) => PartRun::Inside(Box::new(c)),
+        None => PartRun::Outside(p.vars()),
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1993,13 +1993,14 @@ async fn execute(
     let clock = Arc::<crate::questions::Clock>::default();
     let mut confined = confined(rt, s, spec, &profile);
     match &confined {
-        Some(Ok(c)) => profile.network = c.network().clone(),
+        Some(Ok(PartRun::Inside(c))) => profile.network = c.network().clone(),
+        Some(Ok(PartRun::Outside(_))) => profile.network = crate::sandbox::NetworkAccess::Any,
         Some(Err(_)) => profile.network = crate::sandbox::NetworkAccess::None,
         None => {}
     }
     profile.credentials = crate::credentials::for_call(rt, s, meta, spec, &clock);
     profile.reached = crate::untrusted::watch(rt, Some(s), spec, &action, &profile);
-    if let Some(Ok(c)) = &mut confined {
+    if let Some(Ok(PartRun::Inside(c))) = &mut confined {
         c.watch(profile.reached.clone());
     }
     let (reached, network) = (profile.reached.clone(), profile.network.clone());

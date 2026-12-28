@@ -190,7 +190,7 @@ pub(crate) fn valid_name(n: &str) -> bool {
 }
 
 /// Whether a plugin's folder may have this name. Agent Plugins may have periods in theirs.
-fn valid_folder(n: &str) -> bool {
+pub(crate) fn valid_folder(n: &str) -> bool {
     valid_name(&n.replace('.', "-")) && !n.starts_with('.') && !n.ends_with('.') && !n.starts_with("registry.json")
 }
 
@@ -625,10 +625,11 @@ impl Drop for Staged {
 
 fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
     let src = crate::paths::normalize(src);
+    let top = std::fs::canonicalize(&src).map_err(|e| err(format!("{}: {e}", src.display())))?;
     let (files, left_out) = if portable(&src) {
         agent_plugins::files(&src)?
     } else if src.join(MANIFEST).exists() {
-        (tree_files(&src)?.into_iter().map(|rel| (rel.clone(), src.join(rel))).collect(), vec![])
+        (tree_files(&src)?.into_iter().map(|rel| (rel.clone(), top.join(rel))).collect(), vec![])
     } else {
         // For the error it gives.
         read(&src, data_dir)?;
@@ -649,12 +650,18 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         settings: Default::default(),
     };
     let mut staged = Staged { dir, preview: Preview { record, does: vec![], unused: vec![], warning: None, settings: vec![] } };
+    std::fs::create_dir_all(&staged.dir).map_err(|e| err(e.to_string()))?;
+    let open = |p: &Path| crate::tree::Root::open(p).map_err(|e| err(format!("{}: {e}", p.display())));
+    let (out_of, into) = (open(&top)?, open(&staged.dir)?);
     for (rel, from) in &files {
         let to = staged.dir.join(rel);
         if let Some(p) = to.parent() {
             std::fs::create_dir_all(p).map_err(|e| err(e.to_string()))?;
         }
-        std::fs::copy(from, &to).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+        // Through folders that are held open, and no links: one can be put there after the files were listed.
+        let name = |p: &Path| p.components().map(|c| c.as_os_str().to_str()).collect::<Option<Vec<&str>>>().map(|c| c.join("/"));
+        let (Some(at), Some(rel_s)) = (from.strip_prefix(&top).ok().and_then(name), name(rel)) else { return Err(err(format!("{}: its name cannot be read", rel.display()))) };
+        into.copy_from(&rel_s, &out_of, &at, None).map_err(|e| err(format!("{}: {e}", rel.display())))?;
     }
     let p = &mut staged.preview;
     p.record.hash = tree_hash(&staged.dir)?;
@@ -677,12 +684,18 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
     Ok(staged)
 }
 
+/// With version 2 of the manifest, the line of each hook says it for itself.
+const WIDE_HOOKS: &str = "its hooks run in the sandbox, where they can read your files and change those of the project";
+
 /// Say what a plugin in `root` brings and can do, one line each, and what of it is not used.
 fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
     let Preview { record, does, unused, warning, settings } = to;
     *warning = plugin.warning(&record.settings);
     let skill_dirs = match plugin {
         Plugin::Portable(p) => {
+            if !p.hooks.is_empty() {
+                does.push(WIDE_HOOKS.into());
+            }
             does.extend(p.does.iter().cloned());
             unused.extend(p.problems.iter().map(|p| format!("{} {}: {}", p.kind, p.name, p.why)));
             if p.skills { vec!["skills".to_string()] } else { vec![] }
@@ -693,6 +706,9 @@ fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
                 if !list.is_empty() {
                     does.push(format!("{what} {}", list.join(", ")));
                 }
+            }
+            if !m.hooks.is_empty() {
+                does.push(WIDE_HOOKS.into());
             }
             does.extend(m.tools.keys().map(|t| format!("tool plugin.{}.{t}", m.name)));
             does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
@@ -848,6 +864,8 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> 
     if valid_folder(name) {
         let _ = std::fs::remove_dir_all(plugins_dir(data_dir).join(name));
         let _ = std::fs::remove_dir_all(plugin_data(data_dir, name));
+        // Another plugin can have the name next, and must not find what this one's programs kept.
+        let _ = std::fs::remove_dir_all(crate::confine::plugin_homes(data_dir, name));
     }
     save_registry(data_dir, &reg)
 }
@@ -999,12 +1017,21 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         crate::confine::make_private(data).map_err(|e| format!("{}: {e}", data.display()))?;
     }
     let filled = m.filled(&rec.settings);
+    let grant = |p: &crate::plugin_manifest::Permissions, ws: &str| {
+        let g = filled.grant(p, ws)?;
+        let wide = |f: &&String| !Path::new(f).starts_with(ws) && Path::new(f).is_absolute() && env.home.starts_with(crate::paths::normalize(Path::new(f)));
+        match g.read.iter().chain(&g.write).find(wide) {
+            Some(f) => Err(format!("it asks for {f}, which is your whole home folder or holds it")),
+            None => Ok(g),
+        }
+    };
     let part = |what: &'static str, name: &str, command: &str, grant: SandboxGrant| Part {
         plugin: rec.name.clone(),
         what,
         name: name.into(),
         command: own(command),
         secrets: filled.secrets(&grant.network),
+        project: grant.read.iter().chain(&grant.write).filter(|f| [&ws, "${workspace}"].iter().any(|w| Path::new(f).starts_with(w))).cloned().collect(),
         grant,
         root: root.into(),
         data: data.into(),
@@ -1013,7 +1040,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         let name = format!("plugin.{}.{key}", rec.name);
         // Braces in the names of the folders are no placeholders.
         let plain = |v: &str| v.replace('{', "{{").replace('}', "}}");
-        let made = t.as_v1(&|s| filled.template(&s.replace("${PLUGIN_ROOT}", &plain(&root_s)).replace("${PLUGIN_DATA}", &plain(&data_s)))).and_then(|def| Ok((def, filled.grant(&t.permissions, &ws)?)));
+        let made = t.as_v1(&|s| filled.template(&s.replace("${PLUGIN_ROOT}", &plain(&root_s)).replace("${PLUGIN_DATA}", &plain(&data_s)))).and_then(|def| Ok((def, grant(&t.permissions, &ws)?)));
         match made {
             Ok((def, grant)) => {
                 let part = Some(part("tool", key, &def.command[0], grant));
@@ -1023,7 +1050,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         }
     }
     for h in &m.hooks {
-        let made = h.args.iter().map(|a| filled.text(&own(a))).collect::<Result<Vec<_>, _>>().and_then(|args| Ok((args, filled.grant(&h.permissions, &ws)?)));
+        let made = h.args.iter().map(|a| filled.text(&own(a))).collect::<Result<Vec<_>, _>>().and_then(|args| Ok((args, grant(&h.permissions, &ws)?)));
         let (args, grant) = match made {
             Ok(m) => m,
             Err(why) => {
@@ -1043,7 +1070,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         }
         let made = || -> Result<Loaded, String> {
             // One that may use the project is started for each: `for_session` puts its folder there.
-            let mut grant = filled.grant(&s.permissions, "${workspace}")?;
+            let mut grant = grant(&s.permissions, "${workspace}")?;
             let url = s.url.as_ref().map(|u| filled.text(u)).transpose()?;
             if let Some(h) = url.as_deref().and_then(url_host) {
                 grant.network = vec![h];

@@ -882,7 +882,7 @@ esac
         std::fs::write(src.join("hooks.json"), json!({"$schema": id("hooks"), "hooks": hooks}).to_string()).unwrap();
 
         let seen = h.engine.plugin_preview(&src).unwrap();
-        assert!(seen.does.contains(&"skill greet".to_string()) && seen.does.len() == 6, "{seen:?}");
+        assert!(seen.does.contains(&"skill greet".to_string()) && seen.does.len() == 7 && seen.does.iter().any(|d| d.contains("they can read your files")), "{seen:?}");
         assert!(h.engine.plugin_list().is_empty(), "looking installs nothing");
         std::fs::write(src.join("extra"), "x").unwrap();
         assert!(h.engine.plugin_install(&src, Some(&seen.record.hash)).is_err(), "changed since it was shown");

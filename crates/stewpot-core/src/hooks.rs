@@ -401,6 +401,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
         env.insert("CLAUDE_PROJECT_DIR".into(), project.clone());
     }
     env.extend(hook.extra.env.clone());
+    env.extend(hook.extra.part.iter().flat_map(|p| p.vars()));
     let cwd = hook.extra.cwd.clone().unwrap_or_else(|| cwd.to_path_buf());
     if let Some((_, tmp)) = &how.sandbox {
         let _ = std::fs::create_dir_all(tmp);

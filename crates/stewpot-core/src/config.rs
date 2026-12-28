@@ -1726,7 +1726,22 @@ mod tests {
             out.mcp_servers.push(Loaded { from: Whose::Plugin("p".into()), spec, own: vec![], part: None, seal: None });
             let def = crate::declarative::CommandToolDef { name: "plugin.p.t".into(), origin: "plugin:p".into(), def: out.command_tools[0].def.clone(), part: None, seal: None };
             out.command_tools.push(def);
+            // The parts of one that says itself what each may use.
+            let part = |what| crate::confine::Part {
+                plugin: "q".into(), what, name: what.into(), command: "true".into(),
+                grant: SandboxGrant { network: vec!["a.test".into()], read: vec!["/ws".into(), "/etc".into()], write: vec!["/ws/x".into()], off: false },
+                project: vec!["/ws".into(), "/ws/x".into()],
+                secrets: vec![crate::credentials::CredentialRule { id: "k".into(), header: "x-key".into(), ..Default::default() }], root: "/r".into(), data: "/d".into(),
+            };
+            let (i, j, k) = (out.mcp_servers.len() - 1, out.hooks.len() - 1, out.command_tools.len() - 1);
+            (out.mcp_servers[i].part, out.hooks[j].extra.part, out.command_tools[k].part) = (Some(part("server")), Some(part("hook")), Some(part("tool")));
             admin.hold_loaded(&mut out);
+            let parts = out.mcp_servers.iter().filter_map(|s| s.part.as_ref()).chain(out.hooks.iter().filter_map(|h| h.extra.part.as_ref())).chain(out.command_tools.iter().filter_map(|t| t.part.as_ref()));
+            for p in parts {
+                let held = locked.contains("sandbox");
+                let folders = if !held { 3 } else if p.what == "tool" { 2 } else { 0 };
+                assert_eq!((p.grant.network.is_empty(), p.secrets.is_empty(), p.grant.read.len() + p.grant.write.len()), (held, held, folders), "{}, {locked}", p.what);
+            }
 
             let sorted = |mut v: Vec<String>| {
                 v.sort();

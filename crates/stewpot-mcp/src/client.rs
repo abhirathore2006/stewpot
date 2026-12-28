@@ -122,7 +122,7 @@ impl McpClient {
                 }
                 Ok(Arc::new(StdioTransport::spawn(spec, cmd, server_env(spec, &opts.env_allow), &opts.run)?))
             }
-            (None, Some(url)) => Ok(Arc::new(HttpTransport::new(&spec.name, url, &spec.headers, opts.sign_ins.clone())?)),
+            (None, Some(url)) => Ok(Arc::new(HttpTransport::new(&spec.name, url, &spec.headers, opts.sign_ins.clone(), opts.run.signed.clone())?)),
             (Some(_), Some(_)) => Err(McpError::InvalidSpec(format!("server {} sets both command and url", spec.name))),
             (None, None) => Err(McpError::InvalidSpec(format!("server {} sets neither command nor url", spec.name))),
         }

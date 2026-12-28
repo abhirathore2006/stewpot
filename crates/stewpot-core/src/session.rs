@@ -1033,8 +1033,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
                 let run = match s.spec.command {
                     Some(_) => crate::confine::any_server(&around, &cfg.sandbox_allow, &s, store),
                     None => {
-                        s.part.iter().for_each(|p| crate::confine::sign(&mut s.spec, p, store));
-                        Ok(Default::default())
+                        let signed = s.part.as_ref().zip(s.spec.url.as_deref()).and_then(|(p, url)| crate::confine::signed(url, p, store));
+                        Ok(crate::confine::ServerRun { signed, ..Default::default() })
                     }
                 };
                 let run = match run {

@@ -18,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::confine::PartRun;
 use crate::paths::{normalize, to_policy_path};
 use crate::sandbox::{run_command_waiting, CommandSpec, ExecOutput, Sandbox, SandboxProfile};
 use crate::secrets::SecretsBroker;
@@ -175,7 +176,7 @@ pub struct ToolContext {
     /// It comes with the input of the call.
     pub shown: Option<(String, Value)>,
     /// How its programs start, for a part of a plugin that says what it may use, or why they cannot.
-    pub confined: Option<Result<crate::confine::Confined, String>>,
+    pub confined: Option<Result<crate::confine::PartRun, String>>,
 }
 
 /// Whether a call may read or write `p` at all, whatever was approved.
@@ -301,7 +302,11 @@ impl ToolContext {
         }
         let wrapped = match &self.confined {
             Some(Err(why)) => return Err(ToolError::Denied(why.clone())),
-            Some(Ok(c)) => c.wrap(cmd, &Default::default()),
+            Some(Ok(PartRun::Inside(c))) => c.wrap(cmd, &Default::default()),
+            Some(Ok(PartRun::Outside(vars))) => {
+                cmd.env.extend(vars.iter().cloned());
+                Ok(cmd)
+            }
             None => self.sandbox.wrap(cmd, &self.profile),
         };
         let wrapped = wrapped.map_err(|e| ToolError::Failed(e.to_string()))?;
