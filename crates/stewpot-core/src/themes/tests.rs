@@ -46,6 +46,18 @@ fn the_built_in_themes_can_be_read_with_every_setting() {
     }
 }
 
+/// The example in the documentation works, sets everything, and the table has every color.
+#[test]
+fn the_documentation_is_right() {
+    let doc = include_str!("../../../../docs/themes.md").replace("\r\n", "\n");
+    let t = parse(doc.split("```toml\n").nth(1).unwrap().split("```").next().unwrap()).unwrap();
+    assert_eq!((t.given.len(), t.info.visions.len()), (ROLES.len(), VISIONS.len()));
+    let table = doc.split("| --- | --- | --- |\n").nth(1).unwrap().split("\n\n").next().unwrap();
+    for (role, _) in ROLES {
+        assert!(table.lines().any(|l| l.split(" | ").next().unwrap().contains(&format!("`{role}`"))), "{role}");
+    }
+}
+
 #[test]
 fn what_is_left_out_comes_from_the_base() {
     let t = parse(DUSK).unwrap();
@@ -93,6 +105,9 @@ fn a_theme_that_cannot_be_read_is_refused() {
     let e = why(&DUSK.replace("#ece7f5", "#6b6580"));
     assert!(e.contains("text on ground has a contrast of 3.") || e.contains("text on ground has a contrast of 2."), "{e}");
     assert!(e.contains("and 4.5 is needed"), "{e}");
+    // Of two pairs with the same names, the one that is further from what it needs is said.
+    let e = why("name = \"x\"\nbase = \"dark\"\n[colors]\nground = \"#777777\"");
+    assert!(e.contains("warning on ground has a contrast of 2.00, and 4.5 is needed"), "{e}");
     let e = why(&format!("{DUSK}border = \"#3a3352\"\n"));
     assert!(e.contains("border on ground has a contrast of 1.") && e.contains("and 3 is needed"), "{e}");
     // A button nobody sees, and a side that hides what waits there.
@@ -160,6 +175,19 @@ fn color_vision_stays_above_a_theme() {
     let t = parse(grey).unwrap();
     assert!(t.info.visions.contains(&ThemeVision::Default) && !t.info.visions.contains(&ThemeVision::BlueYellow), "{:?}", t.info.visions);
     assert!(!t.problems(ThemeVision::BlueYellow).is_empty());
+}
+
+/// The colors for who sees fewer of them are made for the dark side of the built-in themes.
+#[test]
+fn a_light_side_works_with_every_setting() {
+    let light = |hot: &str| parse(&format!("name = \"x\"\nbase = \"light\"\n[colors]\nside = \"#ece0ca\"\non_side = \"#2b2118\"\nside_quiet = \"#594a3a\"\n{hot}"));
+    let t = light("side_attention = \"#8c3200\"").unwrap();
+    assert_eq!(t.info.visions, VISIONS.map(|v| v.0));
+    assert_eq!((t.page(ThemeVision::Default)["side-hot"], t.page(ThemeVision::RedGreen)["side-hot"]), (0x8c3200, 0x2b2118));
+    let r = t.result();
+    assert_eq!((r.page["side-hot"].as_str(), r.page_states["side-hot"].as_str()), ("#2b2118", "#8c3200"));
+    // Without a color of its own it would be the pale one of the base.
+    assert!(light("").unwrap_err().to_string().contains("side_attention on side"));
 }
 
 #[test]

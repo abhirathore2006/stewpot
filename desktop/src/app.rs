@@ -271,8 +271,10 @@ fn note(what: &str, text: &str) {
 
 // ------------------------------------------------------------------ how it looks
 
-/// Asks a page of the web app which colours were chosen. Any other page can at most name one of them.
-const WHICH_LOOK: &str = "typeof Theme === 'object' ? ['theme', 'vision', 'text'].map((k) => Theme.get(k)) : null";
+/// Asks a page of the web app which colours were chosen. Any other page can at most name one of them. For a theme of the
+/// user's own it is the built-in one below it: colours from a page, which can be that of another computer, could hide
+/// what the app's own page says.
+const WHICH_LOOK: &str = "typeof Theme === 'object' ? ['theme', 'vision', 'text'].map((k) => (k === 'theme' && Theme.base ? Theme.base() : Theme.get(k))) : null";
 
 /// For the title bar, and what a page takes for the system's choice. `None`: as the system has it.
 fn bar(look: &Look) -> Option<tauri::Theme> {
@@ -827,6 +829,8 @@ mod tests {
         looks(app.handle(), r#"["\"');alert(1)//","<b>","x"]"#);
         assert_eq!(now(), Look::default());
         assert_eq!(bar(&now()), None);
+        // For a theme of the user's own the page says the built-in one below it, and its colours are never asked for.
+        assert!(WHICH_LOOK.contains("Theme.base()") && include_str!("../ui/theme.js").contains("base: () => (isOwn(get('theme')) ? root.dataset.theme : get('theme'))"));
         assert_eq!(give_look(&now()), r#"localStorage.setItem('look.theme', '"auto"');localStorage.setItem('look.vision', '"default"');localStorage.setItem('look.text', '"usual"');"#);
     }
 

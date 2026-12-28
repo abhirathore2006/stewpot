@@ -336,8 +336,12 @@ impl Theme {
     /// All variables of the style sheet as they are with this setting for color vision.
     fn page(&self, vision: ThemeVision) -> Colors {
         let mut all = sheet().of(self.based_on(), vision);
+        let (always, states) = page_of(&self.given, &self.colors());
+        all.extend(always);
         // With a setting of the user, the colors made for it stay.
-        all.extend(page_of(&self.given, &self.colors()).into_iter().filter(|(k, _)| vision == ThemeVision::Default || !sheet().states.contains(k)));
+        if vision == ThemeVision::Default {
+            all.extend(states);
+        }
         all
     }
 
@@ -349,9 +353,9 @@ impl Theme {
 
     /// As the protocol has it.
     pub fn result(&self) -> ThemeGetResult {
-        let hex = |c: u32| format!("#{c:06x}");
-        let (states, page): (Vec<_>, Vec<_>) = page_of(&self.given, &self.colors()).into_iter().map(|(k, c)| (k, hex(c))).partition(|(k, _)| sheet().states.contains(k));
-        ThemeGetResult { theme: self.info.clone(), colors: self.colors().into_iter().map(|(k, c)| (k.into(), hex(c))).collect(), page: page.into_iter().collect(), page_states: states.into_iter().collect() }
+        let hex = |all: Colors| all.into_iter().map(|(k, c)| (k, format!("#{c:06x}"))).collect::<BTreeMap<_, _>>();
+        let (page, states) = page_of(&self.given, &self.colors());
+        ThemeGetResult { theme: self.info.clone(), colors: hex(self.colors().into_iter().map(|(k, c)| (k.into(), c)).collect()), page: hex(page), page_states: hex(states) }
     }
 
     /// What cannot be read with a setting for color vision, one line for each pair. Empty when all is well.
@@ -368,7 +372,7 @@ impl Theme {
                 return;
             }
             match out.iter_mut().find(|p| (p.front, p.back) == (a, b)) {
-                Some(p) if p.has <= has => {}
+                Some(p) if p.has / p.least <= has / least => {}
                 Some(p) => (p.has, p.least) = (has, least),
                 None => out.push(Pair { front: a, back: b, has, least }),
             }
@@ -437,8 +441,9 @@ const MARKS: &[(&[&str], &[&str])] = &[
     (&["odd"], &["code"]),
 ];
 
-/// The variables that follow from what a theme sets. `all` has every role.
-fn page_of(given: &Colors, all: &BTreeMap<&str, u32>) -> Colors {
+/// The variables that follow from what a theme sets, and those that count only without a setting for color vision.
+/// `all` has every role.
+fn page_of(given: &Colors, all: &BTreeMap<&str, u32>) -> (Colors, Colors) {
     let mut out: Colors = ROLES.iter().filter_map(|(r, v)| Some((v.to_string(), *given.get(*r)?))).collect();
     let mut put = |from: &[&str], variable: &str, c: u32| {
         if from.iter().any(|r| given.contains_key(*r)) {
@@ -457,7 +462,14 @@ fn page_of(given: &Colors, all: &BTreeMap<&str, u32>) -> Colors {
         put(&["side", "on_side"], v, c);
     }
     put(&["side", "on_side", "side_quiet"], "side-border", all["side_quiet"]);
-    out
+    put(&["side", "on_side"], "side-hot", all["side_attention"]);
+    let (states, mut always): (Colors, Colors) = out.into_iter().partition(|(k, _)| sheet().states.contains(k));
+    // The side of the built-in themes is dark, and so the colors made for who sees fewer of them are light there. On the
+    // side of this theme its text can be read, and what waits is said in words too.
+    if given.contains_key("side") || given.contains_key("on_side") {
+        always.extend(["side-hot", "side-focus"].map(|k| (k.to_string(), on)));
+    }
+    (always, states)
 }
 
 /// The role a variable is, or follows, for messages.
