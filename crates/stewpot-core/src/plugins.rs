@@ -867,8 +867,8 @@ fn configure(data_dir: &Path, name: &str, key: &str, value: Option<serde_json::V
     Ok(out)
 }
 
-/// Remove an installed plugin, with what it stored.
-pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
+/// Remove an installed plugin, with what it stored. Returns what could not be removed.
+pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<Vec<String>, PluginError> {
     let _alone = alone(data_dir)?;
     let mut reg = read_registry(data_dir)?;
     if reg.remove(name).is_none() {
@@ -894,8 +894,7 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> 
         aside.iter().for_each(|(from, to)| _ = std::fs::rename(to, from));
         return Err(e);
     }
-    let left: Vec<_> = aside.iter().filter_map(|(_, p)| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
-    if left.is_empty() { Ok(()) } else { Err(err(format!("the plugin is uninstalled, but some of what it kept is still there; remove it yourself: {}", left.join(", ")))) }
+    Ok(aside.iter().filter_map(|(_, p)| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect())
 }
 
 /// Remove a folder, also one whose programs took away the right to look into it or to change it.
@@ -1396,14 +1395,15 @@ impl crate::Engine {
 
     /// The same, asked for in the web app.
     pub fn plugin_uninstall_by(&self, by: Option<&str>, name: &str) -> Result<(), PluginError> {
-        self.recorded(by, |dir| {
+        let left = self.recorded(by, |dir| {
             let was = load_registry(dir).remove(name);
-            uninstall(dir, name)?;
+            let left = uninstall(dir, name)?;
             // Not worth an error: without the plugin nothing can use them.
             let secrets = was.iter().flat_map(|r| &r.settings).filter(|(_, v)| v.get("id").is_some());
             secrets.for_each(|(k, _)| drop(self.config().credentials.as_ref().map(|c| c.remove(&secret_name(name, k)))));
-            Ok(((), was.iter().map(|r| change(ChangeAction::Removed, r)).collect()))
-        })
+            Ok((left, was.iter().map(|r| change(ChangeAction::Removed, r)).collect()))
+        })?;
+        if left.is_empty() { Ok(()) } else { Err(err(format!("the plugin is uninstalled, but some of what it kept is still there; remove it yourself: {}", left.join(", ")))) }
     }
 
     /// What installing the plugin in a folder would bring, against the version it would replace.
@@ -1574,7 +1574,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
 
         set_enabled(&data, "kit", false).unwrap();
         assert!(!list(&data)[0].enabled);
-        uninstall(&data, "kit").unwrap();
+        assert_eq!(uninstall(&data, "kit").unwrap(), Vec::<String>::new());
         assert!(list(&data).is_empty());
         assert!(!plugins_dir(&data).join("kit").exists());
     }
@@ -1618,7 +1618,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             std::fs::create_dir_all(d.join("in")).unwrap();
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
         }
-        uninstall(&data, "kit").unwrap();
+        assert_eq!(uninstall(&data, "kit").unwrap(), Vec::<String>::new());
         assert_eq!(std::fs::read_dir(data.join("plugin-data")).unwrap().count(), 0, "nothing stays, whatever its mode");
         install(&data, &other, None, &Default::default()).unwrap();
         assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");

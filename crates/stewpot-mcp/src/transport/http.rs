@@ -455,32 +455,44 @@ impl Transport for HttpTransport {
 }
 
 /// `text` without `secret`, also where the text is JSON inside a text, which can write a character as `\/` or `\u002B`.
+/// How many backslashes there are says nothing there, so those of the secret and of the text do not count.
 fn cover(text: String, secret: &str) -> String {
+    /// More of them in a row are no JSON in JSON, and looking through them for each character would take for ever.
+    const MOST: usize = 64;
     let text = if text.contains(secret) { text.replace(secret, "[REDACTED]") } else { text };
-    if !text.contains('\\') {
+    let plain: Vec<char> = secret.chars().filter(|c| *c != '\\').collect();
+    if !text.contains('\\') || plain.is_empty() {
         return text;
     }
-    /// The character at the start, and how long it is written.
+    /// The first character that is no backslash, and where the text goes on after it.
     fn one(s: &str) -> Option<(char, usize)> {
-        let rest = s.trim_start_matches('\\');
-        let bars = s.len() - rest.len();
-        let c = rest.chars().next()?;
-        let code = rest.strip_prefix('u').and_then(|r| r.get(..4)).filter(|_| bars > 0).and_then(|h| char::from_u32(u32::from_str_radix(h, 16).ok()?));
-        Some(code.map_or((c, bars + c.len_utf8()), |c| (c, bars + 5)))
-    }
-    let ends = |s: &str| secret.chars().try_fold(0, |at, want| one(&s[at..]).filter(|(c, _)| *c == want).map(|(_, n)| at + n));
-    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
-    while let Some(c) = text[at..].chars().next() {
-        match ends(&text[at..]) {
-            Some(n) if n > 0 => {
-                out.push_str("[REDACTED]");
-                at += n;
-            }
-            _ => {
-                out.push(c);
-                at += c.len_utf8();
+        let (mut at, mut bars) = (0, 0);
+        while at < MOST {
+            let c = s[at..].chars().next()?;
+            let code = s[at..].strip_prefix('u').filter(|_| bars > 0).and_then(|r| r.get(..4)).and_then(|h| char::from_u32(u32::from_str_radix(h, 16).ok()?));
+            match code {
+                Some('\\') => (at, bars) = (at + 5, 0),
+                Some(c) => return Some((c, at + 5)),
+                None if c == '\\' => (at, bars) = (at + 1, bars + 1),
+                None => return Some((c, at + c.len_utf8())),
             }
         }
+        None
+    }
+    let ends = |s: &str| plain.iter().try_fold(0, |at, want| one(&s[at..]).filter(|(c, _)| c == want).map(|(_, n)| at + n));
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    while let Some(c) = text[at..].chars().next() {
+        let next = match ends(&text[at..]) {
+            Some(n) => {
+                out.push_str("[REDACTED]");
+                at + n
+            }
+            None => {
+                out.push(c);
+                at + c.len_utf8()
+            }
+        };
+        at = next;
     }
     out
 }
@@ -497,6 +509,16 @@ mod covered {
         for s in ["ab+cd/e \\n é", "ab cd \\u00", "\\\\", "u002B \\"] {
             assert_eq!(cover(s.into(), "ab+cd/ef"), s);
         }
+        // One with a backslash of its own.
+        for s in ["ab\\cd", "ab\\\\cd", "ab\\u005ccd", "ab\\\\u005Ccd", "ab\\u005c\\u005ccd"] {
+            assert_eq!(cover(format!("x {s} y"), "ab\\cd"), "x [REDACTED] y", "{s}");
+        }
+        // Megabytes of them do not hold anybody up.
+        let began = std::time::Instant::now();
+        for s in ["\\".repeat(1 << 19), "\\u005c".repeat(80_000)] {
+            assert_eq!(cover(s.clone(), "ab\\cd"), s);
+        }
+        assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
     }
 }
 

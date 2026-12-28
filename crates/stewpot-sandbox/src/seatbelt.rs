@@ -278,28 +278,12 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
     // Denies last, so they override every allow above.
     if !profile.deny_paths.is_empty() {
         let mut rules = Vec::new();
-        let mut ancestors = Vec::new();
         for d in &profile.deny_paths {
             for f in rule_forms(d)? {
                 rules.push(subpath(&f)?);
-                // Renaming or deleting an ancestor would move the protected path elsewhere.
-                let mut a = f.parent();
-                while let Some(dir) = a {
-                    if dir.parent().is_none() {
-                        break;
-                    }
-                    let lit = literal(dir)?;
-                    if !ancestors.contains(&lit) {
-                        ancestors.push(lit);
-                    }
-                    a = dir.parent();
-                }
             }
         }
         p.push_str(&format!("(deny file-read* file-write* process-exec\n  {})\n", rules.join("\n  ")));
-        if !ancestors.is_empty() {
-            p.push_str(&format!("(deny file-write-unlink\n  {})\n", ancestors.join("\n  ")));
-        }
     }
 
     // What is open inside a denied folder, then what is denied inside that. The last rule wins.
@@ -321,18 +305,21 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
         });
     }
     p.push_str(&closed_patterns(profile, Budget::default())?);
-    // What may be written stays where it is. With a link in its place, the next command that gets this folder would
-    // get what the link leads to. On Linux these are mount points, which nothing can move.
+    // What may be written stays where it is, and so does what is closed. With a link in place of the first, the next
+    // command that gets this folder would get what the link leads to; the second would be open under another name.
+    // On Linux these are mount points, which nothing can move. This comes after all that opens something.
     let mut stay = std::collections::BTreeSet::new();
     let written = profile.write_roots.iter().chain(profile.exceptions.iter().filter(|e| e.1).map(|e| &e.0));
-    for root in written {
-        for f in rule_forms(root)? {
+    for place in written.chain(&profile.deny_paths) {
+        for f in rule_forms(place)? {
             stay.extend(f.ancestors().filter(|a| a.parent().is_some()).map(Path::to_path_buf));
         }
     }
     if !stay.is_empty() {
         let rules: Vec<_> = stay.iter().map(|p| literal(p)).collect::<Result<_, _>>()?;
-        p.push_str(&format!("(deny file-write-unlink\n  {})\n", rules.join("\n  ")));
+        let rules = rules.join("\n  ");
+        // One that is not there yet can be made, but not as a link.
+        p.push_str(&format!("(deny file-write-unlink\n  {rules})\n(deny file-write-create (require-all (vnode-type SYMLINK) (require-any\n  {rules})))\n"));
     }
     Ok(p)
 }
@@ -503,7 +490,7 @@ mod tests {
         let sbpl = build_profile(&p, &cmd("/bin/true"), None).unwrap();
         assert!(sbpl.rfind("(deny file-read* file-write* process-exec (regex").unwrap() > sbpl.rfind("(allow file-read*").unwrap(), "{sbpl}");
         assert!(sbpl.contains(&format!("(literal \"{}/sub\")", at.display())), "the folder above stays where it is: {sbpl}");
-        assert!(!sbpl.contains("\") (allow network*)") && !sbpl.contains("vnode-type"), "{sbpl}");
+        assert!(!sbpl.contains("\") (allow network*)") && !sbpl.contains("vnode-type DIRECTORY"), "{sbpl}");
         // Too much to look through: then no folder may be moved.
         let some = closed_patterns(&p, Budget { entries: 0, ..Default::default() }).unwrap();
         assert!(some.contains("(deny file-write-unlink (require-all (vnode-type DIRECTORY) (subpath"), "{some}");

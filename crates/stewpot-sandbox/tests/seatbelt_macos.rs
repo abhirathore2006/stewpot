@@ -113,6 +113,24 @@ async fn what_may_be_written_cannot_be_moved_away() {
         let o = run(&sb, spec("/bin/ln", &["-sfh", "/etc", at(f).to_str().unwrap()], dir.path()), &p).await;
         assert!(!at(f).is_symlink(), "{f}: {o:?}");
     }
+    // One that is not there yet can be made as a folder or file, and not as a link, nor can a link be moved there.
+    p.write_roots.extend([at("later/deep"), at("outer/new/deep"), at("made")]);
+    std::fs::create_dir(at("later")).unwrap();
+    for f in ["later/deep", "outer/new", "made"] {
+        let o = run(&sb, spec("/bin/ln", &["-s", "/etc", at(f).to_str().unwrap()], dir.path()), &p).await;
+        assert!(o.status != Some(0) && !at(f).is_symlink(), "{f}: {o:?}");
+        let work = format!("ln -s /etc outer/ready && mv outer/ready '{}'; rm -f outer/ready", at(f).display());
+        let o = run(&sb, spec("/bin/sh", &["-c", &work], &at("")), &p).await;
+        assert!(!at(f).is_symlink(), "{f}: {o:?}");
+    }
+    let o = run(&sb, spec("/bin/mkdir", &[at("later/deep").to_str().unwrap(), at("made").to_str().unwrap()], &at("")), &p).await;
+    assert!(o.status == Some(0), "{o:?}");
+    // What is closed inside such a place cannot be moved out from under its rule either.
+    std::fs::create_dir_all(at("state/own/prod")).unwrap();
+    std::fs::write(at("state/own/prod/key"), "KEY").unwrap();
+    p.deny_paths.push(at("state/own/prod/key"));
+    let o = run(&sb, spec("/bin/sh", &["-c", "mv state/own/prod state/own/p2; cat state/own/p2/key state/own/prod/key"], &at("")), &p).await;
+    assert!(at("state/own/prod/key").exists() && !o.output.contains("KEY"), "{o:?}");
     // Everything in them can still come and go.
     let work = "echo new > one.txt && mkdir outer/a && mv outer/a outer/between/b && rmdir outer/between/b && touch outer/between/inner/x state/own/y && mv state/own/y state/own/z";
     let o = run(&sb, spec("/bin/sh", &["-c", work], &at("")), &p).await;
