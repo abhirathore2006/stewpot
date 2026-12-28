@@ -61,6 +61,7 @@ pub async fn call(client: &Client, session: Option<&Session>, name: &str, params
         (None, "notifications.set") => give(Box::pin(client.notifications().set(whole(params, "")?)).await),
         (None, "notifications.test") => give(Box::pin(client.notifications().test()).await),
         (None, "notifications.watching") => give(Box::pin(client.notifications().watching(whole(params, "")?)).await),
+        (None, "plugins.list") => give(Box::pin(client.plugins().list()).await),
         (None, "policy.explain") => give(Box::pin(client.policy().explain(whole(params, "")?)).await),
         (None, "policy.get") => give(Box::pin(client.policy().get(&one(&params, "session_id")?)).await),
         (None, "questions.respond") => give(Box::pin(client.questions().respond(whole(params, "")?)).await),

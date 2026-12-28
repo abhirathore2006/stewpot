@@ -103,6 +103,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("approved.providers", Kind::Always),
     ("approved.models", Kind::Always),
     ("approved.mcp_servers", Kind::Always),
+    ("approved.plugins", Kind::Always),
     ("telemetry", Kind::Plain),
     ("telemetry.forbid", Kind::Always),
     ("telemetry.only", Kind::Always),

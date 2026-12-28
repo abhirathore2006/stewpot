@@ -49,6 +49,33 @@ pub struct ApprovedToml {
     /// MCP servers. Those in the administrator's file need no entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Vec<ServerEntry>>,
+    /// Plugins, by name and, if given, where they come from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<PluginEntry>>,
+}
+
+/// An approved plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "a name, or { name = \"NAME\", from = \"FOLDER/*\", hash = \"HASH\" }")]
+pub enum PluginEntry {
+    /// Any of that name.
+    Name(String),
+    /// Only one that fits all of it.
+    Exact(ApprovedPlugin),
+}
+
+/// A plugin that fits all that is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedPlugin {
+    /// Its name, with `*` for any run of characters.
+    pub name: String,
+    /// Where it was installed from, with `*` in the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The content, as `stewpot plugin list --json` shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
 }
 
 /// An approved MCP server: the address, or the command with its arguments, with `*` for any run of
@@ -119,6 +146,16 @@ impl ApprovedToml {
 }
 
 impl Admin {
+    /// Whether a plugin may be installed and loaded (PLG-9).
+    pub fn check_plugin(&self, name: &str, source: &str, hash: &str) -> Result<(), String> {
+        let Some(list) = &self.cfg.approved.plugins else { return Ok(()) };
+        let fits = |e: &PluginEntry| match e {
+            PluginEntry::Name(n) => glob_match(n, name),
+            PluginEntry::Exact(p) => glob_match(&p.name, name) && p.from.as_deref().is_none_or(|f| glob_match(f, source)) && p.hash.as_deref().is_none_or(|h| h == hash),
+        };
+        list.iter().any(fits).then_some(()).ok_or_else(|| format!("the administrator of this computer did not approve the plugin {name}"))
+    }
+
     /// Whether an MCP server may be used: an approved one, or one that the administrator set up.
     ///
     /// Headers and what the sandbox opens change nothing about which server it is. Where it runs and

@@ -984,6 +984,26 @@ class ConfigSourceImport(TypedDict):
     ecosystem: str
 
 
+class ConfigSourcePlugin(TypedDict):
+    """An installed plugin, also without the rest of the user's configuration. One that the user turned
+    off, or a project does, stays off (PLG-4).
+    """
+
+    kind: Literal["plugin"]
+
+    #: Its name.
+    name: str
+
+
+class ConfigSourceWithoutPlugin(TypedDict):
+    """Not this plugin, although it is on for the user."""
+
+    kind: Literal["without_plugin"]
+
+    #: Its name.
+    name: str
+
+
 # A configuration source a session may load. SDK sessions load none unless
 # named (SDK-15).
 ConfigSource = Union[
@@ -992,6 +1012,8 @@ ConfigSource = Union[
     "ConfigSourceProject",
     "ConfigSourceFolder",
     "ConfigSourceImport",
+    "ConfigSourcePlugin",
+    "ConfigSourceWithoutPlugin",
 ]
 
 
@@ -4400,6 +4422,52 @@ class ParentRef(_ParentRefOptional):
     kind: ParentKind
 
 
+class _PluginInfoOptional(TypedDict, total=False):
+    #: What it says about itself. Not the user's words.
+    description: str
+
+    #: When, RFC 3339. Empty for one that was only looked at.
+    installed_at: str
+
+    #: Why it does not load, although it is on.
+    problem: Optional[str]
+
+    #: What of it is not used, and why.
+    unused: List[str]
+
+
+class PluginInfo(_PluginInfoOptional):
+    """A plugin, installed or looked at."""
+
+    #: Its name.
+    name: str
+
+    #: Its version, as it says itself.
+    version: str
+
+    #: Stands for the exact content of its files.
+    hash: str
+
+    #: On for this user. A project or a session can still turn it off.
+    enabled: bool
+
+    #: Where it was installed from. With the name it says which plugin this is.
+    source: str
+
+    #: What it may use.
+    capabilities: ChangeCapabilities
+
+    #: What it brings and can do, one line each, for a person to approve.
+    does: List[str]
+
+
+class PluginListResult(TypedDict):
+    """`plugin/list` result."""
+
+    #: By name.
+    plugins: List[PluginInfo]
+
+
 class PolicyExplainParams(TypedDict):
     """A hypothetical call for `policy/explain` (POL-20)."""
 
@@ -6537,6 +6605,7 @@ METHODS: Dict[str, MethodSpec] = {
     "notification/set": MethodSpec("NotificationSetParams", "NotificationSetResult", "administer"),
     "notification/test": MethodSpec("Empty", "Empty", "administer"),
     "notification/watching": MethodSpec("NotificationWatchingParams", "Empty", "read_events"),
+    "plugin/list": MethodSpec("Empty", "PluginListResult", "manage_config"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
@@ -6899,6 +6968,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["notification/watching"], params: Optional[NotificationWatchingParams] = None
     ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["plugin/list"], params: Optional[Empty] = None
+    ) -> PluginListResult: ...
 
     @overload
     async def request(

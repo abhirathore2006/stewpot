@@ -1918,6 +1918,42 @@
             "ecosystem"
           ],
           "type": "object"
+        },
+        {
+          "description": "An installed plugin, also without the rest of the user's configuration. One that the user turned\noff, or a project does, stays off (PLG-4).",
+          "properties": {
+            "kind": {
+              "const": "plugin",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Not this plugin, although it is on for the user.",
+          "properties": {
+            "kind": {
+              "const": "without_plugin",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8511,6 +8547,90 @@
       ],
       "type": "object"
     },
+    "PluginInfo": {
+      "description": "A plugin, installed or looked at.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/ChangeCapabilities",
+          "description": "What it may use."
+        },
+        "description": {
+          "description": "What it says about itself. Not the user's words.",
+          "type": "string"
+        },
+        "does": {
+          "description": "What it brings and can do, one line each, for a person to approve.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "On for this user. A project or a session can still turn it off.",
+          "type": "boolean"
+        },
+        "hash": {
+          "description": "Stands for the exact content of its files.",
+          "type": "string"
+        },
+        "installed_at": {
+          "description": "When, RFC 3339. Empty for one that was only looked at.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why it does not load, although it is on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Where it was installed from. With the name it says which plugin this is.",
+          "type": "string"
+        },
+        "unused": {
+          "description": "What of it is not used, and why.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Its version, as it says itself.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "hash",
+        "enabled",
+        "source",
+        "capabilities",
+        "does"
+      ],
+      "type": "object"
+    },
+    "PluginListResult": {
+      "description": "`plugin/list` result.",
+      "properties": {
+        "plugins": {
+          "description": "By name.",
+          "items": {
+            "$ref": "#/$defs/PluginInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "plugins"
+      ],
+      "type": "object"
+    },
     "PolicyExplainParams": {
       "description": "A hypothetical call for `policy/explain` (POL-20).",
       "properties": {
@@ -13296,6 +13416,17 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "read_events"
+    },
+    "plugin/list": {
+      "about": "Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/PluginListResult"
+      },
+      "scope": "manage_config"
     },
     "policy/explain": {
       "about": "Whether a call would run, be asked about or be refused, and why. Runs nothing.",

@@ -208,6 +208,10 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     for c in client.changes().list(ChangeListParams { limit: Some(20) }).await?.changes {
         said.push(format!("{} {} {:?} {:?} {} {}", c.ts, c.user, c.action, c.kind, c.name, c.hash));
     }
+    // -- plugins
+    for p in client.plugins().list().await?.plugins {
+        said.push(format!("{} {} {:?} {:?}", p.name, p.enabled, p.does, p.problem));
+    }
     // -- telemetry
     for to in client.telemetry().get().await?.to {
         said.push(format!("{} {:?}", to.host, to.signals));

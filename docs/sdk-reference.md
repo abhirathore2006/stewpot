@@ -851,6 +851,27 @@ Returns nothing.
 
 Returns nothing.
 
+## plugins
+
+```ts
+for (const p of (await client.plugins.list()).plugins) console.log(p.name, p.enabled, p.does, p.problem);
+```
+
+```python
+for plugin in (await client.plugins.list())["plugins"]:
+    print(plugin["name"], plugin["enabled"], plugin["does"], plugin.get("problem"))
+```
+
+```rust,ignore
+for p in client.plugins().list().await?.plugins {
+    said.push(format!("{} {} {:?} {:?}", p.name, p.enabled, p.does, p.problem));
+}
+```
+
+**`client.plugins.list`**: Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one. Needs `manage_config`.
+
+Returns `PluginListResult`: `plugins`.
+
 ## policy
 
 ```ts

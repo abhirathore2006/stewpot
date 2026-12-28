@@ -296,6 +296,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let dir = rt.cfg.data_dir.clone();
             ok(tokio::task::spawn_blocking(move || crate::changes::list(&dir, &r)).await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| RpcError::internal(format!("the record of changes cannot be read: {e}")))?)
         }
+        "plugin/list" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "plugin/list" => {
+            let rt = rt.clone();
+            // It reads every file of every plugin.
+            let plugins = tokio::task::spawn_blocking(move || crate::plugins::infos(&rt.cfg)).await.map_err(|e| RpcError::internal(e.to_string()))?;
+            ok(PluginListResult { plugins: plugins.map_err(|e| RpcError::internal(e.0))? })
+        }
         "telemetry/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
         "flags/list" => ok(FlagsListResult { flags: flags::registry() }),

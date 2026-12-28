@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
 use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
 use crate::changes::{ChangeListParams, ChangeListResult};
+use crate::plugins::PluginListResult;
 use crate::content::Usage;
 use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
@@ -197,6 +198,17 @@ pub enum ConfigSource {
     Import {
         /// Ecosystem: `agents`, `claude`, `codex` or `cursor`.
         ecosystem: String,
+    },
+    /// An installed plugin, also without the rest of the user's configuration. One that the user turned
+    /// off, or a project does, stays off (PLG-4).
+    Plugin {
+        /// Its name.
+        name: String,
+    },
+    /// Not this plugin, although it is on for the user.
+    WithoutPlugin {
+        /// Its name.
+        name: String,
     },
 }
 
@@ -2813,6 +2825,7 @@ methods! {
     ConfigExplain = "config/explain", Some(Scope::ManageConfig), SessionRef => ConfigExplainResult;
     SettingsList = "settings/list", Some(Scope::ManageConfig), SettingsListParams => SettingsListResult;
     ChangeList = "change/list", Some(Scope::ManageConfig), ChangeListParams => ChangeListResult;
+    PluginList = "plugin/list", Some(Scope::ManageConfig), Empty => PluginListResult;
     TelemetryGet = "telemetry/get", Some(Scope::ManageConfig), Empty => TelemetryGetResult;
     FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;

@@ -653,8 +653,12 @@ enum PluginCmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// List installed plugins.
-    List,
+    /// List installed plugins, and why one does not load.
+    List {
+        /// Print JSON, with what each brings and may do.
+        #[arg(long)]
+        json: bool,
+    },
     /// Enable a plugin.
     Enable {
         /// Plugin name.
@@ -1354,22 +1358,29 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
         PluginCmd::Install { path, yes } => {
             use std::io::{IsTerminal, Write};
             let path = std::path::absolute(path)?;
-            let p = engine.plugin_preview(&path).map_err(|e| anyhow::anyhow!("{}", tui::text::reveal(&e.to_string())))?;
-            println!("{} {}", p.record.name, one_line(&p.record.version));
-            if !p.record.description.is_empty() {
-                println!("{}", one_line(&p.record.description));
+            let nothing = ["nothing that Stewpot uses".to_string()];
+            let seen = engine.plugin_compare(&path).map_err(|e| anyhow::anyhow!("{}", tui::text::reveal(&e.to_string())))?;
+            let p = &seen.plugin;
+            println!("{} {}", p.name, one_line(&p.version));
+            if !p.description.is_empty() {
+                println!("{}", one_line(&p.description));
             }
-            println!("\nIt brings:");
-            for line in &p.does {
-                println!("  {}", one_line(line));
-            }
-            if p.does.is_empty() {
-                println!("  nothing that Stewpot uses");
-            }
+            let list = |title: &str, lines: &[String]| {
+                println!("\n{title}");
+                lines.iter().for_each(|l| println!("  {}", one_line(l)));
+            };
+            list("It brings:", if p.does.is_empty() { &nothing } else { &p.does });
             if !p.unused.is_empty() {
-                println!("\nNot used:");
-                for line in &p.unused {
-                    println!("  {}", one_line(line));
+                list("Not used:", &p.unused);
+            }
+            if let Some(had) = &seen.replaces {
+                let was = format!("It replaces version {}", one_line(&had.version));
+                match () {
+                    _ if had.hash == p.hash => println!("\nIt is the one that is installed, with the same files."),
+                    // What the old one could do is not known when its files are not the approved ones.
+                    _ if had.problem.is_some() => println!("\n{was}, which does not load: {}", one_line(had.problem.as_deref().unwrap_or_default())),
+                    _ if seen.new.is_empty() => println!("\n{was}, and can do nothing more than that. Its files are others."),
+                    _ => list(&format!("{was}. New:"), &seen.new),
                 }
             }
             if p.does.iter().any(|d| d.contains("runs ") || d.contains(": starts ")) {
@@ -1388,23 +1399,24 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
                     return Ok(std::process::ExitCode::FAILURE);
                 }
             }
-            let r = engine.plugin_install(&path, Some(&p.record.hash)).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let r = engine.plugin_install(&path, Some(&p.hash)).map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
             println!("{}", if r.enabled { "It loads in new sessions that use user config.".into() } else { format!("It is off, as it was. Turn it on with: stewpot plugin enable {}", r.name) });
         }
-        PluginCmd::List => {
-            let all = engine.plugin_list();
+        PluginCmd::List { json } => {
+            let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
             if all.is_empty() {
                 println!("no plugins installed");
             }
             for r in all {
-                println!(
-                    "{:<20} {:<10} {:<8} {}",
-                    r.name,
-                    one_line(&r.version),
-                    if r.enabled { "enabled" } else { "disabled" },
-                    one_line(&r.description)
-                );
+                println!("{:<20} {:<10} {:<8} {}", r.name, one_line(&r.version), if r.enabled { "enabled" } else { "disabled" }, one_line(&r.description));
+                if let Some(why) = &r.problem {
+                    println!("    does not load: {}", one_line(why));
+                }
             }
         }
         PluginCmd::Enable { name } => {

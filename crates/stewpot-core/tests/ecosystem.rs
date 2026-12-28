@@ -408,10 +408,28 @@ command = "echo"
     let guide = outs.iter().find(|o| o.0 == "core.skill").unwrap();
     assert!(guide.2.contains("plugin:kit") && guide.2.contains("Kit body"), "{}", guide.2);
 
-    // Disabled: gone. Project config can also disable it.
+    // For one session: only the plugin, without the rest of the user's configuration, or all but the plugin (PLG-4).
+    let user = json!({"kind": "user"});
+    let loaded = async |h: &mut H, sources: Value| {
+        model.steps.lock().unwrap().push_back(Message::assistant_text("ok"));
+        let id = h.create(json!({"config_sources": sources})).await;
+        config_loaded(&h.turn(&id, "hi", None).await)
+    };
+    h.user_config("[[deny]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"x.y\"\n");
+    let (items, _) = loaded(&mut h, json!([{"kind": "plugin", "name": "kit"}])).await;
+    assert!(items.iter().any(|i| i.starts_with("tool:plugin.kit.hello")) && !items.iter().any(|i| i.contains("mine")), "{items:?}");
+    let (items, _) = loaded(&mut h, json!([user, {"kind": "plugin", "name": "kit"}])).await;
+    assert_eq!(items.iter().filter(|i| i.starts_with("plugin:kit")).count(), 1, "once: {items:?}");
+    let (items, skipped) = loaded(&mut h, json!([user, {"kind": "without_plugin", "name": "kit"}, {"kind": "plugin", "name": "other"}])).await;
+    assert!(items.iter().any(|i| i.contains("mine")) && !items.iter().any(|i| i.contains("plugin:kit")), "{items:?}");
+    assert!(skipped.iter().any(|s| s.contains("disabled for this session")) && skipped.iter().any(|s| s.starts_with("plugin:other") && s.contains("not installed")), "{skipped:?}");
+    let seen = serde_json::from_value::<PluginListResult>(h.engine.handle(&h.client, "plugin/list", json!({})).await.unwrap()).unwrap().plugins;
+    assert!(seen[0].problem.is_none() && seen[0].does.iter().any(|d| d == "tool plugin.kit.hello"), "{seen:?}");
+
+    // Disabled: gone, also for a session that names it. Project config can also disable it.
     h.engine.plugin_set_enabled("kit", false).unwrap();
     model.steps.lock().unwrap().push_back(Message::assistant_text("ok"));
-    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    let id = h.create(json!({"config_sources": [{"kind": "user"}, {"kind": "plugin", "name": "kit"}]})).await;
     let events = h.turn(&id, "hi", None).await;
     let (items, skipped) = config_loaded(&events);
     assert!(!items.iter().any(|i| i.contains("plugin:kit")), "{items:?}");

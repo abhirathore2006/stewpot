@@ -49,6 +49,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "config/explain" => "What a session loaded, from where, and what was left out.",
         "settings/list" => "Every setting that counts on that computer, and where it comes from. Nothing here changes one.",
         "change/list" => "Plugins and hooks that were installed, approved or taken back, with when and by whom.",
+        "plugin/list" => "Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.",
         "telemetry/get" => "Where telemetry goes, and what is in it.",
         "flags/list" => "The feature flags and their defaults.",
         "task/list" => "Background commands and subagents of a session.",

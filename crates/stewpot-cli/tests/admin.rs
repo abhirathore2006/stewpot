@@ -367,7 +367,7 @@ fn no_other_way_gets_around_a_lock() {
     let files = [
         "attachments", "dictation", "compaction_model", "compact_at", "review_all", "no_push", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
-        "storage.postgres", "storage.s3", "notifications.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
+        "storage.postgres", "storage.s3", "notifications.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "approved.plugins", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
     for (name, _) in stewpot_core::admin::SETTINGS {
         let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));
@@ -552,6 +552,45 @@ fn a_plugins_subagent_keeps_to_the_administrators_models_and_locks() {
     c.admin("[admin]\nlocked = [\"agents\"]\n");
     let log = run(&c);
     assert!(log.contains("locked by the administrator") && log.contains("No subagent named plugin.kit.helper"), "{log}");
+}
+
+/// Where the administrator names the plugins, no other is installed, turned on or loaded (PLG-9).
+#[test]
+fn only_approved_plugins_are_installed_and_loaded() {
+    let c = Computer::new("");
+    std::fs::create_dir_all(c.at("kit")).unwrap();
+    std::fs::write(c.at("kit/stewpot-plugin.toml"), "api_version = 1\nname = \"kit\"\nversion = \"1\"\n[agents.helper]\ndescription = \"Helps\"\n").unwrap();
+    let kit = c.at("kit").canonicalize().unwrap().display().to_string();
+    let install = || c.say(&["plugin", "install", "--yes", &kit]);
+    assert!(install().0);
+    let hash = serde_json::from_str::<Value>(&c.say(&["plugin", "list", "--json"]).1).unwrap()[0]["hash"].as_str().unwrap().to_string();
+    let loads = || {
+        let mut s = Client::new(&c);
+        let made = s.call("session/create", json!({"workspace": c.at("ws"), "config_sources": [{"kind": "user"}]})).unwrap();
+        s.call("events/read", json!({"session_id": made["session_id"], "from_seq": 0})).unwrap().to_string().contains("plugin.kit.helper")
+    };
+    let folder = kit.trim_end_matches("kit");
+    for (list, ok) in [
+        (r#"["kit"]"#.to_string(), true),
+        ("[]".into(), false),
+        (r#"["other"]"#.into(), false),
+        (format!("[{{ name = \"*\", from = '{folder}*' }}]"), true),
+        (r#"[{ name = "kit", from = "/opt/plugins/*" }]"#.into(), false),
+        (format!("[{{ name = \"kit\", hash = \"{hash}\" }}]"), true),
+        (r#"[{ name = "kit", hash = "0" }]"#.into(), false),
+    ] {
+        c.admin(&format!("[approved]\nplugins = {list}\n"));
+        assert_eq!((loads(), install().0, c.say(&["plugin", "enable", "kit"]).0), (ok, ok, ok), "{list}");
+        assert_eq!(c.say(&["plugin", "list"]).1.contains("did not approve the plugin kit"), !ok, "{list}");
+        // Off is always possible.
+        assert!(c.say(&["plugin", "disable", "kit"]).0);
+        c.admin("");
+        assert!(c.say(&["plugin", "enable", "kit"]).0);
+    }
+    // The user cannot approve one.
+    c.admin("[approved]\nplugins = []\n");
+    c.user("[approved]\nplugins = [\"kit\"]\n");
+    assert!(!loads());
 }
 
 /// An approved name means the program that is installed, not one that a project brought (NET-4).

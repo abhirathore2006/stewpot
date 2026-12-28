@@ -718,6 +718,23 @@ export interface ConfigSourceImport {
 }
 
 /**
+ * An installed plugin, also without the rest of the user's configuration. One that the user turned
+ * off, or a project does, stays off (PLG-4).
+ */
+export interface ConfigSourcePlugin {
+  kind: "plugin";
+  /** Its name. */
+  name: string;
+}
+
+/** Not this plugin, although it is on for the user. */
+export interface ConfigSourceWithoutPlugin {
+  kind: "without_plugin";
+  /** Its name. */
+  name: string;
+}
+
+/**
  * A configuration source a session may load. SDK sessions load none unless
  * named (SDK-15).
  */
@@ -726,7 +743,9 @@ export type ConfigSource =
   | ConfigSourceUserLimits
   | ConfigSourceProject
   | ConfigSourceFolder
-  | ConfigSourceImport;
+  | ConfigSourceImport
+  | ConfigSourcePlugin
+  | ConfigSourceWithoutPlugin;
 
 /** Plain text. */
 export interface ContentBlockText {
@@ -3260,6 +3279,38 @@ export interface ParentRef {
   seq?: number | null;
 }
 
+/** A plugin, installed or looked at. */
+export interface PluginInfo {
+  /** Its name. */
+  name: string;
+  /** Its version, as it says itself. */
+  version: string;
+  /** Stands for the exact content of its files. */
+  hash: string;
+  /** On for this user. A project or a session can still turn it off. */
+  enabled: boolean;
+  /** Where it was installed from. With the name it says which plugin this is. */
+  source: string;
+  /** What it may use. */
+  capabilities: ChangeCapabilities;
+  /** What it brings and can do, one line each, for a person to approve. */
+  does: string[];
+  /** What it says about itself. Not the user's words. */
+  description?: string;
+  /** When, RFC 3339. Empty for one that was only looked at. */
+  installed_at?: string;
+  /** Why it does not load, although it is on. */
+  problem?: string | null;
+  /** What of it is not used, and why. */
+  unused?: string[];
+}
+
+/** `plugin/list` result. */
+export interface PluginListResult {
+  /** By name. */
+  plugins: PluginInfo[];
+}
+
 /** A hypothetical call for `policy/explain` (POL-20). */
 export interface PolicyExplainParams {
   /** Session whose policy to use. */
@@ -4861,6 +4912,7 @@ export interface Methods {
   "notification/set": { params: NotificationSetParams; result: NotificationSetResult };
   "notification/test": { params: Empty; result: Empty };
   "notification/watching": { params: NotificationWatchingParams; result: Empty };
+  "plugin/list": { params: Empty; result: PluginListResult };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
@@ -4977,6 +5029,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "notification/set": "administer",
   "notification/test": "administer",
   "notification/watching": "read_events",
+  "plugin/list": "manage_config",
   "policy/explain": "read_events",
   "policy/get": "read_events",
   "question/respond": "answer_approvals",

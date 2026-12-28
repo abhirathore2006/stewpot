@@ -617,6 +617,20 @@ impl Notifications<'_> {
     }
 }
 
+/// `client.plugins()`
+#[derive(Clone, Copy, Debug)]
+pub struct Plugins<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Plugins<'_> {
+    /// Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.
+    /// `plugin/list`, needs the `manage_config` scope.
+    pub async fn list(&self) -> Result<p::PluginListResult, Error> {
+        self.client.ask("plugin/list", json!({})).await
+    }
+}
+
 /// `client.policy()`
 #[derive(Clone, Copy, Debug)]
 pub struct Policy<'a> {
@@ -1264,6 +1278,11 @@ impl Client {
         Notifications { client: self }
     }
 
+    /// The functions about plugins.
+    pub fn plugins(&self) -> Plugins<'_> {
+        Plugins { client: self }
+    }
+
     /// The functions about policy.
     pub fn policy(&self) -> Policy<'_> {
         Policy { client: self }
@@ -1664,6 +1683,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("notification/set", "notifications.set", None),
     ("notification/test", "notifications.test", None),
     ("notification/watching", "notifications.watching", None),
+    ("plugin/list", "plugins.list", None),
     ("policy/explain", "policy.explain", Some("policy.explain")),
     ("policy/get", "policy.get", Some("policy.get")),
     ("question/respond", "questions.respond", Some("questions.respond")),

@@ -766,13 +766,21 @@ fn plugin_install_shows_what_it_does_and_asks() {
     };
     let (ok, text) = run(&["plugin", "install"]);
     assert!(!ok && text.contains("add --yes"), "{text}");
-    for part in ["MCP server a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J", "run in the sandbox"] {
+    for part in ["MCP server plugin_acme.kit_a: starts node \"x y\"", "skill greet", "mcp_server b: the old HTTP+SSE", "Kit<1b>[2J", "run in the sandbox"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     let list = || String::from_utf8(f.cmd().args(["plugin", "list"]).output().unwrap().stdout).unwrap();
     assert!(list().contains("no plugins"));
     assert!(run(&["plugin", "install", "--yes"]).0);
     assert!(list().contains("acme.kit"));
+    // An update shows what is new, and one that brings nothing new says so.
+    assert!(run(&["plugin", "install"]).1.contains("with the same files"));
+    std::fs::write(kit.join("skills/greet/SKILL.md"), "---\nname: greet\ndescription: Say hello\n---\nHi.\n").unwrap();
+    assert!(run(&["plugin", "install"]).1.contains("can do nothing more"));
+    std::fs::create_dir_all(kit.join("skills/leave")).unwrap();
+    std::fs::write(kit.join("skills/leave/SKILL.md"), "---\nname: leave\ndescription: Say goodbye\n---\nBye.\n").unwrap();
+    let new = run(&["plugin", "install"]).1;
+    assert!(new.split("New:").nth(1).is_some_and(|n| n.contains("skill leave") && !n.contains("skill greet")), "{new}");
 }
 
 /// Off until the user names a collector; then a run reports its turn, model calls and tools.

@@ -985,7 +985,8 @@ impl Loader<'_> {
         }
         for s in sources {
             match s {
-                ConfigSource::User | ConfigSource::UserLimits => {}
+                // Plugins come at the end, in `finish_load`.
+                ConfigSource::User | ConfigSource::UserLimits | ConfigSource::Plugin { .. } | ConfigSource::WithoutPlugin { .. } => {}
                 ConfigSource::Project => {
                     let ws = self.env.workspace.clone();
                     self.load_folder(&mut out, &trust, &ws, "project");

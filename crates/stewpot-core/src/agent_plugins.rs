@@ -187,8 +187,8 @@ pub fn read(root: &Path, data: &Path) -> Result<Plugin, PluginError> {
                 match read {
                     Ok(s) => {
                         does.push(match (&s.command, &s.url) {
-                            (Some(_), _) => format!("MCP server {key}: starts {}", shown(&v)),
-                            (_, url) => format!("MCP server {key}: contacts {}", url.as_deref().unwrap_or_default()),
+                            (Some(_), _) => format!("MCP server {}: starts {}", crate::plugins::server_name(&name, &key), shown(&v)),
+                            (_, url) => format!("MCP server {}: contacts {}", crate::plugins::server_name(&name, &key), url.as_deref().unwrap_or_default()),
                         });
                         match s.url.as_deref().and_then(crate::plugins::url_host) {
                             Some(h) => caps.network.push(h),

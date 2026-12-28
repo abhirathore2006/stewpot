@@ -167,8 +167,15 @@ and they have 10 seconds unless `timeout_ms` says otherwise. For something new, 
 
 ```sh
 stewpot plugin install ./my-plugin   # shows what it brings, then asks; --yes does not ask
-stewpot plugin list                  # also: enable, disable, uninstall
+stewpot plugin list                  # with --json: what each brings and may do. Also: enable, disable, uninstall
+stewpot run --without-plugin acme "…"            # not for this session
+stewpot run --no-config --plugin acme "…"        # only this one, and nothing else of your configuration
 ```
+
+Installing over an installed one shows what is new in it, and keeps the old one if you say no. A plugin of the same name from another
+folder is another plugin and is refused until you remove the first. An administrator can [name the plugins](network.md#which-plugins)
+that may be used. Programs get the list with `plugin/list`. No method installs or changes one, so that no agent, token or
+editor can.
 
 A plugin is a local folder with one of two manifests. With both, Stewpot uses its own.
 

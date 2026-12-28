@@ -186,6 +186,9 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # -- changes
     for change in (await client.changes.list(limit=20))["changes"]:
         print(change["ts"], change["user"], change["action"], change["kind"], change["name"], change["hash"])
+    # -- plugins
+    for plugin in (await client.plugins.list())["plugins"]:
+        print(plugin["name"], plugin["enabled"], plugin["does"], plugin.get("problem"))
     # -- telemetry
     for to in (await client.telemetry.get())["to"]:
         print(to["host"], to["signals"], to.get("content"))

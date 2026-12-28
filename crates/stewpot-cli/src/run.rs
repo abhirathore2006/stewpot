@@ -143,6 +143,12 @@ pub struct RunArgs {
     /// Do not load user or project config.
     #[arg(long)]
     pub no_config: bool,
+    /// Use this installed plugin, also with --no-config. Repeat for more.
+    #[arg(long = "plugin", value_name = "NAME")]
+    pub plugins: Vec<String>,
+    /// Leave this plugin out. Repeat for more.
+    #[arg(long, value_name = "NAME")]
+    pub without_plugin: Vec<String>,
     /// Also import instructions and deny rules from another harness (claude, codex, cursor, agents).
     #[arg(long = "import")]
     pub imports: Vec<String>,
@@ -1032,6 +1038,8 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     let workspace = backend.folder(a.workspace.as_deref())?;
     let files = a.opts.read_files(common, backend.remote().is_none().then_some(workspace.as_str()))?;
     let mut sources: Vec<Value> = if a.no_config { vec![] } else { vec![json!({"kind": "user"}), json!({"kind": "project"})] };
+    sources.extend(a.plugins.iter().map(|n| json!({"kind": "plugin", "name": n})));
+    sources.extend(a.without_plugin.iter().map(|n| json!({"kind": "without_plugin", "name": n})));
     for eco in &a.imports {
         sources.push(json!({"kind": "import", "ecosystem": eco}));
     }

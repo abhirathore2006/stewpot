@@ -53,6 +53,7 @@ from ._generated import (
     NotificationListResult,
     NotificationSetResult,
     NotificationType,
+    PluginListResult,
     PolicyExplainResult,
     PolicyGetResult,
     QuestionAction,
@@ -778,6 +779,19 @@ class Notifications:
         await self._client.request("notification/watching", _given({"session_id": session_id}))
 
 
+class Plugins:
+    """``client.plugins``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def list(self) -> PluginListResult:
+        """Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.
+        `plugin/list`, needs the `manage_config` scope.
+        """
+        return cast(PluginListResult, await self._client.request("plugin/list", {}))
+
+
 class Policy:
     """``client.policy``"""
 
@@ -1465,6 +1479,7 @@ class ClientApi:
         self.messages = Messages(client)
         self.models = Models(client)
         self.notifications = Notifications(client)
+        self.plugins = Plugins(client)
         self.policy = Policy(client)
         self.questions = Questions(client)
         self.review = Review(client)
@@ -1614,6 +1629,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "notification/set": ("notifications.set", None),
     "notification/test": ("notifications.test", None),
     "notification/watching": ("notifications.watching", None),
+    "plugin/list": ("plugins.list", None),
     "policy/explain": ("policy.explain", "policy.explain"),
     "policy/get": ("policy.get", "policy.get"),
     "question/respond": ("questions.respond", "questions.respond"),

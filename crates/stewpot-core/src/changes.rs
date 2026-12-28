@@ -22,7 +22,7 @@ fn cut(s: &str) -> String {
     s.chars().take(MAX_TEXT).collect()
 }
 
-/// A change by the user at the command line. Nothing else can make one.
+/// A change by the user at the command line, unless [`crate::Engine::recorded`] is told of a client.
 pub(crate) fn new(kind: ChangeKind, action: ChangeAction, name: &str, hash: &str, source: &str, can: ChangeCapabilities) -> Change {
     let some = |l: Vec<String>| l.iter().take(MAX_ITEMS).map(|s| cut(s)).collect();
     let capabilities = ChangeCapabilities { fs_read: some(can.fs_read), fs_write: some(can.fs_write), network: some(can.network), exec: some(can.exec), effect: can.effect };
@@ -95,10 +95,13 @@ pub(crate) fn list(data_dir: &Path, p: &ChangeListParams) -> std::io::Result<Cha
 
 impl crate::Engine {
     /// Do something that has to be recorded. It is not done when the record cannot be opened.
-    pub(crate) fn recorded<T>(&self, run: impl FnOnce(&Path) -> Result<(T, Vec<Change>), PluginError>) -> Result<T, PluginError> {
+    pub(crate) fn recorded<T>(&self, by: Option<&str>, run: impl FnOnce(&Path) -> Result<(T, Vec<Change>), PluginError>) -> Result<T, PluginError> {
         let dir = &self.config().data_dir;
         let mut f = open(dir).map_err(|e| err(format!("nothing was changed, because the record of changes cannot be written: {e}")))?;
-        let (out, changes) = run(dir)?;
+        let (out, mut changes) = run(dir)?;
+        if let Some(by) = by {
+            changes.iter_mut().for_each(|c| c.by = cut(by));
+        }
         if !changes.is_empty() {
             write(&mut f, &changes).map_err(|e| err(format!("it was done, but could not be recorded: {e}")))?;
         }
@@ -110,7 +113,7 @@ impl crate::Engine {
 
     /// Approve hooks as they are now, or with `on` false take the approval back (XH-9).
     pub fn hooks_approve(&self, hooks: &[FoundHook], on: bool) -> Result<(), PluginError> {
-        self.recorded(|dir| {
+        self.recorded(None, |dir| {
             let approvals = Approvals::new(dir);
             let had = approvals.list();
             let new: Vec<&FoundHook> = hooks.iter().filter(|h| had.contains(&h.id) != on).collect();

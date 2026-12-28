@@ -122,6 +122,23 @@ place in the configuration, with the downloads in it. To start clean when you fi
 The programs of the user are the user's: who can install programs or change `~/.npmrc` can change what an approved name starts.
 That is up to the rights they have on the computer.
 
+## Which plugins
+
+In the administrator's file only. A list that is missing allows every [plugin](hooks-and-plugins.md#plugins), an empty one none:
+
+```toml
+[approved]
+plugins = [
+  "acme",                                          # any plugin of that name
+  { name = "*", from = "/opt/corp/plugins/*" },    # any from that folder
+  { name = "tools", hash = "…" },                  # only this content
+]
+```
+
+All that an entry has must fit. The hash is in `stewpot plugin list --json`. A plugin that is not in the list cannot be installed or turned
+on, and one that was installed before does not load; the list says why. **A name alone is weak:** anybody can give a plugin that name. Use
+`from` with a folder that only the administrator can write to, or `hash`. The models and servers of an approved plugin still have to be approved themselves.
+
 ## What it does not do
 
 - It holds the program you installed and what runs in its sandbox, not other programs. That is what a firewall is for.

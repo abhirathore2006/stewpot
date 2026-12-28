@@ -39,6 +39,7 @@ import type {
   ModelListResult,
   NotificationListResult,
   NotificationSetResult,
+  PluginListResult,
   PolicyExplainResult,
   PolicyGetResult,
   ReviewComment,
@@ -734,6 +735,19 @@ export class Notifications {
   }
 }
 
+/** `client.plugins` */
+export class Plugins {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.
+   * `plugin/list`, needs the `manage_config` scope.
+   */
+  async list(): Promise<PluginListResult> {
+    return this.client.request("plugin/list", {});
+  }
+}
+
 /** `client.policy` */
 export class Policy {
   constructor(protected readonly client: Caller) {}
@@ -1371,6 +1385,7 @@ export abstract class ClientApi implements Caller {
   readonly messages: Messages = new Messages(this);
   readonly models: Models = new Models(this);
   readonly notifications: Notifications = new Notifications(this);
+  readonly plugins: Plugins = new Plugins(this);
   readonly policy: Policy = new Policy(this);
   readonly questions: Questions = new Questions(this);
   readonly review: Review = new Review(this);
@@ -1528,6 +1543,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "notification/set": { client: "notifications.set" },
   "notification/test": { client: "notifications.test" },
   "notification/watching": { client: "notifications.watching" },
+  "plugin/list": { client: "plugins.list" },
   "policy/explain": { client: "policy.explain", session: "policy.explain" },
   "policy/get": { client: "policy.get", session: "policy.get" },
   "question/respond": { client: "questions.respond", session: "questions.respond" },
