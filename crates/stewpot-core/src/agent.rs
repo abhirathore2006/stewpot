@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Decision, ReviewerVerdict, Source, UserAnswer};
 use stewpot_protocol::{ContentBlock, GuardMoment, 
-    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FileChange, FlagState, MaskPlace, Mode, ParentKind, Provenance,
+    ApprovalDecision, DecisionKind, DecisionSource, Effect, ErrorCode, EventKind, FileChange, FlagState, HookAttachment, HookEvent, HookSessionSource, MaskPlace, Mode, OwnHookEvent, ParentKind, Provenance,
     SessionState, StopReason, TaskState, ToolKind, ToolOutcome, ToolSpec,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -612,8 +612,7 @@ pub async fn run_turn(
             thinking_budget: None,
         };
         s.mask.request(&mut req);
-        let own = ("pre_model", json!({"event": "pre_model", "session_id": s.id}), None);
-        hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
+        hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(OwnHookEvent::PreModel {}), ..Default::default() }).await;
         let (dtx, mut drx) = mpsc::unbounded_channel::<StreamDelta>();
         let s2 = s.clone();
         let m2 = tmeta.clone();
@@ -711,7 +710,7 @@ pub async fn run_turn(
         );
         s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken, model_call: Some(clock.info(CallPurpose::Turn, chain.asked(), took)), subagent: None }, tmeta.clone());
         let _ = s.log.sync();
-        let own = ("post_model", json!({"event": "post_model", "session_id": s.id, "text": resp.message.text()}), None);
+        let own = OwnHookEvent::PostModel { text: resp.message.text() };
         hooks::fire(&rt, &s, &tmeta, &cancel, Moment { own: Some(own), ..Default::default() }).await;
 
         let uses: Vec<(String, String, Value)> =
@@ -805,7 +804,7 @@ pub async fn run_turn(
 
     // Stewpot's own event: every end of a turn, whatever the reason. Not cut short by the interrupt
     // that may have ended it.
-    let own = ("stop", json!({"event": "stop", "session_id": s.id, "reason": reason}), None);
+    let own = OwnHookEvent::Stop { reason: reason.into() };
     hooks::fire(&rt, &s, &tmeta, &CancellationToken::new(), Moment { own: Some(own), ..Default::default() }).await;
     // A turn cut short because the server is stopping is continued when it starts again.
     let reason = if reason == "interrupted" && rt.stopping.is_cancelled() { "shutdown" } else { reason };
@@ -876,8 +875,8 @@ async fn start_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, canc
     let moment = if hooks::is_subagent(s) {
         let kind = hooks::agent_type(s);
         Moment {
-            own: Some(("subagent_start", json!({"event": "subagent_start", "session_id": s.id, "agent": kind}), None)),
-            shared: Some(("SubagentStart", json!({}))),
+            own: Some(OwnHookEvent::SubagentStart { agent: kind.clone() }),
+            shared: Some(HookEvent::SubagentStart {}),
             subject: vec![kind],
             ..Default::default()
         }
@@ -885,11 +884,11 @@ async fn start_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, canc
         // Closed before its first turn, it has not really started yet.
         let used = resumed && s.log.read_from(1).unwrap_or_default().iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. }));
         let forked = lock(&s.meta).parent.is_some();
-        let source = if used { "resume" } else if forked { "fork" } else { "startup" };
+        let source = if used { HookSessionSource::Resume } else if forked { HookSessionSource::Fork } else { HookSessionSource::Startup };
         Moment {
-            own: Some(("session_start", json!({"event": "session_start", "session_id": s.id, "source": source}), None)),
-            shared: Some(("SessionStart", json!({"source": source}))),
-            subject: vec![source.into()],
+            own: Some(OwnHookEvent::SessionStart { source }),
+            shared: Some(HookEvent::SessionStart { source }),
+            subject: vec![source.as_str().into()],
             portable: (!used).then(|| json!({})),
             ..Default::default()
         }
@@ -907,17 +906,12 @@ async fn start_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, canc
 /// Hooks for a prompt. Returns what they add to it, or why it is refused. The shared ones see only
 /// what a user or a client wrote.
 pub(crate) async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, (text, files): (&str, &[stewpot_protocol::Attachment]), from: Provenance) -> Result<Vec<String>, String> {
-    let with = |mut v: Value| {
-        if !files.is_empty() {
-            v["attachments"] = files.iter().map(|a| json!({"name": a.name, "media_type": a.media_type, "size": a.size})).collect();
-        }
-        v
-    };
-    let prompt = (from == Provenance::User && !hooks::is_subagent(s)).then(|| with(json!({"prompt": text})));
+    let attachments: Vec<HookAttachment> = files.iter().map(|a| HookAttachment { name: a.name.clone(), media_type: a.media_type.clone(), size: a.size }).collect();
+    let shared = from == Provenance::User && !hooks::is_subagent(s);
     let moment = Moment {
-        own: Some(("user_prompt", with(json!({"event": "user_prompt", "session_id": s.id, "prompt": text})), None)),
-        shared: prompt.clone().map(|p| ("UserPromptSubmit", p)),
-        portable: prompt,
+        portable: shared.then(|| if attachments.is_empty() { json!({"prompt": text}) } else { json!({"prompt": text, "attachments": attachments}) }),
+        shared: shared.then(|| HookEvent::UserPromptSubmit { prompt: text.into(), attachments: attachments.clone() }),
+        own: Some(OwnHookEvent::UserPrompt { prompt: text.into(), attachments }),
         ..Default::default()
     };
     let mut said = vec![];
@@ -937,15 +931,12 @@ pub(crate) async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &Eve
 /// before in this turn, `continued` how often since the last tool call.
 async fn stop_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, text: &str, (held_back, continued): (bool, u32)) -> bool {
     let sub = hooks::is_subagent(s);
-    let name = if sub { "SubagentStop" } else { "Stop" };
-    let mut input = json!({"stop_hook_active": held_back, "last_assistant_message": text});
+    let (stop_hook_active, last_assistant_message) = (held_back, text.to_string());
+    let shared = if sub { HookEvent::SubagentStop { stop_hook_active, last_assistant_message, agent_transcript_path: None } } else { HookEvent::Stop { stop_hook_active, last_assistant_message } };
     let subject = if sub { vec![hooks::agent_type(s)] } else { vec![] };
-    if sub {
-        input["agent_transcript_path"] = Value::Null;
-    }
-    let own = sub.then(|| ("subagent_stop", json!({"event": "subagent_stop", "session_id": s.id, "agent": hooks::agent_type(s)}), None));
+    let own = sub.then(|| OwnHookEvent::SubagentStop { agent: hooks::agent_type(s) });
     let portable = (!sub).then(|| json!({"continuation_active": held_back}));
-    let runs = hooks::fire(rt, s, meta, cancel, Moment { own, shared: Some((name, input)), subject, portable, ..Default::default() }).await;
+    let runs = hooks::fire(rt, s, meta, cancel, Moment { own, shared: Some(shared), subject, portable, ..Default::default() }).await;
     if cancel.is_cancelled() || runs.iter().any(|r| r.stop.is_some()) {
         return false;
     }
@@ -1206,8 +1197,8 @@ async fn compact(
     cancel: &CancellationToken,
 ) -> bool {
     let moment = Moment {
-        own: Some(("pre_compact", json!({"event": "pre_compact", "session_id": s.id}), None)),
-        shared: Some(("PreCompact", json!({"trigger": "auto", "custom_instructions": null}))),
+        own: Some(OwnHookEvent::PreCompact {}),
+        shared: Some(HookEvent::PreCompact { trigger: "auto".into(), custom_instructions: None }),
         subject: vec!["auto".into()],
         ..Default::default()
     };
@@ -1301,11 +1292,11 @@ async fn compact(
     lock(&s.live).cached = None;
     s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary: summary.clone(), through_seq }, meta.clone());
     let subject = vec!["auto".to_string()];
-    let after = Moment { shared: Some(("PostCompact", json!({"trigger": "auto", "compact_summary": summary}))), subject, ..Default::default() };
+    let after = Moment { shared: Some(HookEvent::PostCompact { trigger: "auto".into(), compact_summary: summary.clone() }), subject, ..Default::default() };
     hooks::fire(rt, s, meta, cancel, after).await;
     if !hooks::is_subagent(s) {
         // Context that hooks gave at the start is gone now, so they can give it again.
-        let again = Moment { shared: Some(("SessionStart", json!({"source": "compact"}))), subject: vec!["compact".into()], ..Default::default() };
+        let again = Moment { shared: Some(HookEvent::SessionStart { source: HookSessionSource::Compact }), subject: vec!["compact".into()], ..Default::default() };
         for run in hooks::fire(rt, s, meta, cancel, again).await {
             if let Some(c) = run.add_context {
                 s.queue(c, Provenance::Hook, None);
@@ -1451,14 +1442,13 @@ async fn handle_call(
     loop {
         // An "ask" about the first input stands for the changed one.
         verdicts.retain(|v| matches!(v.outcome, policy::HookOutcome::Ask(_)));
-        let payload = json!({"tool_name": call.names[0], "tool_input": call.input, "tool_use_id": call_id});
         let mut portable = json!({"tool_name": spec.name, "tool_input": input, "tool_use_id": call_id});
         if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), None) {
             portable["tool_profile"] = p;
         }
         let moment = Moment {
-            own: Some(("pre_tool", json!({"event": "pre_tool", "session_id": s.id, "tool": spec.name, "input": input, "summary": plan.summary}), Some(&spec.name))),
-            shared: Some(("PreToolUse", payload)),
+            own: Some(OwnHookEvent::PreTool { tool: spec.name.clone(), input: input.clone(), summary: plan.summary.clone() }),
+            shared: Some(HookEvent::PreToolUse { tool_name: call.names[0].clone(), tool_input: call.input.clone(), tool_use_id: call_id.to_string() }),
             subject: call.names.clone(),
             call: Some(&call.input),
             portable: Some(portable),
@@ -1619,7 +1609,7 @@ async fn handle_call(
                     } else {
                         // The last word before the user is asked: a hook can refuse, but not allow.
                         let moment = Moment {
-                            shared: Some(("PermissionRequest", json!({"tool_name": call.names[0], "tool_input": call.input}))),
+                            shared: Some(HookEvent::PermissionRequest { tool_name: call.names[0].clone(), tool_input: call.input.clone() }),
                             subject: call.names.clone(),
                             call: Some(&call.input),
                             ..Default::default()
@@ -1775,12 +1765,12 @@ async fn handle_call(
     if let Some(p) = hooks::profile(&spec, &input, &s.env, plan.mcp.as_ref(), Some((&output, ok))) {
         result["tool_profile"] = p;
     }
-    let response = hooks::shared_response(&spec, &call, &output, ok);
-    let payload = json!({"tool_name": call.names[0], "tool_input": call.input, "tool_use_id": call_id, "tool_response": response, "duration_ms": ran.as_millis() as u64});
+    let tool_response = hooks::shared_response(&spec, &call, &output, ok);
+    let event = HookEvent::PostToolUse { tool_name: call.names[0].clone(), tool_input: call.input.clone(), tool_use_id: call_id.to_string(), tool_response, duration_ms: ran.as_millis() as u64 };
     let happened = outcome != ToolOutcome::Cancelled;
     let moment = Moment {
-        own: Some(("post_tool", json!({"event": "post_tool", "session_id": s.id, "tool": spec.name, "input": input}), Some(&spec.name))),
-        shared: happened.then_some(("PostToolUse", payload)),
+        own: Some(OwnHookEvent::PostTool { tool: spec.name.clone(), input: input.clone() }),
+        shared: happened.then_some(event),
         subject: call.names.clone(),
         call: Some(&call.input),
         portable: Some(result),

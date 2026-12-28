@@ -2264,16 +2264,236 @@ export interface GuardrailsTryResult {
   tried: GuardTried[];
 }
 
+/** A file that came with a message, as hooks see it. */
+export interface HookAttachment {
+  /** Its name. */
+  name: string;
+  /** What the content is, such as `image/png`. */
+  media_type: string;
+  /** Bytes. */
+  size: number;
+}
+
+/** What a `PermissionRequest` hook says to the request. */
+export type HookBehavior =
+  | "allow" // No opinion: the user is asked.
+  | "deny"; // Refuse the call without asking.
+
+/** The `decision` of a hook of `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, `SubagentStop` or `PreCompact`. */
+export type HookBlock =
+  | "block" // Refuse it. After `Stop` and `SubagentStop` the agent goes on instead.
+  | "approve"; // No opinion.
+
 /** What a hook says to a tool call. */
 export type HookDecision =
   | "continue" // It has nothing against it. The policy decides as it would without the hook.
   | "reject" // The call is not to run.
   | "ask"; // The user decides, even if a rule allows the call.
 
+/** Fields every `HookInput` carries. */
+export interface HookInputBase {
+  /** Session. For a subagent, the one at the top. */
+  session_id: SessionId;
+  /** The project folder. */
+  cwd: string;
+  /** The mode the session works in. */
+  permission_mode: HookPermissionMode;
+  /** The session's model. */
+  model: string;
+  /** The session's folder for temporary files. */
+  scratchpad_dir: string;
+  /** The subagent's own session, when it is about one. */
+  agent_id?: SessionId | null;
+  /** The subagent's name, when it is about one. */
+  agent_type?: string | null;
+  /** Always `null`: Stewpot's log has a form of its own, which no script written for another tool can read. */
+  transcript_path?: string | null;
+  /** The turn, when it belongs to one. */
+  turn_id?: string | null;
+}
+
+/** Before a tool call is checked. */
+export interface HookInputPreToolUse extends HookInputBase {
+  hook_event_name: "PreToolUse";
+  /** The tool, by its shared name. */
+  tool_name: string;
+  /** Its input, with the shared names of the fields. */
+  tool_input: unknown;
+  /** The call. */
+  tool_use_id: string;
+}
+
+/** Before the user is asked about a call. */
+export interface HookInputPermissionRequest extends HookInputBase {
+  hook_event_name: "PermissionRequest";
+  /** The tool, by its shared name. */
+  tool_name: string;
+  /** Its input, with the shared names of the fields. */
+  tool_input: unknown;
+}
+
+/** After a call ran, also when it failed. */
+export interface HookInputPostToolUse extends HookInputBase {
+  hook_event_name: "PostToolUse";
+  /** The tool, by its shared name. */
+  tool_name: string;
+  /** Its input, with the shared names of the fields. */
+  tool_input: unknown;
+  /** The call. */
+  tool_use_id: string;
+  /** What it gave: an object for some tools, text for the others. */
+  tool_response: unknown;
+  /** How long it ran. */
+  duration_ms: number;
+}
+
+/** A user or a client sent something. */
+export interface HookInputUserPromptSubmit extends HookInputBase {
+  hook_event_name: "UserPromptSubmit";
+  /** The text. */
+  prompt: string;
+  /** The files that came with it. Absent when there are none. */
+  attachments?: HookAttachment[];
+}
+
+/** The agent has finished answering. */
+export interface HookInputStop extends HookInputBase {
+  hook_event_name: "Stop";
+  /** Whether a hook had it go on before, in this turn. */
+  stop_hook_active: boolean;
+  /** The answer. */
+  last_assistant_message: string;
+}
+
+/** Before the first turn of a subagent. */
+export interface HookInputSubagentStart extends HookInputBase {
+  hook_event_name: "SubagentStart";
+}
+
+/** A subagent has finished answering. */
+export interface HookInputSubagentStop extends HookInputBase {
+  hook_event_name: "SubagentStop";
+  /** Whether a hook had it go on before, in this turn. */
+  stop_hook_active: boolean;
+  /** The answer. */
+  last_assistant_message: string;
+  /** Always `null`, like `transcript_path`. */
+  agent_transcript_path?: string | null;
+}
+
+/** Before the first turn after a start, and after the conversation was summed up. */
+export interface HookInputSessionStart extends HookInputBase {
+  hook_event_name: "SessionStart";
+  /** Why it starts. */
+  source: HookSessionSource;
+}
+
+/** A session is closed. */
+export interface HookInputSessionEnd extends HookInputBase {
+  hook_event_name: "SessionEnd";
+  /** Always `other`. */
+  reason: string;
+}
+
+/** Before the conversation is summed up. */
+export interface HookInputPreCompact extends HookInputBase {
+  hook_event_name: "PreCompact";
+  /** Always `auto`. */
+  trigger: string;
+  /** Always `null`. */
+  custom_instructions?: string | null;
+}
+
+/** After the conversation was summed up. */
+export interface HookInputPostCompact extends HookInputBase {
+  hook_event_name: "PostCompact";
+  /** Always `auto`. */
+  trigger: string;
+  /** The summary. */
+  compact_summary: string;
+}
+
+/** A user or a client stopped a turn. */
+export interface HookInputInterrupt extends HookInputBase {
+  hook_event_name: "Interrupt";
+  /** Always `user`. */
+  source: string;
+  /** Always `stop`. */
+  reason: string;
+}
+
+/** The user is notified of something. */
+export interface HookInputNotification extends HookInputBase {
+  hook_event_name: "Notification";
+  /** What the notification says. */
+  message: string;
+  /** What it is about. */
+  notification_type: NotificationType;
+}
+
+/** What a hook of the events shared with Claude Code and Codex gets on stdin. */
+export type HookInput =
+  | HookInputPreToolUse
+  | HookInputPermissionRequest
+  | HookInputPostToolUse
+  | HookInputUserPromptSubmit
+  | HookInputStop
+  | HookInputSubagentStart
+  | HookInputSubagentStop
+  | HookInputSessionStart
+  | HookInputSessionEnd
+  | HookInputPreCompact
+  | HookInputPostCompact
+  | HookInputInterrupt
+  | HookInputNotification;
+
 /** When a hook of a client is told of a tool call (SDK-5). */
 export type HookMoment =
   | "pre_tool" // Before it is decided on. The call waits for `hook/result`.
   | "post_tool"; // After it ended. Nobody waits for an answer.
+
+/**
+ * What a hook of the shared events may print, as one JSON object. Every field may be absent, and unknown ones are
+ * passed over. A hook can refuse, have the user asked or add context; it can never allow.
+ */
+export interface HookOutput {
+  /** `false` ends the turn, or for `PreCompact` refuses the summary. */
+  continue?: boolean | null;
+  /** Whether to block what happens. */
+  decision?: HookBlock | null;
+  /** What only some events have. */
+  hookSpecificOutput?: HookSpecificOutput | null;
+  /** Why it blocks. */
+  reason?: string | null;
+  /** Why it ends. */
+  stopReason?: string | null;
+  /** For the user, not for the model. */
+  systemMessage?: string | null;
+}
+
+/** What a `PermissionRequest` hook answers. */
+export interface HookPermissionAnswer {
+  /** What it says to the request. */
+  behavior?: HookBehavior | null;
+  /** With `deny`: whether the turn ends too. */
+  interrupt?: boolean | null;
+  /** With `deny`: why. */
+  message?: string | null;
+}
+
+/** What a `PreToolUse` hook says to a call. */
+export type HookPermissionDecision =
+  | "allow" // No opinion: the policy decides as it would without the hook.
+  | "deny" // Refuse the call.
+  | "ask" // The user decides, even if a rule allows the call.
+  | "defer"; // The same as `ask`.
+
+/** The mode of a session, by the names of Claude Code. */
+export type HookPermissionMode =
+  | "plan" // Plan mode.
+  | "default" // Manual mode.
+  | "auto" // Auto mode.
+  | "bypassPermissions"; // Dangerous mode.
 
 /**
  * `hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
@@ -2316,6 +2536,29 @@ export interface HookResultParams {
   input?: unknown;
   /** Why, for the model, the user and the log. */
   reason?: string | null;
+}
+
+/** Why a session starts. */
+export type HookSessionSource =
+  | "startup" // It is new.
+  | "resume" // It was opened again.
+  | "fork" // It is a fork of another one.
+  | "compact"; // Its conversation was summed up. Only for the shared events.
+
+/** The part of a hook's answer that depends on the event. */
+export interface HookSpecificOutput {
+  /** Text for the model, labelled as from a hook. */
+  additionalContext?: string | null;
+  /** `PermissionRequest`: the answer to the request. */
+  decision?: HookPermissionAnswer | null;
+  /** The event it is for. When it is there, it has to be the one the hook runs for. */
+  hookEventName?: string | null;
+  /** `PreToolUse`: what it says to the call. */
+  permissionDecision?: HookPermissionDecision | null;
+  /** `PreToolUse`: why. */
+  permissionDecisionReason?: string | null;
+  /** `PreToolUse`: the whole input the tool should get instead. It is checked like the first one. */
+  updatedInput?: { [key: string]: unknown } | null;
 }
 
 /** `hook/unregister` parameters. */
@@ -2814,6 +3057,123 @@ export type Origin =
   | "config" // The harness's own configuration.
   | "imported_config" // Configuration imported from another harness.
   | "trigger"; // A schedule, timer or other trigger.
+
+/** The `decision` of a hook of Stewpot's own events. Unlike a hook of an SDK, it cannot have the user asked. */
+export type OwnHookDecision =
+  | "reject" // Refuse it. `block` and `deny` are read as this too.
+  | "continue"; // No opinion. `approve` and `allow` are read as this too.
+
+/** Fields every `OwnHookInput` carries. */
+export interface OwnHookInputBase {
+  /** Session. */
+  session_id: SessionId;
+}
+
+/** Before the first turn after a start. */
+export interface OwnHookInputSessionStart extends OwnHookInputBase {
+  event: "session_start";
+  /** Why it starts. */
+  source: HookSessionSource;
+}
+
+/** A session is closed. */
+export interface OwnHookInputSessionEnd extends OwnHookInputBase {
+  event: "session_end";
+}
+
+/** Something was sent to the agent. */
+export interface OwnHookInputUserPrompt extends OwnHookInputBase {
+  event: "user_prompt";
+  /** The text. */
+  prompt: string;
+  /** The files that came with it. Absent when there are none. */
+  attachments?: HookAttachment[];
+}
+
+/** Before the model is asked. */
+export interface OwnHookInputPreModel extends OwnHookInputBase {
+  event: "pre_model";
+}
+
+/** The model answered. */
+export interface OwnHookInputPostModel extends OwnHookInputBase {
+  event: "post_model";
+  /** The text of the answer. */
+  text: string;
+}
+
+/** Before a tool call is checked. */
+export interface OwnHookInputPreTool extends OwnHookInputBase {
+  event: "pre_tool";
+  /** The tool, by Stewpot's name. */
+  tool: string;
+  /** Its input. */
+  input: unknown;
+  /** What the call does, in a line. */
+  summary: string;
+}
+
+/** After a tool call. */
+export interface OwnHookInputPostTool extends OwnHookInputBase {
+  event: "post_tool";
+  /** The tool, by Stewpot's name. */
+  tool: string;
+  /** Its input. */
+  input: unknown;
+}
+
+/** Before the conversation is summed up. */
+export interface OwnHookInputPreCompact extends OwnHookInputBase {
+  event: "pre_compact";
+}
+
+/** Before the first turn of a subagent. */
+export interface OwnHookInputSubagentStart extends OwnHookInputBase {
+  event: "subagent_start";
+  /** Its name. */
+  agent: string;
+}
+
+/** A subagent has finished answering. */
+export interface OwnHookInputSubagentStop extends OwnHookInputBase {
+  event: "subagent_stop";
+  /** Its name. */
+  agent: string;
+}
+
+/** A turn ended. */
+export interface OwnHookInputStop extends OwnHookInputBase {
+  event: "stop";
+  /** Why, such as `end_turn` or `interrupted`. */
+  reason: string;
+}
+
+/** What a hook of Stewpot's own events gets on stdin. */
+export type OwnHookInput =
+  | OwnHookInputSessionStart
+  | OwnHookInputSessionEnd
+  | OwnHookInputUserPrompt
+  | OwnHookInputPreModel
+  | OwnHookInputPostModel
+  | OwnHookInputPreTool
+  | OwnHookInputPostTool
+  | OwnHookInputPreCompact
+  | OwnHookInputSubagentStart
+  | OwnHookInputSubagentStop
+  | OwnHookInputStop;
+
+/**
+ * What a hook of Stewpot's own events may print, as one JSON object. Every field may be absent, and unknown ones
+ * are passed over.
+ */
+export interface OwnHookOutput {
+  /** Text for the model, labelled as from a hook. */
+  add_context?: string | null;
+  /** What it says. Nothing means `continue`. */
+  decision?: OwnHookDecision | null;
+  /** Why it rejects. */
+  reason?: string | null;
+}
 
 /** Kind of parent link. */
 export type ParentKind =

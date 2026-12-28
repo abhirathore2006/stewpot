@@ -89,7 +89,17 @@ To run the project's tests or linter before an agent is done, use [checks](check
 A hook gets `session_id`, `cwd`, `hook_event_name`, `permission_mode`, `model`, `turn_id`, `scratchpad_dir`, for a subagent
 `agent_id` and `agent_type`, and the fields of its event. It may answer with exit code 2 and a reason on stderr, or with exit
 code 0 and the JSON both specifications describe: `continue`, `stopReason`, `systemMessage`, `decision`, `reason` and
-`hookSpecificOutput`.
+`hookSpecificOutput`. Fields that Stewpot does not know are passed over.
+
+Every field of every event is in the [protocol schema](../schema/stewpot.schema.json), and Stewpot itself writes and reads
+hooks with those types. The SDKs have them under the same names, for a hook you write in TypeScript, Python or Rust:
+
+| Hooks for | Input | Output |
+| --- | --- | --- |
+| The shared events | `HookInput` | `HookOutput` |
+| [Stewpot's own events](#stewpots-own-events) | `OwnHookInput` | `OwnHookOutput` |
+
+Hooks of an [Agent Plugins](#agent-plugins) plugin follow the schemas of that specification instead.
 
 ### Where Stewpot differs
 
@@ -164,7 +174,7 @@ A plugin is a local folder with one of two manifests. With both, Stewpot uses it
 
 | | `stewpot-plugin.toml` | `plugin.json` ([Agent Plugins](https://agent-plugins.org/specification)) |
 | --- | --- | --- |
-| Brings | Skills, command tools, hooks, MCP servers, deny rules | `skills/`, `mcp.json`, `hooks.json` |
+| Brings | Skills, command tools, hooks, MCP servers, [subagents](#subagents-of-a-plugin), deny rules | `skills/`, `mcp.json`, `hooks.json` |
 | What it may do | Declared, and checked against its content | Worked out from its content |
 | Works in other agents | No | In those that support the specification |
 
@@ -174,6 +184,33 @@ so their calls go through the usual checks. Its [hooks](#what-a-hook-may-do) and
 [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) run in the sandbox, with the plugin's own two folders added. A
 server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
 program the plugin names, such as `npx`, can download others. Only install what you trust.
+
+### Subagents of a plugin
+
+In a `stewpot-plugin.toml`, with the fields a subagent has in your own `config.toml`:
+
+```toml
+[agents.reviewer]                    # plugin.my-plugin.reviewer in a session
+description = "Looks for mistakes in a change"
+prompt = "Read the change and list what is wrong."
+tools = ["core.read", "core.search"] # tools that only read when left out
+mode = "plan"
+```
+
+- It is always named `plugin.<plugin>.<name>`, so it takes no name of yours. If you have one with that name, yours stays.
+- The install lists each with its description, tools, model and mode, but not its prompt. Read that in the manifest.
+- It never gets a looser mode or more tools than the session that starts it, whatever the plugin says. Its model has to be one the
+  administrator approved. Where the administrator locked the model, it uses that one, and where `agents` is locked, it is left out.
+- It may use another model than the session, which then reads what the subagent works on. It cannot hand work to an
+  [external agent](external-agents.md).
+- Models are told that its description and prompt are the plugin's words, not yours. That is a label, not a barrier.
+
+### What a plugin cannot bring
+
+- **Adapters**, on purpose. They connect Stewpot to other programs and would run inside it, past the sandbox and the rules.
+- **Commands** such as `/review`. Stewpot has no commands made of a prompt, not even in your own config, so there is nothing a
+  plugin could add to. A skill does much the same: the agent loads it when it fits.
+- For a `plugin.json`, subagents and commands: the specification has neither. A field for them in the manifest is reported and not used.
 
 ### Agent Plugins
 

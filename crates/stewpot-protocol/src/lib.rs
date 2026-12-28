@@ -21,6 +21,7 @@ pub mod error;
 pub mod events;
 pub mod flags;
 pub mod folders;
+pub mod hooks;
 pub mod jsonrpc;
 pub mod limits;
 pub mod lsp;
@@ -42,6 +43,7 @@ pub use dictation::{DictationBy, DictationGetResult, DictationTranscribeParams, 
 pub use error::*;
 pub use events::*;
 pub use flags::*;
+pub use hooks::*;
 pub use jsonrpc::*;
 pub use lsp::*;
 pub use guardrails::*;

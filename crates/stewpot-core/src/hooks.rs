@@ -11,16 +11,20 @@
 //!
 //! In every form a hook can reject, have the user asked, or add labelled context. It can never
 //! grant: "allow" means no opinion. A tool hook that fails or times out rejects the call (HOOK-4).
-//! `docs/hooks.md` lists what is supported and where it differs.
+//! `docs/hooks-and-plugins.md` lists what is supported and where it differs. What goes in and out in the first two
+//! forms are the types of [`stewpot_protocol::hooks`], which the schema and the SDKs have too (HOOK-6).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use stewpot_policy::{HookOutcome, HookVerdict, Mode};
-use stewpot_protocol::{ParentKind, SessionId, ToolSpec};
+use stewpot_protocol::{
+    Given, HookBehavior, HookBlock, HookEvent, HookInput, HookOutput, HookPermissionDecision, HookPermissionMode, OwnHookDecision, OwnHookEvent, OwnHookInput, OwnHookOutput, ParentKind, SessionId, ToolSpec,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::HookDef;
@@ -447,15 +451,15 @@ fn own_result(p: &Printed, name: &str) -> HookRun {
     }
     // Plain text is ignored, as Claude Code does for most events.
     let Ok(v) = serde_json::from_str::<Value>(p.both.trim()) else { return HookRun::new(HookOutcome::Continue) };
-    let verdict = match v.get("decision").and_then(|d| d.as_str()) {
-        Some("reject") | Some("block") | Some("deny") => {
-            HookOutcome::Reject(v.get("reason").and_then(|r| r.as_str()).unwrap_or("rejected by hook").to_string())
-        }
-        Some("continue") | Some("approve") | Some("allow") | None => HookOutcome::Continue,
+    let said = OwnHookOutput::deserialize(if v.is_object() { v } else { json!({}) }).unwrap_or_default();
+    let text = |t: Option<Given<String>>| t.and_then(|t| t.right().cloned());
+    let verdict = match said.decision {
+        Some(Given::Right(OwnHookDecision::Reject)) => HookOutcome::Reject(text(said.reason).unwrap_or_else(|| "rejected by hook".into())),
         // An unknown decision is malformed output: fail closed.
-        Some(d) => return HookRun::failed(format!("unknown decision {d:?}")),
+        Some(Given::Other(Value::String(d))) => return HookRun::failed(format!("unknown decision {d:?}")),
+        _ => HookOutcome::Continue,
     };
-    HookRun { add_context: v.get("add_context").and_then(|c| c.as_str()).map(String::from), ..HookRun::new(verdict) }
+    HookRun { add_context: text(said.add_context), ..HookRun::new(verdict) }
 }
 
 /// Events on which exit code 2 and `decision: "block"` mean something.
@@ -468,7 +472,7 @@ fn shared_result(event: &str, p: &Printed) -> HookRun {
     let stdout = p.stdout.trim();
     let object = stdout.starts_with('{') && stdout.ends_with('}');
     let parsed = if object {
-        serde_json::from_str::<Map<String, Value>>(stdout).map_err(|e| format!("its output is not valid JSON: {e}")).and_then(|v| shared_json(event, &v))
+        serde_json::from_str::<Map<String, Value>>(stdout).map_err(|e| format!("its output is not valid JSON: {e}")).and_then(|v| shared_json(event, v))
     } else {
         let mut r = HookRun::new(HookOutcome::Continue);
         if matches!(event, "UserPromptSubmit" | "SessionStart" | "SubagentStart" | "PreCompact") && !stdout.is_empty() {
@@ -497,81 +501,97 @@ fn shared_result(event: &str, p: &Printed) -> HookRun {
     }
 }
 
-fn shared_json(event: &str, v: &Map<String, Value>) -> Result<HookRun, String> {
+/// Text in a field, if it says anything.
+fn text(field: &Option<Given<String>>, key: &str) -> Result<Option<String>, String> {
+    match field {
+        None => Ok(None),
+        Some(Given::Right(s)) => Ok(Some(cut(s, MAX_TEXT)).filter(|s| !s.trim().is_empty())),
+        Some(Given::Other(_)) => Err(format!("{key} is not text")),
+    }
+}
+
+/// One of the known words in a field, or as an error inside, the text that is there instead.
+fn word<T: Copy>(field: &Option<Given<T>>, key: &str) -> Result<Option<Result<T, String>>, String> {
+    match field {
+        Some(Given::Right(w)) => Ok(Some(Ok(*w))),
+        Some(Given::Other(Value::String(s))) => Ok(text(&Some(s.clone().into()), key)?.map(Err)),
+        Some(Given::Other(_)) => Err(format!("{key} is not text")),
+        None => Ok(None),
+    }
+}
+
+/// An object in a field, or an empty one.
+fn object<T: Clone + Default>(field: Option<Given<T>>, key: &str) -> Result<T, String> {
+    match field {
+        None => Ok(T::default()),
+        Some(Given::Right(o)) => Ok(o),
+        Some(Given::Other(_)) => Err(format!("{key} is not an object")),
+    }
+}
+
+fn shared_json(event: &str, v: Map<String, Value>) -> Result<HookRun, String> {
     let mut r = HookRun::new(HookOutcome::Continue);
     // These only watch: whatever they print changes nothing.
     if matches!(event, "SessionEnd" | "Interrupt" | "Notification" | "PostCompact") {
         return Ok(r);
     }
-    let text = |m: &Map<String, Value>, key: &str| match m.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(cut(s, MAX_TEXT)).filter(|s| !s.trim().is_empty())),
-        Some(_) => Err(format!("{key} is not text")),
-    };
-    r.message = text(v, "systemMessage")?;
-    let reason = text(v, "reason")?;
-    let stop_reason = text(v, "stopReason")?;
-    match v.get("continue") {
-        None | Some(Value::Null) | Some(Value::Bool(true)) => {}
-        Some(Value::Bool(false)) if event == "PreCompact" => r.verdict = HookOutcome::Reject(stop_reason.unwrap_or_else(|| "stopped by the hook".into())),
-        Some(Value::Bool(false)) => r.stop = Some(stop_reason.unwrap_or_else(|| "stopped by the hook".into())),
-        Some(_) => return Err("continue is not true or false".into()),
+    let v = HookOutput::deserialize(Value::Object(v)).map_err(|e| e.to_string())?;
+    r.message = text(&v.system_message, "systemMessage")?;
+    let reason = text(&v.reason, "reason")?;
+    let stop_reason = text(&v.stop_reason, "stopReason")?;
+    match v.go_on {
+        None | Some(Given::Right(true)) => {}
+        Some(Given::Right(false)) if event == "PreCompact" => r.verdict = HookOutcome::Reject(stop_reason.unwrap_or_else(|| "stopped by the hook".into())),
+        Some(Given::Right(false)) => r.stop = Some(stop_reason.unwrap_or_else(|| "stopped by the hook".into())),
+        Some(Given::Other(_)) => return Err("continue is not true or false".into()),
     }
-    match text(v, "decision")?.as_deref() {
+    match word(&v.decision, "decision")? {
         None => {}
-        Some("block") if blocks(event) => r.verdict = HookOutcome::Reject(reason.unwrap_or_else(|| "blocked by the hook".into())),
+        Some(Ok(HookBlock::Block)) if blocks(event) => r.verdict = HookOutcome::Reject(reason.unwrap_or_else(|| "blocked by the hook".into())),
         // An older form of "allow", which is no opinion here.
-        Some("approve") => {}
-        Some(d) => return Err(format!("unknown decision {d:?} for {event}")),
+        Some(Ok(HookBlock::Approve)) => {}
+        Some(Ok(HookBlock::Block)) => return Err(format!("unknown decision \"block\" for {event}")),
+        Some(Err(d)) => return Err(format!("unknown decision {d:?} for {event}")),
     }
-    let empty = Map::new();
-    let special = match v.get("hookSpecificOutput") {
-        None | Some(Value::Null) => &empty,
-        Some(Value::Object(o)) => o,
-        Some(_) => return Err("hookSpecificOutput is not an object".into()),
-    };
-    if let Some(other) = text(special, "hookEventName")?.filter(|n| n != event) {
+    let special = object(v.hook_specific_output, "hookSpecificOutput")?;
+    if let Some(other) = text(&special.hook_event_name, "hookEventName")?.filter(|n| n != event) {
         return Err(format!("hookSpecificOutput is for {other}, not {event}"));
     }
-    r.add_context = text(special, "additionalContext")?;
+    r.add_context = text(&special.additional_context, "additionalContext")?;
     match event {
         "PreToolUse" => {
-            let why = text(special, "permissionDecisionReason")?;
-            match text(special, "permissionDecision")?.as_deref() {
-                None | Some("allow") => {}
-                Some("deny") => r.verdict = HookOutcome::Reject(why.unwrap_or_else(|| "denied by the hook".into())),
+            let why = text(&special.permission_decision_reason, "permissionDecisionReason")?;
+            match word(&special.permission_decision, "permissionDecision")? {
+                None | Some(Ok(HookPermissionDecision::Allow)) => {}
+                Some(Ok(HookPermissionDecision::Deny)) => r.verdict = HookOutcome::Reject(why.unwrap_or_else(|| "denied by the hook".into())),
                 // There is no way to put a call aside for another program, so the user decides.
-                Some("ask" | "defer") if r.verdict == HookOutcome::Continue => r.verdict = HookOutcome::Ask(why.unwrap_or_default()),
-                Some("ask" | "defer") => {}
-                Some(d) => return Err(format!("unknown permissionDecision {d:?}")),
+                Some(Ok(HookPermissionDecision::Ask | HookPermissionDecision::Defer)) if r.verdict == HookOutcome::Continue => r.verdict = HookOutcome::Ask(why.unwrap_or_default()),
+                Some(Ok(HookPermissionDecision::Ask | HookPermissionDecision::Defer)) => {}
+                Some(Err(d)) => return Err(format!("unknown permissionDecision {d:?}")),
             }
-            r.updated_input = match special.get("updatedInput") {
-                None | Some(Value::Null) => None,
-                Some(i @ Value::Object(_)) => Some(i.clone()),
-                Some(_) => return Err("updatedInput is not an object".into()),
+            r.updated_input = match special.updated_input {
+                None => None,
+                Some(Given::Right(i)) => Some(Value::Object(i)),
+                Some(Given::Other(_)) => return Err("updatedInput is not an object".into()),
             };
         }
         "PermissionRequest" => {
-            let decision = match special.get("decision") {
-                None | Some(Value::Null) => &empty,
-                Some(Value::Object(o)) => o,
-                Some(_) => return Err("decision is not an object".into()),
-            };
-            match text(decision, "behavior")?.as_deref() {
+            let answer = object(special.decision, "decision")?;
+            match word(&answer.behavior, "behavior")? {
                 None => {}
-                Some("allow") if decision.get("updatedInput").is_some_and(|i| !i.is_null()) => {
+                Some(Ok(HookBehavior::Allow)) if answer.updated_input.is_some() => {
                     r.verdict = HookOutcome::Reject("the hook wants another input. It can only be changed before the call is checked, by a PreToolUse hook".into());
                 }
-                Some("allow") => {}
-                Some("deny") => {
-                    r.verdict = HookOutcome::Reject(text(decision, "message")?.unwrap_or_else(|| "denied by the hook".into()));
-                    r.interrupt = decision.get("interrupt") == Some(&Value::Bool(true));
+                Some(Ok(HookBehavior::Allow)) => {}
+                Some(Ok(HookBehavior::Deny)) => {
+                    r.verdict = HookOutcome::Reject(text(&answer.message, "message")?.unwrap_or_else(|| "denied by the hook".into()));
+                    r.interrupt = answer.interrupt == Some(Given::Right(true));
                 }
-                Some(b) => return Err(format!("unknown behavior {b:?}")),
+                Some(Err(b)) => return Err(format!("unknown behavior {b:?}")),
             }
         }
         "PostToolUse" => {
-            if let Some(key) = ["updatedToolOutput", "updatedMCPToolOutput"].into_iter().find(|k| special.get(*k).is_some_and(|o| !o.is_null())) {
+            if let Some((key, _)) = [("updatedToolOutput", special.updated_tool_output), ("updatedMCPToolOutput", special.updated_mcp_tool_output)].into_iter().find(|(_, o)| o.is_some()) {
                 return Err(format!("{key} is not supported: the agent got the tool's own output"));
             }
         }
@@ -606,10 +626,10 @@ fn portable_result(event: &str, p: &Printed) -> HookRun {
 /// A moment at which hooks run.
 #[derive(Default)]
 pub(crate) struct Moment<'a> {
-    /// Stewpot's own name for it, the input its hooks get, and the tool.
-    pub own: Option<(&'static str, Value, Option<&'a str>)>,
-    /// The shared name and the input beyond the common fields.
-    pub shared: Option<(&'static str, Value)>,
+    /// Stewpot's own event, as its hooks get it.
+    pub own: Option<OwnHookEvent>,
+    /// The shared event, which its hooks get with the common fields.
+    pub shared: Option<HookEvent>,
     /// What a shared matcher looks at. Empty when the event has no matcher.
     pub subject: Vec<String>,
     /// A tool call as shared hooks see it, for `if`.
@@ -647,32 +667,28 @@ pub(crate) fn agent_type(s: &Session) -> String {
     lock(&s.meta).agent.clone().unwrap_or_else(|| "subagent".into())
 }
 
-/// The fields every shared hook gets.
-fn common(rt: &Runtime, s: &Session, meta: &EventMeta, event: &str) -> Value {
-    let mode = match lock(&s.live).policy.mode() {
-        Mode::Plan => "plan",
-        Mode::Manual => "default",
-        Mode::Auto => "auto",
-        Mode::Dangerous => "bypassPermissions",
+/// What a shared hook gets: the fields all of them have, and those of its event.
+fn shared_input(rt: &Runtime, s: &Session, meta: &EventMeta, event: HookEvent) -> HookInput {
+    let permission_mode = match lock(&s.live).policy.mode() {
+        Mode::Plan => HookPermissionMode::Plan,
+        Mode::Manual => HookPermissionMode::Default,
+        Mode::Auto => HookPermissionMode::Auto,
+        Mode::Dangerous => HookPermissionMode::BypassPermissions,
     };
-    let mut v = json!({
-        "session_id": root_of(rt, s),
-        // Stewpot's log has a form of its own, which no script written for another tool can read.
-        "transcript_path": null,
-        "cwd": s.env.workspace.display().to_string(),
-        "hook_event_name": event,
-        "permission_mode": mode,
-        "model": lock(&s.meta).model.clone(),
-        "scratchpad_dir": s.env.scratch.display().to_string(),
-    });
-    if let Some(t) = &meta.turn_id {
-        v["turn_id"] = json!(t);
+    let sub = is_subagent(s);
+    let model = lock(&s.meta).model.clone();
+    HookInput {
+        session_id: root_of(rt, s),
+        transcript_path: None,
+        cwd: s.env.workspace.display().to_string(),
+        permission_mode,
+        model,
+        scratchpad_dir: s.env.scratch.display().to_string(),
+        turn_id: meta.turn_id.clone(),
+        agent_id: sub.then(|| s.id.clone()),
+        agent_type: sub.then(|| agent_type(s)),
+        event,
     }
-    if is_subagent(s) {
-        v["agent_id"] = json!(s.id);
-        v["agent_type"] = json!(agent_type(s));
-    }
-    v
 }
 
 /// Whether the session has a hook for one of `events`.
@@ -685,27 +701,29 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
     let mut runs = vec![];
     for h in &s.cfg.hooks {
         let (event, payload) = match (&m.own, &m.shared) {
-            (Some((name, payload, tool)), _) if h.event == *name => {
-                if !own_match(h, *tool) {
+            (Some(own), _) if h.event == own.name() => {
+                if !own_match(h, own.tool()) {
                     continue;
                 }
-                (*name, payload.clone())
+                (own.name(), json!(OwnHookInput { session_id: s.id.clone(), event: own.clone() }))
             }
-            (_, Some((name, _))) if h.event == *name && h.extra.portable => {
+            (_, Some(shared)) if h.event == shared.name() && h.extra.portable => {
                 let Some(more) = &m.portable else { continue };
+                let name = shared.name();
                 let base = json!({"hook_event_name": name, "session_id": root_of(rt, s), "cwd": s.env.workspace.display().to_string()});
-                (*name, joined(base, more))
+                (name, joined(base, more))
             }
-            (_, Some((name, more))) if h.event == *name => {
+            (_, Some(shared)) if h.event == shared.name() => {
+                let name = shared.name();
                 let fits = m.subject.is_empty() || shared_match(h.matcher.as_deref(), &m.subject)
                     // Notifications could be matched with a glob before they shared these rules.
-                    || *name == "Notification" && h.matcher.as_deref().is_some_and(|g| m.subject.iter().any(|t| stewpot_policy::glob_match(g, t)));
+                    || name == "Notification" && h.matcher.as_deref().is_some_and(|g| m.subject.iter().any(|t| stewpot_policy::glob_match(g, t)));
                 // On an event that is not a tool call, a hook with `if` never runs.
                 let holds = h.extra.condition.as_ref().is_none_or(|c| m.call.is_some_and(|i| condition_fits(c, &m.subject, i, &s.env.workspace)));
                 if !fits || !holds {
                     continue;
                 }
-                (*name, joined(common(rt, s, meta, name), more))
+                (name, json!(shared_input(rt, s, meta, shared.clone())))
             }
             _ => continue,
         };
@@ -968,6 +986,96 @@ mod tests {
         }
         for (rule, path, fits) in [("Edit(*.ts)", "/ws/a/b.ts", true), ("Edit(*.ts)", "/ws/b.rs", false), ("Edit(src/**)", "/ws/src/a/b", true), ("Edit(src/**)", "/ws/x/src/b", false), ("Edit(**/src/**)", "/ws/x/src/b", true), ("Edit(//etc/**)", "/etc/x", true)] {
             assert_eq!(condition_fits(rule, &edit, &json!({"file_path": path}), ws), fits, "{rule} {path}");
+        }
+    }
+
+    /// Whether the schema of the protocol has room for `v` as one of its types.
+    fn fits(name: &str, v: &Value) -> bool {
+        let mut schema = stewpot_protocol::schema::document();
+        schema["$ref"] = json!(format!("#/$defs/{name}"));
+        schema.as_object_mut().unwrap().retain(|k, _| k == "$ref" || k == "$defs");
+        jsonschema::JSONSchema::options().with_draft(jsonschema::Draft::Draft202012).compile(&schema).unwrap().is_valid(v)
+    }
+
+    #[test]
+    fn the_schema_has_every_event_that_fires() {
+        let d = stewpot_protocol::schema::document();
+        let names = |input: &str, tag: &str| {
+            let mut n: Vec<String> = d["$defs"][input]["oneOf"].as_array().unwrap().iter().map(|v| v["properties"][tag]["const"].as_str().unwrap().into()).collect();
+            n.sort();
+            n
+        };
+        let sorted = |l: &[&str]| {
+            let mut l: Vec<String> = l.iter().map(|s| s.to_string()).collect();
+            l.sort();
+            l
+        };
+        assert_eq!(names("HookInput", "hook_event_name"), sorted(SHARED_EVENTS));
+        assert_eq!(names("OwnHookInput", "event"), sorted(OWN_EVENTS));
+        for (kind, input, output) in [("shared", "HookInput", "HookOutput"), ("own", "OwnHookInput", "OwnHookOutput")] {
+            assert_eq!(d["hooks"][kind], json!({"input": {"$ref": format!("#/$defs/{input}")}, "output": {"$ref": format!("#/$defs/{output}")}}));
+        }
+    }
+
+    /// What hooks print and what Stewpot makes of it. The schema fits what is understood; what has fields it does
+    /// not know is read too.
+    #[test]
+    fn answers_are_read_as_the_schema_says() {
+        use HookOutcome::{Ask, Continue, Failed, Reject};
+        let printed = |out: &Value| Printed { status: Some(0), stdout: out.to_string(), stderr: String::new(), both: out.to_string() };
+        let no = |why: &str| Reject(why.into());
+        for (event, out, want) in [
+            ("PreToolUse", json!({}), Continue),
+            ("PreToolUse", json!({"decision": "block", "reason": "r"}), no("r")),
+            ("PreToolUse", json!({"decision": "approve", "reason": null, "new": [1]}), Continue),
+            ("PreToolUse", json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "r", "new": 1}}), no("r")),
+            ("PreToolUse", json!({"hookSpecificOutput": {"permissionDecision": "defer"}}), Ask(String::new())),
+            ("PreCompact", json!({"continue": false, "stopReason": "r"}), no("r")),
+            ("PermissionRequest", json!({"hookSpecificOutput": {"decision": {"behavior": "deny", "message": "r", "interrupt": true}}}), no("r")),
+            ("PermissionRequest", json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}}), Continue),
+        ] {
+            assert_eq!(shared_result(event, &printed(&out)).verdict, want, "{event} {out}");
+            assert!(fits("HookOutput", &out), "{out}");
+        }
+        for (event, out, why) in [
+            ("Stop", json!({"continue": "no"}), "continue is not true or false"),
+            ("Stop", json!({"decision": "deny"}), "unknown decision \"deny\" for Stop"),
+            ("Stop", json!({"reason": 1}), "reason is not text"),
+            ("PreToolUse", json!({"hookSpecificOutput": []}), "hookSpecificOutput is not an object"),
+            ("PreToolUse", json!({"hookSpecificOutput": {"permissionDecision": "no"}}), "unknown permissionDecision \"no\""),
+            ("PreToolUse", json!({"hookSpecificOutput": {"updatedInput": "ls"}}), "updatedInput is not an object"),
+            ("PermissionRequest", json!({"hookSpecificOutput": {"decision": {"behavior": "ask"}}}), "unknown behavior \"ask\""),
+        ] {
+            let r = shared_result(event, &printed(&out));
+            assert_eq!((r.verdict, r.message.as_deref()), (Failed, Some(why)), "{event} {out}");
+            assert!(!fits("HookOutput", &out), "{out}");
+        }
+        // It is understood by the schema, but not for this event; or not for any, and said so.
+        for (event, out, why) in [
+            ("PermissionRequest", json!({"decision": "block"}), "unknown decision \"block\" for PermissionRequest"),
+            ("PreToolUse", json!({"hookSpecificOutput": {"hookEventName": "Stop"}}), "hookSpecificOutput is for Stop, not PreToolUse"),
+            ("PostToolUse", json!({"hookSpecificOutput": {"updatedMCPToolOutput": {}}}), "updatedMCPToolOutput is not supported: the agent got the tool's own output"),
+        ] {
+            assert_eq!(shared_result(event, &printed(&out)).message.as_deref(), Some(why));
+        }
+        // A wrong field that does not count for the event is no mistake, and neither is anything from a hook that only watches.
+        assert_eq!(shared_result("PostToolUse", &printed(&json!({"hookSpecificOutput": {"permissionDecision": 5, "decision": 5}}))).verdict, Continue);
+        assert_eq!(shared_result("Notification", &printed(&json!({"continue": "no", "decision": 1}))).verdict, Continue);
+
+        for (out, want, right) in [
+            (json!({"decision": "reject", "reason": "r", "new": 1}), no("r"), true),
+            (json!({"decision": "continue"}), Continue, true),
+            (json!({"add_context": "c"}), Continue, true),
+            // Read as `reject` and `continue`, for hooks written for others.
+            (json!({"decision": "deny"}), no("rejected by hook"), false),
+            (json!({"decision": "allow"}), Continue, false),
+            // A hook of an SDK can ask the user; this one cannot.
+            (json!({"decision": "ask"}), Failed, false),
+            (json!({"decision": 1, "reason": 1}), Continue, false),
+            (json!(["reject"]), Continue, false),
+        ] {
+            assert_eq!(own_result(&printed(&out), "t").verdict, want, "{out}");
+            assert_eq!(fits("OwnHookOutput", &out), right, "{out}");
         }
     }
 

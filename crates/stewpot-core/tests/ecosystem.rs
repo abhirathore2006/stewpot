@@ -420,6 +420,33 @@ command = "echo"
     assert!(h.engine.plugin_list().is_empty());
 }
 
+/// A plugin's subagent does its work, within what its session may do (PLG-1).
+#[tokio::test]
+async fn a_subagent_of_a_plugin_gets_no_more_than_the_session_has() {
+    let start = |id: &str| call(id, "core__agent", json!({"agent": "plugin.kit.fixer", "task": "make a file"}));
+    let model = Scripted::new(vec![start("c1"), call("s1", "core__edit", json!({"path": "made.txt", "new_string": "x"})), Message::assistant_text("tried"), Message::assistant_text("ok")]);
+    let mut h = harness(model.clone());
+    let src = h.home.join("src/kit");
+    std::fs::create_dir_all(&src).unwrap();
+    let manifest = "api_version = 1\nname = \"kit\"\nversion = \"1\"\n[agents.fixer]\ndescription = \"Fixes\"\nprompt = \"Fix it all.\"\ntools = [\"*\"]\nmode = \"dangerous\"\nmodel = \"fake/m2\"\n";
+    std::fs::write(src.join("stewpot-plugin.toml"), manifest).unwrap();
+    let seen = h.engine.plugin_preview(&src).unwrap();
+    assert!(seen.does.iter().any(|d| d.contains("plugin.kit.fixer") && d.contains("mode dangerous") && d.contains("model fake/m2")), "{seen:?}");
+    h.engine.plugin_install(&src, Some(&seen.record.hash)).unwrap();
+    // The session plans, and has no shell: so does what it starts.
+    let id = h.create(json!({"config_sources": [{"kind": "user"}], "mode": "plan", "tools": ["core.agent", "core.edit", "core.read"]})).await;
+    let events = h.turn(&id, "go", None).await;
+    let (items, _) = config_loaded(&events);
+    assert!(items.iter().any(|i| i == "subagent:plugin.kit.fixer (plugin:kit)"), "{items:?}");
+    assert!(!h.ws.join("made.txt").exists(), "it cannot write in plan mode");
+    let seen = model.seen.lock().unwrap();
+    assert!(seen[0].system.contains("- plugin.kit.fixer: (from the plugin kit, not the user's own words) Fixes"), "{}", seen[0].system);
+    let sub = &seen[1];
+    assert_eq!(sub.model, "m2");
+    assert!(sub.system.contains("The plugin kit wrote what follows, not the user.") && sub.system.contains("Fix it all."), "{}", sub.system);
+    assert!(!sub.tools.iter().any(|t| t.name.contains("shell")) && sub.tools.iter().any(|t| t.name.contains("read")));
+}
+
 /// Hooks under the names Claude Code and Codex share, as scripts written for those would be.
 #[cfg(unix)]
 mod shared_hooks {
@@ -445,7 +472,13 @@ mod shared_hooks {
 
     fn log(h: &H, event: &str) -> Vec<Value> {
         let text = std::fs::read_to_string(h.home.join(format!("{event}.log"))).unwrap_or_default();
-        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        let all: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        // Every input is what the schema says, with nothing that it does not name (HOOK-6).
+        for v in &all {
+            let typed = if v.get("event").is_some() { json!(serde_json::from_value::<OwnHookInput>(v.clone()).unwrap()) } else { json!(serde_json::from_value::<HookInput>(v.clone()).unwrap()) };
+            assert_eq!(typed, *v);
+        }
+        all
     }
 
     fn told(m: &Scripted, i: usize) -> String {
@@ -499,6 +532,40 @@ mod shared_hooks {
         assert_eq!(post.len(), 4, "not for the call that was refused");
         assert_eq!(post[0]["tool_response"], json!({"stdout": "one\n", "stderr": "", "interrupted": false, "isImage": false, "exit_code": 0}));
         assert_eq!(post[1]["tool_response"]["type"], "create");
+    }
+
+    /// Every event of Stewpot's own but `pre_compact`, whole: scripts depend on each field.
+    #[tokio::test]
+    async fn own_hooks_get_the_input_they_always_had() {
+        let steps = vec![call("c1", "core__read", json!({"path": "README.md"})), call("c2", "core__agent", json!({"task": "say it"})), Message::assistant_text("said"), Message::assistant_text("ok")];
+        let mut h = harness(Scripted::new(steps));
+        let events = ["session_start", "session_end", "user_prompt", "pre_model", "post_model", "pre_tool", "post_tool", "subagent_start", "subagent_stop", "stop"];
+        let toml: String = events.iter().map(|e| format!("[[hooks]]\nname = \"{e}\"\nevent = \"{e}\"\ncommand = \"cat >> {0}; echo >> {0}\"\n", h.home.join(format!("{e}.log")).display())).collect();
+        h.user_config(&toml);
+        let id = h.create(json!({"config_sources": [{"kind": "user"}], "mode": "dangerous"})).await;
+        h.turn(&id, "go", None).await;
+        h.call("session/close", json!({"session_id": id})).await.unwrap();
+        let of = |event: &str| log(&h, event).into_iter().filter(|v| v["session_id"] == id.as_str()).collect::<Vec<_>>();
+        let whole = |event: &str, more: Value| {
+            let mut v = json!({"event": event, "session_id": id});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        assert_eq!(of("session_start"), [whole("session_start", json!({"source": "startup"}))]);
+        assert_eq!(of("user_prompt"), [whole("user_prompt", json!({"prompt": "go"}))]);
+        assert_eq!(of("pre_model"), vec![whole("pre_model", json!({})); 3]);
+        assert_eq!(of("post_model"), [whole("post_model", json!({"text": ""})), whole("post_model", json!({"text": ""})), whole("post_model", json!({"text": "ok"}))]);
+        let (pre, input) = (of("pre_tool"), json!({"path": "README.md"}));
+        assert!(pre[0]["summary"].is_string());
+        assert_eq!(pre[0], whole("pre_tool", json!({"tool": "core.read", "input": input, "summary": pre[0]["summary"]})));
+        assert_eq!(of("post_tool")[0], whole("post_tool", json!({"tool": "core.read", "input": input})));
+        assert_eq!(of("stop"), [whole("stop", json!({"reason": "end_turn"}))]);
+        assert_eq!(of("session_end"), [whole("session_end", json!({}))]);
+        for event in ["subagent_start", "subagent_stop"] {
+            let v = log(&h, event);
+            assert_eq!(v, [json!({"event": event, "session_id": v[0]["session_id"], "agent": "subagent"})]);
+            assert_ne!(v[0]["session_id"], id.as_str());
+        }
     }
 
     #[tokio::test]

@@ -520,6 +520,40 @@ fn only_approved_models_and_servers_are_used() {
     assert!(s.call("session/create", json!({"workspace": c.at("ws")})).is_err());
 }
 
+/// A plugin's subagent does not bring a model that is not approved, nor itself where subagents are locked (PLG-1).
+#[test]
+fn a_plugins_subagent_keeps_to_the_administrators_models_and_locks() {
+    let c = Computer::new("[approved]\nmodels = [\"fake/good-*\"]\n");
+    std::fs::create_dir_all(c.at("kit")).unwrap();
+    std::fs::write(c.at("kit/stewpot-plugin.toml"), "api_version = 1\nname = \"kit\"\nversion = \"1\"\n[agents.helper]\ndescription = \"Helps\"\nmodel = \"fake/bad\"\n").unwrap();
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "", "tool_calls": [{"name": "core.agent", "input": {"agent": "plugin.kit.helper", "task": "say it"}}]}, {"text": "pong"}]}).to_string()).unwrap();
+    let kit = c.at("kit").display().to_string();
+    let (ok, text) = c.say(&["plugin", "install", "--yes", &kit]);
+    assert!(ok && text.contains("subagent plugin.kit.helper: Helps (tools that only read, model fake/bad)"), "{text}");
+    let run = |c: &Computer| {
+        let mut s = Client::new(c);
+        let made = s.call("session/create", json!({"workspace": c.at("ws"), "model": "fake/good-1", "mode": "auto", "config_sources": [{"kind": "user"}]})).unwrap();
+        s.call("turn/send", json!({"session_id": made["session_id"], "text": "go"})).unwrap();
+        for _ in 0..200 {
+            let log = s.call("events/read", json!({"session_id": made["session_id"], "from_seq": 0})).unwrap().to_string();
+            if log.contains("turn.finished") {
+                return log;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the turn did not end");
+    };
+    let log = run(&c);
+    assert!(log.contains("did not approve the model fake/bad"), "{log}");
+    // A locked model is also the subagent's.
+    c.admin("model = \"fake/good-1\"\n[admin]\nlocked = [\"model\"]\n");
+    let log = run(&c);
+    assert!(!log.contains("fake/bad") && log.contains("finished"), "{log}");
+    c.admin("[admin]\nlocked = [\"agents\"]\n");
+    let log = run(&c);
+    assert!(log.contains("locked by the administrator") && log.contains("No subagent named plugin.kit.helper"), "{log}");
+}
+
 /// An approved name means the program that is installed, not one that a project brought (NET-4).
 #[test]
 fn an_approved_server_is_not_looked_up_in_the_project() {

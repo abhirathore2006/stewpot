@@ -500,7 +500,7 @@ pub fn parse(doc: &Value) -> Result<Model> {
     let root = obj(doc, "#")?;
     let known_top = [
         "$schema", "$id", "title", "protocolVersion", "methods", "notifications", "event", "eventTypes", "jsonrpc",
-        "errorCode", "flags", "$defs",
+        "errorCode", "hooks", "flags", "$defs",
     ];
     for k in root.keys() {
         ensure!(known_top.contains(&k.as_str()), "#: unknown top-level key `{k}`");
@@ -528,6 +528,14 @@ pub fn parse(doc: &Value) -> Result<Model> {
         match parse_ty(&v["params"], &at)? {
             Ty::Ref(r) => notifications.push((k.clone(), r)),
             other => bail!("{at}: params must be a named definition, found {other:?}"),
+        }
+    }
+    // What command hooks get and print: only types, which the SDKs have like all others.
+    for (kind, v) in root.get("hooks").and_then(Value::as_object).into_iter().flatten() {
+        for (way, ty) in obj(v, &format!("hooks/{kind}"))? {
+            let at = format!("hooks/{kind}/{way}");
+            let named = matches!(parse_ty(ty, &at)?, Ty::Ref(r) if defs.iter().any(|d| d.name == r));
+            ensure!(named, "{at}: must be a named definition");
         }
     }
     let event = match parse_ty(root.get("event").context("#: missing event")?, "event")? {
@@ -675,6 +683,9 @@ mod tests {
         let Shape::Tagged { base, variants, .. } = &m.def("Event").unwrap().shape else { panic!() };
         assert!(base.iter().any(|f| f.name == "seq" && f.required));
         assert!(variants.iter().any(|v| v.name == "EventModelDelta"));
+        // Hooks have types too (HOOK-6).
+        assert!(matches!(&m.def("HookInput").unwrap().shape, Shape::Tagged { tag, .. } if tag == "hook_event_name"));
+        assert!(matches!(&m.def("HookOutput").unwrap().shape, Shape::Object(f) if f.iter().any(|f| f.name == "hookSpecificOutput")));
     }
 
     #[test]
@@ -704,6 +715,9 @@ mod tests {
         assert!(parse_ty(&json!({"$ref": "http://elsewhere"}), "x").is_err());
         assert!(parse(&doc_with(json!({"X": {"type": "object", "properties": {"a": {"type": "object", "properties": {}}}}}))).is_err());
         assert!(parse(&doc_with(json!({"X": {"$ref": "#/$defs/Missing"}}))).is_err());
+        let mut hooks = doc_with(json!({}));
+        hooks["hooks"] = json!({"own": {"input": {"$ref": "#/$defs/Missing"}}});
+        assert!(parse(&hooks).is_err());
         assert!(parse(&doc_with(json!({"X": {"oneOf": [{"type": "object", "properties": {"a": {"type": "string"}}}]}}))).is_err());
     }
 

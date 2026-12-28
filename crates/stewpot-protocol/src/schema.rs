@@ -5,6 +5,7 @@
 
 use crate::events::Event;
 use crate::flags::registry;
+use crate::hooks::{HookInput, HookOutput, OwnHookInput, OwnHookOutput};
 use crate::jsonrpc::{EventNotification, Request, Response};
 use crate::methods::method_schemas;
 use crate::{ErrorCode, KNOWN_EVENT_TYPES, PROTOCOL_VERSION};
@@ -18,6 +19,10 @@ pub fn document() -> serde_json::Value {
     let request = gen.subschema_for::<Request>();
     let response = gen.subschema_for::<Response>();
     let error_code = gen.subschema_for::<ErrorCode>();
+    let hooks = serde_json::json!({
+        "shared": { "input": gen.subschema_for::<HookInput>(), "output": gen.subschema_for::<HookOutput>() },
+        "own": { "input": gen.subschema_for::<OwnHookInput>(), "output": gen.subschema_for::<OwnHookOutput>() },
+    });
     let defs = gen.take_definitions(true);
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -30,6 +35,7 @@ pub fn document() -> serde_json::Value {
         "eventTypes": KNOWN_EVENT_TYPES,
         "jsonrpc": { "request": request, "response": response },
         "errorCode": error_code,
+        "hooks": hooks,
         "flags": registry(),
         "$defs": defs,
     })

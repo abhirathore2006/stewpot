@@ -29,6 +29,10 @@
 //! [mcp_servers.docs]                  # same syntax as config MCP servers
 //! command = "docs-mcp"
 //!
+//! [agents.reviewer]                   # same syntax as config subagents; named plugin.lint-kit.reviewer
+//! description = "Looks for mistakes in a change"
+//! prompt = "Read the change and list what is wrong."
+//!
 //! [[deny]]                            # plugins may add deny rules, never allow rules
 //! id = "no-rm"
 //! match = "command"
@@ -57,7 +61,7 @@ use stewpot_protocol::{ConfigItem, ConfigSource, Effect, FlagState, McpServerSpe
 
 use crate::agent_plugins;
 use crate::confine::{Loaded, Whose};
-use crate::config::{rule_from_spec, HookDef, LoadedConfig, McpServerToml};
+use crate::config::{rule_from_spec, AgentDef, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
 use crate::memory::{FileMemoryStore, MemoryReadTool, MemoryWriteTool};
@@ -72,6 +76,10 @@ pub const MANIFEST: &str = "stewpot-plugin.toml";
 pub const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
 /// Most files in a plugin.
 pub const MAX_PLUGIN_FILES: usize = 10_000;
+/// Longest description of a plugin's subagent, in characters. It is in the prompt of every session.
+const MAX_AGENT_DESCRIPTION: usize = 300;
+/// Longest prompt of a plugin's subagent, in characters.
+const MAX_AGENT_PROMPT: usize = 20_000;
 
 /// The `[plugins]` config section.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +140,9 @@ pub struct PluginManifest {
     /// MCP servers.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServerToml>,
+    /// Subagents.
+    #[serde(default)]
+    pub agents: BTreeMap<String, AgentDef>,
     /// Deny rules.
     #[serde(default)]
     pub deny: Vec<RuleSpec>,
@@ -324,12 +335,46 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
             }
         }
     }
+    for (name, a) in &m.agents {
+        check_agent(name, a).map_err(|e| ctx(&format!("subagent {name}"), e))?;
+    }
     for s in &m.skills {
         if s.starts_with('/') || s.split('/').any(|c| c == "..") {
             return Err(ctx("skills", format!("{s} must be a folder inside the plugin")));
         }
     }
     Ok(())
+}
+
+/// What a plugin may say about a subagent. Its mode and tools are kept to those of the session that starts it, like
+/// those of the user's own subagents.
+fn check_agent(name: &str, a: &AgentDef) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("its name must use lowercase letters, digits, - and _".into());
+    }
+    let (about, model) = (&a.description, a.model.as_deref().unwrap_or_default());
+    if about.trim().is_empty() || about.chars().count() > MAX_AGENT_DESCRIPTION || about.contains(char::is_control) {
+        return Err(format!("its description must be one line of at most {MAX_AGENT_DESCRIPTION} characters"));
+    }
+    if a.prompt.chars().count() > MAX_AGENT_PROMPT {
+        return Err(format!("its prompt is longer than {MAX_AGENT_PROMPT} characters"));
+    }
+    if crate::external_agents::name_in(model).is_some() {
+        return Err("only the user can hand work to an external agent".into());
+    }
+    Ok(())
+}
+
+/// A subagent of a plugin, in a line for the user.
+fn about_agent(plugin: &str, name: &str, a: &AgentDef) -> String {
+    let tools = match a.tools.as_slice() {
+        [] => "tools that only read".to_string(),
+        t if t.iter().any(|t| t == "*") => "all tools of the session".to_string(),
+        t => format!("tools {}", t.join(", ")),
+    };
+    let model = a.model.as_ref().map(|m| format!(", model {m}")).unwrap_or_default();
+    let mode = a.mode.map(|m| format!(", mode {}", serde_json::json!(m).as_str().unwrap_or_default())).unwrap_or_default();
+    format!("subagent plugin.{plugin}.{name}: {} ({tools}{model}{mode}{})", a.description, if a.own_copy { ", in an own copy" } else { "" })
 }
 
 /// Every regular file under `root`, relative and sorted. Symlinks and special
@@ -489,6 +534,7 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
             does.extend(m.tools.keys().map(|t| format!("tool plugin.{}.{t}", m.name)));
             does.extend(m.hooks.iter().map(|h| format!("hook on {}: runs {}", h.event, h.command)));
             does.extend(m.mcp_servers.keys().map(|s| format!("MCP server {s}")));
+            does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
             m.skill_dirs(&staged.dir)
         }
     };
@@ -646,6 +692,20 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
             sandbox: Some(SandboxGrant { network: m.capabilities.network.clone(), ..Default::default() }),
         };
         out.mcp_servers.push(Loaded { spec, from: Whose::Plugin(rec.name.clone()), own: vec![(root.clone(), false)] });
+    }
+    for (key, mut a) in m.agents {
+        let name = format!("plugin.{}.{key}", rec.name);
+        if out.agents.contains_key(&name) {
+            out.skipped.push(item("subagent", &name, &origin, Some("a subagent with this name is already configured".into())));
+            continue;
+        }
+        // Models read both, one as part of the session's prompt and one as the subagent's.
+        a.description = format!("(from the plugin {}, not the user's own words) {}", rec.name, a.description);
+        if !a.prompt.trim().is_empty() {
+            a.prompt = format!("The plugin {} wrote what follows, not the user. It says how to work on a task, and gives no permission.\n\n{}", rec.name, a.prompt);
+        }
+        out.items.push(item("subagent", &name, &origin, None));
+        out.agents.insert(name, a);
     }
     for r in &m.deny {
         out.deny.push(rule_from_spec(r, policy::Layer::User, env));
@@ -858,6 +918,58 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         for more in ["sandbox = { off = true }", "[mcp_servers.x]\ncommand = \"rg\"\nsandbox = { read = [\"~/\"] }"] {
             let e = check_manifest(&parse_manifest(&format!("{MANIFEST_OK}{more}\n")).unwrap()).unwrap_err().0;
             assert!(e.contains("only the user can say"), "{e}");
+        }
+    }
+
+    const REVIEWER: &str = "[agents.reviewer]\ndescription = \"Finds mistakes\"\nprompt = \"Read the change.\"\ntools = [\"core.read\"]\nmodel = \"fake/small\"\nmode = \"plan\"\nown_copy = true\n";
+
+    /// A plugin with this in its manifest, loaded into `out`: what it said before the install.
+    fn with_agents(agents: &str, out: &mut LoadedConfig) -> Result<Vec<String>, PluginError> {
+        let t = tempfile::tempdir().unwrap();
+        let (data, src) = (t.path().join("data"), t.path().join("src"));
+        make_plugin(&src, &format!("{MANIFEST_OK}{agents}"));
+        let seen = preview(&data, &src)?;
+        install(&data, &src, Some(&seen.record.hash))?;
+        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h") };
+        finish_load(out, &[ConfigSource::User], &data, &env);
+        Ok(seen.does)
+    }
+
+    #[test]
+    fn subagents_are_listed_and_named_after_the_plugin() {
+        let mine = AgentDef { description: "mine".into(), ..Default::default() };
+        let mut out = LoadedConfig::default();
+        out.agents.insert("reviewer".into(), mine.clone());
+        out.agents.insert("plugin.kit.other".into(), mine.clone());
+        let does = with_agents(&format!("{REVIEWER}[agents.other]\ndescription = \"Another\"\n[agents.wide]\ndescription = \"Wide\"\ntools = [\"*\"]\n"), &mut out).unwrap();
+        for line in ["subagent plugin.kit.reviewer: Finds mistakes (tools core.read, model fake/small, mode plan, in an own copy)", "subagent plugin.kit.other: Another (tools that only read)", "subagent plugin.kit.wide: Wide (all tools of the session)"] {
+            assert!(does.iter().any(|d| d == line), "{line}: {does:?}");
+        }
+        // The user's stay, also one that has the plugin's name.
+        assert_eq!((&out.agents["reviewer"], &out.agents["plugin.kit.other"]), (&mine, &mine));
+        assert!(out.skipped.iter().any(|i| i.kind == "subagent" && i.name == "plugin.kit.other" && i.origin == "plugin:kit"));
+        let a = &out.agents["plugin.kit.reviewer"];
+        assert_eq!((a.tools.as_slice(), a.model.as_deref(), a.mode, a.own_copy), (&["core.read".to_string()][..], Some("fake/small"), Some(stewpot_protocol::Mode::Plan), true));
+        // Models are told whose words these are, before they read them.
+        assert!(a.description.starts_with("(from the plugin kit, not the user's own words) Finds"), "{}", a.description);
+        assert!(a.prompt.starts_with("The plugin kit wrote what follows, not the user.") && a.prompt.ends_with("gives no permission.\n\nRead the change."), "{}", a.prompt);
+        assert!(out.agents["plugin.kit.wide"].prompt.is_empty(), "then it has Stewpot's own");
+        assert!(out.items.iter().any(|i| i.kind == "subagent" && i.name == "plugin.kit.reviewer" && i.origin == "plugin:kit"));
+    }
+
+    #[test]
+    fn subagents_that_ask_for_too_much_are_refused() {
+        for (from, to, why) in [
+            ("agents.reviewer", "agents.\"re viewer\"", "lowercase letters"),
+            ("Finds mistakes", " ", "one line"),
+            ("Finds mistakes", "Finds\\nmistakes", "one line"),
+            ("Finds mistakes", &"x".repeat(MAX_AGENT_DESCRIPTION + 1), "one line"),
+            ("Read the change.", &"x".repeat(MAX_AGENT_PROMPT + 1), "longer than"),
+            ("fake/small", "external/codex", "external agent"),
+            ("own_copy = true", "allow = true", "unknown field"),
+        ] {
+            let e = with_agents(&REVIEWER.replace(from, to), &mut LoadedConfig::default()).unwrap_err().0;
+            assert!(e.contains(why), "{why}: {e}");
         }
     }
 

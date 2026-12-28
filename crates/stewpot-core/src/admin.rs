@@ -306,7 +306,7 @@ impl Admin {
     }
 
     /// Hooks, servers, tools and rules can also come from plugins, imports and projects. Where the
-    /// administrator locked them, only the administrator's stay. Subagents only come from files.
+    /// administrator locked them, only the administrator's stay. So do subagents, which also come from plugins.
     pub(crate) fn hold_loaded(&self, out: &mut LoadedConfig) {
         let mut gone = vec![];
         if self.locked("hooks") {
@@ -320,6 +320,8 @@ impl Admin {
             let key = t.name.strip_prefix("cmd.").unwrap_or(&t.name);
             !lock(&format!("tools.{key}")) || t.name.starts_with("cmd.") && self.cfg.tools.get(key) == Some(&t.def) || { gone.push(("tool", t.name.clone(), t.origin.clone())); false }
         });
+        // Those of files were left out there. What is still here and not the administrator's is a plugin's.
+        out.agents.retain(|name, _| !lock(&format!("agents.{name}")) || self.cfg.agents.contains_key(name) || { gone.push(("subagent", name.clone(), "other".into())); false });
         // What a server or hook may use can stand in `sandbox.allow`, or with the server or hook.
         if self.locked("sandbox.allow") {
             for s in out.mcp_servers.iter_mut().filter(|s| s.spec.sandbox.is_some()) {
