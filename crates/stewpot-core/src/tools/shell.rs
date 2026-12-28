@@ -233,7 +233,7 @@ fn git_read_only(args: &[String]) -> bool {
         "branch" => only(&["-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose", "--list", "--show-current", "--no-color"]),
         "tag" => only(&["-l", "--list", "-n"]),
         "remote" => only(&["-v", "--verbose"]) || rest.first().is_some_and(|a| a == "get-url"),
-        s => GIT_READ_ONLY.contains(&s) && !rest.iter().any(|a| a.starts_with("--ou") || a.starts_with("--ext")),
+        s => GIT_READ_ONLY.contains(&s) && !rest.iter().any(|a| a.starts_with("--ou") || a.starts_with("--ext") || a.starts_with("--sub") && a.ends_with("=diff")),
     }
 }
 
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn options_that_choose_a_program_are_no_reading() {
-        for c in ["env -P ./bin ls", "env -C sub ls", "env --chdir=sub ls", "less -k keys a", "less --lesskey-content=x a", "less -ko a", "more +!x a"] {
+        for c in ["env -P ./bin ls", "env -C sub ls", "env --chdir=sub ls", "less -k keys a", "less --lesskey-content=x a", "less -ko a", "more +!x a", "git log -p --submodule=diff"] {
             assert_ne!(classify(c).0, Effect::ReadOnly, "{c}");
         }
         for c in ["env ls", "env -i ls", "less -RN a", "less a"] {

@@ -7,8 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::paths::normalize;
-
 const MAX_CONFIG: u64 = 1 << 20;
 const MAX_INDEX: u64 = 128 << 20;
 const MAX_REPOSITORIES: usize = 500;
@@ -23,7 +21,7 @@ const CORE: &[&str] = &[
 /// Sections of which that is so for every key.
 const SECTIONS: &[&str] = &[
     "branch", "user", "author", "committer", "init", "gc", "pull", "push", "fetch", "rebase", "commit", "tag", "color", "column", "advice", "status", "log",
-    "rerere", "lfs", "gui", "index", "feature", "maintenance", "pack", "extensions", "github", "gitflow", "stash", "versionsort", "blame", "apply", "am",
+    "rerere", "gui", "index", "feature", "maintenance", "pack", "extensions", "github", "gitflow", "stash", "versionsort", "blame", "apply", "am",
     // Names of new commands, and how to reach a server.
     "alias", "http",
 ];
@@ -71,27 +69,32 @@ fn repository(top: &Path, git: &Path, seen: &mut usize) -> bool {
 
 /// `None` as soon as something could start a program, or cannot be told.
 fn checked(top: &Path, git: &Path, seen: &mut usize) -> Option<()> {
-    let own = if git.is_dir() { git.to_path_buf() } else { normalize(&top.join(text(git)?.strip_prefix("gitdir: ")?.trim_end_matches(['\n', '\r']))) };
-    // Git passes over one that is not whole, and takes another one.
-    if !own.join("HEAD").is_file() {
-        return None;
-    }
+    // Links are followed as the system does it: `link/..` is not where it seems to be.
+    let real = |p: PathBuf| std::fs::canonicalize(p).ok();
+    let own = real(if git.is_dir() { git.to_path_buf() } else { top.join(text(git)?.strip_prefix("gitdir: ")?.trim_end_matches(['\n', '\r'])) })?;
     let common = match text(&own.join("commondir"))?.trim_end_matches(['\n', '\r']) {
         "" => own.clone(),
-        c => normalize(&own.join(c)),
+        c => real(own.join(c))?,
     };
-    let (mut hooks, mut fetches, mut connects, mut long) = (common.join("hooks"), false, false, false);
+    // Git passes over one that is not whole, and takes another one.
+    let head = text(&own.join("HEAD"))?;
+    let whole = head.starts_with("ref: refs/") || head.trim_end().len() >= 40 && head.trim_end().chars().all(|c| c.is_ascii_hexdigit());
+    if !whole || !common.join("objects").is_dir() || !common.join("refs").is_dir() {
+        return None;
+    }
+    let (mut hooks, mut fetches, mut connects, mut long) = (vec![common.join("hooks")], false, false, false);
     for file in [common.join("config"), own.join("config.worktree")] {
         for (section, sub, key, value) in settings(&text(&file)?)? {
             let fine = match (section.as_str(), key.as_str()) {
                 ("core", "fsmonitor") => ["true", "false"].contains(&value.as_str()),
-                ("core", "worktree") => normalize(&own.join(&value)) == top || std::fs::canonicalize(own.join(&value)).is_ok_and(|w| w == top),
+                ("core", "worktree") => real(own.join(&value)).is_some_and(|w| w == top),
                 ("core", "hookspath") => {
-                    hooks = top.join(&value);
-                    !value.starts_with(['~', '%'])
+                    hooks.push(top.join(&value));
+                    // Written so, it is another folder than it seems.
+                    !value.starts_with(['~', '%']) && !value.contains(['"', '\\', '#', ';'])
                 }
                 // For objects that a partial clone left out.
-                ("core", "sshcommand") | ("credential", _) => {
+                ("core", "sshcommand") | ("credential", _) | ("gc", "recentobjectshook") => {
                     connects = true;
                     true
                 }
@@ -103,7 +106,10 @@ fn checked(top: &Path, git: &Path, seen: &mut usize) -> Option<()> {
                 ("remote", k) => ["url", "fetch", "pushurl", "tagopt", "prune", "mirror", "skipfetchall", "partialclonefilter", "gh-resolved"].contains(&k),
                 ("submodule", k) => ["url", "active", "branch", "ignore", "fetchrecursesubmodules", "recurse"].contains(&k),
                 ("merge", k) => !sub && ["ff", "conflictstyle", "tool"].contains(&k),
+                // With `diff`, Git also goes into submodules that are not in the index.
+                ("diff", "submodule") => ["log", "short"].contains(&value.as_str()),
                 ("diff", k) => !sub && k != "external",
+                ("lfs", k) => ["url", "access", "locksverify", "fetchinclude", "fetchexclude", "repositoryformatversion"].contains(&k),
                 ("extensions", k) => {
                     fetches |= k == "partialclone";
                     long |= k == "objectformat" && value != "sha1";
@@ -116,8 +122,15 @@ fn checked(top: &Path, git: &Path, seen: &mut usize) -> Option<()> {
             }
         }
     }
-    if fetches && connects || hooks.join("post-index-change").symlink_metadata().is_ok() {
+    if fetches && connects {
         return None;
+    }
+    for h in hooks {
+        // One for the index, and after objects were fetched any.
+        let any = || std::fs::read_dir(&h).is_ok_and(|all| all.flatten().any(|e| !e.file_name().to_string_lossy().ends_with(".sample")));
+        if h.join("post-index-change").symlink_metadata().is_ok() || fetches && any() {
+            return None;
+        }
     }
     // Git goes into the submodules that are there.
     let shared = std::fs::read_dir(&own).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("sharedindex.")).map(|e| e.path());
@@ -237,15 +250,20 @@ mod tests {
         };
         for fine in [
             "[remote \"origin\"]\n\turl = https://example.com/a.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin",
-            "[user]\n\tname = A # a note", "[core]\n\tfsmonitor = true\n\thooksPath = .husky/_", "[core]\n\tsshCommand = ssh -i key", "[diff]\n\talgorithm = histogram",
+            "[user]\n\tname = A # a note", "[core]\n\tfsmonitor = true\n\thooksPath = .husky/_", "[core]\n\tsshCommand = ssh -i key", "[diff]\n\talgorithm = histogram\n\tsubmodule = log", "[remote \"o\"]\n\tpromisor = true",
+            "[lfs]\n\trepositoryformatversion = 0\n[lfs \"https://example.com/a\"]\n\taccess = basic",
         ] {
             assert!(with(fine), "{fine}");
         }
+        std::fs::create_dir(ws.join(".h")).unwrap();
+        std::fs::write(ws.join(".h/post-index-change"), "").unwrap();
         for not in [
             "[core]\n\tfsmonitor = ./run", "[core]\n\tFSMonitor=./run", "[core] fsmonitor = ./run", "[core]\n\tfsmonitor = \\\n./run", "[diff]\n\texternal = ./run",
             "[diff \"x\"]\n\ttextconv = ./run", "[filter \"x\"]\n\tclean = ./run", "[gpg]\n\tprogram = ./run", "[include]\n\tpath = ../more", "[includeIf \"gitdir:/\"]\n\tpath = x",
             "[hook \"x\"]\n\tcommand = ./run", "[core]\n\tworktree = ../../else", "[merge \"x\"]\n\tdriver = ./run", "[submodule \"x\"]\n\tupdate = !./run",
             "[core]\n\tsshCommand = ./run\n[remote \"o\"]\n\tpromisor = true", "[remote \"o\"]\n\tuploadpack = ./run", "[core]\n\thooksPath = ~/x", "[filter.x]\n\tclean = ./run",
+            "[core]\n\thooksPath = \".h\"", "[core]\n\thooksPath = .h # note", "[core]\n\thooksPath = .h\n\thooksPath = none", "[lfs \"extension.x\"]\n\tclean = ./run",
+            "[diff]\n\tsubmodule = diff", "[gc]\n\trecentObjectsHook = ./run\n[extensions]\n\tpartialClone = o",
         ] {
             assert!(!with(not), "{not}");
         }
@@ -253,6 +271,9 @@ mod tests {
         std::fs::write(ws.join(".git/config.worktree"), "[core]\n\tfsmonitor = ./run\n").unwrap();
         assert!(!is_quiet(&ws));
         std::fs::remove_file(ws.join(".git/config.worktree")).unwrap();
+        std::fs::write(ws.join(".git/hooks/pre-auto-gc"), "").unwrap();
+        assert!(with("") && !with("[remote \"o\"]\n\tpromisor = true"));
+        std::fs::write(&config, &was).unwrap();
         std::fs::write(ws.join(".git/hooks/post-index-change"), "").unwrap();
         assert!(!is_quiet(&ws));
     }
@@ -266,6 +287,30 @@ mod tests {
         // One that is not whole is passed over.
         std::fs::create_dir(ws.join("src/.git")).unwrap();
         assert!(!is_quiet(&ws.join("src")));
+        for (head, folders) in [("x", ["objects", "refs"].as_slice()), ("ref: refs/heads/a", &["objects"]), ("ref: refs/heads/a", &["refs"])] {
+            let at = ws.join("src/.git");
+            std::fs::remove_dir_all(&at).unwrap();
+            std::fs::create_dir(&at).unwrap();
+            std::fs::write(at.join("HEAD"), head).unwrap();
+            for f in folders {
+                std::fs::create_dir(at.join(f)).unwrap();
+            }
+            assert!(!is_quiet(&ws.join("src")), "{head} {folders:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed_as_the_system_does_it() {
+        let (_t, ws) = fresh();
+        git(&ws, &["init", "-q", "--separate-git-dir", "g", "a1"]);
+        std::fs::create_dir_all(ws.join("other/deep")).unwrap();
+        git(&ws, &["init", "-q", "--separate-git-dir", "other/g", "a2"]);
+        git(&ws.join("a2"), &["config", "core.fsmonitor", "./run"]);
+        std::os::unix::fs::symlink("other/deep", ws.join("link")).unwrap();
+        assert!(is_quiet(&ws.join("a1")) && !is_quiet(&ws.join("a2")));
+        std::fs::write(ws.join("a1/.git"), "gitdir: ../link/../g\n").unwrap();
+        assert!(!is_quiet(&ws.join("a1")));
     }
 
     #[test]
