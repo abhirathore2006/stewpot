@@ -688,7 +688,6 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         same_plugin(&had, &p.record)?;
         // An update keeps what the user set, as far as it still fits, and is no wish to have it on again.
         p.record.settings = had.settings;
-        p.record.id = had.id;
         p.record.enabled = had.enabled;
     }
     describe(&staged.dir, &plugin, p);

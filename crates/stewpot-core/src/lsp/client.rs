@@ -322,9 +322,9 @@ impl Client {
             order: Default::default(),
         });
         tokio::spawn(write(stdin, first, rx, c.stop.clone()));
-        tokio::spawn(c.clone().hear_errors(stderr));
+        let errors = tokio::spawn(c.clone().hear_errors(stderr));
         let read = tokio::spawn(c.clone().read(BufReader::new(stdout), answers));
-        tokio::spawn(c.clone().keep(child, read, run, held));
+        tokio::spawn(c.clone().keep(child, (read, errors), run, held));
         tokio::spawn(c.clone().greet());
         Ok(c)
     }
@@ -937,7 +937,7 @@ impl Client {
     }
 
     /// Watch over the process until it ends, and clean up behind it.
-    async fn keep(self: Arc<Self>, mut child: Child, read: tokio::task::JoinHandle<Option<String>>, run: ServerRun, held: Option<InUse>) {
+    async fn keep(self: Arc<Self>, mut child: Child, (read, errors): (tokio::task::JoinHandle<Option<String>>, tokio::task::JoinHandle<()>), run: ServerRun, held: Option<InUse>) {
         let pid = child.id().unwrap_or(0);
         let mut said = None;
         let idle = async {
@@ -976,6 +976,8 @@ impl Client {
         lock(&self.pid).take();
         let _ = child.start_kill();
         let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(Result::ok);
+        // What it said last may still be on its way.
+        let _ = tokio::time::timeout(Duration::from_millis(500), errors).await;
         if self.around.temporary {
             let _ = tokio::task::spawn_blocking(move || held.map(InUse::over)).await;
         } else {
