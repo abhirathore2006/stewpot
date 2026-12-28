@@ -297,7 +297,7 @@ permissions = { read = ["workspace"] }
   cannot run refuses, as with your own.
 - The log, the web app and `stewpot guardrails`, `checks` and `lsp` say which plugin each is from.
 - **Turn off one check or language server** by its whole name in your `config.toml`: `[checks."acme.style"]` with `enabled = false`. Guardrails go
-  only with their plugin.
+  only with their plugin. A project cannot do that.
 - A check or language server of a plugin gets no network while [untrusted content](untrusted-content.md) is about, also when you allowed it some.
 
 ### Models

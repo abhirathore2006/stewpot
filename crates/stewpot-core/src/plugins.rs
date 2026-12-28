@@ -818,7 +818,15 @@ fn granted(data_dir: &Path, name: &str) -> Vec<String> {
     let text = std::fs::read_to_string(crate::user_config::path(data_dir)).unwrap_or_default();
     let Ok(cfg) = crate::config::parse_config(&text, "config.toml") else { return vec![] };
     let of = cfg.sandbox.allow.iter().filter(|a| a.from == from);
-    of.map(|a| format!("your config.toml already allows it more: {}", serde_json::to_string(a).unwrap_or_default())).collect()
+    let mut out: Vec<String> = of.map(|a| format!("your config.toml already allows it more: {}", serde_json::to_string(a).unwrap_or_default())).collect();
+    let own = format!("{}{name}", crate::provider::PLUGIN_PREFIX);
+    for (n, t) in cfg.external_agents.iter().filter(|(n, t)| n.strip_prefix(&own).is_some_and(|r| r.starts_with('.')) && t.enabled != Some(false)) {
+        let more = t.sandbox.as_ref().map_or(String::new(), |s| format!(", with sandbox = {}", serde_json::to_string(s).unwrap_or_default()));
+        out.push(format!("your config.toml already turns on the external agent {n}{more}"));
+    }
+    let chosen = [&cfg.model, &cfg.reviewer_model, &cfg.compaction_model].into_iter().flatten().chain(&cfg.fallback_models);
+    out.extend(chosen.filter(|m| m.strip_prefix(&own).is_some_and(|r| r.starts_with('/'))).map(|m| format!("your config.toml already chooses the model {m}")));
+    out
 }
 
 /// Installed plugins.
@@ -1089,7 +1097,8 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             None => Ok(g),
         }
     };
-    let shared: Vec<String> = m.all_permissions().filter_map(|p| filled.grant(p, &ws).ok()).flat_map(|g| g.write).collect();
+    let mut shared: Vec<String> = m.all_permissions().filter_map(|p| filled.grant(p, &ws).ok()).flat_map(|g| g.write).collect();
+    shared.extend(out.external_agents.opened(&rec.name));
     let part = |what: &'static str, name: &str, command: &str, grant: SandboxGrant| Part {
         shared: shared.clone(),
         plugin: rec.name.clone(),
@@ -1242,11 +1251,18 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
     Ok(())
 }
 
+/// The plugins that are on and may be used, outside of a session: neither the user nor the administrator turned
+/// them off, and the administrator approves them.
+pub(crate) fn in_use(data_dir: &Path, admin: &crate::admin::Admin) -> Result<Vec<PluginRecord>, String> {
+    let user = crate::config::user_file(data_dir, admin).map_err(|e| e.to_string())?;
+    let off = |n: &String| user.plugins.disabled.contains(n) || admin.cfg.plugins.disabled.contains(n);
+    Ok(list(data_dir).into_iter().filter(|r| r.enabled && !off(&r.name) && admin.check_plugin(&r.name, &r.source, &r.hash).is_ok()).collect())
+}
+
 /// The external agents that plugins which are on offer, by name, and what each is good for. For settings, where
 /// nothing of them runs.
 pub(crate) fn offered_agents(data_dir: &Path, admin: &crate::admin::Admin) -> Vec<(String, String)> {
-    let on = list(data_dir).into_iter().filter(|r| r.enabled && admin.check_plugin(&r.name, &r.source, &r.hash).is_ok());
-    let all = on.filter_map(|r| approved_v2(data_dir, &r).ok().flatten()).flat_map(|(_, m)| {
+    let all = in_use(data_dir, admin).unwrap_or_default().into_iter().filter_map(|r| approved_v2(data_dir, &r).ok().flatten()).flat_map(|(_, m)| {
         let plugin = m.name.clone();
         m.external_agents.into_iter().map(move |(n, a)| (format!("{}{plugin}.{n}", crate::provider::PLUGIN_PREFIX), a.description))
     });
@@ -1257,10 +1273,8 @@ pub(crate) fn offered_agents(data_dir: &Path, admin: &crate::admin::Admin) -> Ve
 /// chosen for all of them.
 pub(crate) fn theme_files(data_dir: &Path, admin: &crate::admin::Place) -> Vec<(crate::themes::Origin, PathBuf)> {
     let Ok(admin) = admin.read() else { return vec![] };
-    let Ok(user) = crate::config::user_file(data_dir, &admin) else { return vec![] };
-    let off = user.plugins.disabled;
     let mut out = vec![];
-    for rec in list(data_dir).into_iter().filter(|r| r.enabled && !off.contains(&r.name) && admin.check_plugin(&r.name, &r.source, &r.hash).is_ok()) {
+    for rec in in_use(data_dir, &admin).unwrap_or_default() {
         let root = crate::paths::normalize(&plugins_dir(data_dir).join(&rec.name));
         // Most have no theme, so their files need no reading.
         let Ok(Plugin::V2(m)) = read(&root, data_dir) else { continue };
@@ -1572,6 +1586,21 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         std::fs::write(dir.join(MANIFEST), manifest).unwrap();
         std::fs::write(dir.join("hook.sh"), "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::write(dir.join("skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\nbody\n").unwrap();
+    }
+
+    /// So that a link the agent makes there opens nothing for the tool.
+    #[test]
+    fn a_tool_knows_where_the_agent_of_its_plugin_may_write() {
+        let t = tempfile::tempdir().unwrap();
+        let (kit, data, home) = (t.path().join("kit"), t.path().join("data"), t.path().join("home"));
+        [&kit, &data, &home].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        std::fs::write(kit.join(MANIFEST), "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[tools.t]\ndescription = \"d\"\ncommand = [\"${PLUGIN_ROOT}/t\"]\neffect = \"read_only\"\n[external_agents.a]\ndescription = \"d\"\ncommand = \"${PLUGIN_ROOT}/a\"\n").unwrap();
+        std::fs::write(data.join("config.toml"), "[external_agents.\"plugin.acme.a\"]\nenabled = true\nsandbox = { write = [\"~/notes\"] }\n").unwrap();
+        install(&data, &kit, None, &Default::default()).unwrap();
+        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home };
+        let admin = crate::admin::Admin::default();
+        let out = crate::config::Loader { data_dir: &data, admin: &admin, env: &env }.load(&[ConfigSource::User]);
+        assert_eq!(out.command_tools[0].part.as_ref().unwrap().shared, ["~/notes"], "{:?}", out.skipped);
     }
 
     #[test]

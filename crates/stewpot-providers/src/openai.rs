@@ -214,7 +214,7 @@ pub(crate) struct ChatStreamState {
 
 impl ChatStreamState {
     /// Handle one SSE `data` payload. Returns `Ok(true)` at `[DONE]`.
-    pub(crate) fn handle(&mut self, data: &str, deltas: &DeltaSink, secret: Option<&str>) -> Result<bool, ProviderError> {
+    pub(crate) fn handle(&mut self, data: &str, deltas: &DeltaSink, secret: &[&str]) -> Result<bool, ProviderError> {
         let data = data.trim();
         if data == "[DONE]" {
             self.done = true;
@@ -340,12 +340,13 @@ impl ModelProvider for OpenAiProvider {
 
     async fn models(&self) -> Result<Vec<ModelEntry>, ProviderError> {
         let req = self.client.get(format!("{}/models", self.base_url));
-        http::models(self.api_key.iter().fold(req, |r, k| r.bearer_auth(k)), self.api_key.as_deref()).await
+        http::models(self.api_key.iter().fold(req, |r, k| r.bearer_auth(k)), self.api_key.as_deref().as_slice()).await
     }
 
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let body = self.build_body(req);
         let secret = self.api_key.as_deref();
+        let secret = secret.as_slice();
         let mut builder = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
@@ -360,7 +361,7 @@ impl ModelProvider for OpenAiProvider {
 }
 
 /// The answer, as it comes. `says_cost`: what it says it cost is believed.
-pub(crate) async fn read(resp: reqwest::Response, model: &str, idle: Duration, says_cost: bool, deltas: &DeltaSink, secret: Option<&str>) -> Result<ModelResponse, ProviderError> {
+pub(crate) async fn read(resp: reqwest::Response, model: &str, idle: Duration, says_cost: bool, deltas: &DeltaSink, secret: &[&str]) -> Result<ModelResponse, ProviderError> {
     let mut state = ChatStreamState { says_cost, ..Default::default() };
     http::read_sse(resp, idle, |ev| state.handle(&ev.data, deltas, secret)).await?;
     state.finish(model)
@@ -376,7 +377,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let cost = |says_cost: bool, usage: Value| {
             let mut s = ChatStreamState { says_cost, ..Default::default() };
-            s.handle(&json!({"choices": [], "usage": usage}).to_string(), &tx, None).unwrap();
+            s.handle(&json!({"choices": [], "usage": usage}).to_string(), &tx, &[]).unwrap();
             s.usage.cost_usd
         };
         let used = json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.25});

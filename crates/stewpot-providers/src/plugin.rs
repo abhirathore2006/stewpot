@@ -38,7 +38,8 @@ impl ModelProvider for Elsewhere {
         if at.api == Api::Anthropic {
             b = b.header("anthropic-version", anthropic::ANTHROPIC_VERSION);
         }
-        let secret = at.key.as_ref().map(|(_, v)| v.as_str());
+        let secret: Vec<&str> = at.key.iter().map(|(_, v)| v.as_str()).chain(at.hide.iter().map(String::as_str)).collect();
+        let secret = secret.as_slice();
         if let Some((name, value)) = &at.key {
             let mut value = reqwest::header::HeaderValue::from_str(value).map_err(|_| wrong("its key cannot be sent in a header".into()))?;
             value.set_sensitive(true);

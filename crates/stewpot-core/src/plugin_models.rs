@@ -29,6 +29,8 @@ pub struct ModelAddress {
     pub internal: bool,
     /// The header that carries the key, and all of its value.
     pub key: Option<(String, String)>,
+    /// Every form of the key, to take out of what the server says.
+    pub hide: Vec<String>,
 }
 
 /// Speaks the APIs. The engine itself knows none.
@@ -59,11 +61,10 @@ impl PluginModels {
     fn plugin(&self, name: &str) -> Result<(PluginRecord, Arc<ManifestV2>), String> {
         let rec = crate::plugins::list(&self.data_dir).into_iter().find(|r| r.name == name).ok_or_else(|| format!("the plugin {name} is not installed"))?;
         let admin = self.admin.read()?;
-        let user = crate::config::user_file(&self.data_dir, &admin).map_err(|e| e.to_string())?;
-        if !rec.enabled || user.plugins.disabled.contains(&rec.name) {
+        admin.check_plugin(&rec.name, &rec.source, &rec.hash)?;
+        if !crate::plugins::in_use(&self.data_dir, &admin)?.contains(&rec) {
             return Err(format!("the plugin {name} is turned off"));
         }
-        admin.check_plugin(&rec.name, &rec.source, &rec.hash)?;
         let had = lock(&self.read).get(name).filter(|(r, ..)| *r == rec).cloned();
         let (seal, m) = match had {
             Some((_, seal, m)) => (seal, m),
@@ -89,7 +90,7 @@ impl PluginModels {
             let v = self.credentials.as_ref().and_then(|c| c.value(&rule.id)).ok_or_else(|| format!("the key {setting} is not stored any more; run: stewpot plugin set {name} {setting}"))?;
             (key, hide) = (Some((rule.header, v.header)), v.hide);
         }
-        let inner = self.apis.open(ModelAddress { id: format!("{PLUGIN_PREFIX}{name}"), api: p.api, base_url, internal, key });
+        let inner = self.apis.open(ModelAddress { id: format!("{PLUGIN_PREFIX}{name}"), api: p.api, base_url, internal, key, hide: hide.clone() });
         Ok(Arc::new(OfPlugin { inner, hide }))
     }
 }

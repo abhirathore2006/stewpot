@@ -413,6 +413,13 @@ permissions = { read = ["workspace"] }
     assert_eq!(has(&p.saw("guardrail"), "read_home"), "yes");
     assert!(run(&["checks"]).contains("turned off") && run(&["lsp", "test", "acme.toml"]).contains("turned off"));
 
+    // A project cannot turn them off, and is not named as if it were the plugin.
+    p.config("");
+    std::fs::create_dir_all(p.at("ws/.stewpot")).unwrap();
+    std::fs::write(p.at("ws/.stewpot/config.toml"), "[checks.\"acme.lint\"]\nenabled = false\n[lsp_servers.\"acme.toml\"]\nenabled = false\n").unwrap();
+    p.ok(&["trust", &ws], "");
+    assert!(!run(&["checks"]).contains("turned off") && !run(&["lsp", "test", "acme.toml"]).contains("turned off"));
+
     let refused = |more: &str, why: &str| {
         std::fs::write(&manifest, format!("{text}{more}")).unwrap();
         let (ok, said) = p.run(&["plugin", "install", "--yes", &p.at("kit").display().to_string()], "");
@@ -528,4 +535,33 @@ fn what_a_manifest_cannot_say() {
         refused("[settings.place]", &model(s), why);
     }
     assert!(Path::new(&p.at("data/plugins")).read_dir().unwrap().next().is_none(), "nothing stays behind");
+}
+
+/// What a check of a plugin fetched counts as untrusted, by what the check may reach and not the agent (SBX-18).
+#[test]
+fn a_check_that_reached_a_host_marks_the_session() {
+    let Some(p) = Place::new("", "") else { return };
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let _ = s.unwrap().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+        }
+    });
+    p.program("fetch", &format!("#!/bin/sh\ncurl -s -m 5 http://localhost:{port}/ > /dev/null\necho done\n"));
+    let manifest = p.at("kit/stewpot-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let edit = json!({"steps": [{"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "new.txt", "new_string": "x"}}]}, {"text": "done"}]}).to_string();
+    std::fs::write(p.at("script.json"), edit).unwrap();
+    std::fs::write(&manifest, format!("{text}[checks.get]\ncommand = \"${{PLUGIN_ROOT}}/bin/fetch\"\n")).unwrap();
+    p.install();
+    let allow = |what: &str| format!("[[sandbox.allow]]\nfrom = \"plugin:acme\"\ncheck = \"get\"\n{what}\n");
+    for (more, mark) in [(String::new(), None), (allow("network = [\"localhost\"]"), Some("localhost")), (allow("off = true"), Some("may have reached the network"))] {
+        p.config(&format!("[[allow]]\nid = \"w\"\nmatch = \"tool\"\ntool = \"core.edit\"\n{more}"));
+        let _ = std::fs::remove_file(p.at("ws/new.txt"));
+        let log = p.session();
+        assert!(log.contains("\"name\":\"acme.get\""), "it ran: {}", log.lines().skip(3).collect::<String>());
+        let marks: Vec<&str> = log.lines().filter(|l| ["localhost", "may have reached the network"].iter().any(|w| l.contains(w))).collect();
+        assert!(mark.map_or(marks.is_empty(), |m| marks.iter().any(|l| l.contains(m))), "{more}: {log}");
+    }
 }

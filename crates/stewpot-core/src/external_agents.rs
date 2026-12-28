@@ -848,6 +848,12 @@ impl Setup {
         parts.filter_map(|(name, p)| p.hold().then(|| (name.clone(), format!("plugin:{}", p.plugin)))).collect()
     }
 
+    /// The folders in which the user lets those of a plugin write.
+    pub(crate) fn opened(&self, plugin: &str) -> Vec<String> {
+        let of = format!("{}{plugin}.", crate::provider::PLUGIN_PREFIX);
+        self.chosen.iter().filter(|(n, _)| n.starts_with(&of)).filter_map(|(_, t)| t.sandbox.as_ref()).flat_map(|s| s.write.iter().cloned()).collect()
+    }
+
     /// Whether it is turned on.
     pub(crate) fn has(&self, name: &str) -> bool {
         self.agents.contains_key(name) || self.chosen.contains_key(name)
@@ -2108,7 +2114,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     let own = if gets_tools(a) { make_door(&door)?; vec![(door.clone(), true)] } else { vec![] };
     let part = a.plugin.as_ref().and_then(|p| Some((p.part.as_ref()?, &p.seal)));
     let run = match part {
-        Some((p, seal)) => crate::confine::plugin_agent(&around, (p, seal), SandboxGrant { off: a.is_off(), ..grant }, own, more, rt.cfg.credentials.as_ref())?,
+        Some((p, seal)) => crate::confine::plugin_agent(&around, &s.cfg.sandbox_allow, (p, seal), SandboxGrant { off: a.is_off(), ..grant }, own, more, rt.cfg.credentials.as_ref())?,
         None => crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own, part: None, seal: None }, more),
     };
     let mut all = crate::sandbox::allowlisted_env(&[]);
@@ -2724,6 +2730,10 @@ mod tests {
         assert_eq!(load("", on, &[]).unwrap().len(), TOOLS.len());
         assert!(load("", "", &[]).is_none());
         assert!(load(on, "", &[]).is_some(), "the administrator turned it on");
+        // Where it may write is known to the other parts of its plugin, and to nobody else's.
+        let mut all = Setup::default();
+        collect(&mut all, toml(&format!("{on}sandbox = {{ write = ['~/x'] }}\n")), &home(), false);
+        assert_eq!((all.opened("p"), all.opened("q")), (vec!["~/x".to_string()], vec![]));
         // The administrator allows no others, or said no to this one.
         assert!(load("['*']\nenabled = false\n", on, &[]).is_none());
         assert!(load("['plugin.p.a']\nenabled = false\n", on, &[]).is_none());

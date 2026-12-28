@@ -22,7 +22,7 @@ pub async fn transcribe(s: Speech<'_>) -> Result<String, String> {
     if let Some(k) = s.key {
         req = req.bearer_auth(k);
     }
-    let mut resp = send(req, s.key).await.map_err(|e| match e.message.strip_prefix("network error: ") {
+    let mut resp = send(req, s.key.as_slice()).await.map_err(|e| match e.message.strip_prefix("network error: ") {
         // The first words of the library say only that something was sent.
         Some(_) => format!("{host} cannot be reached, or it took too long"),
         None => e.message,

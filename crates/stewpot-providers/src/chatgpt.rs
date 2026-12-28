@@ -399,7 +399,7 @@ impl ChatGptProvider {
 
     async fn fetch_models(&self, token: &str) -> Result<Vec<PlanModel>, ProviderError> {
         let req = self.client.get(format!("{}/models", self.at.api)).bearer_auth(token).timeout(Duration::from_secs(30));
-        let v: Value = http::send(req, Some(token)).await?.json().await.map_err(http::network_error)?;
+        let v: Value = http::send(req, &[token]).await?.json().await.map_err(http::network_error)?;
         let shown = v["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] == "list");
         Ok(shown.filter_map(|m| serde_json::from_value(m.clone()).ok()).collect())
     }
@@ -672,8 +672,8 @@ fn api_error(status: Option<u16>, err: &Value, secret: &str) -> ProviderError {
         "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => (K::Transient, "ChatGPT plan usage is unavailable for the moment".into()),
         _ => {
             let e = match status {
-                Some(s) => http::status_error(s, None, &json!({"error": err}).to_string(), Some(secret)),
-                None => http::stream_error(Some(code).filter(|c| !c.is_empty()), err["message"].as_str().unwrap_or("unknown error"), Some(secret)),
+                Some(s) => http::status_error(s, None, &json!({"error": err}).to_string(), &[secret]),
+                None => http::stream_error(Some(code).filter(|c| !c.is_empty()), err["message"].as_str().unwrap_or("unknown error"), &[secret]),
             };
             let param = err["param"].as_str().map(|p| format!(" ({p})")).unwrap_or_default();
             (e.kind, e.message + &param)

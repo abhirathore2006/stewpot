@@ -86,6 +86,8 @@ impl AllowToml {
             "guardrail" => self.guardrail.as_deref(),
             "check" => self.check.as_deref(),
             "lsp_server" => self.lsp_server.as_deref(),
+            // What the user gives one stands with it, in `[external_agents]`.
+            "external_agent" => None,
             _ => self.tool.as_deref(),
         };
         self.from == Whose::Plugin(p.plugin.clone()).written() && name == Some(&p.name)
@@ -895,14 +897,14 @@ pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun
 
 /// How an external agent of a plugin is started (PLG-14): as every part of a plugin, with what it declares and what
 /// the user adds to that. The project, and `own`, the folder that leads to Stewpot's tools, are in `grant` and here.
-pub(crate) fn plugin_agent(around: &Around, (p, seal): (&Part, &Arc<crate::plugins::Seal>), grant: SandboxGrant, own: Vec<(PathBuf, bool)>, needs: AgentNeeds, store: Store) -> Result<ServerRun, String> {
+pub(crate) fn plugin_agent(around: &Around, allow: &[AllowToml], (p, seal): (&Part, &Arc<crate::plugins::Seal>), grant: SandboxGrant, own: Vec<(PathBuf, bool)>, needs: AgentNeeds, store: Store) -> Result<ServerRun, String> {
     seal.check()?;
     let mut p = p.clone();
     p.grant.network.extend(grant.network);
     p.grant.read.extend(grant.read);
     p.grant.write.extend(grant.write);
     p.grant.off = grant.off;
-    let mut run = part(around, &[], &p, store)?;
+    let mut run = part(around, allow, &p, store)?;
     if let Some(c) = &mut run.sandbox {
         for (d, write) in own {
             c.profile.exceptions.push((d.clone(), write));
@@ -1458,6 +1460,26 @@ mod tests {
         fn wrap(&self, cmd: CommandSpec, _: &SandboxProfile) -> Result<CommandSpec, SandboxError> {
             Ok(cmd)
         }
+    }
+
+    /// A tool can write `notes`, as the user allowed it, so it can put a link there for the agent of its plugin.
+    #[test]
+    fn a_link_made_by_another_part_opens_nothing_for_an_agent() {
+        let h = Home::new();
+        h.put("notes/sub/f", "");
+        let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
+        let (data, proj) = (h.root.join("data"), h.root.join("proj"));
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &data, owner: "me", workspace: &proj, deny: &[], limits: ResourceLimits::default() };
+        h.link("../docs", "notes/agent");
+        let grant = SandboxGrant { read: vec!["~/notes/agent".into()], ..Default::default() };
+        // The seal is not looked at here: it has a folder of its own that is not there.
+        let p = Part { plugin: "p".into(), what: "external_agent", name: "a".into(), command: "true".into(), grant, project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+        let allow = |of: &str, more: &str| toml::from_str::<AllowToml>(&format!("from = 'plugin:p'\n{of} = 'a'\n{more}")).unwrap();
+        let docs = |allow: &[AllowToml]| part(&around, allow, &p, None).unwrap().sandbox.unwrap().profile.read_roots.contains(&h.root.join("docs"));
+        assert!(docs(&[]) && !docs(&[allow("tool", "write = ['~/notes']")]));
+        // What a tool of the same name got is not the agent's.
+        let got = part(&around, &[allow("tool", "network = ['a.test']")], &p, None).unwrap().sandbox.unwrap();
+        assert!(!format!("{:?}", got.profile.network).contains("a.test"));
     }
 
     /// The server can write `notes`, so it can put a link in place of what is in it, and then crash.

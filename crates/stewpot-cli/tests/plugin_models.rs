@@ -27,7 +27,9 @@ fn answer(path: &str, headers: &str, body: &Value, calls: bool) -> (u16, String)
     let said = body["messages"].to_string();
     if body["model"] == "broken" {
         let key = headers.lines().find_map(|l| l.strip_prefix("authorization: bearer ")).unwrap_or("none");
-        return (400, json!({"error": {"type": "invalid_request_error", "message": format!("no luck with {key}")}}).to_string());
+        // The second time where the message is cut.
+        let long = if said.contains("at length") { "x".repeat(500 - "no luck with ".len() - key.len() / 2 - "invalid_request_error: ".len()) } else { String::new() };
+        return (400, json!({"error": {"type": "invalid_request_error", "message": format!("no luck with {long}{key}")}}).to_string());
     }
     if path == "/v1/messages" {
         return (200, sse(&[
@@ -121,7 +123,7 @@ models = ["acme-m"]
 
     fn run(&self, args: &[&str], stdin: &str) -> (bool, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_stewpot"));
-        c.arg("--data-dir").arg(self.at("data")).arg("--scratch-dir").arg(self.at("scratch")).arg("--fake-model").arg(self.at("script.json"));
+        c.arg("--data-dir").arg(self.at("data")).arg("--scratch-dir").arg(self.at("scratch")).arg("--fake-model").arg(self.at("script.json")).env("STEWPOT_TEST_ADMIN_FILE", self.at("admin.toml"));
         let mut child = c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         let o = child.wait_with_output().unwrap();
@@ -197,6 +199,8 @@ fn a_model_of_a_plugin_answers_with_the_key_of_the_user() {
     // A server that says the key back does not get it into what is kept or shown.
     let (ok, text) = p.ask(&["--json", "--model", "plugin.acme/broken"]);
     assert!(!ok && text.contains("no luck with") && !text.contains(KEY), "{text}");
+    let (ok, text) = p.run(&["run", "--json", "-C", &p.at("ws").display().to_string(), "--model", "plugin.acme/broken", "say it at length"], "");
+    assert!(!ok && text.contains("no luck with xxx") && !text.contains(&KEY[..6]), "{text}");
     // The list has them, with what the plugin says about them.
     let list = p.models();
     let large = list["models"].as_array().unwrap().iter().find(|m| m["model"] == "plugin.acme/acme-large").unwrap_or_else(|| panic!("{list}"));
@@ -227,6 +231,11 @@ fn a_plugin_that_is_off_or_changed_answers_nothing_more() {
     p.ok(&["plugin", "enable", "acme"], "");
     std::fs::write(p.at("data/config.toml"), "[plugins]\ndisabled = [\"acme\"]\n").unwrap();
     goes_on("the plugin acme is turned off");
+    // The administrator can do that too.
+    std::fs::write(p.at("data/config.toml"), "").unwrap();
+    std::fs::write(p.at("admin.toml"), "[plugins]\ndisabled = [\"acme\"]\n").unwrap();
+    goes_on("the plugin acme is turned off");
+    std::fs::remove_file(p.at("admin.toml")).unwrap();
     // A fallback that the user named may take over.
     std::fs::write(p.at("data/config.toml"), "fallback_models = [\"fake/fake-model\"]\n[plugins]\ndisabled = [\"acme\"]\n").unwrap();
     let text = p.ok(&["resume", &id, "and now"], "");
@@ -264,4 +273,17 @@ fn a_model_of_a_plugin_does_not_allow_its_own_calls() {
     // The user may choose it.
     let (_, text) = p.ask(&["--json", "--mode", "auto", "--model", "plugin.acme/acme-large", "--reviewer-model", "plugin.acme/acme-m"]);
     assert!(judged(&p.asked()), "{text}");
+}
+
+/// Another plugin of the same name is told apart: what the config says was meant for the one before it.
+#[test]
+fn the_install_says_what_is_already_chosen() {
+    let p = Place::new(false);
+    std::fs::write(
+        p.at("data/config.toml"),
+        "model = \"plugin.acme/acme-large\"\nfallback_models = [\"plugin.acmes/x\"]\n[external_agents.\"plugin.acme.coder\"]\nenabled = true\nsandbox = { off = true }\n[external_agents.\"plugin.acmes.coder\"]\nenabled = true\n",
+    )
+    .unwrap();
+    let said = p.install();
+    assert!(said.contains("already turns on the external agent plugin.acme.coder, with sandbox = {") && said.contains("already chooses the model plugin.acme/acme-large") && !said.contains("acmes"), "{said}");
 }

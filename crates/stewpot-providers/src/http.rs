@@ -27,12 +27,11 @@ pub(crate) fn build_client() -> reqwest::Client {
     stewpot_net::follow(reqwest::Client::builder().connect_timeout(Duration::from_secs(30))).redirect(reqwest::redirect::Policy::none()).build().expect("an HTTP client")
 }
 
-/// Replace every occurrence of `secret` in `s`.
-pub(crate) fn redact(s: &str, secret: Option<&str>) -> String {
-    match secret {
-        Some(k) if k.len() >= 4 => s.replace(k, "[redacted]"),
-        _ => s.to_string(),
-    }
+/// Replace every occurrence of a `secret` in `s`. The longer ones come first: one can hold another.
+pub(crate) fn redact(s: &str, secret: &[&str]) -> String {
+    let mut all: Vec<_> = secret.iter().filter(|k| k.len() >= 4).collect();
+    all.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    all.into_iter().fold(s.to_string(), |s, k| s.replace(k, "[redacted]"))
 }
 
 fn truncate(s: &str) -> String {
@@ -109,7 +108,7 @@ pub(crate) fn is_context_too_long(ty: Option<&str>, msg: &str) -> bool {
 }
 
 /// Classify a non-success HTTP response.
-pub(crate) fn status_error(status: u16, retry: Option<Duration>, body: &str, secret: Option<&str>) -> ProviderError {
+pub(crate) fn status_error(status: u16, retry: Option<Duration>, body: &str, secret: &[&str]) -> ProviderError {
     let (ty, msg) = api_error_parts(body);
     let kind = match status {
         429 => ProviderErrorKind::RateLimited,
@@ -131,7 +130,7 @@ pub(crate) fn status_error(status: u16, retry: Option<Duration>, body: &str, sec
 }
 
 /// Classify an error carried inside a stream, by its API error type.
-pub(crate) fn stream_error(ty: Option<&str>, msg: &str, secret: Option<&str>) -> ProviderError {
+pub(crate) fn stream_error(ty: Option<&str>, msg: &str, secret: &[&str]) -> ProviderError {
     let kind = match ty {
         Some("overloaded_error" | "api_error" | "server_error" | "timeout_error") => ProviderErrorKind::Transient,
         Some("rate_limit_error" | "rate_limit_exceeded") => ProviderErrorKind::RateLimited,
@@ -151,13 +150,13 @@ pub(crate) fn stream_error(ty: Option<&str>, msg: &str, secret: Option<&str>) ->
 /// error.
 pub(crate) async fn send(
     req: reqwest::RequestBuilder,
-    secret: Option<&str>,
+    secret: &[&str],
 ) -> Result<reqwest::Response, ProviderError> {
     checked(reach(req).await?, secret).await
 }
 
 /// The response if it says that the request succeeded, or a classified error.
-pub(crate) async fn checked(resp: reqwest::Response, secret: Option<&str>) -> Result<reqwest::Response, ProviderError> {
+pub(crate) async fn checked(resp: reqwest::Response, secret: &[&str]) -> Result<reqwest::Response, ProviderError> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
@@ -182,7 +181,7 @@ pub(crate) async fn checked(resp: reqwest::Response, secret: Option<&str>) -> Re
 const MAX_LIST: usize = 16 << 20;
 
 /// The models in the answer of `GET /models`, which most APIs write alike.
-pub(crate) async fn models(req: reqwest::RequestBuilder, secret: Option<&str>) -> Result<Vec<ModelEntry>, ProviderError> {
+pub(crate) async fn models(req: reqwest::RequestBuilder, secret: &[&str]) -> Result<Vec<ModelEntry>, ProviderError> {
     let mut resp = send(req.timeout(Duration::from_secs(10)), secret).await?;
     let mut body = vec![];
     while let Some(c) = resp.chunk().await.map_err(network_error)? {
@@ -247,7 +246,7 @@ mod tests {
 
     #[test]
     fn classify_statuses() {
-        let k = |s, b: &str| status_error(s, None, b, None).kind;
+        let k = |s, b: &str| status_error(s, None, b, &[]).kind;
         assert_eq!(k(429, ""), ProviderErrorKind::RateLimited);
         assert_eq!(k(401, ""), ProviderErrorKind::Auth);
         assert_eq!(k(403, ""), ProviderErrorKind::Auth);
@@ -264,11 +263,17 @@ mod tests {
 
     #[test]
     fn error_messages_are_redacted_and_truncated() {
-        let e = status_error(401, None, r#"{"error":{"message":"bad key sk-secret-123"}}"#, Some("sk-secret-123"));
+        let e = status_error(401, None, r#"{"error":{"message":"bad key sk-secret-123"}}"#, &["sk-secret-123"]);
         assert!(!e.message.contains("sk-secret-123"));
+        // Also where the message is cut in the middle of it, and where a header had more around it.
+        for n in 440..500 {
+            let body = serde_json::json!({"error": {"message": format!("{}sk-secret-123", "x".repeat(n))}}).to_string();
+            let e = status_error(400, None, &body, &["Bearer sk-secret-123", "sk-secret-123"]);
+            assert!(!e.message.contains("sk-s"), "{n}: {}", e.message);
+        }
         assert!(e.message.contains("[redacted]"));
         let long = "é".repeat(1000);
-        let e = status_error(400, None, &long, None);
+        let e = status_error(400, None, &long, &[]);
         assert!(e.message.len() < 600);
     }
 

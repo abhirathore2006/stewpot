@@ -276,7 +276,7 @@ fn bad_event(what: &str) -> ProviderError {
 
 impl StreamState {
     /// Handle one SSE event. Returns `Ok(true)` at `message_stop`.
-    pub(crate) fn handle(&mut self, event: Option<&str>, data: &str, deltas: &DeltaSink, secret: Option<&str>) -> Result<bool, ProviderError> {
+    pub(crate) fn handle(&mut self, event: Option<&str>, data: &str, deltas: &DeltaSink, secret: &[&str]) -> Result<bool, ProviderError> {
         let v: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(_) if event == Some("ping") || data.is_empty() => return Ok(false),
@@ -416,12 +416,12 @@ impl ModelProvider for AnthropicProvider {
 
     async fn models(&self) -> Result<Vec<ModelEntry>, ProviderError> {
         let req = self.client.get(format!("{}/v1/models?limit=1000", self.base_url)).header("x-api-key", &self.api_key).header("anthropic-version", ANTHROPIC_VERSION);
-        http::models(req, Some(&self.api_key)).await
+        http::models(req, &[self.api_key.as_str()]).await
     }
 
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let body = build_body(req);
-        let secret = Some(self.api_key.as_str());
+        let secret = &[self.api_key.as_str()][..];
         let builder = self
             .client
             .post(format!("{}/v1/messages", self.base_url))
@@ -435,7 +435,7 @@ impl ModelProvider for AnthropicProvider {
 }
 
 /// The answer, as it comes.
-pub(crate) async fn read(resp: reqwest::Response, model: &str, idle: Duration, deltas: &DeltaSink, secret: Option<&str>) -> Result<ModelResponse, ProviderError> {
+pub(crate) async fn read(resp: reqwest::Response, model: &str, idle: Duration, deltas: &DeltaSink, secret: &[&str]) -> Result<ModelResponse, ProviderError> {
     let mut state = StreamState::default();
     http::read_sse(resp, idle, |ev| state.handle(ev.event.as_deref(), &ev.data, deltas, secret)).await?;
     state.finish(model)

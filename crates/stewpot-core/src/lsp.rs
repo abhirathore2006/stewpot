@@ -193,6 +193,7 @@ impl Servers {
                 left_out.push((name.clone(), "a project cannot open the sandbox of its language server; what it may use goes into your own config.toml".into(), false));
             }
             match self.each.get(&name) {
+                _ if weak && name.contains('.') => left_out.push((name, "a project cannot turn off a language server of a plugin".into(), true)),
                 Some(c) if weak => left_out.push((name, format!("the {} configuration decides about this language server", c.origin), true)),
                 _ => _ = self.each.insert(name.clone(), Server { name, def, origin: origin.into(), program: None }),
             }

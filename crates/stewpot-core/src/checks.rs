@@ -158,6 +158,8 @@ impl Checks {
         };
         for (name, def) in t.each {
             match self.each.get(&name) {
+                // That of a plugin, which comes later.
+                _ if weak && name.contains('.') => left_out.push((name, "a project cannot turn off a check of a plugin".into())),
                 Some(c) if weak => left_out.push((name, format!("the {} configuration decides about this check", c.origin))),
                 _ => _ = self.each.insert(name.clone(), Check { name, def, origin: origin.into(), program: None }),
             }
@@ -491,14 +493,25 @@ impl Place<'_> {
         let own = Duration::from_secs(c.def.timeout.unwrap_or(TIMEOUT));
         let left = left();
         profile.limits.wall = left.map_or(own, |l| l.min(own));
-        profile.reached = crate::untrusted::watch(self.rt, self.session.as_ref(), &spec, &action, &profile);
-        ran.reached.clone_from(&profile.reached);
-        ran.action = Some(action.clone());
-        let confined = c.program.as_ref().map(|p| {
+        let mut confined = c.program.as_ref().map(|p| -> Result<_, String> {
             let around = crate::confine::Around { sandbox: &self.rt.cfg.sandbox, home: &self.env.home, workspace: &self.env.workspace, data_dir: &self.rt.cfg.data_dir, owner: &self.parts.owner, deny: &self.parts.deny, limits: profile.limits.clone() };
             let run = p.run(&around, &self.parts.allow, self.rt.cfg.credentials.as_ref(), self.parts.closed)?;
             Ok(run.sandbox.map_or_else(|| crate::confine::PartRun::Outside(p.part.vars()), |c| crate::confine::PartRun::Inside(Box::new(c))))
         });
+        // What it brings counts by what it may reach, and not the agent's commands.
+        match &confined {
+            Some(Ok(crate::confine::PartRun::Inside(i))) => profile.network = i.network().clone(),
+            Some(Ok(crate::confine::PartRun::Outside(_))) => profile.network = NetworkAccess::Any,
+            Some(Err(_)) => profile.network = NetworkAccess::None,
+            None => {}
+        }
+        ran.network.clone_from(&profile.network);
+        profile.reached = crate::untrusted::watch(self.rt, self.session.as_ref(), &spec, &action, &profile);
+        ran.reached.clone_from(&profile.reached);
+        ran.action = Some(action.clone());
+        if let Some(Ok(crate::confine::PartRun::Inside(i))) = &mut confined {
+            i.watch(profile.reached.clone());
+        }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let tail = tokio::spawn(async move {
             let (mut tail, mut all) = (Vec::<u8>::new(), 0usize);

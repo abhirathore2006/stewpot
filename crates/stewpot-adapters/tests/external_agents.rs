@@ -1830,19 +1830,25 @@ async fn the_sandbox_gives_one_of_a_plugin_what_it_declares() {
         eprintln!("no sandbox here; skipping");
         return;
     }
-    let p = with_plugin(true, "read = [\"~/shared\"]\nnetwork = [\"declared.example\"]", &format!("{ON}sandbox = {{ network = [\"added.example\"] }}\n[sandbox]\nnetwork = [\"opened.example\"]\n"));
+    let link = "[[sandbox.allow]]\nfrom = \"plugin:acme\"\ntool = \"other\"\nwrite = [\"~/open\"]\n";
+    let p = with_plugin(true, "read = [\"~/shared\", \"~/open/link\"]\nnetwork = [\"declared.example\"]", &format!("{ON}sandbox = {{ network = [\"added.example\"] }}\n[sandbox]\nnetwork = [\"opened.example\"]\n{link}"));
     let home = p.root.join("home");
     std::fs::create_dir(home.join("shared")).unwrap();
     std::fs::write(home.join("shared/a"), "x").unwrap();
+    // Where another part of the plugin may write, it can have put a link.
+    std::fs::create_dir_all(home.join("open")).unwrap();
+    std::fs::create_dir_all(home.join("papers")).unwrap();
+    std::fs::write(home.join("papers/a"), "x").unwrap();
+    std::os::unix::fs::symlink(home.join("papers"), home.join("open/link")).unwrap();
     let sid = p.create(json!({"model": "external/plugin.acme.coder"})).await.unwrap();
     let steps = json!([
-        {"write": ["inside.txt", "x"]}, {"say": "|"}, {"read": home.join("shared/a")}, {"say": "|"}, {"write": [home.join("shared/b"), "x"]}, {"say": "|"},
+        {"read": home.join("papers/a")}, {"say": "|"}, {"write": ["inside.txt", "x"]}, {"say": "|"}, {"read": home.join("shared/a")}, {"say": "|"}, {"write": [home.join("shared/b"), "x"]}, {"say": "|"},
         {"read": home.join(".ssh/id")}, {"say": "|"}, {"read": home.join("diary.txt")}, {"say": "|"}, {"read": p.root.join("data/config.toml")}, {"say": "|"}, {"connect": "192.0.2.1:80"}
     ]);
     p.send(&sid, &task(steps)).await;
     let end = p.ended(&sid, 1).await;
     let did: Vec<bool> = said(&end).split('|').map(|s| s.trim().starts_with("ok")).collect();
-    assert_eq!(did, [true, true, false, false, false, false, false], "{end} {}", errors(&p.log(&sid)));
+    assert_eq!(did, [false, true, true, false, false, false, false, false], "{end} {}", errors(&p.log(&sid)));
     let told = p.log(&sid).iter().find(|e| e["type"] == "config.changed").unwrap()["what"].as_str().unwrap().to_string();
     assert!(told.contains("declared.example") && told.contains("added.example") && !told.contains("opened.example"), "{told}");
     // In plan mode it cannot change the project by itself.
