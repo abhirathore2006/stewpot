@@ -22,7 +22,7 @@ stewpot usage --by session --json
   chart shows dollars, else tokens.
 - **Days** begin at midnight where you are, by the clock's present distance from UTC.
 
-A limit on use is set for a session with [budgets](configuration.md), or for a named agent for each day.
+A limit on use is set for a session with [budgets](settings.md), or for a named agent for each day.
 
 ## What fills the context
 

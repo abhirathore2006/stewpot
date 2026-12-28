@@ -315,7 +315,7 @@ const KNOWN: &[Known] = &[
         write: &["~/.local/share/opencode", "~/.local/state/opencode"],
         read: &["~/.config/opencode"],
         loopback: true,
-        note: "Speaks to its own service over the loopback network, which the sandbox of macOS closes: there it needs sandbox.network = [\"*\"], or sandbox.off = true. Name the host of its model provider in sandbox.network.",
+        note: "Start it once by itself, or it stops when it cannot write a .gitignore into its settings folder. Speaks to its own service over the loopback network, which the sandbox of macOS closes: there it needs sandbox.network = [\"*\"], or sandbox.off = true. Name the host of its model provider in sandbox.network.",
         ..NONE
     },
     Known {
@@ -1386,6 +1386,11 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 /// Whether a call says what it is: the command, the files, or whatever else a tool of its kind takes.
+async fn holds(file: &Path, content: &str) -> bool {
+    let same_size = tokio::fs::metadata(file).await.is_ok_and(|m| m.is_file() && m.len() == content.len() as u64);
+    same_size && tokio::fs::read(file).await.is_ok_and(|b| b == content.as_bytes())
+}
+
 /// Some programs report a call as soon as their model begins to write it, with an empty input.
 fn says_what(r: &ExternalReport) -> bool {
     let empty = match &r.input {
@@ -1702,6 +1707,13 @@ impl ExternalHost for Host {
         if content.len() > MAX_FILE {
             return Err("the file is too large".into());
         }
+        // OpenCode changes a file itself, in the sandbox, and then hands over the same. Nothing is left to write, and
+        // nobody has to allow it twice. In the project it can read by itself all that no rule closes.
+        let ws = &self.s.env.workspace;
+        let at = crate::paths::normalize(&ws.join(path));
+        if self.can.read && at.starts_with(ws) && !crate::checkpoint::is_closed(&self.s, &at) && holds(&at, content).await {
+            return Ok(());
+        }
         let (ok, output, _) = self.call(WRITE, json!({"path": path, "content": content}), self.stop.clone()).await;
         if ok { Ok(()) } else { Err(output) }
     }
@@ -1907,6 +1919,13 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     }
     // No grant opens these: the names do not start as those of the defaults do.
     deny.extend(a.known.closed.iter().enumerate().map(|(i, p)| under(format!("external.closed{i}"), &at_home(p, home))));
+    // On its first start it could not make these itself: Goose then never answers.
+    for w in a.known.write.iter().filter(|w| !a.is_off() && w.starts_with("~/.local/")) {
+        let folder = at_home(w, home);
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            tracing::warn!("{} could not be made: {e}", folder.display());
+        }
+    }
     let ws = s.env.workspace.display().to_string();
     if changes { &mut grant.write } else { &mut grant.read }.push(ws.clone());
 

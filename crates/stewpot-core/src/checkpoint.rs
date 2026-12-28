@@ -9,7 +9,7 @@
 //! A rewind undoes a checkpoint and every later one. It only touches a file that is still as the
 //! agent left it; anything else is a conflict, which it reports and leaves alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -198,6 +198,11 @@ fn listed(root: &Path, paths: &[&str]) -> (Vec<String>, u64) {
     (paths.iter().take(MAX_LISTED).map(|p| shown(root, p)).collect(), paths.len().saturating_sub(MAX_LISTED) as u64)
 }
 
+/// Whether a deny rule closes this file of the project to every tool.
+pub(crate) fn is_closed(s: &Session, file: &Path) -> bool {
+    file.strip_prefix(&s.env.workspace).map_or(true, |rel| closed(s)(&rel.to_string_lossy()))
+}
+
 /// Whether a deny rule closes a path to every tool.
 fn closed(s: &Session) -> impl Fn(&str) -> bool {
     use stewpot_policy::Matcher;
@@ -240,6 +245,8 @@ async fn aside<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Opt
 pub(crate) struct Around {
     running: Running,
     before: Arc<Picture>,
+    /// What the session knew of the files then.
+    seen: HashMap<String, State>,
     overlaps: Option<SessionId>,
     meta: EventMeta,
 }
@@ -277,7 +284,7 @@ fn look_before(rt: &Runtime, s: &Session, meta: &EventMeta, what: &str, waits: b
         }
     };
     shared.from(&mut running, &name)?;
-    Ok(Around { running, before, overlaps: shared.other_at_work(&s.id, &family), meta: meta.clone() })
+    Ok(Around { running, before, seen: lock(&s.seen).clone(), overlaps: shared.other_at_work(&s.id, &family), meta: meta.clone() })
 }
 
 /// As [`look_before`], for something that is not a tool call.
@@ -320,7 +327,7 @@ fn look_after(rt: &Runtime, s: &Session, a: Around) -> io::Result<()> {
     let (now, _) = shared.picture(&Root::open(&s.env.workspace)?, &closed(s))?;
     let overlaps = a.overlaps.clone().or_else(|| shared.other_at_work(&s.id, &a.running.mark.family));
     let unsure = overlaps.map(|o| format!("session {} ran a command at the same time, so this may be its change", name(rt, &o)));
-    record(rt, s, &shared, &a.running.mark, &a.before, &now, unsure, &a.meta)?;
+    record(rt, s, &shared, &a.running.mark, (&a.before, &a.seen), &now, unsure, &a.meta)?;
     a.running.done();
     Ok(())
 }
@@ -334,7 +341,7 @@ fn name(rt: &Runtime, id: &SessionId) -> String {
 
 /// Make a checkpoint of what changed between two looks, without what others are known to have done.
 #[allow(clippy::too_many_arguments)]
-fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Picture, now: &Picture, unsure: Option<String>, meta: &EventMeta) -> io::Result<()> {
+fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, (before, known): (&Picture, &HashMap<String, State>), now: &Picture, unsure: Option<String>, meta: &EventMeta) -> io::Result<()> {
     let root = &s.env.workspace;
     let found = before.changes(now);
     if found.is_empty() {
@@ -345,10 +352,13 @@ fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Pict
     for n in notes.iter().filter(|n| !n.family.contains(&s.id)) {
         last.insert(&n.path, n);
     }
-    let seen = lock(&s.seen).clone();
+    let learned = lock(&s.seen).clone();
     let (mut changes, mut not_kept, mut lost) = (vec![], vec![], vec![]);
     for (path, mut was, is) in found {
         let mut unsure = unsure.clone();
+        // What it learned since says nothing about the version from before: an external agent can change a file and
+        // then have Stewpot write the same.
+        let mut seen = known;
         // Someone wrote it down during the call: that part is theirs, or recorded already.
         if let Some(n) = last.get(path.as_str()).filter(|n| n.at_least(mark.started)) {
             if !n.unsure || n.session == s.id {
@@ -356,6 +366,7 @@ fn record(rt: &Runtime, s: &Session, shared: &Shared, mark: &Mark, before: &Pict
                     continue;
                 }
                 was = n.state.clone();
+                seen = &learned;
             } else {
                 unsure.get_or_insert_with(|| format!("session {} ran a command at the same time, so this may be its change", name(rt, &n.session)));
             }
@@ -474,7 +485,8 @@ fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan
     g.writes = writes.iter().filter_map(|p| relative(ws, p)).collect();
     let mut not_kept: Vec<LeftOut> = writes
         .iter()
-        .filter(|p| relative(ws, p).is_none() && !p.starts_with("/dev"))
+        // The folder itself is only where something runs.
+        .filter(|p| relative(ws, p).is_none() && **p != ws && !p.starts_with("/dev"))
         .map(|p| LeftOut { path: crate::paths::to_policy_path(p), why: "outside the project folder".into() })
         .collect();
     if !g.writes.is_empty() {
@@ -664,7 +676,7 @@ pub(crate) async fn recover(rt: &Arc<Runtime>, s: &Arc<Session>) {
             let Some(before) = picture else { continue };
             let why = Some("Stewpot stopped while a command ran, so nobody saw who changed this".to_string());
             let now = Root::open(&s.env.workspace).and_then(|r| shared.picture(&r, &closed(&s)));
-            let done = now.and_then(|(now, _)| record(&rt, &s, &shared, &mark, &before, &now, why, &EventMeta::default()));
+            let done = now.and_then(|(now, _)| record(&rt, &s, &shared, &mark, (&before, &HashMap::new()), &now, why, &EventMeta::default()));
             if let Err(e) = done {
                 failed(&s, &EventMeta::default(), &e);
             }

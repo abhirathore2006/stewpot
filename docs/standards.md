@@ -43,7 +43,8 @@ Where Stewpot differs or the standard leaves a choice:
 ### Starting other agents
 
 Stewpot as the client: [external-agents.md](external-agents.md). The tests are in `stewpot-adapters`, file `external_agents`, with a
-made-up agent. Of published agents, only Claude Code has been run, once, on 27 December 2026.
+made-up agent. Of published agents, Claude Code, Goose 1.64.0 and OpenCode 1.19.6 have been run, once or twice each, on 27 and
+28 December 2026.
 
 | Part | State | Test |
 | --- | --- | --- |

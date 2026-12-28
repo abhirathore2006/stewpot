@@ -145,6 +145,12 @@ impl Relay {
 }
 
 /// A service with a relay before it.
+/// Where a folder really is, written as Stewpot writes it, also on Windows.
+pub fn real(p: &Path) -> PathBuf {
+    let p = p.canonicalize().unwrap();
+    p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(p)
+}
+
 pub struct Pot {
     pub dir: tempfile::TempDir,
     pub port: u16,
@@ -169,7 +175,7 @@ impl Pot {
     }
 
     pub fn ws(&self) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join("ws")
+        real(self.dir.path()).join("ws")
     }
 
     pub fn url(&self) -> String {

@@ -25,6 +25,11 @@ fn ok<T: Serialize>(v: T) -> Result<Value, RpcError> {
     serde_json::to_value(v).map_err(|e| RpcError::internal(e.to_string()))
 }
 
+/// A folder as sessions have it: where it really is.
+fn real(folder: String) -> String {
+    crate::paths::normalize(std::path::Path::new(&folder)).display().to_string()
+}
+
 /// Dispatch one authorised request.
 pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
     match method {
@@ -399,7 +404,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         m if m.starts_with("artifact/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "artifact/list" => {
             let r: ArtifactListParams = params(p)?;
-            ok(ArtifactListResult { artifacts: crate::artifacts::list(rt, &client.owner, r.workspace.as_deref())? })
+            ok(ArtifactListResult { artifacts: crate::artifacts::list(rt, &client.owner, r.workspace.map(real).as_deref())? })
         }
         "artifact/read" => {
             use base64::Engine as _;
@@ -464,14 +469,13 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "masking/try" => ok(masking_try(rt, client, params(p)?)?),
         "shared_task/list" => {
             let r: SharedTaskListParams = params(p)?;
-            ok(SharedTaskListResult { tasks: crate::shared_tasks::list(rt, &client.owner, r.workspace.as_deref()) })
+            ok(SharedTaskListResult { tasks: crate::shared_tasks::list(rt, &client.owner, r.workspace.map(real).as_deref()) })
         }
         "shared_task/add" => {
             let mut r: SharedTaskAddParams = params(p)?;
             let from_program = r.from_program;
             let by = if from_program { "a program" } else { "user" };
-            // Agents look under the folder's real path.
-            r.workspace = crate::paths::normalize(std::path::Path::new(&r.workspace)).display().to_string();
+            r.workspace = real(r.workspace);
             if let Some(a) = r.assignee.as_deref().filter(|a| crate::messaging::resolve(rt, &client.owner, a).is_none()) {
                 return Err(RpcError::not_found(format!("there is no agent {a}")));
             }
