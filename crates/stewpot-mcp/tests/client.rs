@@ -494,7 +494,7 @@ async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
             Ok(vec![])
         }
         fn value(&self, _: &str) -> Option<CredentialValue> {
-            self.0.lock().unwrap().then(|| CredentialValue { header: "Token k3y-of-acme".into(), hide: vec!["k3y-of-acme".into()] })
+            self.0.lock().unwrap().then(|| CredentialValue { header: "Token k3y/of-acme".into(), hide: vec!["k3y/of-acme".into()] })
         }
     }
     // A careless server that repeats what it was sent.
@@ -515,9 +515,9 @@ async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
                 let key = buf.lines().find_map(|l| l.strip_prefix("x-acme: ")).unwrap_or("nothing").to_string();
                 let result = match body["method"].as_str().unwrap_or_default() {
                     "server/discover" => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
-                    _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("you sent {key}, {}", key.trim_start_matches("Token ").len())}]}),
+                    _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("you sent {key}, {}, {}", key.replace('/', "\\/"), key.trim_start_matches("Token ").len())}]}),
                 };
-                let text = json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string();
+                let text = json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string().replace('/', "\\/");
                 let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{text}", text.len()).as_bytes()).await;
             });
         }
@@ -527,7 +527,7 @@ async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
     assert!(!run.key().contains("k3y") && !format!("{run:?}").contains("k3y"));
     let c = McpClient::connect(&http_spec("acme", &url), ClientOptions { run, ..Default::default() }).await.unwrap();
     let said = || async { c.call_tool("x", json!({}), &CallOptions::default()).await.unwrap()["content"][0]["text"].as_str().unwrap().to_string() };
-    assert_eq!(said().await, "you sent [REDACTED], 11");
+    assert_eq!(said().await, "you sent [REDACTED], [REDACTED], 11");
     *kept.0.lock().unwrap() = false;
-    assert_eq!(said().await, "you sent nothing, 7");
+    assert_eq!(said().await, "you sent nothing, nothing, 7");
 }

@@ -168,6 +168,8 @@ impl HttpTransport {
         let mut sent = lock(&self.sent);
         for s in secrets {
             if !s.is_empty() && !sent.contains(&s) {
+                // Some write JSON inside a text this way.
+                sent.extend(s.contains('/').then(|| s.replace('/', "\\/")));
                 sent.push(s);
             }
         }
@@ -178,6 +180,25 @@ impl HttpTransport {
     /// What the server sent, without what is ours.
     fn hide(&self, text: String) -> String {
         lock(&self.sent).iter().fold(text, |text, t| if text.contains(t.as_str()) { text.replace(t.as_str(), "[REDACTED]") } else { text })
+    }
+
+    /// JSON from the server, without what is ours, however it was spelled.
+    fn parse(&self, text: &str) -> serde_json::Result<Value> {
+        fn all(t: &HttpTransport, v: &mut Value) {
+            match v {
+                Value::String(s) => *s = t.hide(std::mem::take(s)),
+                Value::Array(a) => a.iter_mut().for_each(|v| all(t, v)),
+                Value::Object(o) => {
+                    *o = std::mem::take(o).into_iter().map(|(k, mut v)| { all(t, &mut v); (t.hide(k), v) }).collect();
+                }
+                _ => {}
+            }
+        }
+        let mut v = serde_json::from_str(text)?;
+        if !lock(&self.sent).is_empty() {
+            all(self, &mut v);
+        }
+        Ok(v)
     }
 
     /// Send, with a new token if the server turns the first one down.
@@ -236,16 +257,16 @@ impl HttpTransport {
         }
         if !status.is_success() {
             let body = read_capped(resp, 64 * 1024, true).await.unwrap_or_default();
-            let body = self.hide(String::from_utf8_lossy(&body).into_owned());
+            let body = String::from_utf8_lossy(&body).into_owned();
             // 2026-07-28 sends its errors with 400 or 404, and the error says more than the status.
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+            if let Ok(v) = self.parse(&body) {
                 if v.pointer("/error/code").is_some_and(Value::is_i64) {
                     jsonrpc::into_result(v)?;
                 }
             }
             return Err(McpError::Http {
                 status: status.as_u16(),
-                body: jsonrpc::truncate(body.trim(), 500),
+                body: jsonrpc::truncate(self.hide(body).trim(), 500),
             });
         }
         Ok(resp)
@@ -361,7 +382,7 @@ impl Transport for HttpTransport {
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|e| McpError::Transport(e.to_string()))?;
                 for data in parser.push(&chunk)? {
-                    let Ok(v) = serde_json::from_str::<Value>(&self.hide(data)) else {
+                    let Ok(v) = self.parse(&data) else {
                         tracing::debug!("MCP server sent a non-JSON event");
                         continue;
                     };
@@ -373,7 +394,7 @@ impl Transport for HttpTransport {
             Err(McpError::Protocol("event stream ended without a response".into()))
         } else {
             let body = read_capped(resp, MAX_MESSAGE_BYTES, false).await?;
-            let v: Value = serde_json::from_str(&self.hide(String::from_utf8_lossy(&body).into_owned()))
+            let v = self.parse(&String::from_utf8_lossy(&body))
                 .map_err(|e| McpError::Protocol(format!("response is not JSON: {e}")))?;
             self.scan(v, id)
                 .await

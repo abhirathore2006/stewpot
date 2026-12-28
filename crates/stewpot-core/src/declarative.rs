@@ -346,28 +346,28 @@ impl CommandTool {
     }
 
     /// The input with its paths written out, for a program that does not start in the project: it has to open
-    /// what was asked about. `None` where it is used as it is.
-    fn with_paths(&self, input: &Value, env: &PlanEnv) -> Option<Value> {
+    /// what was asked about.
+    fn with_paths<'a>(&self, input: &'a Value, env: &PlanEnv) -> Result<std::borrow::Cow<'a, Value>, ToolError> {
         if !self.own_place {
-            return None;
+            return Ok(std::borrow::Cow::Borrowed(input));
         }
         let mut input = input.clone();
-        let full = |v: &mut Value| {
-            if let Value::String(s) = v {
-                // Something like `-rf` stays, to be refused as what it is.
-                if !s.starts_with('-') {
-                    *s = env.resolve(s).display().to_string();
-                }
-            }
-        };
         for field in self.def.paths.keys() {
-            match input.get_mut(field) {
-                Some(Value::Array(a)) => a.iter_mut().for_each(full),
-                Some(v) => full(v),
-                None => {}
+            let values = match input.get_mut(field) {
+                Some(Value::Array(a)) => a.iter_mut().collect(),
+                Some(v) => vec![v],
+                None => vec![],
+            };
+            for v in values {
+                let Value::String(s) = v else { continue };
+                // Written out it would no longer look like an option such as `-rf`.
+                if s.starts_with('-') && !self.def.allow_dash_values {
+                    return Err(ToolError::InvalidInput(format!("{field}: {s:?} starts with a dash; write ./{s} for a file of that name")));
+                }
+                *s = env.resolve(s).display().to_string();
             }
         }
-        Some(input)
+        Ok(std::borrow::Cow::Owned(input))
     }
 
     fn cwd(&self, env: &PlanEnv) -> std::path::PathBuf {
@@ -410,7 +410,7 @@ impl Tool for CommandTool {
     }
 
     fn plan(&self, input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError> {
-        let input = self.with_paths(input, env).map_or(std::borrow::Cow::Borrowed(input), std::borrow::Cow::Owned);
+        let input = self.with_paths(input, env)?;
         let input = &*input;
         let argv = self.argv(input)?;
         let mut plan = CallPlan { effect: Some(self.def.capabilities.effect.unwrap_or(Effect::Mutating)), ..Default::default() };
@@ -442,7 +442,7 @@ impl Tool for CommandTool {
         if let Some(s) = &self.seal {
             s.check().map_err(ToolError::Denied)?;
         }
-        let mut argv = self.argv(self.with_paths(&input, &ctx.env).as_ref().unwrap_or(&input))?;
+        let mut argv = self.argv(&*self.with_paths(&input, &ctx.env)?)?;
         let program = argv.remove(0);
         let spec = CommandSpec { program, args: argv, cwd: self.cwd(&ctx.env), env: Default::default(), stdin: None };
         let out = ctx.run(spec).await?;

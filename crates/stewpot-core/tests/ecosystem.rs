@@ -899,7 +899,7 @@ esac
         assert!(first.contains("start-context") && first.contains("prompt-context") && model.seen.lock().unwrap()[0].system.contains("greet"));
         assert!(told(&model, 1).contains("post-context") && told(&model, 5).contains("finish it"));
 
-        let data = std::fs::canonicalize(h.data.join("plugin-data/acme.kit")).unwrap();
+        let data = std::fs::canonicalize(std::fs::read_dir(h.data.join("plugin-data/acme.kit")).unwrap().next().unwrap().unwrap().path()).unwrap();
         let root = std::fs::canonicalize(h.data.join("plugins/acme.kit")).unwrap();
         let env = std::fs::read_to_string(data.join("env")).unwrap();
         assert_eq!(env.lines().next().unwrap(), format!("{0}|{0}|{0}|{1}", root.display(), data.display()));

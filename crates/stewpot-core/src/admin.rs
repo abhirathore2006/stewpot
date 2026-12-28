@@ -325,7 +325,12 @@ impl Admin {
         out.agents.retain(|name, _| !lock(&format!("agents.{name}")) || self.cfg.agents.contains_key(name) || { gone.push(("subagent", name.clone(), "other".into())); false });
         // What a server or hook may use can stand in `sandbox.allow`, or with the server or hook.
         if self.locked("sandbox.allow") {
-            out.mcp_servers.iter_mut().filter_map(|s| s.part.as_mut()).for_each(|p| _ = p.hold());
+            // One that is elsewhere has no sandbox: Stewpot asks it, and that is decided with the server.
+            for s in out.mcp_servers.iter_mut().filter(|s| s.spec.url.is_none()) {
+                if s.part.as_mut().is_some_and(crate::confine::Part::hold) {
+                    gone.push(("sandbox", s.spec.name.clone(), s.from.origin()));
+                }
+            }
             let hooks = out.hooks.iter_mut().filter_map(|h| Some((h.extra.part.as_mut()?, &h.extra.origin)));
             for (p, origin) in hooks.chain(out.command_tools.iter_mut().filter_map(|t| Some((t.part.as_mut()?, &t.origin)))) {
                 if p.hold() {

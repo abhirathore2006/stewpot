@@ -171,6 +171,9 @@ pub struct PluginRecord {
     pub installed_at: String,
     /// Capabilities approved at install.
     pub capabilities: PluginCaps,
+    /// Of this installation, for its folders. An update keeps it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     /// What the user set for it. A secret itself is in the store of keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, serde_json::Value>,
@@ -201,7 +204,14 @@ pub fn plugins_dir(data_dir: &Path) -> PathBuf {
 
 /// What a plugin keeps for itself (`PLUGIN_DATA`); it outlives updates.
 fn plugin_data(data_dir: &Path, name: &str) -> PathBuf {
-    data_dir.join("plugin-data").join(name)
+    let all = data_dir.join("plugin-data").join(name);
+    install_id(data_dir, name).map_or(all.clone(), |id| all.join(id))
+}
+
+/// Of this installation of a plugin. A program of one that was removed can still run, and what it writes is
+/// then not where the next plugin of its name looks. `None` for one from before there were any.
+pub(crate) fn install_id(data_dir: &Path, name: &str) -> Option<String> {
+    load_registry(data_dir).remove(name).map(|r| r.id).filter(|id| valid_name(id))
 }
 
 fn registry_path(data_dir: &Path) -> PathBuf {
@@ -647,6 +657,7 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         source: src.display().to_string(),
         installed_at: crate::ids::now(),
         capabilities: PluginCaps::default(),
+        id: hex::encode(rand::random::<[u8; 8]>()),
         settings: Default::default(),
     };
     let mut staged = Staged { dir, preview: Preview { record, does: vec![], unused: vec![], warning: None, settings: vec![] } };
@@ -677,6 +688,7 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         same_plugin(&had, &p.record)?;
         // An update keeps what the user set, as far as it still fits, and is no wish to have it on again.
         p.record.settings = had.settings;
+        p.record.id = had.id;
         p.record.enabled = had.enabled;
     }
     describe(&staged.dir, &plugin, p);
@@ -764,6 +776,7 @@ pub(crate) fn install(data_dir: &Path, src: &Path, approved: Option<&str>, admin
         // Again, as they may have changed while the user looked.
         rec.enabled = had.enabled;
         rec.settings = had.settings.clone();
+        rec.id = had.id.clone();
     }
     let dest = plugins_dir(data_dir).join(&rec.name);
     // The old one is put aside, and comes back if the new one cannot take its place.
@@ -861,13 +874,47 @@ pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> 
     if reg.remove(name).is_none() {
         return Err(err(format!("no plugin named {name} is installed")));
     }
+    let mut aside = vec![];
     if valid_folder(name) {
-        let _ = std::fs::remove_dir_all(plugins_dir(data_dir).join(name));
-        let _ = std::fs::remove_dir_all(plugin_data(data_dir, name));
-        // Another plugin can have the name next, and must not find what this one's programs kept.
-        let _ = std::fs::remove_dir_all(crate::confine::plugin_homes(data_dir, name));
+        // Another plugin can have the name next, and must not find what this one's programs kept. A program can
+        // make its folder one that cannot be removed, but not one that cannot be renamed.
+        for (from, end) in [(plugins_dir(data_dir).join(name), "removed"), (data_dir.join("plugin-data").join(name), "removed"), (crate::confine::plugin_homes(data_dir, name), "gone")] {
+            let to = from.with_file_name(format!(".{}.{end}", crate::ids::new_id("p")));
+            match std::fs::rename(&from, &to) {
+                Ok(()) => aside.push((from, to)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    aside.iter().for_each(|(from, to)| _ = std::fs::rename(to, from));
+                    return Err(err(format!("{} cannot be removed: {e}", from.display())));
+                }
+            }
+        }
     }
-    save_registry(data_dir, &reg)
+    save_registry(data_dir, &reg)?;
+    aside.iter().for_each(|(_, p)| remove_all(p));
+    Ok(())
+}
+
+/// Remove a folder, also one whose programs took away the right to change it.
+fn remove_all(p: &Path) {
+    if std::fs::remove_dir_all(p).is_ok() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut todo = vec![p.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            // Not through a link that somebody puts there meanwhile.
+            let folder = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(&d);
+            let _ = folder.and_then(|f| f.set_permissions(std::fs::Permissions::from_mode(0o700)));
+            // `file_type` does not follow links.
+            todo.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+        }
+    }
+    if let Err(e) = std::fs::remove_dir_all(p) {
+        tracing::warn!("{} could not be removed: {e}", p.display());
+    }
 }
 
 /// What a plugin's MCP server is called, in the way Claude Code calls them. A rule for a server of the user's
@@ -1025,7 +1072,10 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             None => Ok(g),
         }
     };
+    let may = m.tools.values().map(|t| &t.permissions).chain(m.hooks.iter().map(|h| &h.permissions)).chain(m.mcp_servers.values().map(|s| &s.permissions));
+    let shared: Vec<String> = may.filter_map(|p| filled.grant(p, &ws).ok()).flat_map(|g| g.write).collect();
     let part = |what: &'static str, name: &str, command: &str, grant: SandboxGrant| Part {
+        shared: shared.clone(),
         plugin: rec.name.clone(),
         what,
         name: name.into(),
@@ -1042,7 +1092,11 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         let plain = |v: &str| v.replace('{', "{{").replace('}', "}}");
         let made = t.as_v1(&|s| filled.template(&s.replace("${PLUGIN_ROOT}", &plain(&root_s)).replace("${PLUGIN_DATA}", &plain(&data_s)))).and_then(|def| Ok((def, grant(&t.permissions, &ws)?)));
         match made {
-            Ok((def, grant)) => {
+            Ok((mut def, grant)) => {
+                // The user let it do more than it said, so it does not only read any more.
+                if out.sandbox_allow.iter().any(|a| a.from == origin && a.tool.as_deref() == Some(key) && (a.off || !a.write.is_empty())) {
+                    def.capabilities.effect = def.capabilities.effect.map(|e| if e == stewpot_protocol::Effect::ReadOnly { stewpot_protocol::Effect::Mutating } else { e });
+                }
                 let part = Some(part("tool", key, &def.command[0], grant));
                 crate::declarative::push(out, CommandToolDef { name, origin: origin.clone(), def, part, seal: Some(seal.clone()) });
             }

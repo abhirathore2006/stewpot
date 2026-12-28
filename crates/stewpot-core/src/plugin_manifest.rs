@@ -391,11 +391,13 @@ impl ManifestV2 {
         }
         for f in p.read.iter().chain(&p.write) {
             let full = Path::new(f).is_absolute();
-            let inside = f.strip_prefix("workspace/").or(f.strip_prefix("~/")).or(f.strip_prefix('/').filter(|_| full));
+            let inside = f.strip_prefix("workspace/").or(f.strip_prefix("~/")).or(f.strip_prefix('/').filter(|_| full))
+                .or(f.split_once(':').filter(|_| full).map(|(_, r)| r.trim_start_matches(['/', '\\'])));
             // Every name written out: `~//` would be the whole disk, and `~/.` all of the home folder.
             let plain = |r: &str| r.split(['/', '\\']).all(|p| !p.is_empty() && p != "." && p != "..");
             let named = f == "workspace" || inside.map_or(full && Path::new(f).parent().is_some(), plain);
-            if !named || f.contains(['*', '?', '$']) {
+            // Another name for the disk of macOS, where the home folder does not look like it.
+            if !named || f.contains(['*', '?', '$']) || f.to_ascii_lowercase().starts_with("/system/volumes") {
                 return Err(format!("{f:?} is not a folder it can name: use workspace, workspace/x, ~/x or a full path"));
             }
         }
