@@ -63,6 +63,9 @@ pub struct Runtime {
     pub(crate) pulls: crate::review::Pulls,
 }
 
+/// Where the folders of `private_folder` are, in the data folder.
+const WORKING: &str = "working";
+
 impl Runtime {
     /// Start: create state directories with private permissions.
     pub fn start(mut cfg: EngineConfig) -> anyhow::Result<Arc<Self>> {
@@ -134,6 +137,7 @@ impl Runtime {
         }
         crate::notifications::take_over(&rt.cfg.data_dir);
         rt.cleanup_scratch();
+        rt.cleanup_private();
         // It can be a lot, and nobody has to wait for it.
         let (servers, keep) = (crate::paths::normalize(&rt.cfg.data_dir).join("servers"), rt.cfg.scratch_retention);
         std::thread::spawn(move || {
@@ -332,17 +336,27 @@ impl Runtime {
         if !here.exists() && old.exists() { old } else { here }
     }
 
+    /// A new folder for work outside the sandbox. Not where scratchpads are, as some agents can write to all of those.
+    pub fn private_folder(&self, what: &str) -> std::io::Result<PathBuf> {
+        let at = self.cfg.data_dir.join(WORKING).join(crate::ids::new_id(what));
+        crate::confine::make_private(&at)?;
+        Ok(at)
+    }
+
+    /// Remove what was left there by work that was cut short. None takes an hour.
+    fn cleanup_private(&self) {
+        let Ok(rd) = std::fs::read_dir(self.cfg.data_dir.join(WORKING)) else { return };
+        for e in rd.flatten().filter(|e| e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 3600)) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+
     /// Remove scratchpads of sessions closed longer ago than the retention period (SCR-9, STB-11).
     fn cleanup_scratch(&self) {
         let retention = self.cfg.scratch_retention;
         let Ok(rd) = std::fs::read_dir(&self.cfg.scratch_dir) else { return };
         for e in rd.flatten() {
             let id = SessionId(e.file_name().to_string_lossy().into_owned());
-            // Left by a commit that was cut short. None takes that long.
-            if id.0.starts_with("commit_") && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 3600) {
-                let _ = std::fs::remove_dir_all(e.path());
-                continue;
-            }
             if !id.is_well_formed() {
                 continue;
             }

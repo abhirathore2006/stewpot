@@ -937,7 +937,7 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
     let ask = |v: Value| web.post("/auth/plugins", &me, v);
     let all = [
         json!({"do": "look", "path": kit}),
-        json!({"do": "install", "path": kit, "hash": "x"}),
+        json!({"do": "install", "path": kit, "shown": "x"}),
         json!({"do": "turn", "name": "acme", "on": false}),
         json!({"do": "set", "name": "acme", "setting": "place", "value": "x"}),
         json!({"do": "remove", "name": "acme"}),
@@ -967,7 +967,7 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
         (json!({"do": "look", "path": "acme@team"}), "no catalogue team"),
         (json!({"do": "set_catalogue", "name": "team", "address": "file:///etc", "at": null}), "not https or ssh"),
         (json!({"do": "install", "path": kit}), "which plugin"),
-        (json!({"do": "install", "path": kit, "hash": "x"}), "changed"),
+        (json!({"do": "install", "path": kit, "shown": "x"}), "changed"),
         (json!({"do": "look", "path": kit, "more": 1}), "which plugin"),
         (json!({"do": "turn", "name": "acme", "on": true}), "acme"),
     ] {
@@ -977,7 +977,7 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
     let (status, _, body) = ask(all[0].clone()).await;
     let seen: Value = serde_json::from_str(&body).unwrap();
     assert!(status == 200 && seen["replaces"].is_null() && body.contains("runs echo"), "{body}");
-    let install = json!({"do": "install", "path": kit, "hash": seen["plugin"]["hash"]});
+    let install = json!({"do": "install", "path": kit, "shown": seen["shown"]});
     std::fs::write(at("kit/stewpot-plugin.toml"), manifest.replace("echo", "curl")).unwrap();
     let (status, _, body) = ask(install.clone()).await;
     assert!(status == 400 && body.contains("changed"), "{body}");

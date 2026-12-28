@@ -177,7 +177,7 @@ function ask({ title, body, action, danger, fields, work, wide }) {
         el('button', { type: 'submit', class: danger ? 'danger' : 'main' }, action)));
     d.className = wide ? 'wide' : '';
     d.replaceChildren(form);
-    d.onclose = () => { d.replaceChildren(); done(answer); };
+    d.onclose = () => { if (d.open) return; d.replaceChildren(); done(answer); };
     d.showModal();
   });
 }
@@ -187,7 +187,8 @@ function tell(title, ...body) {
   const d = $('ask');
   d.className = '';
   d.replaceChildren(el('div', { class: 'stack' }, el('h2', null, title), body, el('div', { class: 'row ends' }, el('button', { type: 'button', class: 'main', on: { click: () => d.close() } }, 'Close'))));
-  d.onclose = () => d.replaceChildren();
+  // Browsers tell of a closed dialog a little later. When another is open by then, it is not that one's.
+  d.onclose = () => { if (!d.open) d.replaceChildren(); };
   d.showModal();
 }
 

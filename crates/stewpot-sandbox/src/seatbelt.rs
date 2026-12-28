@@ -325,6 +325,18 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
             Some(true) => format!("(allow file-read* file-write* process-exec {to})\n"),
         });
     }
+    // Programs such as Git look at each folder on the way to a file. They are told that these are there, as on
+    // Linux, and nothing of what is in them.
+    let mut above = std::collections::BTreeSet::new();
+    for (e, _) in &profile.exceptions {
+        for f in rule_forms(e)? {
+            above.extend(f.ancestors().skip(1).filter(|a| a.parent().is_some()).map(Path::to_path_buf));
+        }
+    }
+    if !above.is_empty() {
+        let rules: Vec<_> = above.iter().map(|p| literal(p)).collect::<Result<_, _>>()?;
+        p.push_str(&format!("(allow file-read-metadata\n  {})\n", rules.join("\n  ")));
+    }
     p.push_str(&closed_patterns(profile, Budget::default())?);
     // What may be written stays where it is, and so does what is closed. With a link in place of the first, the next
     // command that gets this folder would get what the link leads to; the second would be open under another name.
@@ -494,6 +506,26 @@ mod tests {
         assert!(sbpl.contains("(subpath \"/nonexistent-ws/a/.env\")"));
         assert!(sbpl.contains("(literal \"/nonexistent-ws/a\")"));
         assert!(sbpl.contains("(literal \"/nonexistent-ws\")"));
+    }
+
+    #[test]
+    fn the_folders_above_an_open_place_are_there_and_closed() {
+        let mut p = profile(NetworkAccess::None);
+        let run = |p: &SandboxProfile, args: &[&str]| {
+            let sbpl = build_profile(p, &cmd("/bin/true"), None).unwrap();
+            std::process::Command::new("/usr/bin/sandbox-exec").args(["-p", &sbpl]).args(args).output().unwrap()
+        };
+        let t = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(at.join("data/working/mine")).unwrap();
+        std::fs::write(at.join("data/working/other"), "x").unwrap();
+        let shown = |s: &str| at.join(s).display().to_string();
+        p.deny_paths = vec![at.join("data")];
+        p.exceptions = vec![(at.join("data/working/mine"), true)];
+        for (args, fine) in [(["/usr/bin/stat", &*shown("data/working")], true), (["/bin/ls", &*shown("data/working")], false), (["/usr/bin/stat", &*shown("data/working/other")], false), (["/bin/cat", &*shown("data/working/other")], false), (["/usr/bin/touch", &*shown("data/working/mine/x")], true)] {
+            let o = run(&p, &args);
+            assert_eq!(o.status.success(), fine, "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        }
     }
 
     #[test]

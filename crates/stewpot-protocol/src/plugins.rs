@@ -68,12 +68,18 @@ pub struct PluginOrigin {
     /// When that was made, as it says itself, RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed_at: Option<String>,
+    /// No branch or tag there names the commit, so it can be from somebody's copy of the repository.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stray: bool,
     /// The catalogue that listed it, by its name in the user's settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue: Option<String>,
     /// Where that catalogue is, such as `example.org/team/plugins`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue_repository: Option<String>,
+    /// The same as `stray`, about the commit of the catalogue.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub catalogue_stray: bool,
 }
 
 /// `plugin/list` result.

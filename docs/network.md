@@ -146,10 +146,15 @@ an approved plugin still have to be approved themselves.
 
 A repository is written as `stewpot plugin show` has it after "From": the host and the path, with `#folder` for a plugin below the top. It
 does not say how the user reached the host; the [address rewriting](https://git-scm.com/docs/git-config#Documentation/git-config.txt-urlltbasegtinsteadOf)
-of their own Git settings is followed first, and the place it leads to is what counts.
+of their own Git settings is followed first, and the place it leads to is what counts. For an ssh user other than `git`, the name comes
+before the host, as in `ada@git.example/acme/guard`. **What the user's own ssh settings make of a host name is not known here.** Where users
+must not get around the list, use `publisher` or `hash`.
+
+`from` and `catalogue` alone do not approve a commit that no branch or tag of the repository names, as it can be anybody's. With a `publisher` or
+`hash` that fits, they do. A commit that an approved catalogue names is approved by `catalogue`.
 
 **`required_plugins`** are approved, load in every session, also in one of an SDK that names no configuration, and cannot be turned off or
-removed. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
+removed. Nor can its servers be replaced, or its checks and language servers be turned off. Its skills can, with `skills.disabled`. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
 `plugins.disabled` in this file forbids plugins by name.
 
 ## What it does not do

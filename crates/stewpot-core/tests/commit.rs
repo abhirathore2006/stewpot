@@ -241,7 +241,7 @@ impl H {
         let mut refs = vec![];
         below(&self.dir("--git-common-dir").join("refs"), &mut refs);
         assert!(!refs.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "lock")), "{refs:?}");
-        let left: Vec<_> = std::fs::read_dir(self.root.join("scratch")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("commit")).collect();
+        let left: Vec<_> = std::fs::read_dir(self.root.join("data/working")).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
         assert!(left.is_empty(), "{left:?}");
     }
 
@@ -356,7 +356,7 @@ async fn only_the_picked_files_and_nothing_else_moves() {
     assert_eq!(h.git(&["show", ":mine"]), "2\n");
     h.git(&["fsck", "--strict"]);
     assert!(h.git(&["reflog", "-1"]).contains("commit: -m Take"));
-    let left: Vec<_> = std::fs::read_dir(h.root.join("scratch")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("commit")).collect();
+    let left: Vec<_> = std::fs::read_dir(h.root.join("data/working")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(left, Vec::<std::ffi::OsString>::new());
 
     // The next one goes on from there, also when the branch is packed away.
@@ -935,8 +935,8 @@ async fn cut_short(how: &str) -> usize {
             assert!(e.message.contains("index.lock"), "{e:?}");
             std::fs::remove_file(lock).unwrap();
         }
-        // What a commit left in the scratch folder goes at a later start.
-        for e in std::fs::read_dir(h.root.join("scratch")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("commit_")) {
+        // What a commit left in its folder goes at a later start.
+        for e in std::fs::read_dir(h.root.join("data/working")).unwrap().flatten() {
             assert_ne!(how, "fail");
             std::fs::File::open(e.path()).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
         }

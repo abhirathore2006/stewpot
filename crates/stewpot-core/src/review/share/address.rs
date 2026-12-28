@@ -13,6 +13,7 @@ pub(super) struct Address {
     /// In lower case.
     pub host: String,
     pub port: Option<u16>,
+    pub user: Option<String>,
     /// Such as `owner/name`, without `.git`.
     pub repository: String,
     pub ssh: bool,
@@ -42,15 +43,17 @@ impl Address {
             Some((h, p)) => (h, Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(unusual)?)),
             None => (host, None),
         };
-        // `~user/x` is a place for ssh. No part goes up, or could be read as an option.
+        // `~user/x` is a place for ssh. No part goes up, or could be read as an option. Nor is a dot, a slash or a
+        // percent sign written in another way, as Git writes it out for ssh.
+        let hidden = ["%2e", "%2f", "%5c", "%25", "%0", "%1"].iter().any(|h| path.to_ascii_lowercase().contains(h));
         let path = if scheme { path } else { path.strip_prefix('/').unwrap_or(path) };
         let path = path.strip_suffix('/').unwrap_or(path);
         let part = |p: &str| !p.is_empty() && !p.starts_with('-') && ![".", "..", ".git"].contains(&p) && p.chars().all(|c| c.is_ascii_alphanumeric() || "._~+%-".contains(c));
-        if !plain(host, ".-_") || user.is_some_and(|u| !plain(u, "._-")) || !path.split('/').all(part) || url.len() > 1000 {
+        if !plain(host, ".-_") || user.is_some_and(|u| !plain(u, "._-")) || hidden || !path.split('/').all(part) || url.len() > 1000 {
             return Err(unusual());
         }
         let repository = path.strip_suffix(".git").filter(|p| !p.is_empty() && !p.ends_with('/')).unwrap_or(path).to_string();
-        Ok(Address { url: url.into(), host: host.to_ascii_lowercase(), port, repository, ssh })
+        Ok(Address { url: url.into(), host: host.to_ascii_lowercase(), port, user: user.map(String::from), repository, ssh })
     }
 
     /// The host as GitHub's own program calls it, and the repository as `owner/name`, if this may be a
@@ -112,6 +115,7 @@ mod tests {
             "http://example.org/a", "file:///a", "/a", "../a", "c:/x y", "ext::sh -c evil", "fd::3", "git://x.test/a", "https://me:key@example.org/a", "ssh://-oProxyCommand=evil/x",
             "ssh://-oProxyCommand=evil@h/x", "-oProxyCommand=evil@h:x", "-x:a", "git@h:-x", "git@h:a/../b", "git@h:a//b", "https://h/a?b", "https://h/a#b", "https://h/a b", "https://h/$(x)",
             "https://h/a'b", "https://h/a\nb", "https://h\u{202e}/a", "https://h/", "https:///a", "https://a@b@h/x", "https://h:0/a", "https://h:x/a", "https://h\\@evil.test/a", "h:.git",
+            "ssh://git@h/a/%2e%2E/b", "ssh://git@h/a%2Fb", "https://h/a%5Cb", "https://h/%252e%252e/b", "https://h/a%0ab",
         ] {
             assert!(a(bad).is_err(), "{bad}");
         }

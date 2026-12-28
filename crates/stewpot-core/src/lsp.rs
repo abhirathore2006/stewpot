@@ -202,8 +202,8 @@ impl Servers {
     }
 
     /// Add one of a plugin, as [`crate::checks::Checks::add_of`].
-    pub(crate) fn add_of(&mut self, mut s: Server) -> bool {
-        s.def.enabled = self.each.get(&s.name).is_none_or(|had| had.def.enabled);
+    pub(crate) fn add_of(&mut self, mut s: Server, required: bool) -> bool {
+        s.def.enabled = required || self.each.get(&s.name).is_none_or(|had| had.def.enabled);
         let off = !s.def.enabled;
         self.each.insert(s.name.clone(), s);
         off

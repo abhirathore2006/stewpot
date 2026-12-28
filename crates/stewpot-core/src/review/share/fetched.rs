@@ -5,7 +5,7 @@
 //! - Git never checks it out, so no hook, filter or submodule of it counts. The files are read as objects.
 //! - What the server sends is limited, and so is what is taken from it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -36,8 +36,11 @@ pub(crate) struct Fetched<'r> {
     repo: Repo<'r>,
     /// The stand-in for a project.
     _folder: Temporary,
-    /// The host and the repository there, such as `example.org/a/b`. It is the same for https and ssh.
+    /// The host and the repository there, such as `example.org/a/b`. It is the same for https and ssh as `git`.
     pub place: String,
+    /// It was asked for by its ID, and no branch or tag there names it. Some servers also give out what is only
+    /// in somebody's copy of the repository (a fork), so nobody can say that it is of this one.
+    pub stray: bool,
     /// The whole ID of the commit.
     pub commit: String,
     /// When it was made, as it says itself: seconds since 1970.
@@ -52,10 +55,19 @@ struct Entry {
 }
 
 /// Where a repository is, as it is written down for a plugin.
-fn place(a: &Address) -> String {
+fn place(a: &Address) -> Result<String, String> {
     let usual = if a.ssh { 22 } else { 443 };
     let port = a.port.filter(|p| *p != usual).map_or(String::new(), |p| format!(":{p}"));
-    format!("{}{port}/{}", a.host, a.repository)
+    // Each user of a server can have repositories, and a path starts in the folder of that one or at the top.
+    let (user, top) = match a.user.as_deref().filter(|_| a.ssh) {
+        None if a.ssh => return Err(format!("the address does not say as whom to go to {0}, as in git@{0}", a.host)),
+        None | Some("git") => (String::new(), ""),
+        Some(u) => {
+            let from_top = if a.url.contains("://") { !a.repository.starts_with('~') } else { a.url.split_once(':').is_some_and(|(_, p)| p.starts_with('/')) };
+            (format!("{u}@"), if from_top { "/" } else { "" })
+        }
+    };
+    Ok(format!("{user}{}{port}/{top}{}", a.host, a.repository))
 }
 
 /// Why the server gave nothing.
@@ -128,13 +140,21 @@ fn resolve(o: &Outside, a: &Address, at: Option<&str>) -> Result<(String, String
     })
 }
 
+/// Whether a branch or tag there names the commit.
+fn named(o: &Outside, a: &Address, commit: &str) -> Result<bool, RpcError> {
+    let s = o.git(a, &["ls-remote", "--heads", "--tags", "--", &a.url], 60)?;
+    if s.status != Some(0) {
+        return Err(unwilling(&s, &a.host));
+    }
+    Ok(String::from_utf8_lossy(&s.out).lines().any(|l| l.split('\t').next().is_some_and(|id| id.eq_ignore_ascii_case(commit))))
+}
+
 /// A stand-in for a project, as Git's own settings are read for one.
 fn stand_in(rt: &Runtime) -> Result<Temporary, RpcError> {
     if cfg!(not(unix)) {
         return Err(failed("Stewpot gets nothing from repositories on this system yet; install the plugin from a folder"));
     }
-    let at = rt.cfg.scratch_dir.join(crate::ids::new_id("get"));
-    crate::confine::make_private(&at).map_err(failed)?;
+    let at = rt.private_folder("get").map_err(failed)?;
     let at = Temporary(fs::canonicalize(&at).map_err(failed)?);
     for d in [".git", ".git/objects", ".git/refs", ".git/refs/heads"] {
         fs::create_dir(at.0.join(d)).map_err(failed)?;
@@ -142,6 +162,13 @@ fn stand_in(rt: &Runtime) -> Result<Temporary, RpcError> {
     fs::write(at.0.join(".git/HEAD"), "ref: refs/heads/none\n").map_err(failed)?;
     fs::write(at.0.join(".git/config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n").map_err(failed)?;
     Ok(at)
+}
+
+/// The names in the index of a repository on this computer.
+pub(crate) fn in_index(rt: &Runtime, top: &Path) -> Result<HashSet<Vec<u8>>, RpcError> {
+    let repo = Repo::open(rt, top, vec![], false)?;
+    repo.borrow_index()?;
+    Ok(repo.lines()?.into_iter().map(|l| l.name).collect())
 }
 
 /// What a tag, a branch or nothing names there now, without getting it.
@@ -160,8 +187,10 @@ pub(crate) fn fetch<'r>(rt: &'r Runtime, url: &str, at: Option<&str>) -> Result<
     let mut repo = Repo::open(rt, &folder.0, vec![], false)?;
     let outside = Outside::new(rt, &repo, For::Get)?;
     let address = outside.goes(url)?;
+    let place = place(&address).map_err(RpcError::invalid_params)?;
     outside.settle(&address, false)?;
     let (ask, commit) = resolve(&outside, &address, at)?;
+    let stray = ask == commit && !named(&outside, &address, &commit)?;
     let spec = format!("+{ask}:refs/stewpot/got");
     let s = outside.git_within(&address, &["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", &address.url, &spec], WALL, MAX_SENT)?;
     if s.status != Some(0) {
@@ -172,7 +201,7 @@ pub(crate) fn fetch<'r>(rt: &'r Runtime, url: &str, at: Option<&str>) -> Result<
     let about = repo.objects("commit", &[&commit]).map_err(|_| failed(format!("{} is no commit that {} gave; try again if the branch moved just now", &commit[..12], address.host)))?;
     let head = about.get(&commit).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
     let made = head.lines().take_while(|l| !l.is_empty()).find_map(|l| l.strip_prefix("committer ")).and_then(|l| l.rsplit(' ').nth(1)?.parse().ok());
-    Ok(Fetched { repo, _folder: folder, place: place(&address), commit, made })
+    Ok(Fetched { repo, _folder: folder, place, stray, commit, made })
 }
 
 impl Fetched<'_> {
@@ -281,10 +310,16 @@ mod tests {
 
     #[test]
     fn a_place_is_the_same_for_every_way_to_it() {
-        let is = |u: &str| place(&Address::parse(u).unwrap());
+        let is = |u: &str| place(&Address::parse(u).unwrap()).unwrap();
         for u in ["https://Example.org/a/b.git", "https://me@example.org:443/a/b", "git@example.org:a/b.git", "ssh://git@example.org:22/a/b/"] {
             assert_eq!(is(u), "example.org/a/b", "{u}");
         }
         assert_eq!(is("https://example.org:8443/a/b"), "example.org:8443/a/b");
+        // What another user of the server has is no repository of `git`, and from its top is not from a home.
+        assert_eq!(is("eve@example.org:a/b.git"), "eve@example.org/a/b");
+        assert_eq!(is("eve@example.org:/a/b.git"), "eve@example.org//a/b");
+        assert_eq!(is("ssh://eve@example.org/a/b.git"), "eve@example.org//a/b");
+        assert_eq!(is("ssh://eve@example.org/~/a/b.git"), "eve@example.org/~/a/b");
+        assert!(place(&Address::parse("example.org:a/b.git").unwrap()).is_err());
     }
 }

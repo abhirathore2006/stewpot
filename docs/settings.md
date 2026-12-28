@@ -49,6 +49,7 @@ Other files are not settings but records or sign-ins, with commands of their own
 | `themes/` | [Themes of your own](themes.md), one file for each |
 | `terminal.json` | The [theme](web.md#themes) of the terminal. The web app keeps its own in each browser |
 | `plugins/` | What is installed, with its version and checksum |
+| `working/` | Work in progress outside the sandbox, such as a commit or a plugin that you look at. Agents cannot open it. Leftovers go after an hour |
 
 ## In the web app
 

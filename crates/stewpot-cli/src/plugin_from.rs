@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, ensure, Result};
 use clap::{Args, Subcommand};
-use stewpot_core::plugin_sources::{new_publisher_key, CatalogueToml, PluginFrom};
+use stewpot_core::plugin_sources::{new_publisher_key, CatalogueToml, PluginFrom, WantedToml};
 use stewpot_core::plugins::{PluginComparison, PluginError};
 use stewpot_core::Engine;
 use stewpot_protocol::PluginInfo;
@@ -98,8 +98,15 @@ pub fn show_origin(p: &PluginInfo) {
         let made = o.committed_at.as_deref().map_or(String::new(), |t| format!(", made {}", one_line(t)));
         let at = o.at.as_deref().filter(|a| *a != o.commit).map_or(String::new(), |a| format!(" ({})", one_line(a)));
         println!("Commit {}{at}{made}", o.commit);
+        println!("Got from {}", one_line(&o.repository));
+        if o.stray {
+            println!("Take care: no branch or tag there names this commit. It can be from somebody's copy of the repository.");
+        }
         if let (Some(c), Some(r)) = (&o.catalogue, &o.catalogue_repository) {
             println!("Listed by the catalogue {}, {}", one_line(c), one_line(r));
+            if o.catalogue_stray {
+                println!("Take care: no branch or tag there names the commit of the catalogue. It can be from somebody's copy of it.");
+            }
         }
     }
     match &p.publisher {
@@ -153,8 +160,8 @@ async fn take(engine: &Engine, from: PluginFrom, seen: PluginComparison, new_pub
         println!("not installed");
         return Ok(false);
     }
-    let hash = seen.plugin.hash;
-    let r = aside(engine, move |e| e.plugin_install_from(None, &from, &hash, new_publisher)).await?;
+    let shown = seen.shown;
+    let r = aside(engine, move |e| e.plugin_install_from(None, &from, &shown, new_publisher)).await?;
     println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
     println!("{}", if r.enabled { "It loads in new sessions that use user config.".into() } else { format!("It is off, as it was. Turn it on with: stewpot plugin enable {}", r.name) });
     if let Some(p) = engine.plugin_infos().unwrap_or_default().iter().find(|p| p.name == r.name) {
@@ -179,6 +186,20 @@ pub async fn install(engine: &Engine, a: InstallArgs) -> Result<bool> {
     take(engine, from, seen, a.new_publisher, a.yes).await
 }
 
+/// Say why something did not work, where others are still to come.
+fn told(e: anyhow::Error) -> bool {
+    println!("\n{e}");
+    false
+}
+
+async fn one_wanted(engine: &Engine, w: &WantedToml, new_publisher: bool, yes: bool) -> Result<bool> {
+    let from = w.from();
+    let seen = look(engine, &from).await?;
+    ensure!(seen.plugin.name == w.name, "the project calls this plugin {}, and it calls itself {}", one_line(&w.name), one_line(&seen.plugin.name));
+    ensure!(w.hash.as_ref().is_none_or(|h| *h == seen.plugin.hash), "the files of {} are not those that the project names", one_line(&w.name));
+    take(engine, from, seen, new_publisher, yes).await
+}
+
 async fn wanted(engine: &Engine, new_publisher: bool, yes: bool) -> Result<bool> {
     let all = engine.plugins_wanted(&std::env::current_dir()?);
     if all.is_empty() {
@@ -188,11 +209,8 @@ async fn wanted(engine: &Engine, new_publisher: bool, yes: bool) -> Result<bool>
     let mut every = true;
     for w in all {
         println!("\nThis project wants the plugin {}.\n", one_line(&w.name));
-        let from = w.from();
-        let seen = look(engine, &from).await?;
-        ensure!(seen.plugin.name == w.name, "the project calls this plugin {}, and it calls itself {}", one_line(&w.name), one_line(&seen.plugin.name));
-        ensure!(w.hash.as_ref().is_none_or(|h| *h == seen.plugin.hash), "the files of {} are not those that the project names", one_line(&w.name));
-        every &= take(engine, from, seen, new_publisher, yes).await?;
+        // One that cannot be had does not keep the others away.
+        every &= one_wanted(engine, &w, new_publisher, yes).await.unwrap_or_else(told);
     }
     Ok(every)
 }
@@ -229,7 +247,7 @@ pub async fn update(engine: &Engine, a: UpdateArgs) -> Result<bool> {
             fine = false;
             continue;
         }
-        fine &= take(engine, from, new, a.new_publisher, a.yes).await? || !a.yes;
+        fine &= take(engine, from, new, a.new_publisher, a.yes).await.map_or_else(told, |is| is || !a.yes);
     }
     Ok(fine)
 }
@@ -280,19 +298,28 @@ fn write_key(at: &Path, secret: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn sign(engine: &Engine, a: &SignArgs) -> Result<()> {
+pub async fn sign(engine: &Engine, a: &SignArgs) -> Result<()> {
     let folder = std::path::absolute(&a.folder)?;
     let key = std::path::absolute(&a.key)?;
     // In the plugin it would be given to everybody.
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
     ensure!(!real(key.parent().unwrap_or(&key)).starts_with(real(&folder)), "keep the key out of the plugin, as everybody who gets the plugin would get it");
+    let dir = folder.clone();
+    match aside(engine, move |e| e.plugin_not_in_git(&dir)).await? {
+        Some(more) if !more.is_empty() => {
+            let some = more.iter().take(8).map(|f| one_line(f)).collect::<Vec<_>>().join(", ");
+            bail!("not signed: Git does not know {} of the files here, and whoever gets the plugin from the repository would lack them: {some}. Add them with git add, or remove them", more.len());
+        }
+        Some(_) => {}
+        None => println!("This is no Git folder that Stewpot can read. Whoever gets the plugin must get all the files that are here now, and no others."),
+    }
     if a.new_key {
         let (secret, _) = new_publisher_key().map_err(|e| anyhow!("{e}"))?;
         write_key(&key, &secret)?;
         println!("Your new key is in {}. Keep it safe: with it anybody can sign as you, and without it nobody can update what you signed.", key.display());
     }
     let secret = std::fs::read_to_string(&key).map_err(|e| anyhow!("{}: {e}", key.display()))?;
-    let shown = engine.plugin_sign(&folder, &secret).map_err(|e| anyhow!("{}", tui::text::reveal(&e.to_string())))?;
+    let shown = aside(engine, move |e| e.plugin_sign(&folder, &secret)).await?;
     println!("signed with {shown}\nSign it again after each change.");
     Ok(())
 }

@@ -356,8 +356,7 @@ impl<'r> Repo<'r> {
             return Err(RpcError::forbidden("a deny rule closes the Git data of this folder"));
         }
         let git = program(&folder).ok_or_else(|| failed("Git is not installed, or not where programs are looked for"))?;
-        let tmp = rt.cfg.scratch_dir.join(crate::ids::new_id("commit"));
-        crate::confine::make_private(&tmp).map_err(failed)?;
+        let tmp = rt.private_folder("commit").map_err(failed)?;
         let tmp = Temporary(fs::canonicalize(&tmp).map_err(failed)?);
         for d in ["objects", "refs", "info", "blobs"] {
             fs::create_dir(tmp.0.join(d)).map_err(failed)?;

@@ -3659,10 +3659,14 @@ export interface PluginOrigin {
   catalogue?: string | null;
   /** Where that catalogue is, such as `example.org/team/plugins`. */
   catalogue_repository?: string | null;
+  /** The same as `stray`, about the commit of the catalogue. */
+  catalogue_stray?: boolean;
   /** When that was made, as it says itself, RFC 3339. */
   committed_at?: string | null;
   /** The folder of the plugin in it, if it is not the top. */
   folder?: string | null;
+  /** No branch or tag there names the commit, so it can be from somebody's copy of the repository. */
+  stray?: boolean;
 }
 
 /** A setting that a plugin has (PLG-17). */

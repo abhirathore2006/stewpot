@@ -325,6 +325,9 @@ const pluginDoes = (p) => [
 const pluginFrom = (p) => [
   el('p', { class: 'small quiet wrap' }, `From ${short(p.source)}`, p.origin?.catalogue && `, listed by the catalogue ${p.origin.catalogue}`),
   p.origin && el('p', { class: 'small quiet wrap' }, 'Commit ', el('code', { title: p.origin.commit }, p.origin.commit.slice(0, 12)), p.origin.at && p.origin.at !== p.origin.commit && ` (${p.origin.at})`, p.origin.committed_at && `, made ${moment(p.origin.committed_at)}`),
+  p.origin && el('p', { class: 'small quiet wrap' }, 'Got from ', el('code', null, p.origin.repository)),
+  p.origin?.stray && el('p', { class: 'bad wrap' }, 'No branch or tag there names this commit. It can be from somebody’s copy of the repository.'),
+  p.origin?.catalogue_stray && el('p', { class: 'bad wrap' }, 'No branch or tag there names the commit of the catalogue. It can be from somebody’s copy of it.'),
   p.publisher ? el('p', { class: 'small quiet wrap' }, 'Signed with the key ', el('code', null, p.publisher)) : p.origin && el('p', { class: 'small quiet' }, 'It is not signed.'),
 ];
 const wordField = (label, name, more) => el('label', null, label, el('input', { name, autocomplete: 'off', spellcheck: false, ...more }));
@@ -342,7 +345,7 @@ async function installPlugin(from, seen) {
       seen.other_publisher && el('p', { class: 'bad wrap', role: 'alert' }, `${seen.other_publisher}. Go on only if the publisher told you so.`),
       had && (seen.new.length ? [el('h3', null, 'New in this version'), el('ul', { class: 'lost' }, seen.new.map((d) => el('li', { class: 'wrap' }, d)))] : el('p', null, 'It may do nothing that it could not do before.')),
       el('h3', null, had ? 'All that it brings and may do' : 'It brings and may do'), pluginDoes(p), el('p', { class: 'small quiet' }, 'Only install what you trust.')),
-    work: () => askPlugin({ do: 'install', ...from, hash: p.hash, new_publisher: Boolean(seen.other_publisher) }),
+    work: () => askPlugin({ do: 'install', ...from, shown: seen.shown, new_publisher: Boolean(seen.other_publisher) }),
   });
   if (!done) return;
   toast(p.settings?.some((x) => x.needed) ? `${p.name} is installed. Some of it waits for its settings.` : `${p.name} is installed. ${NOW_ON}`);

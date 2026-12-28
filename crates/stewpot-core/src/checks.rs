@@ -167,9 +167,10 @@ impl Checks {
         left_out
     }
 
-    /// Add one of a plugin. Returns whether somebody turned it off, by its whole name.
-    pub(crate) fn add_of(&mut self, mut c: Check) -> bool {
-        c.def.enabled = self.each.get(&c.name).is_none_or(|had| had.def.enabled);
+    /// Add one of a plugin. Returns whether somebody turned it off, by its whole name. Nobody can when the plugin
+    /// is `required`.
+    pub(crate) fn add_of(&mut self, mut c: Check, required: bool) -> bool {
+        c.def.enabled = required || self.each.get(&c.name).is_none_or(|had| had.def.enabled);
         let off = !c.def.enabled;
         self.each.insert(c.name.clone(), c);
         off

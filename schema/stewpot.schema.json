@@ -9511,6 +9511,10 @@
             "null"
           ]
         },
+        "catalogue_stray": {
+          "description": "The same as `stray`, about the commit of the catalogue.",
+          "type": "boolean"
+        },
         "commit": {
           "description": "The whole ID of the commit.",
           "type": "string"
@@ -9532,6 +9536,10 @@
         "repository": {
           "description": "The address of the repository, as it was given.",
           "type": "string"
+        },
+        "stray": {
+          "description": "No branch or tag there names the commit, so it can be from somebody's copy of the repository.",
+          "type": "boolean"
         }
       },
       "required": [

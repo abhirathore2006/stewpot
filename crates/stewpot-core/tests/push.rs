@@ -173,7 +173,7 @@ async fn a_project_does_not_choose_what_a_push_runs_or_where_it_goes() {
     assert!(!ours.is_empty() && !ran.exists(), "{:?}", std::fs::read_to_string(&ran));
     // It worked in the private folder.
     let log = h.log("ssh.log");
-    assert!(!log.contains(&format!("in {}\n", h.ws.display())) && log.contains(&format!("in {}", h.root.join("scratch").display())), "{log}");
+    assert!(!log.contains(&format!("in {}\n", h.ws.display())) && log.contains(&format!("in {}", h.root.join("data/working").display())), "{log}");
 }
 
 /// The programs come from the user's folders, by their full path, and get no more than they need.

@@ -4934,11 +4934,17 @@ class _PluginOriginOptional(TypedDict, total=False):
     #: Where that catalogue is, such as `example.org/team/plugins`.
     catalogue_repository: Optional[str]
 
+    #: The same as `stray`, about the commit of the catalogue.
+    catalogue_stray: bool
+
     #: When that was made, as it says itself, RFC 3339.
     committed_at: Optional[str]
 
     #: The folder of the plugin in it, if it is not the top.
     folder: Optional[str]
+
+    #: No branch or tag there names the commit, so it can be from somebody's copy of the repository.
+    stray: bool
 
 
 class PluginOrigin(_PluginOriginOptional):

@@ -350,7 +350,8 @@ enum PluginAsk {
         at: Option<String>,
         #[serde(default)]
         folder: Option<String>,
-        hash: String,
+        /// Which one was shown, as `look` and `update` give it.
+        shown: String,
         /// Somebody else signed it than before, or nobody, and that was shown.
         #[serde(default)]
         new_publisher: bool,
@@ -593,7 +594,7 @@ impl App {
         };
         let done = match &ask {
             PluginAsk::Look { path, at, folder } => from(path, at, folder).and_then(|f| e.plugin_compare_from(&f)).map(|c| json!(c)),
-            PluginAsk::Install { path, at, folder, hash, new_publisher } => from(path, at, folder).and_then(|f| e.plugin_install_from(by, &f, hash, *new_publisher)).map(|r| json!({ "name": r.name })),
+            PluginAsk::Install { path, at, folder, shown, new_publisher } => from(path, at, folder).and_then(|f| e.plugin_install_from(by, &f, shown, *new_publisher)).map(|r| json!({ "name": r.name })),
             PluginAsk::Update { name } => e.plugin_updates(Some(name)).map(|all| json!(all.first())),
             PluginAsk::Catalogues => e.plugin_catalogues().map(|all| json!({ "catalogues": all })),
             PluginAsk::Catalogue { name } => e.plugin_catalogue(name).map(|all| json!({ "plugins": all })),

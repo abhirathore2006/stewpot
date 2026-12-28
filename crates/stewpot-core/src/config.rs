@@ -1777,7 +1777,7 @@ mod tests {
             let program = crate::programs::OfPlugin { program: own("program"), api: vec![], start: Default::default(), panels: Default::default() };
             out.programs.insert("q.program".into(), std::sync::Arc::new(program));
             let check = crate::checks::Check { name: "q.c".into(), def: toml::from_str("run = 'true'").unwrap(), origin: "plugin:q".into(), program: Some(own("check")) };
-            assert!(!out.checks.add_of(check));
+            assert!(!out.checks.add_of(check, false));
             let on = toml::from_str("['plugin.q.a']\nenabled = true").unwrap();
             crate::external_agents::collect(&mut out.external_agents, on, Path::new("/h"), false);
             let of = crate::external_agents::OfPlugin { part: Some(part("external_agent")), seal: own("x").seal, key: None };

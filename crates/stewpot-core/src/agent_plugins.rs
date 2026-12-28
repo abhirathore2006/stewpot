@@ -435,7 +435,7 @@ pub type Found = (PathBuf, PathBuf);
 /// what leads outside it is left out and reported (§4.1).
 pub fn files(src: &Path) -> Result<(Vec<Found>, Vec<Problem>), PluginError> {
     let top = std::fs::canonicalize(src).map_err(|e| err(format!("{}: {e}", src.display())))?;
-    let (mut out, mut problems, mut total) = (vec![], vec![], 0);
+    let (mut out, mut problems, mut total, mut met) = (vec![], vec![], 0, 0);
     // A folder with the folders it is in, to notice links that go round in circles.
     let mut todo = vec![(PathBuf::new(), vec![top.clone()])];
     while let Some((rel, above)) = todo.pop() {
@@ -444,6 +444,11 @@ pub fn files(src: &Path) -> Result<(Vec<Found>, Vec<Problem>), PluginError> {
             let e = e.map_err(|e| err(e.to_string()))?;
             if e.file_name() == ".git" {
                 continue;
+            }
+            // Folders and what is left out count too: links can lead to the same few folders without end.
+            met += 1;
+            if met > 2 * crate::plugins::MAX_PLUGIN_FILES {
+                return Err(err("plugin is too large"));
             }
             let rel = rel.join(e.file_name());
             let mut left_out = |why: &str| problems.push(Problem { kind: "plugin", name: rel.display().to_string(), why: why.into() });
@@ -502,6 +507,21 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         (t, root, data)
+    }
+
+    /// Forty folders with two links each to the next are a small plugin, and a million million ways through it.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_the_same_folders_come_to_an_end() {
+        let (_t, root, _) = folders();
+        for i in 0..40 {
+            std::fs::create_dir_all(root.join(format!("d{i}"))).unwrap();
+            for l in ["a", "b"] {
+                std::os::unix::fs::symlink(format!("../d{}", i + 1), root.join(format!("d{i}/{l}"))).unwrap();
+            }
+        }
+        std::fs::create_dir_all(root.join("d40")).unwrap();
+        assert!(files(&root).unwrap_err().0.contains("too large"));
     }
 
     #[test]

@@ -483,3 +483,22 @@ test('what a page of an MCP server asks for is in the turn of that page', () => 
   assert.ok(first.answer.text === 'Here it is.' && !second.steps.length, 'and the answer stays the answer');
   assert.ok(L.inSight(first).some((s) => s.id === 'c1'), 'a result with a page stays in sight');
 });
+
+test("a dialog that opens as another closes keeps what is in it", () => {
+  // As browsers do it, `close` is told later, when the next one is open already.
+  class Node { constructor() { this.kids = []; } append(...k) { this.kids.push(...k); } replaceChildren(...k) { this.kids = k; } addEventListener() {} setAttribute() {} }
+  const dialog = Object.assign(new Node(), { open: false, showModal() { this.open = true; }, close() { this.open = false; } });
+  const document = { getElementById: () => dialog, createElement: () => new Node(), createElementNS: () => new Node() };
+  const base = readFileSync(new URL('../web/base.js', import.meta.url), 'utf8');
+  const { ask, tell } = new Function('document', 'Node', 'navigator', `${base}\nreturn { ask, tell };`)(document, Node, { platform: '', userAgent: '' });
+  for (const next of [() => ask({ title: 'Second', action: 'Go' }), () => tell('Second')]) {
+    tell('First');
+    dialog.close();
+    next();
+    dialog.onclose();
+    assert.equal(dialog.kids.length, 1, 'the second is still there');
+    dialog.close();
+    dialog.onclose();
+    assert.equal(dialog.kids.length, 0);
+  }
+});

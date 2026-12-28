@@ -184,6 +184,8 @@ pub(crate) fn get(rt: &Runtime, admin: &crate::admin::Admin, from: &PluginFrom) 
             };
             if let Some(o) = &mut got.origin {
                 (o.catalogue, o.catalogue_repository) = (Some(catalogue.clone()), Some(c.fetched.place.clone()));
+                // The administrator chose the commit of their own.
+                o.catalogue_stray = c.fetched.stray && !admin.cfg.plugins.catalogues.contains_key(catalogue);
             }
             got.name = Some(plugin.clone());
             Ok(got)
@@ -194,14 +196,13 @@ pub(crate) fn get(rt: &Runtime, admin: &crate::admin::Admin, from: &PluginFrom) 
 /// Write one folder of a commit where it can be looked at.
 fn taken(rt: &Runtime, f: &Fetched<'_>, repository: &str, folder: Option<&str>, at: Option<String>) -> Result<Got, PluginError> {
     let folder = folder.map(fetched::below).transpose().map_err(err)?.flatten();
-    let top = rt.cfg.scratch_dir.join(crate::ids::new_id("plugin"));
-    crate::confine::make_private(&top).map_err(|e| err(e.to_string()))?;
+    let top = rt.private_folder("plugin").map_err(|e| err(e.to_string()))?;
     let temporary = tempfile_dir::Dir(top.clone());
     let dir = top.join("plugin");
     f.write(folder.as_deref(), &dir, Most { files: MAX_PLUGIN_FILES, bytes: MAX_PLUGIN_BYTES }).map_err(no)?;
     let source = format!("{}{}", f.place, folder.as_ref().map_or(String::new(), |p| format!("#{p}")));
     let made = f.made.and_then(crate::ids::at_second);
-    let origin = PluginOrigin { repository: repository.into(), folder, at, commit: f.commit.clone(), committed_at: made, catalogue: None, catalogue_repository: None };
+    let origin = PluginOrigin { repository: repository.into(), folder, at, commit: f.commit.clone(), committed_at: made, stray: f.stray, catalogue: None, catalogue_repository: None, catalogue_stray: false };
     Ok(Got { dir, source: Some(source), origin: Some(origin), name: None, _temporary: Some(temporary) })
 }
 
@@ -396,11 +397,11 @@ impl crate::Engine {
         self.plugin_compare_got(&get(&self.inner, &admin, from)?, &admin)
     }
 
-    /// Install the plugin that is there, if it still has the `hash` that was shown. `new_publisher`: the user saw
+    /// Install the plugin that is there, if it still is what was `shown` in a comparison. `new_publisher`: the user saw
     /// that another key signed it than before, or none, and wants that.
-    pub fn plugin_install_from(&self, by: Option<&str>, from: &PluginFrom, hash: &str, new_publisher: bool) -> Result<PluginRecord, PluginError> {
+    pub fn plugin_install_from(&self, by: Option<&str>, from: &PluginFrom, shown: &str, new_publisher: bool) -> Result<PluginRecord, PluginError> {
         let admin = crate::plugins::admin_now(self.config())?;
-        self.plugin_install_got(by, &get(&self.inner, &admin, from)?, Some(hash), new_publisher, &admin)
+        self.plugin_install_got(by, &get(&self.inner, &admin, from)?, crate::plugins::Seen::All(shown), new_publisher, &admin)
     }
 
     /// Look for newer versions of the plugins that came from a server: of all, or of one.
@@ -473,6 +474,19 @@ impl crate::Engine {
         let text = serde_json::to_string_pretty(&Signature { key: public(&pair), signature: base64::engine::general_purpose::STANDARD.encode(s.as_ref()) }).map_err(|e| err(e.to_string()))?;
         std::fs::write(dir.join(SIGNATURE), text + "\n").map_err(|e| err(e.to_string()))?;
         Ok(public(&pair))
+    }
+
+    /// The files of the plugin in a folder that are not in the index of its Git repository, so that others would
+    /// not get them. `None`: it is in none, or in one that Stewpot does not read. Waits as the others do.
+    pub fn plugin_not_in_git(&self, dir: &Path) -> Result<Option<Vec<String>>, PluginError> {
+        let all = crate::plugins::files_of(dir)?;
+        let dir = std::fs::canonicalize(dir).map_err(|e| err(e.to_string()))?;
+        let Some(top) = dir.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()) else { return Ok(None) };
+        let Ok(known) = fetched::in_index(&self.inner, top) else { return Ok(None) };
+        let below = dir.strip_prefix(top).unwrap_or(Path::new(""));
+        // Behind a link to a folder Git knows the link alone.
+        let is = |f: &Path| below.join(f).ancestors().any(|p| known.contains(p.as_os_str().as_encoded_bytes()));
+        Ok(Some(all.iter().filter(|f| *f != Path::new(SIGNATURE) && !is(f)).map(|f| f.display().to_string()).collect()))
     }
 
     /// The plugins that the project in a folder wants and the user does not have so. Only of a trusted one.

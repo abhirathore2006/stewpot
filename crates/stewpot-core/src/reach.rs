@@ -102,8 +102,11 @@ impl PluginEntry {
             && match self {
                 PluginEntry::Name(_) => true,
                 PluginEntry::Exact(p) => {
-                    let catalogue = r.origin.as_ref().and_then(|o| o.catalogue_repository.as_deref());
-                    is(&p.from, Some(&r.source)) && is(&p.catalogue, catalogue) && p.hash.as_ref().is_none_or(|h| *h == r.hash) && p.publisher.as_ref().is_none_or(|k| Some(k) == r.publisher.as_ref())
+                    // A commit that nothing there names can be anybody's. Its files or its key have to say more.
+                    let known = p.hash.is_some() || p.publisher.is_some();
+                    let from = (known || r.origin.as_ref().is_none_or(|o| !o.stray)).then_some(&*r.source);
+                    let catalogue = r.origin.as_ref().filter(|o| known || !o.catalogue_stray).and_then(|o| o.catalogue_repository.as_deref());
+                    is(&p.from, from) && is(&p.catalogue, catalogue) && p.hash.as_ref().is_none_or(|h| *h == r.hash) && p.publisher.as_ref().is_none_or(|k| Some(k) == r.publisher.as_ref())
                 }
             }
     }
@@ -184,7 +187,9 @@ impl Admin {
     pub fn check_plugin(&self, r: &crate::plugins::PluginRecord) -> Result<(), String> {
         let Some(list) = &self.cfg.approved.plugins else { return Ok(()) };
         let fine = list.iter().any(|e| e.fits(r)) || self.requires_plugin(r);
-        fine.then_some(()).ok_or_else(|| format!("the administrator of this computer did not approve the plugin {}", r.name))
+        let stray = r.origin.as_ref().is_some_and(|o| o.stray || o.catalogue_stray);
+        let why = if stray { "; no branch or tag of the repository names its commit, so only its hash or the key of its publisher can approve it" } else { "" };
+        fine.then_some(()).ok_or_else(|| format!("the administrator of this computer did not approve the plugin {}{why}", r.name))
     }
 
     /// Whether every session has to have this plugin.

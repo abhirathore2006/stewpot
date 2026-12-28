@@ -1452,7 +1452,7 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
             return Ok(if fine { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
         }
         PluginCmd::Catalogue(cmd) => plugin_from::catalogue(&engine, cmd).await?,
-        PluginCmd::Sign(a) => plugin_from::sign(&engine, &a)?,
+        PluginCmd::Sign(a) => plugin_from::sign(&engine, &a).await?,
         PluginCmd::List { json } => {
             let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
             if json {
