@@ -302,11 +302,10 @@ impl<'r> Outside<'r> {
         ];
         env.extend(set.map(|(k, v)| (k.to_string(), v)));
         env.extend(self.rt_git());
-        // Another program than ssh may not know these options.
+        // Another program than ssh may not know these options. For that `ssh::wrong` looks at the sockets.
         let found = self.ssh.as_ref().map_or("ssh".into(), |s| format!("'{}'", s.display().to_string().replace('\'', "'\\''")));
         let own = self.ssh().unwrap_or(&found);
-        let first = words(own).into_iter().next().unwrap_or_default();
-        if Path::new(&first).file_name().is_some_and(|n| n == "ssh") {
+        if super::ssh::is_ssh(own) {
             // It leaves no connection open that outlives this, and takes none that is open: who made the
             // socket could play the server. Of `-o` the first counts, which can be the user's, but `-S` wins
             // over all before it. The user's ssh settings can lead a name

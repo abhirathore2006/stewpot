@@ -848,6 +848,45 @@ async fn ssh_takes_no_connection_that_is_open() {
     }
 }
 
+/// Where the options for that cannot be added for certain, the place of the sockets counts (REV-12).
+#[tokio::test]
+async fn a_socket_of_an_agent_is_not_used_by_another_command() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    std::fs::create_dir_all(h.home(".ssh")).unwrap();
+    script(&h.root.join("bin/corp-ssh"), "#!/bin/sh\nexec ssh \"$@\"\n");
+    let open = format!("{}/s-%C", h.ws.display());
+    let set = |command: &str, path: &str| {
+        h.sh(&format!("git config --global core.sshCommand '{command}'; rm -f \"$HOME/ssh.log\""));
+        std::fs::write(h.home(".ssh/more"), format!("Host other\n  ControlPath {path}\n")).unwrap();
+        std::fs::write(h.home(".ssh/config"), "Include more\n").unwrap();
+    };
+    for own in ["corp-ssh", "env A=b ssh -4", "ssh -4 | cat", "A=b corp-ssh"] {
+        for path in [&*open, "~/../ws/%r@%h:%p", "\"%d/../ws/x\"", "~/.ssh/%h/x", "${XDG_RUNTIME_DIR}/x", "~other/x"] {
+            set(own, path);
+            let e = h.look(&h.params(&id)).await.unwrap_err();
+            assert!(e.message.contains("ControlPath in") && e.message.contains("core.sshCommand"), "{own} {path}: {e:?}");
+            assert!(h.log("ssh.log").is_empty(), "{own} {path}");
+        }
+    }
+    for path in ["~/.ssh/%r@%h:%p", "none", "/nowhere/%C"] {
+        set("corp-ssh", path);
+        h.look(&h.params(&id)).await.unwrap();
+    }
+    // Here they are added.
+    for own in ["A=b ssh -4", "A=b B=\"c d\" ssh"] {
+        set(own, &open);
+        h.look(&h.params(&id)).await.unwrap();
+        assert!(h.log("ssh.log").contains("\n-oControlPath=none\n-Snone\n"), "{own}: {}", h.log("ssh.log"));
+    }
+    // In the command itself it is a path like any other.
+    for own in ["corp-ssh -S ~/../ws/x", "corp-ssh -o ControlPath=~/../ws/x"] {
+        set(own, "none");
+        assert!(h.look(&h.params(&id)).await.unwrap_err().message.contains("an agent can write"), "{own}");
+    }
+}
+
 /// A commit that comes after very many others, each of which has to be on the server.
 #[tokio::test]
 async fn a_commit_with_very_many_parents_is_no_endless_work() {

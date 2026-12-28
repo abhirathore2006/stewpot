@@ -152,6 +152,8 @@ Pushing needs your sign-in, so `git` and [`gh`](https://cli.github.com) run **ou
   `[sandbox]`, for a server, a hook or an external agent, and rules that allow to write. If you open your whole home folder like that, Stewpot does not push.
 - Nor may a program or file be there that these settings name: a credential helper, `core.sshCommand`, and in ssh `ProxyCommand`, `Match exec` and others that start
   something. Stewpot reads the command line and no further. What a script does in its turn, or which file a variable names, it does not know.
+- `ssh` uses no connection that is open already. When your `core.sshCommand` starts something else than `ssh`, that cannot be made sure, and a `ControlPath` where an agent can write
+  stops the push.
 - Addresses are `https://` or ssh. Without encryption, with a password in it, or of another kind: refused.
 - `git`, `gh` and `ssh` come from the folders of your `PATH` where no agent can write, and you see the full path of those that run. The first one there counts, as in a shell: if
   it is a link to a place where an agent can write, there is no push. The same goes for every program that these settings name without a folder, such as a credential helper. Your own `core.sshCommand` is shown instead of `ssh`.
