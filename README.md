@@ -56,7 +56,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot acp [--offer-model m] [--config] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--config` loads your plugins, commands, skills and hooks, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <from>` | Install a plugin from a folder, a git repository or a catalogue, with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
 | `stewpot changes` | What was done to plugins, hooks and approved MCP servers, when and by whom. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md#what-was-changed-and-by-whom). |
-| `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
+| `stewpot mcp list` / `approve <id>` / `login <server>` | See the [MCP servers](docs/mcp.md) of this folder, approve those of Claude Code, Codex or Cursor, and sign in to those on the web that need it. |
 | `stewpot config show` | Every setting that counts, where it comes from, and what an administrator locked: [settings](docs/settings.md). |
 | `stewpot network check <address>` | Say whether an address may be reached, and which [setting](docs/network.md) decides. |
 | `stewpot telemetry send-to <address>` | Send traces and metrics to an [OpenTelemetry collector](docs/telemetry.md) of yours. Off by default, and without prompts or output. |
@@ -666,11 +666,11 @@ and processes, but none on processor time, as they run for long. On Windows only
 | --- | --- |
 | M0 foundations: schema, policy, auth, flags, threat model, CI | Done |
 | M1 core loop: sessions, tools, sandbox, providers, resume, replay | Done |
-| M2 SDKs: TypeScript, Python, Rust, codegen | Mostly done |
+| M2 SDKs: TypeScript, Python, Rust, codegen | Done, not published |
 | M3 safe autonomy: auto-mode reviewer, hooks, budgets, checkpoints | Done |
-| M4 ecosystem: MCP client, skills, memory, declarative tools, plugins | Partly done |
-| M5 long-running agents: subagents, tasks, timers, schedules, messaging | Partly done |
-| M6 reach: ACP, A2A, AG-UI adapters | Partly done |
+| M4 ecosystem: MCP client and server, skills, memory, declarative tools, plugins | Done, except what is named below |
+| M5 long-running agents: subagents, tasks, timers, schedules, messaging, work board | Done on one computer |
+| M6 reach: ACP, A2A, AG-UI adapters | Done, except calling A2A agents |
 
 Code mode (TOOL-13) is experimental and off by default. Turn it on with
 `stewpot run --enable tools.code_mode`: the model can then write a JavaScript program that calls
@@ -685,12 +685,13 @@ tools, the model sees a search tool instead of the whole catalogue.
 **[What is built, one by one](docs/capabilities.md)** has every requirement with its state, the test that shows it, and the
 largest gaps in order. In short, not built yet:
 
-- **MCP:** long-running tasks, server skills, MCP Apps,
-  file uploads, and Stewpot as an MCP server.
-- **Plugins:** WASM and in-process Rust plugins, and plugins that add subagents, commands or adapters.
+- **MCP:** long-running tasks, skills from servers, and file uploads.
+- **Plugins:** WASM and in-process Rust plugins.
 - **SDKs:** published packages.
 - **Other:** releases, which are [prepared but not published](docs/publishing.md),
   OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
+
+[docs/release-notes.md](docs/release-notes.md) says what the first version will have, and what nobody has tried for real yet.
 
 [docs/standards.md](docs/standards.md) lists the external standards Stewpot follows, how far, and the tests that show it.
 [docs/cloud-capabilities.md](docs/cloud-capabilities.md) proposes how to run Stewpot in the cloud.

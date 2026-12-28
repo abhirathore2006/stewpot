@@ -79,6 +79,7 @@ PAGES = [
         ("storage.md", "Postgres and S3", "docs/storage.md"),
         ("standards.md", "Standards", "docs/standards.md"),
         ("threat-model.md", "Threat model", "docs/threat-model.md"),
+        ("release-notes.md", "Release notes", "docs/release-notes.md"),
         ("status.md", "What is built", "# Status"),
         ("capabilities.md", "What is built, one by one", "docs/capabilities.md"),
         ("cloud-capabilities.md", "Cloud capabilities", "docs/cloud-capabilities.md"),
