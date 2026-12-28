@@ -3,12 +3,12 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
 use serde_json::json;
-use stewpot_core::interfaces::McpConnector;
+use stewpot_core::interfaces::{McpConnector, ServerNotice};
 use stewpot_core::tool::{Tool, ToolError};
 use stewpot_mcp::{BrokerConfig, BrokerEvent, ClientOptions, McpBroker};
 use stewpot_protocol::{McpServerInfo, SessionId};
@@ -242,4 +242,125 @@ async fn failed_start_is_listed() {
 
     let bad = stewpot_protocol::McpServerSpec { instance: "sometimes".into(), ..fake_spec("bad", &[]) };
     assert!(broker.connect(&bad, &Default::default(), &sid("a"), "alice").await.is_err());
+}
+
+type Notice = (Vec<String>, String, ServerNotice);
+
+/// What the sessions are told, in order.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<Notice>>>);
+
+impl Told {
+    fn by(broker: &McpBroker) -> Self {
+        let told = Told::default();
+        let to = told.clone();
+        broker.watch(Arc::new(move |sessions, server, notice| to.0.lock().unwrap().push((sessions.iter().map(|s| s.0.clone()).collect(), server.into(), notice.clone()))));
+        told
+    }
+
+    /// The next notice after the first `n`.
+    async fn next(&self, n: usize) -> Notice {
+        for _ in 0..500 {
+            if let Some(t) = self.0.lock().unwrap().get(n) {
+                return t.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("nothing was told after {:?}", self.0.lock().unwrap());
+    }
+}
+
+fn why(n: &ServerNotice) -> &str {
+    match n {
+        ServerNotice::Ended { reason, .. } => reason,
+        ServerNotice::Runs => panic!("it runs"),
+    }
+}
+
+#[tokio::test]
+async fn sessions_hear_of_a_crash_and_when_it_runs_again() {
+    let broker = McpBroker::new(config());
+    let told = Told::by(&broker);
+    let spec = fake_spec("fake", &[]);
+    let a = broker.connect(&spec, &Default::default(), &sid("a"), "alice").await.unwrap();
+    let _b = broker.connect(&spec, &Default::default(), &sid("b"), "alice").await.unwrap();
+    let _c = broker.connect(&spec, &Default::default(), &sid("c"), "bob").await.unwrap();
+    // The start of the one of each owner.
+    assert_eq!((told.next(0).await.2, told.next(1).await.2), (ServerNotice::Runs, ServerNotice::Runs));
+    let _ = find(&a, "mcp.fake.echo").run(json!({"crash": true}), ctx()).await;
+    let (sessions, server, notice) = told.next(2).await;
+    assert_eq!((sessions, server.as_str()), (vec!["a".to_string(), "b".into()], "fake"), "those that use it, and not others");
+    assert!(matches!(notice, ServerNotice::Ended { ref reason, restarting: true } if reason.contains("exited")), "{notice:?}");
+    assert_eq!(told.next(3).await, (vec!["a".into(), "b".into()], "fake".into(), ServerNotice::Runs));
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_be_started_again_is_told_and_so_is_its_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken");
+    let broker = McpBroker::new(BrokerConfig { restart_initial_backoff: Duration::from_millis(20), max_restart_attempts: 2, ..config() });
+    let told = Told::by(&broker);
+    let script = format!("test -e '{}' && exit 7; exec '{}'", broken.display(), FAKE);
+    let spec = stewpot_protocol::McpServerSpec { command: Some("/bin/sh".into()), args: vec!["-c".into(), script], ..fake_spec("fake", &[]) };
+    let tools = broker.connect(&spec, &Default::default(), &sid("a"), "alice").await.unwrap();
+    std::fs::write(&broken, "").unwrap();
+    let echo = find(&tools, "mcp.fake.echo");
+    let _ = echo.run(json!({"crash": true}), ctx()).await;
+    assert!(matches!(told.next(1).await.2, ServerNotice::Ended { restarting: true, .. }));
+    assert!(matches!(told.next(2).await.2, ServerNotice::Ended { restarting: false, .. }), "not each try, only the last");
+    std::fs::remove_file(&broken).unwrap();
+    assert_eq!(run(echo, json!({"text": "again"})).await, "again");
+    assert_eq!(told.next(3).await.2, ServerNotice::Runs, "somebody used it");
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_answer_is_ended_and_started_again() {
+    // It finds out by itself, or because a call takes too long.
+    for by_itself in [true, false] {
+        let every = if by_itself { Duration::from_millis(100) } else { Duration::from_secs(600) };
+        let client = ClientOptions { request_timeout: Duration::from_secs(2), ..config().client };
+        let broker = McpBroker::new(BrokerConfig { check_every: every, answer_within: Duration::from_millis(1500), restart_initial_backoff: Duration::from_millis(20), client, ..config() });
+        let told = Told::by(&broker);
+        let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+        let pid = pid_of(&tools, "fake").await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(told.0.lock().unwrap().len(), 1, "one that answers is let alone");
+        assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"then_hangs_ms": 60_000})).await, "hangs");
+        if !by_itself {
+            let e = find(&tools, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+            assert!(matches!(e, ToolError::Failed(ref m) if m.contains("timed out")) || matches!(e, ToolError::Timeout), "{e:?}");
+        }
+        assert_eq!(why(&told.next(1).await.2), "it stopped answering");
+        assert_eq!(told.next(2).await.2, ServerNotice::Runs);
+        assert_ne!(pid_of(&tools, "fake").await, pid);
+        broker.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_at_work_is_not_taken_for_one_that_hangs() {
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_millis(50), answer_within: Duration::from_millis(100), ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    // It does one thing at a time, and does not answer anything else meanwhile.
+    assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"text": "at last", "busy_ms": 1000})).await, "at last");
+    assert_eq!(told.0.lock().unwrap().len(), 1);
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_elsewhere_that_is_gone_is_told_after_a_call() {
+    let mock = mock_http(HttpMode::default()).await;
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_millis(50), ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&http_spec("web", &mock.url), &Default::default(), &sid("a"), "alice").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(mock.rpc("ping").is_empty(), "it is not asked again and again");
+    mock.server.abort();
+    let _ = find(&tools, "mcp.web.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+    let (_, server, notice) = told.next(1).await;
+    assert!(server == "web" && why(&notice).starts_with("it cannot be reached"), "{notice:?}");
+    broker.shutdown().await;
 }

@@ -140,3 +140,20 @@ in your `config.toml`, like `stewpot run`, but cannot bring others. Runs of a sc
 
 [spec]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 [cimd]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration
+
+## When a server ends
+
+Every session that uses the server gets an event at once: its name, a short reason, and whether it is started again. The session
+goes on. The agent is told at its next step that the server ended, in Stewpot's own words, without what the server printed. Until
+the server runs again, calls to its tools fail. Another event says when it is back.
+
+- **On this computer**, Stewpot notices when the program ends. It also asks a server that has nothing to do once a minute
+  whether it still answers, and after a call that took too long. One that says nothing for 30 seconds is ended and started again. While
+  it works on a call it is not asked.
+- **Elsewhere**, Stewpot asks only after a call that failed or took too long. A server that goes away between two calls is
+  noticed by the next one.
+- Stewpot tries to start it five times, waiting longer each time. After that it stays off until an agent uses it.
+- If a server ends again and again, the session hears of the first times only. It counts as back once it has run for a minute, then
+  two, then four, up to an hour.
+
+The event is `config.loaded` with `server`.

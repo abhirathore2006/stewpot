@@ -28,7 +28,7 @@ use stewpot_core::config::{Encoding, Signal, TelemetryToml};
 use stewpot_core::user_config::Telemetry;
 use stewpot_net::{cause, guarded};
 use stewpot_protocol::guardrails::GuardOutcome;
-use stewpot_protocol::{ApprovalDecision, DecisionKind, DecisionSource, Event, EventKind, SessionId, StopReason, ToolOutcome};
+use stewpot_protocol::{ApprovalDecision, Change, DecisionKind, DecisionSource, Event, EventKind, SessionId, StopReason, ToolOutcome};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
@@ -610,6 +610,11 @@ impl Otlp {
                 why = Some(json!(what));
                 (false, json!({"stewpot.origin": origin}))
             }
+            EventKind::ConfigLoaded { server: Some(c), .. } => {
+                why = c.reason.as_ref().map(|r| json!(r));
+                let ended = c.state == stewpot_protocol::ServerChangeState::Ended;
+                (ended, json!({"stewpot.mcp.server": c.name, "stewpot.mcp.state": c.state, "stewpot.mcp.restarting": ended.then_some(c.restarting)}))
+            }
             EventKind::ConfigLoaded { items, skipped, .. } => {
                 why = Some(json!({"loaded": items, "left_out": skipped}));
                 (false, json!({"stewpot.config.loaded": items.len(), "stewpot.config.left_out": skipped.len()}))
@@ -676,6 +681,26 @@ impl Otlp {
             r["flags"] = json!(1);
         }
         st.audit.push(r);
+    }
+
+    /// A change outside of any session. Folders, hosts and programs are content, like in events, and so is
+    /// the name of the user. The rest says which one it was and how much it can do.
+    fn change_record(&self, c: &Change) -> Value {
+        let can = &c.capabilities;
+        let mut a = known(json!({
+            "stewpot.change.by": c.by, "stewpot.change.name": c.name, "stewpot.change.version": c.version, "stewpot.change.hash": c.hash,
+            "stewpot.capabilities.effect": can.effect, "stewpot.capabilities.exec": can.exec.len(), "stewpot.capabilities.network": can.network.len(),
+            "stewpot.capabilities.fs_read": can.fs_read.len(), "stewpot.capabilities.fs_write": can.fs_write.len(),
+        }));
+        if let Some(d) = self.content(|| json!({"user": c.user, "source": c.source, "capabilities": can})) {
+            a.insert("stewpot.detail".into(), d);
+        }
+        let at = OffsetDateTime::parse(&c.ts, &Rfc3339).map_or_else(|_| SystemTime::now(), SystemTime::from);
+        let word = |v: Value| v.as_str().unwrap_or_default().to_string();
+        json!({
+            "timeUnixNano": nanos(at).to_string(), "observedTimeUnixNano": nanos(SystemTime::now()).to_string(), "severityNumber": 9, "severityText": "INFO",
+            "eventName": format!("stewpot.{}.{}", word(json!(c.kind)), word(json!(c.action))), "attributes": attributes(&a),
+        })
     }
 
     /// Text or a tree of it, only if the user wants content sent. Secrets go before anything is cut,
@@ -979,6 +1004,14 @@ impl TelemetrySink for Otlp {
         }
     }
 
+    fn change(&self, c: &Change) {
+        if self.wants(Signal::Logs) {
+            let r = self.change_record(c);
+            let mut st = lock(&self.state);
+            if st.audit.len() >= KEPT { st.dropped += 1 } else { st.audit.push(r) }
+        }
+    }
+
     fn traceparent(&self, session: &SessionId, call_id: &str) -> Option<String> {
         let st = lock(&self.state);
         let c = st.calls.get(&(session.clone(), call_id.to_string()))?;
@@ -1215,6 +1248,7 @@ mod tests {
                 json!({"type": "network.refused", "host": "SECRET-HOST", "rule": "network.block SECRET-HOST"}),
                 json!({"type": "config.loaded", "source": "SECRET-PLACE", "items": ["SECRET-ITEM"], "skipped": []}),
                 json!({"type": "config.changed", "what": "SECRET-WHAT", "origin": "client"}),
+                json!({"type": "config.loaded", "source": "session", "items": [], "skipped": ["SECRET-LINE"], "server": {"name": "docs", "state": "ended", "reason": "SECRET-LAST-WORDS", "restarting": true}}),
                 json!({"type": "guardrail.checked", "at": "call", "tool": "core.shell", "results": [
                     {"name": "calm", "from": "user", "outcome": "passed"}, {"name": "strict", "from": "administrator", "outcome": "refused", "why": "SECRET-GUARD"}]}),
                 json!({"type": "sensitive.found", "found": [{"form": "card", "kind": "personal", "action": "hide", "count": 2}]}),
@@ -1261,6 +1295,9 @@ mod tests {
             assert_eq!((&mode["severityText"], attr(mode, "stewpot.mode.to"), attr(mode, "stewpot.client.id"), attr(mode, "stewpot.event.seq")),
                 (&json!("WARN"), &json!({"stringValue": "dangerous"}), &json!({"stringValue": "web"}), &json!({"intValue": "40"})));
             assert_eq!(attr(named("stewpot.network.refused"), "stewpot.network.rule"), &json!({"stringValue": "network.block"}));
+            let docs = all.iter().find(|r| !attr(r, "stewpot.mcp.server").is_null()).unwrap();
+            assert_eq!((&docs["severityText"], attr(docs, "stewpot.mcp.state"), attr(docs, "stewpot.mcp.restarting")), (&json!("WARN"), &json!({"stringValue": "ended"}), &json!({"boolValue": true})));
+            assert_eq!(docs.to_string().contains("SECRET-LAST-WORDS"), content);
             let guard = named("stewpot.guardrail.checked");
             let list = |v: &str| json!({"arrayValue": {"values": [{"stringValue": v}]}});
             assert_eq!((&guard["severityText"], attr(guard, "stewpot.guardrail.name"), attr(guard, "stewpot.guardrail.outcome")), (&json!("WARN"), &list("strict"), &list("refused")));
@@ -1276,6 +1313,32 @@ mod tests {
             let seen = lock(&got).clone();
             assert!(!seen.iter().any(|(h, _)| h.contains("/v1/metrics ")));
             assert!(seen.iter().all(|(_, b)| b.to_string().contains("kitchen")));
+        }
+    }
+
+    /// What was done to plugins and hooks is in the audit trail too (TEL-5).
+    #[tokio::test]
+    async fn changes_outside_of_sessions_are_sent_with_the_audit_trail() {
+        let change: Change = serde_json::from_value(json!({"ts": "2026-01-02T03:04:05Z", "by": "user", "user": "SECRET-USER", "kind": "plugin", "action": "installed", "name": "kit", "version": "1.0", "hash": "abc",
+            "source": "/SECRET-FOLDER", "capabilities": {"network": ["SECRET-HOST"], "exec": ["SECRET-ONE", "SECRET-TWO"], "effect": "mutating"}})).unwrap();
+        for (logs, content) in [(true, false), (true, true), (false, true)] {
+            let (mut to, got) = collector(Some("200 OK")).await;
+            to.include_content = content;
+            to.signals = if logs { vec![Signal::Logs] } else { vec![Signal::Traces] };
+            let o = Otlp::start(to, Arc::new(EnvSecrets::new()), vec![]);
+            o.change(&change);
+            o.flush().await;
+            let seen = lock(&got).clone();
+            if !logs {
+                assert!(seen.is_empty(), "nobody asked for it");
+                continue;
+            }
+            let r = &seen[0].1["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+            let s = |v: &str| json!({"stringValue": v});
+            assert_eq!((&r["eventName"], &r["timeUnixNano"]), (&json!("stewpot.plugin.installed"), &json!("1767323045000000000")));
+            assert_eq!(["change.name", "change.hash", "change.by", "capabilities.effect"].map(|k| attr(r, &format!("stewpot.{k}"))), [&s("kit"), &s("abc"), &s("user"), &s("mutating")]);
+            assert_eq!(attr(r, "stewpot.capabilities.exec"), &json!({"intValue": "2"}));
+            assert_eq!(["USER", "FOLDER", "HOST", "ONE"].map(|w| r.to_string().contains(&format!("SECRET-{w}"))), [content; 4]);
         }
     }
 

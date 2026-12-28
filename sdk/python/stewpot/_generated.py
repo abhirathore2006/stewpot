@@ -731,6 +731,99 @@ class CapabilityDecl(_CapabilityDeclOptional):
     effect: Effect
 
 
+class _ChangeOptional(TypedDict, total=False):
+    #: Version, of a plugin.
+    version: Optional[str]
+
+
+class Change(_ChangeOptional):
+    """One change to a plugin or hook."""
+
+    #: When, RFC 3339.
+    ts: str
+
+    #: Who did it: `user` for the one at the command line of that computer, otherwise the ID of a client.
+    by: str
+
+    #: Name that user has on the computer.
+    user: str
+
+    #: What was changed.
+    kind: ChangeKind
+
+    #: What was done.
+    action: ChangeAction
+
+    #: Name of the plugin, or the event of the hook.
+    name: str
+
+    #: Hash of its files, or of the hook with the files it runs.
+    hash: str
+
+    #: Folder or file it came from.
+    source: str
+
+    #: What it can do.
+    capabilities: ChangeCapabilities
+
+
+# What was done.
+ChangeAction = Literal[
+    "installed",  # Installed, which approves what it can do.
+    "updated",  # Installed over another version of itself.
+    "enabled",  # Turned on.
+    "disabled",  # Turned off.
+    "removed",  # Removed.
+    "approved",  # Approved.
+    "revoked",  # An approval was taken back.
+]
+
+
+class ChangeCapabilities(TypedDict, total=False):
+    """What a plugin or hook can do."""
+
+    #: The most severe effect of its tools.
+    effect: Optional[Effect]
+
+    #: Programs it may start. For a hook the program, without its arguments, and the files that were approved with it.
+    exec: List[str]
+
+    #: Where it may read files.
+    fs_read: List[str]
+
+    #: Where it may change files.
+    fs_write: List[str]
+
+    #: Hosts it may contact.
+    network: List[str]
+
+
+# What was changed.
+ChangeKind = Literal[
+    "plugin",  # A plugin.
+    "hook",  # A hook of Claude Code or Codex that a project or the user has.
+]
+
+
+class ChangeListParams(TypedDict, total=False):
+    """`change/list` parameters."""
+
+    #: At most this many, 1 to 1000. Default 100.
+    limit: Optional[int]
+
+
+class _ChangeListResultOptional(TypedDict, total=False):
+    #: There are older ones.
+    more: bool
+
+
+class ChangeListResult(_ChangeListResultOptional):
+    """`change/list` result."""
+
+    #: The changes, the newest first.
+    changes: List[Change]
+
+
 # Why checks ran.
 CheckMoment = Literal[
     "done",  # The agent wants to end a turn in which files changed.
@@ -1859,6 +1952,9 @@ class EventConfigChanged(EventBase):
 
 
 class _EventConfigLoadedOptional(TypedDict, total=False):
+    #: An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then.
+    server: Optional[ServerChange]
+
     #: Items skipped, each with its reason (XH-12).
     skipped: List[str]
 
@@ -4581,6 +4677,31 @@ class ScratchUsage(_ScratchUsageOptional):
     total_bytes: int
 
 
+class _ServerChangeOptional(TypedDict, total=False):
+    #: Why it ended, short. It can hold what the server printed, so it is not to be trusted.
+    reason: Optional[str]
+
+    #: It ended and is started again. If not, the next use of it does that.
+    restarting: bool
+
+
+class ServerChange(_ServerChangeOptional):
+    """An MCP server of a running session that ended or runs again."""
+
+    #: Name of the server.
+    name: str
+
+    #: What became of it.
+    state: ServerChangeState
+
+
+# What became of an MCP server.
+ServerChangeState = Literal[
+    "ended",  # It ended, cannot be reached or does not answer.
+    "back",  # It runs again.
+]
+
+
 class ServerInfo(TypedDict):
     """Server identity."""
 
@@ -5900,6 +6021,7 @@ METHODS: Dict[str, MethodSpec] = {
     "attempt/get": MethodSpec("AttemptGetParams", "AttemptsInfo", "read_events"),
     "attempt/list": MethodSpec("AttemptListParams", "AttemptListResult", "read_events"),
     "attempt/start": MethodSpec("AttemptStartParams", "AttemptsInfo", "send_turns"),
+    "change/list": MethodSpec("ChangeListParams", "ChangeListResult", "manage_config"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
@@ -6117,6 +6239,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["attempt/start"], params: AttemptStartParams
     ) -> AttemptsInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["change/list"], params: Optional[ChangeListParams] = None
+    ) -> ChangeListResult: ...
 
     @overload
     async def request(

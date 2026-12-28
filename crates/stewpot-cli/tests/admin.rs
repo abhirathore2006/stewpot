@@ -812,3 +812,40 @@ fn attempts_keep_to_the_limits_of_the_administrator() {
     let e = start(&mut Client::new(&c), json!({})).unwrap_err();
     assert!(e.contains("own copy"), "{e}");
 }
+
+/// What is done to plugins and hooks at the command line is shown, and the administrator's collector
+/// gets it where the audit log is on (TEL-5).
+#[test]
+fn changes_to_plugins_and_hooks_are_shown_and_sent() {
+    let (theirs, got) = collector();
+    let c = Computer::new("");
+    let admin = |signals: &str| c.admin(&format!("[telemetry]\nendpoint = \"{theirs}\"\nallow_internal = true\nsignals = [{signals}]\n"));
+    admin("\"traces\", \"logs\"");
+    let kit = c.at("kit");
+    std::fs::create_dir_all(&kit).unwrap();
+    std::fs::write(kit.join("stewpot-plugin.toml"), "api_version = 1\nname = \"kit\"\nversion = \"1.0.0\"\n[capabilities]\nexec = [\"git\"]\nnetwork = [\"plums.example\"]\n").unwrap();
+    let (ok, said) = c.say(&["plugin", "install", "--yes", kit.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let all = arrived(&got);
+    let logs: Vec<_> = all.iter().filter(|(h, _)| h.starts_with("post /v1/logs ")).collect();
+    assert!(logs.len() == 1 && logs[0].1.contains("stewpot.plugin.installed") && !logs[0].1.contains("plums"), "{all:?}");
+
+    std::fs::create_dir_all(c.at("ws/.claude")).unwrap();
+    let hooks = json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "TOKEN=walnut true --key walnut"}]}]}});
+    std::fs::write(c.at("ws/.claude/settings.json"), hooks.to_string()).unwrap();
+    assert!(c.say(&["trust"]).0);
+    let (ok, said) = c.say(&["hooks", "approve", "--all"]);
+    assert!(ok && said.contains("(approved)"), "{said}");
+    assert!(arrived(&got).iter().any(|(_, b)| b.contains("stewpot.hook.approved")));
+
+    // Without the audit log nothing is sent, and it is recorded all the same.
+    admin("\"traces\"");
+    assert!(c.say(&["plugin", "disable", "kit"]).0);
+    assert!(arrived(&got).is_empty());
+    let (ok, said) = c.say(&["changes"]);
+    let at = |w: &str| said.find(w).unwrap_or_else(|| panic!("no {w}: {said}"));
+    assert!(ok && at("disabled plugin kit 1.0.0, by ") < at("approved hook on PreToolUse") && at("approved hook on") < at("installed plugin kit") && said.contains("runs git; contacts plums.example") && !said.contains("walnut"), "{said}");
+    let (_, one) = c.say(&["changes", "--limit", "1", "--json"]);
+    let one: Value = serde_json::from_str(&one).unwrap();
+    assert!(one["changes"].as_array().unwrap().len() == 1 && one["changes"][0]["action"] == "disabled" && one["more"] == true, "{one}");
+}

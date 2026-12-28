@@ -85,7 +85,13 @@ The **audit log** is sent only if asked for. Each record is an event of the sess
 tool, the rule or guardrail and what it decided, the mode, the client that asked, and `stewpot.event.seq`, its number in the log,
 where the rest is. In a session of an [external agent](external-agents.md), each record names it as `stewpot.external.agent`; how it was
 started, what it says and what it asks for are content. Refusals, a session without a sandbox and dangerous mode have the
-severity `WARN`. Reasons, hosts, folders and the names of what was loaded are content.
+severity `WARN`. Reasons, hosts, folders and the names of what was loaded are content. When an [MCP server](mcp.md#when-a-server-ends)
+ends or is back, `config.loaded` has `stewpot.mcp.server` and `stewpot.mcp.state`; why it ended is content.
+
+What was done to [plugins and hooks](hooks-and-plugins.md#what-was-changed-and-by-whom) belongs to no session. Those records are
+`stewpot.plugin.installed`, `updated`, `enabled`, `disabled` and `removed`, and `stewpot.hook.approved` and `revoked`, with the name, the
+version, the hash, the effect, and how many programs, hosts and folders it may use. Which ones, where it came from and the name of the
+user are content. The command that makes the change sends them. If the collector does not answer, only the record on the computer has it.
 
 **`--include-content`** adds the reasons and hosts to the audit log, your message and the final answer to `invoke_agent`, and the input and output to `execute_tool`,
 each up to 16 KiB. Stored model keys, the collector's headers, and the values of variables whose names contain `KEY`, `TOKEN`,

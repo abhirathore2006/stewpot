@@ -1395,6 +1395,201 @@
       ],
       "type": "object"
     },
+    "Change": {
+      "description": "One change to a plugin or hook.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ChangeAction",
+          "description": "What was done."
+        },
+        "by": {
+          "description": "Who did it: `user` for the one at the command line of that computer, otherwise the ID of a client.",
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ChangeCapabilities",
+          "description": "What it can do."
+        },
+        "hash": {
+          "description": "Hash of its files, or of the hook with the files it runs.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChangeKind",
+          "description": "What was changed."
+        },
+        "name": {
+          "description": "Name of the plugin, or the event of the hook.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Folder or file it came from.",
+          "type": "string"
+        },
+        "ts": {
+          "description": "When, RFC 3339.",
+          "type": "string"
+        },
+        "user": {
+          "description": "Name that user has on the computer.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Version, of a plugin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ts",
+        "by",
+        "user",
+        "kind",
+        "action",
+        "name",
+        "hash",
+        "source",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "ChangeAction": {
+      "description": "What was done.",
+      "oneOf": [
+        {
+          "const": "installed",
+          "description": "Installed, which approves what it can do.",
+          "type": "string"
+        },
+        {
+          "const": "updated",
+          "description": "Installed over another version of itself.",
+          "type": "string"
+        },
+        {
+          "const": "enabled",
+          "description": "Turned on.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Turned off.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "Removed.",
+          "type": "string"
+        },
+        {
+          "const": "approved",
+          "description": "Approved.",
+          "type": "string"
+        },
+        {
+          "const": "revoked",
+          "description": "An approval was taken back.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChangeCapabilities": {
+      "description": "What a plugin or hook can do.",
+      "properties": {
+        "effect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Effect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most severe effect of its tools."
+        },
+        "exec": {
+          "description": "Programs it may start. For a hook the program, without its arguments, and the files that were approved with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fs_read": {
+          "description": "Where it may read files.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fs_write": {
+          "description": "Where it may change files.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "network": {
+          "description": "Hosts it may contact.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ChangeKind": {
+      "description": "What was changed.",
+      "oneOf": [
+        {
+          "const": "plugin",
+          "description": "A plugin.",
+          "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "A hook of Claude Code or Codex that a project or the user has.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChangeListParams": {
+      "description": "`change/list` parameters.",
+      "properties": {
+        "limit": {
+          "description": "At most this many, 1 to 1000. Default 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ChangeListResult": {
+      "description": "`change/list` result.",
+      "properties": {
+        "changes": {
+          "description": "The changes, the newest first.",
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "There are older ones.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "changes"
+      ],
+      "type": "object"
+    },
     "CheckMoment": {
       "description": "Why checks ran.",
       "oneOf": [
@@ -3493,6 +3688,17 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "server": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ServerChange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then."
             },
             "skipped": {
               "description": "Items skipped, each with its reason (XH-12).",
@@ -8856,6 +9062,50 @@
       ],
       "type": "object"
     },
+    "ServerChange": {
+      "description": "An MCP server of a running session that ended or runs again.",
+      "properties": {
+        "name": {
+          "description": "Name of the server.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it ended, short. It can hold what the server printed, so it is not to be trusted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restarting": {
+          "description": "It ended and is started again. If not, the next use of it does that.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/ServerChangeState",
+          "description": "What became of it."
+        }
+      },
+      "required": [
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ServerChangeState": {
+      "description": "What became of an MCP server.",
+      "oneOf": [
+        {
+          "const": "ended",
+          "description": "It ended, cannot be reached or does not answer.",
+          "type": "string"
+        },
+        {
+          "const": "back",
+          "description": "It runs again.",
+          "type": "string"
+        }
+      ]
+    },
     "ServerInfo": {
       "description": "Server identity.",
       "properties": {
@@ -11719,6 +11969,17 @@
         "$ref": "#/$defs/AttemptsInfo"
       },
       "scope": "send_turns"
+    },
+    "change/list": {
+      "about": "Plugins and hooks that were installed, approved or taken back, with when and by whom.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ChangeListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ChangeListResult"
+      },
+      "scope": "manage_config"
     },
     "config/explain": {
       "about": "What a session loaded, from where, and what was left out.",

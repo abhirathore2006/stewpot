@@ -23,6 +23,7 @@ from ._generated import (
     AttemptSpec,
     AttemptsInfo,
     Budgets,
+    ChangeListResult,
     ConfigExplainResult,
     ConfigGetResult,
     ContextGetResult,
@@ -373,6 +374,19 @@ class SessionAttempts:
         `attempt/diff`, needs the `read_events` scope.
         """
         return cast(AttemptDiffResult, await self._client.request("attempt/diff", {"session_id": self._id, "attempts_id": attempts_id, **_given({"against": against, "files": files})}))
+
+
+class Changes:
+    """``client.changes``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def list(self, *, limit: Optional[int] = None) -> ChangeListResult:
+        """Plugins and hooks that were installed, approved or taken back, with when and by whom.
+        `change/list`, needs the `manage_config` scope.
+        """
+        return cast(ChangeListResult, await self._client.request("change/list", _given({"limit": limit})))
 
 
 class Config:
@@ -1435,6 +1449,7 @@ class ClientApi:
         self.artifacts = Artifacts(client)
         self.attachments = Attachments(client)
         self.attempts = Attempts(client)
+        self.changes = Changes(client)
         self.config = Config(client)
         self.context = Context(client)
         self.copies = Copies(client)
@@ -1570,6 +1585,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "attempt/get": ("attempts.get", None),
     "attempt/list": ("attempts.list", None),
     "attempt/start": ("attempts.start", None),
+    "change/list": ("changes.list", None),
     "config/explain": ("config.explain", "config.explain"),
     "config/get": ("config.get", "config.get"),
     "context/get": ("context.get", "context.get"),

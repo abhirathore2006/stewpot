@@ -616,6 +616,12 @@ impl App {
                 self.info.model = model.clone();
                 self.mode = *mode;
             }
+            k @ EventKind::ConfigLoaded { server: Some(_), .. } => {
+                if let Some((told, bad)) = stewpot_protocol::server_shown(k) {
+                    let told = clean(&told);
+                    if bad { self.say(vec![colored(told, Color::Ember)]) } else { self.note(&told) }
+                }
+            }
             EventKind::ConfigLoaded { skipped, .. } if live => {
                 for s in skipped {
                     self.note(&format!("Skipped {s}"));

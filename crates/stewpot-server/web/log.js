@@ -18,6 +18,7 @@ function noteOf(info) {
     'subagent.started': (e) => ({ text: `Started subagent ${e.name}: ${firstLine(e.task)}`, more: { session: e.subagent } }),
     'subagent.finished': (e) => ({ text: `Subagent ${e.ok ? 'finished' : 'failed'}: ${firstLine(e.summary)}`, look: e.ok ? '' : 'bad', more: { session: e.subagent } }),
     'mode.changed': (e) => loud(`Mode changed from ${e.from} to ${e.to}`),
+    'config.loaded': (e) => Logic.serverNote(e.server),
     'config.changed': (e) => (/^model: /.test(e.what) ? loud(`Model changed from ${e.what.slice(7)}`) : null),
     'lsp.diagnostics': (e) => { const text = lspText(e); return text && { text, look: e.errors.length ? 'bad' : '' }; },
     'instructions.loaded': (e) => quiet(`Follows ${e.path}${e.again ? ', which changed' : ''}`),

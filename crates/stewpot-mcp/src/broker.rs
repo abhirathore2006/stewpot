@@ -16,7 +16,8 @@
 //! wrapped tools (MCP-27).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -24,7 +25,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stewpot_core::confine::ServerRun;
-use stewpot_core::interfaces::McpConnector;
+use stewpot_core::interfaces::{McpConnector, ServerNotice, ServerWatch};
 use stewpot_core::questions::{Answer, AskUser, Question};
 use stewpot_core::tool::Tool;
 use stewpot_protocol::{McpServerInfo, McpServerSpec, SessionId};
@@ -53,6 +54,10 @@ pub struct BrokerConfig {
     pub max_restart_attempts: u32,
     /// An instance that ran this long before crashing starts its backoff afresh.
     pub stable_after: Duration,
+    /// How often a server on this computer that has nothing to do is asked whether it still answers.
+    pub check_every: Duration,
+    /// How long it has for that answer.
+    pub answer_within: Duration,
     /// Whose sign-ins those in `client` are. Sessions of others go without. `None`: everyone's.
     pub sign_ins_of: Option<String>,
     /// Client settings.
@@ -68,6 +73,8 @@ impl Default for BrokerConfig {
             restart_max_backoff: Duration::from_secs(60),
             max_restart_attempts: 5,
             stable_after: Duration::from_secs(60),
+            check_every: Duration::from_secs(60),
+            answer_within: Duration::from_secs(30),
             sign_ins_of: None,
             client: ClientOptions::default(),
         }
@@ -190,6 +197,9 @@ struct Instance {
     per_session: bool,
     config: BrokerConfig,
     events: broadcast::Sender<BrokerEvent>,
+    watch: Arc<OnceLock<ServerWatch>>,
+    /// Calls it works on, those that wait for the user too.
+    calls: AtomicUsize,
     semaphore: Arc<Semaphore>,
     start_lock: tokio::sync::Mutex<()>,
     st: Mutex<InstState>,
@@ -200,7 +210,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Instance {
+    /// Never with the state locked: it is read here, and by who is told.
     fn emit(&self, e: BrokerEvent) {
+        if let Some(watch) = self.watch.get() {
+            let ended = |reason: &String, restarting| ServerNotice::Ended { reason: reason.clone(), restarting };
+            let notice = match &e {
+                BrokerEvent::Crashed { reason, .. } => Some(ended(reason, true)),
+                BrokerEvent::RestartFailed { reason, gave_up: true, .. } => Some(ended(reason, false)),
+                // After a crash, and also when somebody uses it after the last try.
+                BrokerEvent::Started { .. } => Some(ServerNotice::Runs),
+                _ => None,
+            };
+            if let Some(n) = notice {
+                watch(&self.sessions(), &self.name, &n);
+            }
+        }
         let _ = self.events.send(e);
     }
 
@@ -357,6 +381,43 @@ impl Instance {
         }
     }
 
+    /// Mark the connection as gone, tell the sessions and start the server again.
+    async fn crashed(self: Arc<Self>, client: Arc<McpClient>, generation: u64, reason: String) {
+        let sessions = {
+            let mut st = lock(&self.st);
+            // It was stopped, or somebody else saw it first.
+            if st.generation != generation || st.client.is_none() {
+                return;
+            }
+            st.client = None;
+            st.state = ServerState::Failed;
+            st.last_error = Some(reason.clone());
+            st.sessions.keys().cloned().collect::<Vec<_>>()
+        };
+        tracing::warn!(server = %self.name, "MCP server crashed: {reason}");
+        self.emit(BrokerEvent::Crashed { owner: self.owner.clone(), server: self.name.clone(), sessions, reason });
+        client.shutdown().await;
+        drop(client);
+        self.restart_loop(generation).await;
+    }
+
+    /// Ask a server that has nothing to do whether it still answers. One that works on a call may be
+    /// too busy for that, and the end of that call asks again.
+    async fn check(self: Arc<Self>, client: Arc<McpClient>, generation: u64) {
+        if client.is_closed() || self.calls.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        // Any answer will do, also that it does not know the question.
+        let why = match client.request("ping", None, &CallOptions { timeout: Some(self.config.answer_within), ..Default::default() }).await {
+            Err(McpError::Timeout) => "it stopped answering".to_string(),
+            Err(McpError::Transport(e)) => format!("it cannot be reached: {e}"),
+            _ => return,
+        };
+        if self.calls.load(Ordering::SeqCst) == 0 {
+            self.crashed(client, generation, why).await;
+        }
+    }
+
     /// Shut down if still unused since `epoch`.
     async fn idle_stop(&self, epoch: u64) {
         let client = {
@@ -432,33 +493,21 @@ async fn monitor_inner(inst: Arc<Instance>, client: Arc<McpClient>, generation: 
         if let Some(r) = rx.borrow_and_update().clone() {
             break r;
         }
-        if rx.changed().await.is_err() {
-            return;
+        tokio::select! {
+            changed = rx.changed() => if changed.is_err() {
+                return;
+            },
+            // One elsewhere is asked only after a call that failed: each question would be a request.
+            _ = tokio::time::sleep(inst.config.check_every), if client.pid().is_some() => {
+                let check = inst.clone().check(client.clone(), generation);
+                tokio::spawn(check);
+            }
         }
     };
     if reason.intentional {
         return;
     }
-    let sessions = {
-        let mut st = lock(&inst.st);
-        if st.generation != generation {
-            return;
-        }
-        st.client = None;
-        st.state = ServerState::Failed;
-        st.last_error = Some(reason.message.clone());
-        st.sessions.keys().cloned().collect::<Vec<_>>()
-    };
-    tracing::warn!(server = %inst.name, "MCP server crashed: {}", reason.message);
-    inst.emit(BrokerEvent::Crashed {
-        owner: inst.owner.clone(),
-        server: inst.name.clone(),
-        sessions,
-        reason: reason.message,
-    });
-    client.shutdown().await;
-    drop(client);
-    inst.restart_loop(generation).await;
+    inst.crashed(client, generation, reason.message).await;
 }
 
 /// One session's handle on an instance; what that session's tools call through.
@@ -522,9 +571,34 @@ impl SessionHandle {
         // Held until the call ends, but not while the user thinks.
         let place = Arc::new(Mutex::new(Some(permit)));
         let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), semaphore: inst.semaphore.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
+        let busy = Busy::new(inst);
         let r = client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask }).await;
+        drop(busy);
         lock(&place).take();
+        // The call was too slow, or the server is gone. The caller does not wait for the difference.
+        if matches!(r, Err(McpError::Timeout | McpError::Transport(_))) {
+            let generation = lock(&inst.st).generation;
+            if inst.live_client().is_some_and(|c| Arc::ptr_eq(&c, &client)) {
+                tokio::spawn(inst.clone().check(client, generation));
+            }
+        }
         r
+    }
+}
+
+/// Counts a call while it is made.
+struct Busy(Arc<Instance>);
+
+impl Busy {
+    fn new(inst: &Arc<Instance>) -> Self {
+        inst.calls.fetch_add(1, Ordering::SeqCst);
+        Busy(inst.clone())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.calls.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -554,6 +628,7 @@ struct BrokerInner {
     config: BrokerConfig,
     instances: Mutex<HashMap<InstanceKey, Arc<Instance>>>,
     events: broadcast::Sender<BrokerEvent>,
+    watch: Arc<OnceLock<ServerWatch>>,
 }
 
 /// Owns MCP server instances and hands each session its wrapped tools.
@@ -627,7 +702,7 @@ impl McpBroker {
     /// A broker with `config`.
     pub fn new(config: BrokerConfig) -> Self {
         let (events, _) = broadcast::channel(256);
-        McpBroker { inner: Arc::new(BrokerInner { config, instances: Mutex::new(HashMap::new()), events }) }
+        McpBroker { inner: Arc::new(BrokerInner { config, instances: Mutex::new(HashMap::new()), events, watch: Default::default() }) }
     }
 
     /// Receive lifecycle events.
@@ -671,6 +746,8 @@ impl McpBroker {
                         per_session,
                         config,
                         events: self.inner.events.clone(),
+                        watch: self.inner.watch.clone(),
+                        calls: AtomicUsize::new(0),
                         semaphore: Arc::new(Semaphore::new(self.inner.config.max_concurrency.max(1))),
                         start_lock: tokio::sync::Mutex::new(()),
                         st: Mutex::new(InstState {
@@ -759,6 +836,10 @@ impl McpConnector for McpBroker {
 
     fn list(&self, owner: &str) -> Vec<McpServerInfo> {
         McpBroker::list(self, owner)
+    }
+
+    fn watch(&self, watch: ServerWatch) {
+        let _ = self.inner.watch.set(watch);
     }
 }
 

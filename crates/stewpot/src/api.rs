@@ -252,6 +252,20 @@ impl SessionAttempts<'_> {
     }
 }
 
+/// `client.changes()`
+#[derive(Clone, Copy, Debug)]
+pub struct Changes<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Changes<'_> {
+    /// Plugins and hooks that were installed, approved or taken back, with when and by whom.
+    /// `change/list`, needs the `manage_config` scope.
+    pub async fn list(&self, params: p::ChangeListParams) -> Result<p::ChangeListResult, Error> {
+        self.client.ask("change/list", serde_json::to_value(params)?).await
+    }
+}
+
 /// `client.config()`
 #[derive(Clone, Copy, Debug)]
 pub struct Config<'a> {
@@ -1170,6 +1184,11 @@ impl Client {
         Attempts { client: self }
     }
 
+    /// The functions about changes.
+    pub fn changes(&self) -> Changes<'_> {
+        Changes { client: self }
+    }
+
     /// The functions about config.
     pub fn config(&self) -> Config<'_> {
         Config { client: self }
@@ -1616,6 +1635,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("attempt/get", "attempts.get", None),
     ("attempt/list", "attempts.list", None),
     ("attempt/start", "attempts.start", None),
+    ("change/list", "changes.list", None),
     ("config/explain", "config.explain", Some("config.explain")),
     ("config/get", "config.get", Some("config.get")),
     ("context/get", "context.get", Some("context.get")),

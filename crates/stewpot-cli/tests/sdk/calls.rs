@@ -32,6 +32,7 @@ pub async fn call(client: &Client, session: Option<&Session>, name: &str, params
         (None, "attempts.get") => give(Box::pin(client.attempts().get(one::<String>(&params, "attempts_id")?)).await),
         (None, "attempts.list") => give(Box::pin(client.attempts().list(whole(params, "")?)).await),
         (None, "attempts.start") => give(Box::pin(client.attempts().start(whole(params, "")?)).await),
+        (None, "changes.list") => give(Box::pin(client.changes().list(whole(params, "")?)).await),
         (None, "config.explain") => give(Box::pin(client.config().explain(&one(&params, "session_id")?)).await),
         (None, "config.get") => give(Box::pin(client.config().get(&one(&params, "session_id")?)).await),
         (None, "context.get") => give(Box::pin(client.context().get(&one(&params, "session_id")?)).await),

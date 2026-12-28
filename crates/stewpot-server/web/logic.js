@@ -489,8 +489,22 @@ const Logic = (() => {
     return btoa(s);
   }
 
+  /** An MCP server of a session ended or runs again. */
+  function serverNote(c) {
+    if (!c) return null;
+    if (c.state === 'back') return { text: `MCP server ${c.name} runs again`, look: 'loud' };
+    return { text: `MCP server ${c.name} ended and ${c.restarting ? 'is started again' : 'stays off until it is used'}${c.reason ? `: ${c.reason}` : ''}`, look: 'bad' };
+  }
+
+  /** A change to a plugin or hook: what was done, and what it can do. */
+  function changeText(c) {
+    const did = c.kind === 'hook' ? `Hook on ${c.name} ${c.action === 'revoked' ? 'no longer approved' : c.action}` : `Plugin ${c.name}${c.version ? ` ${c.version}` : ''} ${c.action}`;
+    const can = [['Runs', 'exec'], ['Contacts', 'network'], ['Reads files in', 'fs_read'], ['Changes files in', 'fs_write']].filter(([, k]) => c.capabilities[k]?.length).map(([w, k]) => `${w} ${c.capabilities[k].join(', ')}.`);
+    return { did, by: c.by === 'user' ? c.user : `client ${c.by}`, can: can.join(' ') };
+  }
+
   return {
-    wav, base64, attemptState, fileDid, changedLines, checkWord, attemptCost,
+    serverNote, changeText, wav, base64, attemptState, fileDid, changedLines, checkWord, attemptCost,
     lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
     sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };

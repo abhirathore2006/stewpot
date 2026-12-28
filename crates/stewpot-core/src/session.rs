@@ -406,6 +406,8 @@ pub struct Session {
     pub(crate) external: tokio::sync::Mutex<Option<crate::external_agents::Open>>,
     /// Its language servers.
     pub(crate) lsp: crate::lsp::Lsp,
+    /// Its MCP servers that ended while it ran.
+    pub(crate) servers: Mutex<HashMap<String, crate::servers::Told>>,
     /// Files the calls of this step read or changed, for the instructions of their folders.
     pub(crate) touched: Mutex<std::collections::BTreeSet<PathBuf>>,
     /// Stops the side question that is being answered.
@@ -1146,6 +1148,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         system_prompt: prompt.clone(),
         external: Default::default(),
         lsp: crate::lsp::Lsp::new(lsp_servers),
+        servers: Default::default(),
         touched: Default::default(),
         aside: Default::default(),
         approvals: Mutex::new(HashMap::new()),
@@ -1208,9 +1211,13 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
                     .iter()
                     .map(|i| format!("{}:{} ({}): {}", i.kind, i.name, i.origin, i.note.clone().unwrap_or_default()))
                     .collect(),
+                server: None,
             },
             EventMeta::default(),
         );
+    }
+    if resumed {
+        crate::servers::opened(&session);
     }
     if let OpenKind::Resume { confirm_dangerous: false } = kind {
         if lock(&session.meta).params.mode == Some(Mode::Dangerous) && mode == Mode::Manual {

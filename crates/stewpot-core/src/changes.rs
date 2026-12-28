@@ -1,0 +1,162 @@
+//! The record of what was done to plugins and hooks (TEL-5). That happens outside of any session, so
+//! no session log has it. It is one file that only grows, in Stewpot's own folder, which no tool and no
+//! sandboxed command of an agent can write.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, ChangeListParams, ChangeListResult};
+
+use crate::import::{Approvals, FoundHook};
+use crate::plugins::{err, PluginError};
+
+const FILE: &str = "changes.jsonl";
+/// How much of the end of the file is read.
+const MAX_READ: u64 = 8 << 20;
+/// Entries of a list in one change, and characters of a text. A manifest can hold anything.
+const MAX_ITEMS: usize = 100;
+const MAX_TEXT: usize = 300;
+
+fn cut(s: &str) -> String {
+    s.chars().take(MAX_TEXT).collect()
+}
+
+/// A change by the user at the command line. Nothing else can make one.
+pub(crate) fn new(kind: ChangeKind, action: ChangeAction, name: &str, hash: &str, source: &str, can: ChangeCapabilities) -> Change {
+    let some = |l: Vec<String>| l.iter().take(MAX_ITEMS).map(|s| cut(s)).collect();
+    let capabilities = ChangeCapabilities { fs_read: some(can.fs_read), fs_write: some(can.fs_write), network: some(can.network), exec: some(can.exec), effect: can.effect };
+    Change { ts: crate::ids::now(), by: "user".into(), user: user(), kind, action, name: cut(name), version: None, hash: hash.into(), source: cut(source), capabilities }
+}
+
+/// Name of the user of this process, from the system and not from a variable that a caller can set.
+fn user() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0 as libc::c_char; 4096];
+        // SAFETY: `pw` is plain pointers and numbers, for which zero is valid. What it points to is in
+        // `buf`, which outlives the reading.
+        unsafe {
+            let (mut pw, mut found): (libc::passwd, *mut libc::passwd) = (std::mem::zeroed(), std::ptr::null_mut());
+            if libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found) == 0 && !found.is_null() {
+                return std::ffi::CStr::from_ptr(pw.pw_name).to_string_lossy().into_owned();
+            }
+            format!("uid {}", libc::getuid())
+        }
+    }
+    #[cfg(not(unix))]
+    std::env::var("USERNAME").unwrap_or_default()
+}
+
+fn open(data_dir: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(data_dir)?;
+    let mut o = OpenOptions::new();
+    o.create(true).append(true).read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(data_dir.join(FILE))
+}
+
+fn write(f: &mut File, changes: &[Change]) -> std::io::Result<()> {
+    let mut lines = String::new();
+    // A line that was cut off by a crash must not take the next one with it.
+    if f.seek(SeekFrom::End(-1)).is_ok() {
+        let mut last = [0];
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            lines.push('\n');
+        }
+    }
+    for c in changes {
+        lines += &serde_json::to_string(c)?;
+        lines.push('\n');
+    }
+    // In one piece, so that two processes do not mix theirs.
+    f.write_all(lines.as_bytes())?;
+    f.sync_data()
+}
+
+/// The newest changes first.
+pub(crate) fn list(data_dir: &Path, p: &ChangeListParams) -> std::io::Result<ChangeListResult> {
+    let limit = p.limit.unwrap_or(100).clamp(1, 1000) as usize;
+    let mut f = match File::open(data_dir.join(FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        f => f?,
+    };
+    let start = f.metadata()?.len().saturating_sub(MAX_READ);
+    f.seek(SeekFrom::Start(start))?;
+    // One that this version does not know is left out, and so is half a line at the start.
+    let lines = BufReader::new(f).split(b'\n').collect::<Result<Vec<_>, _>>()?;
+    let mut changes: Vec<Change> = lines.iter().rev().filter_map(|l| serde_json::from_slice(l).ok()).take(limit + 1).collect();
+    let more = changes.len() > limit || start > 0;
+    changes.truncate(limit);
+    Ok(ChangeListResult { changes, more })
+}
+
+impl crate::Engine {
+    /// Do something that has to be recorded. It is not done when the record cannot be opened.
+    pub(crate) fn recorded<T>(&self, run: impl FnOnce(&Path) -> Result<(T, Vec<Change>), PluginError>) -> Result<T, PluginError> {
+        let dir = &self.config().data_dir;
+        let mut f = open(dir).map_err(|e| err(format!("nothing was changed, because the record of changes cannot be written: {e}")))?;
+        let (out, changes) = run(dir)?;
+        if !changes.is_empty() {
+            write(&mut f, &changes).map_err(|e| err(format!("it was done, but could not be recorded: {e}")))?;
+        }
+        for t in &self.config().telemetry {
+            changes.iter().for_each(|c| t.change(c));
+        }
+        Ok(out)
+    }
+
+    /// Approve hooks as they are now, or with `on` false take the approval back (XH-9).
+    pub fn hooks_approve(&self, hooks: &[FoundHook], on: bool) -> Result<(), PluginError> {
+        self.recorded(|dir| {
+            let approvals = Approvals::new(dir);
+            let had = approvals.list();
+            let new: Vec<&FoundHook> = hooks.iter().filter(|h| had.contains(&h.id) != on).collect();
+            approvals.set(&new.iter().map(|h| h.id.clone()).collect::<Vec<_>>(), on).map_err(|e| err(e.to_string()))?;
+            let action = if on { ChangeAction::Approved } else { ChangeAction::Revoked };
+            Ok(((), new.into_iter().map(|h| new_hook(action, h)).collect()))
+        })
+    }
+}
+
+fn new_hook(action: ChangeAction, h: &FoundHook) -> Change {
+    // Only the program: arguments and variables set before it can hold a key.
+    let program = h.def.command.split_whitespace().find(|w| !w.contains('=')).unwrap_or_default().to_string();
+    let exec = std::iter::once(program).chain(h.def.extra.pinned.iter().map(|(f, _)| f.display().to_string())).collect();
+    new(ChangeKind::Hook, action, &h.def.event, &h.id, &h.file.display().to_string(), ChangeCapabilities { exec, ..Default::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_only_grows_and_survives_half_a_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = |limit| super::list(dir.path(), &ChangeListParams { limit }).unwrap();
+        assert_eq!(list(None), Default::default());
+        let one = |name: &str| new(ChangeKind::Plugin, ChangeAction::Installed, name, "h", "/x", Default::default());
+        write(&mut open(dir.path()).unwrap(), &[one("a"), one("b")]).unwrap();
+        let file = dir.path().join(FILE);
+        let before = std::fs::read_to_string(&file).unwrap() + r#"{"ts": "cut"#;
+        std::fs::write(&file, &before).unwrap();
+        write(&mut open(dir.path()).unwrap(), &[one("c")]).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with(&before));
+        let names = |r: &ChangeListResult| r.changes.iter().map(|c| c.name.clone()).collect::<String>();
+        assert_eq!((names(&list(None)).as_str(), list(None).more), ("cba", false));
+        assert_eq!((names(&list(Some(2))).as_str(), list(Some(2)).more), ("cb", true));
+        assert_eq!(list(Some(0)).changes.len(), 1);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    }
+
+    #[test]
+    fn what_a_manifest_holds_is_limited() {
+        let can = ChangeCapabilities { network: vec!["x".repeat(5000); 500], ..Default::default() };
+        let c = new(ChangeKind::Plugin, ChangeAction::Installed, "a", "h", "/x", can);
+        assert_eq!((c.capabilities.network.len(), c.capabilities.network[0].len(), c.by.as_str()), (100, 300, "user"));
+        assert!(!c.user.is_empty());
+    }
+}

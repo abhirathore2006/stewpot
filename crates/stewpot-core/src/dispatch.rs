@@ -290,6 +290,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let rt = rt.clone();
             ok(tokio::task::spawn_blocking(move || crate::settings::list(&rt, r)).await.map_err(|e| RpcError::internal(e.to_string()))?)
         }
+        "change/list" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "change/list" => {
+            let r: ChangeListParams = params(p)?;
+            let dir = rt.cfg.data_dir.clone();
+            ok(tokio::task::spawn_blocking(move || crate::changes::list(&dir, &r)).await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| RpcError::internal(format!("the record of changes cannot be read: {e}")))?)
+        }
         "telemetry/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
         "flags/list" => ok(FlagsListResult { flags: flags::registry() }),

@@ -535,6 +535,9 @@ pub enum EventKind {
         /// Items skipped, each with its reason (XH-12).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped: Vec<String>,
+        /// An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<crate::ServerChange>,
     },
 
     // ---- Extensions ----

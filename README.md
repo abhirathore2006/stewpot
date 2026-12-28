@@ -55,6 +55,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot service install [options]` / `status` / `restart` / `uninstall` | Start the service when you sign in and after a crash, with launchd or systemd and without root. See [docs/install.md](docs/install.md). |
 | `stewpot acp [--offer-model m] [--allow-delete]` | Agent Client Protocol on stdio, for editors such as Zed. Editors can list, resume and close sessions and set the mode; `--offer-model` adds a model menu, `--allow-delete` lets them delete sessions for good. |
 | `stewpot plugin install <dir>` | Install a plugin with skills, hooks, MCP servers and command tools, also one in the [Agent Plugins](docs/hooks-and-plugins.md#plugins) format. |
+| `stewpot changes` | What was done to plugins and hooks, when and by whom. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md#what-was-changed-and-by-whom). |
 | `stewpot mcp list` / `login <server>` / `logout <server>` | See the [MCP servers](docs/mcp.md) of this folder, and sign in to those on the web that need it. |
 | `stewpot config show` | Every setting that counts, where it comes from, and what an administrator locked: [settings](docs/settings.md). |
 | `stewpot network check <address>` | Say whether an address may be reached, and which [setting](docs/network.md) decides. |

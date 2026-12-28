@@ -61,6 +61,16 @@ fn a_setup_shows_while_it_runs_and_how_it_ended() {
 }
 
 #[test]
+fn a_server_that_ends_and_comes_back_is_shown() {
+    let mut a = app();
+    let change = |server: Value| json!({"type": "config.loaded", "source": "session", "items": [], "skipped": ["the line for older programs"], "server": server});
+    feed(&mut a, "", change(json!({"name": "docs", "state": "ended", "reason": "exit 1\u{1b}[2J", "restarting": true})));
+    feed(&mut a, "", change(json!({"name": "docs", "state": "back"})));
+    let said = done(&mut a);
+    assert!(said.contains("MCP server docs ended and is started again: exit 1") && said.contains("MCP server docs runs again") && !said.contains("older programs") && !said.contains('\u{1b}'), "{said}");
+}
+
+#[test]
 fn a_step_shows_what_ran_who_allowed_it_and_the_result() {
     let mut a = app();
     feed(&mut a, "", json!({"type": "turn.started", "text": "fix it"}));

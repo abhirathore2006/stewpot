@@ -18,6 +18,7 @@ mod eval;
 mod install;
 mod mcp;
 mod memory;
+mod changes;
 mod checks;
 mod look;
 mod lsp;
@@ -439,6 +440,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PluginCmd,
     },
+    /// What was done to plugins and hooks: installed, enabled, approved, removed, when and by whom.
+    Changes {
+        /// At most this many, the newest first.
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Sign browsers in to the web app, and out again.
     Web {
         #[command(subcommand)]
@@ -801,7 +811,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Attempts(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
-            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
+            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Changes { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
@@ -831,7 +841,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Cmd::Hooks { cmd, workspace } => hooks(&common, cmd, workspace),
+        Cmd::Hooks { cmd, workspace } => hooks(&common, cmd, workspace).await,
         Cmd::Sessions { workspace, json } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let mut p = serde_json::json!({});
@@ -884,7 +894,11 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Config { cmd } => config::main(&common, cmd),
         Cmd::Network { cmd } => network::main(cmd).await,
         Cmd::Token { cmd } => token(&common, cmd),
-        Cmd::Plugin { cmd } => plugin(&common, cmd),
+        Cmd::Plugin { cmd } => plugin(&common, cmd).await,
+        Cmd::Changes { limit, json } => {
+            changes::main(&common, limit, json).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Cmd::Acp { mode, model, offer_model, allow_delete, acknowledge_no_sandbox } => {
             let engine = setup::engine(&common)?;
             let mut scopes = stewpot_auth::presets::interactive();
@@ -1238,7 +1252,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     Ok(())
 }
 
-fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> Result<std::process::ExitCode> {
+async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> Result<std::process::ExitCode> {
     use stewpot_core::import::{find_hooks, Approvals, FoundHook};
     let cfg = setup::engine_config(common)?;
     let ws = stewpot_core::paths::normalize(&std::path::absolute(workspace.unwrap_or_else(|| ".".into()))?);
@@ -1271,9 +1285,10 @@ fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> 
         if everything {
             chosen = all.iter().map(|(_, h)| h.id.clone()).collect();
         }
-        std::fs::create_dir_all(&cfg.data_dir)?;
-        approvals.set(&chosen, on)?;
         all.retain(|(_, h)| chosen.contains(&h.id));
+        let engine = setup::engine_for_changes(cfg)?;
+        engine.hooks_approve(&all.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>(), on).map_err(|e| anyhow::anyhow!("{e}"))?;
+        setup::send_changes(&engine).await;
         not.clear();
     }
     let approved = approvals.list();
@@ -1304,10 +1319,8 @@ fn one_line(s: &str) -> String {
     tui::text::reveal(&s.replace(['\n', '\r'], " "))
 }
 
-fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
-    let mut cfg = setup::engine_config(common)?;
-    cfg.providers = Default::default();
-    let engine = stewpot_core::Engine::new(cfg)?;
+async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
+    let engine = setup::engine_for_changes(setup::engine_config(common)?)?;
     match cmd {
         PluginCmd::Install { path, yes } => {
             use std::io::{IsTerminal, Write};
@@ -1378,6 +1391,7 @@ fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCode> {
             println!("uninstalled {name}");
         }
     }
+    setup::send_changes(&engine).await;
     Ok(std::process::ExitCode::SUCCESS)
 }
 

@@ -94,8 +94,14 @@ pub fn assemble(events: &[Event]) -> Assembled {
         }
     };
 
+    // What became of MCP servers. It can come in the middle of a call, whose result has to come first.
+    let mut servers: Vec<String> = vec![];
     for e in events {
+        if open_calls.is_empty() {
+            servers.drain(..).for_each(|t| push_user(&mut msgs, ContentBlock::text(t)));
+        }
         match &e.kind {
+            EventKind::ConfigLoaded { server: Some(c), .. } => servers.push(crate::servers::for_context(c)),
             EventKind::SessionStarted { system_prompt, resumed, .. } => {
                 if !resumed || out.system.is_empty() {
                     out.system = system_prompt.clone();
@@ -172,6 +178,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
     }
     // A trailing assistant message with unanswered calls means a crash mid-call (STB-2).
     close_open(&mut msgs, &mut open_calls);
+    servers.drain(..).for_each(|t| push_user(&mut msgs, ContentBlock::text(t)));
     // Providers require the conversation to start with a user message.
     if msgs.first().is_some_and(|m| m.role == Role::Assistant) {
         msgs.insert(0, Message::user_text("(continuing)"));

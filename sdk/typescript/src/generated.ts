@@ -528,6 +528,73 @@ export interface CapabilityDecl {
   timeout_ms?: number | null;
 }
 
+/** One change to a plugin or hook. */
+export interface Change {
+  /** When, RFC 3339. */
+  ts: string;
+  /** Who did it: `user` for the one at the command line of that computer, otherwise the ID of a client. */
+  by: string;
+  /** Name that user has on the computer. */
+  user: string;
+  /** What was changed. */
+  kind: ChangeKind;
+  /** What was done. */
+  action: ChangeAction;
+  /** Name of the plugin, or the event of the hook. */
+  name: string;
+  /** Hash of its files, or of the hook with the files it runs. */
+  hash: string;
+  /** Folder or file it came from. */
+  source: string;
+  /** What it can do. */
+  capabilities: ChangeCapabilities;
+  /** Version, of a plugin. */
+  version?: string | null;
+}
+
+/** What was done. */
+export type ChangeAction =
+  | "installed" // Installed, which approves what it can do.
+  | "updated" // Installed over another version of itself.
+  | "enabled" // Turned on.
+  | "disabled" // Turned off.
+  | "removed" // Removed.
+  | "approved" // Approved.
+  | "revoked"; // An approval was taken back.
+
+/** What a plugin or hook can do. */
+export interface ChangeCapabilities {
+  /** The most severe effect of its tools. */
+  effect?: Effect | null;
+  /** Programs it may start. For a hook the program, without its arguments, and the files that were approved with it. */
+  exec?: string[];
+  /** Where it may read files. */
+  fs_read?: string[];
+  /** Where it may change files. */
+  fs_write?: string[];
+  /** Hosts it may contact. */
+  network?: string[];
+}
+
+/** What was changed. */
+export type ChangeKind =
+  | "plugin" // A plugin.
+  | "hook"; // A hook of Claude Code or Codex that a project or the user has.
+
+/** `change/list` parameters. */
+export interface ChangeListParams {
+  /** At most this many, 1 to 1000. Default 100. */
+  limit?: number | null;
+}
+
+/** `change/list` result. */
+export interface ChangeListResult {
+  /** The changes, the newest first. */
+  changes: Change[];
+  /** There are older ones. */
+  more?: boolean;
+}
+
 /** Why checks ran. */
 export type CheckMoment =
   | "done" // The agent wants to end a turn in which files changed.
@@ -1382,6 +1449,8 @@ export interface EventConfigLoaded extends EventBase {
   source: string;
   /** Items loaded. */
   items: string[];
+  /** An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then. */
+  server?: ServerChange | null;
   /** Items skipped, each with its reason (XH-12). */
   skipped?: string[];
 }
@@ -3390,6 +3459,23 @@ export interface ScratchUsage {
   max_total_bytes?: number | null;
 }
 
+/** An MCP server of a running session that ended or runs again. */
+export interface ServerChange {
+  /** Name of the server. */
+  name: string;
+  /** What became of it. */
+  state: ServerChangeState;
+  /** Why it ended, short. It can hold what the server printed, so it is not to be trusted. */
+  reason?: string | null;
+  /** It ended and is started again. If not, the next use of it does that. */
+  restarting?: boolean;
+}
+
+/** What became of an MCP server. */
+export type ServerChangeState =
+  | "ended" // It ended, cannot be reached or does not answer.
+  | "back"; // It runs again.
+
 /** Server identity. */
 export interface ServerInfo {
   /** Name: `stewpot`. */
@@ -4379,6 +4465,7 @@ export interface Methods {
   "attempt/get": { params: AttemptGetParams; result: AttemptsInfo };
   "attempt/list": { params: AttemptListParams; result: AttemptListResult };
   "attempt/start": { params: AttemptStartParams & IdempotencyKey; result: AttemptsInfo };
+  "change/list": { params: ChangeListParams; result: ChangeListResult };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "context/get": { params: SessionRef; result: ContextGetResult };
@@ -4494,6 +4581,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "attempt/get": "read_events",
   "attempt/list": "read_events",
   "attempt/start": "send_turns",
+  "change/list": "manage_config",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "context/get": "read_events",
