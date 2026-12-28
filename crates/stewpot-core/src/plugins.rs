@@ -494,7 +494,7 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
     };
     let dirs: Vec<_> = skill_dirs.iter().map(|d| (String::new(), staged.dir.join(d))).collect();
     let (mut found, mut skipped) = (vec![], vec![]);
-    crate::skills::discover(&dirs, &[], &mut found, &mut skipped);
+    crate::skills::discover(&dirs, &[], &mut found, &mut skipped, &|_, _, _| None);
     does.extend(found.iter().map(|s| format!("skill {}", s.name)));
     unused.extend(skipped.iter().map(|s| {
         let name = Path::new(&s.name).strip_prefix(&staged.dir).map_or(s.name.clone(), |p| p.display().to_string());
@@ -701,13 +701,14 @@ pub struct SessionEcosystem {
 
 /// Discover skills, open memory and build command tools for a session, recording
 /// what loaded in `cfg` (and so in `config.loaded`). Gated by the `skills`,
-/// `memory` and `import.cross_harness` flags.
+/// `memory` and `import.cross_harness` flags. `closed` says what no deny rule lets the agent read.
 pub async fn session_ecosystem(
     memory_root: &Path,
     custom_store: Option<Arc<dyn MemoryStore>>,
     meta: &crate::session::SessionMeta,
     flags: &[FlagState],
     outside: Option<crate::memory::Outside>,
+    closed: &crate::sandbox::SandboxProfile,
     cfg: &mut LoadedConfig,
 ) -> SessionEcosystem {
     let on = |f: &str| stewpot_protocol::flags::is_on(flags, f);
@@ -726,7 +727,7 @@ pub async fn session_ecosystem(
             }
         }
         let (mut items, mut skipped) = (vec![], vec![]);
-        let found = crate::skills::discover(&dirs, &cfg.disabled_skills, &mut items, &mut skipped);
+        let found = crate::skills::discover(&dirs, &cfg.disabled_skills, &mut items, &mut skipped, &|dir, file, canon| crate::skills::refused(cfg, closed, dir, file, canon));
         cfg.items.extend(items);
         cfg.skipped.extend(skipped);
         if found.iter().any(|s| !s.user_only) {

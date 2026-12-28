@@ -43,11 +43,18 @@ pub(crate) fn text_of(dir: &Path, name: &str) -> Result<Option<(String, PathBuf)
     Ok(Some((String::from_utf8_lossy(&bytes).into_owned(), dir.join(rel))))
 }
 
+/// What no tool may read. A rule about writing only leaves a file open here: the user may well protect their
+/// instructions in that way.
+pub(crate) fn closed_to_reading(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[crate::policy::Rule]) -> crate::sandbox::SandboxProfile {
+    let reading = |r: &&crate::policy::Rule| !matches!(r.matcher, crate::policy::Matcher::Write(_)) || crate::copies::guards(r).is_some();
+    let rules: Vec<_> = deny_rules.iter().filter(reading).cloned().collect();
+    crate::session::profile(cfg, env, &rules, None, &crate::tools::ReadTool.spec())
+}
+
 /// Leave out the instructions for the start that a deny rule closes to the agent.
-pub(crate) fn leave_out_closed(cfg: &mut LoadedConfig, env: &PlanEnv, deny_rules: &[crate::policy::Rule]) {
-    let profile = crate::session::profile(cfg, env, deny_rules, None, &crate::tools::ReadTool.spec());
+pub(crate) fn leave_out_closed(cfg: &mut LoadedConfig, profile: &crate::sandbox::SandboxProfile) {
     for (origin, places) in std::mem::take(&mut cfg.instruction_places) {
-        if !places.iter().any(|p| crate::tool::denied(&profile, p, false)) {
+        if !places.iter().any(|p| crate::tool::denied(profile, p, false)) {
             cfg.instruction_places.push((origin, places));
             continue;
         }
@@ -194,7 +201,7 @@ fn read(s: &Session, root: &Root, path: String) -> Option<Found> {
         real = to.strip_prefix(std::fs::canonicalize(root.path()).ok()?).ok()?.to_str()?.into();
     }
     // The same rules as when the agent reads it.
-    let profile = s.profile_for(&crate::tools::ReadTool.spec());
+    let profile = closed_to_reading(&s.cfg, &s.env, &lock(&s.live).deny_rules);
     if [&path, &real].iter().any(|p| crate::tool::denied(&profile, &root.path().join(p), false)) {
         return None;
     }

@@ -410,6 +410,34 @@ async fn instructions_for_the_start_keep_to_the_rules() {
     }
 }
 
+/// The same for skills and the settings of a project. A skill may be a link to one that the user has for all projects.
+#[tokio::test]
+async fn skills_and_settings_of_a_project_keep_to_the_rules() {
+    let mut h = harness("[[deny]]\nid = \"closed\"\nmatch = \"path\"\npath = \"**/shut/*\"\n[[deny]]\nid = \"keep\"\nmatch = \"write\"\npath = \"workspace/AGENTS.md\"\n");
+    let skill = |name: &str| format!("---\nname: {name}\ndescription: about {name}\n---\nbody of {name}");
+    let link = |to: PathBuf, at: &str| std::os::unix::fs::symlink(to, h.ws(at)).unwrap();
+    for d in ["out/private", "data/skills/shared"] {
+        std::fs::create_dir_all(h.dir.path().join(d)).unwrap();
+        std::fs::write(h.dir.path().join(d).join("SKILL.md"), skill(d.rsplit('/').next().unwrap())).unwrap();
+    }
+    h.put(".stewpot/skills/mine/SKILL.md", &skill("mine"));
+    h.put(".stewpot/skills/shut/SKILL.md", &skill("shut"));
+    link(h.dir.path().join("out/private"), ".stewpot/skills/private");
+    link(h.dir.path().join("data/skills/shared"), ".stewpot/skills/shared");
+    // Only changing it is forbidden.
+    h.put("AGENTS.md", "protected rules");
+    link("/dev/zero".into(), ".stewpot/config.toml");
+    let id = tokio::time::timeout(std::time::Duration::from_secs(20), h.open(json!({}))).await.expect("it does not hang");
+    h.turn(&id, vec![]).await;
+    let system = h.model.seen.lock().unwrap().last().unwrap().system.clone();
+    for good in ["about mine", "about shared", "protected rules"] {
+        assert!(system.contains(good), "{good}: {system}");
+    }
+    assert!(!system.contains("about private") && !system.contains("about shut"), "{system}");
+    let said = h.call("config/explain", json!({"session_id": id})).await.unwrap()["skipped"].to_string();
+    assert!(said.contains("leads out of the project") && said.contains("a deny rule closes it") && said.contains(".stewpot/config.toml"), "{said}");
+}
+
 /// Changed by the user, they are given once more. Changed by the agent, they are not: what it writes is no
 /// instruction of the user.
 #[tokio::test]

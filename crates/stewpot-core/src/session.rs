@@ -902,7 +902,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
 
     let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
-    crate::instructions::leave_out_closed(&mut cfg, &at_project, &deny_rules);
+    let closed = crate::instructions::closed_to_reading(&cfg, &at_project, &deny_rules);
+    crate::instructions::leave_out_closed(&mut cfg, &closed);
     let (mut env, mut entered) = (at_project.clone(), None);
     if let Some(place) = &meta.copy {
         let e = crate::copies::enter(rt, &meta, place, deny_rules.clone()).await.map_err(RpcError::conflict)?;
@@ -1046,7 +1047,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             }
         }
     }
-    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &mut cfg).await;
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &closed, &mut cfg).await;
     custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));

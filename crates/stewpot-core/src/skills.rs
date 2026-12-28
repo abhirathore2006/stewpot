@@ -193,13 +193,22 @@ fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigIte
     ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
 }
 
+/// The content of a skill's file. Another file, or a pipe, may be in its place by now.
+fn bytes_of(file: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let too_long = || format!("SKILL.md is larger than {MAX_SKILL_BYTES} bytes");
+    let meta = std::fs::metadata(file).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("SKILL.md is no file".into());
+    }
+    let mut bytes = vec![];
+    std::fs::File::open(file).and_then(|f| f.take(MAX_SKILL_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_SKILL_BYTES { Err(too_long()) } else { Ok(bytes) }
+}
+
 /// Read and parse one SKILL.md.
 pub fn read_skill(file: &Path, origin: &str) -> Result<Skill, String> {
-    let meta = std::fs::metadata(file).map_err(|e| e.to_string())?;
-    if meta.len() as usize > MAX_SKILL_BYTES {
-        return Err(format!("SKILL.md is larger than {MAX_SKILL_BYTES} bytes"));
-    }
-    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let bytes = bytes_of(file)?;
     let hash = crate::ids::sha256_hex(&bytes);
     let text = String::from_utf8(bytes).map_err(|_| "SKILL.md is not UTF-8".to_string())?;
     let (fm, _) = parse_frontmatter(&text).ok_or("SKILL.md has no frontmatter block")?;
@@ -241,6 +250,7 @@ pub fn discover(
     disabled: &[String],
     items: &mut Vec<ConfigItem>,
     skipped: &mut Vec<ConfigItem>,
+    refused: &dyn Fn(&Path, &Path, &Path) -> Option<&'static str>,
 ) -> Vec<Skill> {
     let mut out: Vec<Skill> = vec![];
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -263,6 +273,11 @@ pub fn discover(
                 continue;
             }
             let label = file.display().to_string();
+            if let Some(why) = refused(dir, &file, &canon) {
+                skipped.push(item("skill", &label, origin, Some(why.into())));
+                seen_paths.remove(&canon);
+                continue;
+            }
             let skill = match read_skill(&canon, origin) {
                 Ok(s) => s,
                 Err(e) => {
@@ -313,6 +328,18 @@ fn repo_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Why a skill of a project does not count: a link may lead to another place in the project, or to a skill that the
+/// user has for all projects, and no deny rule may close it. `dir` is where it was found.
+pub(crate) fn refused(cfg: &LoadedConfig, closed: &crate::sandbox::SandboxProfile, dir: &Path, file: &Path, canon: &Path) -> Option<&'static str> {
+    let (_, top) = cfg.project_skills.iter().find(|(d, _)| d == dir)?;
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let users = || cfg.skill_dirs.iter().filter(|(_, d)| !cfg.project_skills.iter().any(|(p, _)| p == d)).any(|(_, d)| real(d).is_some_and(|d| canon.starts_with(d)));
+    if !real(top).is_some_and(|t| canon.starts_with(t)) && !users() {
+        return Some("it is a link that leads out of the project");
+    }
+    [file, canon].iter().any(|p| crate::tool::denied(closed, p, false)).then_some("a deny rule closes it")
+}
+
 /// Which skill folders to collect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirStage {
@@ -333,11 +360,13 @@ pub fn collect_dirs(out: &mut LoadedConfig, sources: &[ConfigSource], env: &Plan
                 match s {
                     ConfigSource::Project if trust.is_trusted(&ws) => {
                         out.skill_dirs.push(("project".into(), ws.join(".stewpot/skills")));
+                        out.project_skills.push((ws.join(".stewpot/skills"), ws.clone()));
                     }
                     ConfigSource::Folder { path } => {
                         let p = crate::paths::normalize(Path::new(path));
                         if trust.is_trusted(&p) {
                             out.skill_dirs.push((format!("folder:{}", p.display()), p.join(".stewpot/skills")));
+                            out.project_skills.push((p.join(".stewpot/skills"), p));
                         }
                     }
                     _ => {}
@@ -369,6 +398,7 @@ pub fn collect_dirs(out: &mut LoadedConfig, sources: &[ConfigSource], env: &Plan
                         break;
                     }
                     out.skill_dirs.push((origin.clone(), d.join(".agents/skills")));
+                    out.project_skills.push((d.join(".agents/skills"), stop.clone()));
                     if d == stop {
                         break;
                     }
@@ -384,6 +414,7 @@ pub fn collect_dirs(out: &mut LoadedConfig, sources: &[ConfigSource], env: &Plan
                 };
                 let origin = format!("import:{eco}");
                 out.skill_dirs.push((origin.clone(), ws.join(folder)));
+                out.project_skills.push((ws.join(folder), ws.clone()));
                 out.skill_dirs.push((origin, env.home.join(folder)));
             }
         }
@@ -414,10 +445,7 @@ impl LocalSkills {
             .iter()
             .find(|s| s.info.name == name && !s.user_only)
             .ok_or_else(|| anyhow::anyhow!("no skill named {name}"))?;
-        let bytes = std::fs::read(&skill.file)?;
-        if bytes.len() > MAX_SKILL_BYTES {
-            anyhow::bail!("SKILL.md is larger than {MAX_SKILL_BYTES} bytes");
-        }
+        let bytes = bytes_of(&skill.file).map_err(anyhow::Error::msg)?;
         if crate::ids::sha256_hex(&bytes) != skill.info.hash {
             anyhow::bail!("skill {name} changed since the session started; start a new session to load the new version");
         }
@@ -670,7 +698,7 @@ mod tests {
         write_skill(&b, "bad", "", "no name", "");
         let dirs = vec![("project".to_string(), a.clone()), ("import:claude".to_string(), b.clone()), ("dup".to_string(), a)];
         let (mut items, mut skipped) = (vec![], vec![]);
-        let skills = discover(&dirs, &[], &mut items, &mut skipped);
+        let skills = discover(&dirs, &[], &mut items, &mut skipped, &|_, _, _| None);
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0].info.description, "first");
         assert_eq!(skills[0].info.extra_fields, vec!["x-custom".to_string()]);
@@ -687,7 +715,7 @@ mod tests {
     fn changed_skill_is_refused() {
         let t = tempfile::tempdir().unwrap();
         write_skill(t.path(), "s", "s", "d", "");
-        let skills = discover(&[("user".into(), t.path().to_path_buf())], &[], &mut vec![], &mut vec![]);
+        let skills = discover(&[("user".into(), t.path().to_path_buf())], &[], &mut vec![], &mut vec![], &|_, _, _| None);
         let local = LocalSkills::new(skills);
         std::fs::write(t.path().join("s/SKILL.md"), "---\nname: s\ndescription: d\n---\nNew body\n").unwrap();
         assert!(local.load_skill("s").unwrap_err().to_string().contains("changed"));

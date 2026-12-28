@@ -780,6 +780,8 @@ pub struct LoadedConfig {
     pub skipped: Vec<ConfigItem>,
     /// Skill folders with their origin, in precedence order (XH-3).
     pub skill_dirs: Vec<(String, PathBuf)>,
+    /// Those of them that belong to a project, with the top of that.
+    pub project_skills: Vec<(PathBuf, PathBuf)>,
     /// Skill names disabled by any layer.
     pub disabled_skills: Vec<String>,
     /// Plugin names disabled by any layer (PLG-4).
@@ -985,8 +987,13 @@ impl Loader<'_> {
             ));
             return;
         }
+        let name = ".stewpot/config.toml";
         let file = dir.join(".stewpot").join("config.toml");
-        self.load_file(out, &file, policy::Layer::Project, FlagSource::Project, origin);
+        match crate::instructions::text_of(dir, name) {
+            Ok(Some((text, _))) => self.load_text(out, &text, &file, policy::Layer::Project, FlagSource::Project, origin),
+            Ok(None) => {}
+            Err(why) => self.cannot(out, &file, policy::Layer::Project, origin, why),
+        }
         for name in ["AGENTS.md", ".stewpot/instructions.md"] {
             load_instructions(out, dir, name, &format!("{origin}:{name}"));
         }
@@ -998,7 +1005,11 @@ impl Loader<'_> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => return self.cannot(out, path, layer, origin, format!("{}: {e}", path.display())),
         };
-        let cfg = match self.admin.hold_file(&text, &path.display().to_string()) {
+        self.load_text(out, &text, path, layer, fsrc, origin);
+    }
+
+    fn load_text(&self, out: &mut LoadedConfig, text: &str, path: &Path, layer: policy::Layer, fsrc: FlagSource, origin: &str) {
+        let cfg = match self.admin.hold_file(text, &path.display().to_string()) {
             Ok((c, held)) => {
                 out.skipped.extend(held.into_iter().map(|(key, why)| item("setting", &key, origin, Some(why))));
                 c
