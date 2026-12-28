@@ -19,7 +19,7 @@ code and its tests on 27 December 2026.
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 10 | 2 | 6 | 0 |
-| [MCP](#mcp) | 17 | 0 | 6 | 10 |
+| [MCP](#mcp) | 18 | 0 | 5 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 16 | 1 | 5 | 1 |
@@ -40,8 +40,8 @@ code and its tests on 27 December 2026.
 | [The terminal interface](#the-terminal-interface) | 3 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
-| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 10 | 0 | 2 | 0 |
-| [Stability](#stability) | 7 | 0 | 5 | 0 |
+| [Telemetry, audit and replay](#telemetry-audit-and-replay) | 11 | 0 | 1 | 0 |
+| [Stability](#stability) | 8 | 0 | 4 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 4 | 2 | 6 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 509** | **382** | **16** | **81** | **30** |
+| **All 509** | **385** | **16** | **78** | **30** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -336,7 +336,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-27 | Built | `mcp-client::wrapped_tools_map_annotations_by_trust`, `invariants::rules_match_mcp_servers_and_tools` |
 | MCP-28 | Built | `broker::per_session_instances_are_separate_processes`, `broker-keys::session_placeholders` |
 | MCP-29 | Partial | A limit and one queue in order of arrival: `broker::concurrency_limit_queues_calls`. One session with many calls still delays the others |
-| MCP-30 | Partial | `broker::owners_and_configurations_are_isolated`, `broker::crashed_server_is_marked_and_restarted`. A crash is not an event in the sessions |
+| MCP-30 | Built | `broker::owners_and_configurations_are_isolated`, `broker::crashed_server_is_marked_and_restarted`, `broker::sessions_hear_of_a_crash_and_when_it_runs_again`, `broker::a_server_that_does_not_answer_is_ended_and_started_again`, `broker::a_server_elsewhere_that_is_gone_is_told_after_a_call`, `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`. A server elsewhere that goes away between calls is noticed by the next one: [mcp.md](mcp.md#when-a-server-ends) |
 | MCP-31 | Partial | Every Stewpot process has a broker of its own. Servers are not shared between processes |
 | MCP-32 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | MCP-33 | Partial | `broker::failed_start_is_listed`. The list covers the owner, not only the sessions of the token |
@@ -726,14 +726,14 @@ What each asks for: [requirements.md](requirements.md#telemetry-audit-and-replay
 | TEL-2 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
 | TEL-3 | Built | `cli::telemetry_goes_where_the_user_says_and_without_content`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
 | TEL-4 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content` |
-| TEL-5 | Partial | Decisions, modes, loaded files and approvals are in the log: `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`. Installing a plugin and approving a hook are not |
+| TEL-5 | Built | Decisions, modes, loaded files and approvals are in the log: `engine::deny_list_holds_in_dangerous_mode`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`. Plugins and hooks have a record of their own, because they are changed outside of sessions: `ecosystem::what_is_done_to_plugins_is_recorded`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval`, `admin::changes_to_plugins_and_hooks_are_shown_and_sent`. Only the command line changes them, so no client is in it yet |
 | TEL-6 | Built | MCP servers and subagents: `engine::tools_get_the_trace_of_their_call`, `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. A2A: `a2a-client::it_gets_a_task_and_answers` |
 | TEL-7 | Built | `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::another_model_is_told_what_the_record_does_not_hold`, `replay::from_the_record_alone_nothing_runs`, `replay::a_stricter_policy_shows_in_the_report`, `replay::a_schedule_is_not_made_twice`, `replay::a_plugin_does_not_get_into_a_replay`, `cli-eval::a_session_can_be_replayed_and_made_a_task`. By default files and commands run again in a copy; `tools: record` answers everything from the record: [replay.md](replay.md) |
 | TEL-8 | Built | `cli-eval::attempts_are_checked_and_summed_up`, `cli-eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `cli-eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `cli-eval::stopping_keeps_what_is_done`, `evaluation::the_total_limit_holds_with_attempts_side_by_side`, `evaluation::what_failed_was_paid_for_too`. A task is one turn, so its steps are counted. With scripted models only; what an agent can still fake is in [evaluation.md](evaluation.md#what-this-does-not-prevent) |
 | TEL-9 | Partial | `cli::a_backup_of_a_running_service_continues_elsewhere`. Known secrets and recognised ones are taken out when the log is written; there is no step for it at export, and logs have no retention period |
 | TEL-10 | Built | `admin::the_administrators_telemetry_cannot_be_changed_and_people_are_told`, `cli::telemetry_goes_where_the_user_says_and_without_content` |
 | TEL-11 | Built | `admin::the_administrator_can_forbid_telemetry_addresses_and_content` |
-| TEL-12 | Built | `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`, `protobuf::requests_are_what_the_official_definitions_say`. Installing a plugin and approving a hook are not in the trail (TEL-5) |
+| TEL-12 | Built | `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`, `protobuf::requests_are_what_the_official_definitions_say`. Plugins and hooks: `otlp::changes_outside_of_sessions_are_sent_with_the_audit_trail` |
 
 ## Stability
 
@@ -748,7 +748,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-5 | Partial | With a hook of your own: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. No ready-made check |
 | STB-6 | Built | `engine::an_interrupt_ends_a_running_command`, `live-output::an_interrupt_gives_what_was_kept_back`. Before this list was written, programs a command had started went on |
 | STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `external-agents::what_it_wrote_twice_is_no_change_by_somebody_else`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
-| STB-8 | Partial | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. An MCP server that dies later shows only in the next call to it |
+| STB-8 | Built | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. One that dies later: `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`, `broker::a_server_that_cannot_be_started_again_is_told_and_so_is_its_return` |
 | STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
 | STB-10 | Built | `eventlog::logs_from_older_builds_still_open`, `events::events_with_the_old_names_are_read`, `store::a_record_with_an_old_name_is_read_until_the_new_one_is_there`, `untrusted::an_older_session_keeps_its_rules_and_its_external_agent` |
 | STB-11 | Partial | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Copies of projects: `copies::after_a_crash`. Programs left by a Stewpot that was killed are not looked for |

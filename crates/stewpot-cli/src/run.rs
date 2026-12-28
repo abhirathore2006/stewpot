@@ -855,6 +855,12 @@ impl Client {
                     line(if bad { t.ember(&told) } else { t.dim(&told) });
                 }
             }
+            k @ EventKind::ConfigLoaded { server: Some(_), .. } => {
+                if let Some((told, bad)) = stewpot_protocol::server_shown(k) {
+                    let told = format!("  {}", clean(&told));
+                    line(if bad { t.ember(&told) } else { t.dim(&told) });
+                }
+            }
             EventKind::SetupStarted { names } => line(t.dim(&format!("  Setup of the copy: {}", clean(&names.join(", "))))),
             k @ EventKind::SetupFinished { results, .. } => {
                 if let Some((told, bad)) = stewpot_protocol::setup_shown(k) {
@@ -1123,7 +1129,7 @@ async fn drain_startup(c: &mut Client) {
                     eprintln!("{}", c.term.dim(&managed(&t)));
                 }
             }
-            EventKind::ConfigLoaded { skipped, .. } => {
+            EventKind::ConfigLoaded { skipped, server: None, .. } => {
                 for s in skipped {
                     eprintln!("{}", c.term.dim(&format!("skipped: {s}")));
                 }

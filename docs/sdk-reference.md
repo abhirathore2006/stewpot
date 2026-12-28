@@ -344,6 +344,29 @@ Returns `AttemptListResult`: `tasks`.
 
 Returns `AttemptsInfo`: `attempts_id`, `workspace`, `created_at`, `count`, `attempts`, `task`.
 
+## changes
+
+```ts
+for (const c of (await client.changes.list({ limit: 20 })).changes) console.log(c.ts, c.user, c.action, c.kind, c.name, c.hash);
+```
+
+```python
+for change in (await client.changes.list(limit=20))["changes"]:
+    print(change["ts"], change["user"], change["action"], change["kind"], change["name"], change["hash"])
+```
+
+```rust,ignore
+for c in client.changes().list(ChangeListParams { limit: Some(20) }).await?.changes {
+    said.push(format!("{} {} {:?} {:?} {} {}", c.ts, c.user, c.action, c.kind, c.name, c.hash));
+}
+```
+
+**`client.changes.list`**: Plugins and hooks that were installed, approved or taken back, with when and by whom. Needs `manage_config`.
+
+- `limit`, integer, may be left out: At most this many, 1 to 1000. Default 100.
+
+Returns `ChangeListResult`: `changes`, `more`.
+
 ## config
 
 ```ts

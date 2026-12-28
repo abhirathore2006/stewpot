@@ -186,8 +186,8 @@ impl Approvals {
         std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
-    /// Approve hooks, or with `on` false take the approval back.
-    pub fn set(&self, ids: &[String], on: bool) -> std::io::Result<()> {
+    /// Approve hooks, or with `on` false take the approval back. [`crate::Engine::hooks_approve`] records it too.
+    pub(crate) fn set(&self, ids: &[String], on: bool) -> std::io::Result<()> {
         let mut all = self.list();
         for id in ids {
             if on {

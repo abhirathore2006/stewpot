@@ -13,6 +13,7 @@ import type {
   AttemptDiffResult,
   AttemptListResult,
   AttemptsInfo,
+  ChangeListResult,
   ConfigExplainResult,
   ConfigGetResult,
   ContextGetResult,
@@ -346,6 +347,19 @@ export class SessionAttempts {
    */
   async diff(params: Omit<Methods["attempt/diff"]["params"], "session_id"> | string): Promise<AttemptDiffResult> {
     return this.client.request("attempt/diff", { ...(typeof params === "string" ? { attempts_id: params } : params), session_id: this.id } as Methods["attempt/diff"]["params"]);
+  }
+}
+
+/** `client.changes` */
+export class Changes {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Plugins and hooks that were installed, approved or taken back, with when and by whom.
+   * `change/list`, needs the `manage_config` scope.
+   */
+  async list(params: Methods["change/list"]["params"] = {}): Promise<ChangeListResult> {
+    return this.client.request("change/list", params);
   }
 }
 
@@ -1341,6 +1355,7 @@ export abstract class ClientApi implements Caller {
   readonly artifacts: Artifacts = new Artifacts(this);
   readonly attachments: Attachments = new Attachments(this);
   readonly attempts: Attempts = new Attempts(this);
+  readonly changes: Changes = new Changes(this);
   readonly config: Config = new Config(this);
   readonly context: Context = new Context(this);
   readonly copies: Copies = new Copies(this);
@@ -1484,6 +1499,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "attempt/get": { client: "attempts.get" },
   "attempt/list": { client: "attempts.list" },
   "attempt/start": { client: "attempts.start" },
+  "change/list": { client: "changes.list" },
   "config/explain": { client: "config.explain", session: "config.explain" },
   "config/get": { client: "config.get", session: "config.get" },
   "context/get": { client: "context.get", session: "context.get" },

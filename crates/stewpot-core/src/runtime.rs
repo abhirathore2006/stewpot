@@ -137,6 +137,7 @@ impl Runtime {
         std::thread::spawn(move || crate::copies::clean(&weak));
         crate::repeat::clean(&rt);
         crate::schedule::start(&rt);
+        crate::servers::watch(&rt);
         Ok(rt)
     }
 

@@ -64,6 +64,8 @@ pub trait TelemetrySink: Send + Sync {
     /// Record an event of the log. Sinks derive spans and metrics from the log (P-4). Streamed
     /// fragments are not given.
     fn record(&self, event: &Event);
+    /// A plugin or hook was changed, outside of any session (TEL-5).
+    fn change(&self, _change: &stewpot_protocol::Change) {}
     /// A model call ended. The log has its answer, but not when it started or who was asked.
     fn model_call(&self, _call: &ModelCall<'_>) {}
     /// The W3C `traceparent` of a running tool call, to hand on to what it calls.
@@ -142,6 +144,23 @@ pub trait SkillSource: Send + Sync {
     async fn load(&self, name: &str) -> anyhow::Result<String>;
 }
 
+/// What became of an MCP server that sessions use (MCP-30).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerNotice {
+    /// It ended, cannot be reached or does not answer.
+    Ended {
+        /// Why. It can hold what the server printed.
+        reason: String,
+        /// It is started again. If not, the next use of it does that.
+        restarting: bool,
+    },
+    /// It was started. The first time too.
+    Runs,
+}
+
+/// Is told the sessions that use a server, its name and what became of it. It must not wait for anything.
+pub type ServerWatch = Arc<dyn Fn(&[SessionId], &str, &ServerNotice) + Send + Sync>;
+
 /// Connects MCP servers for a session and lists them (MCP-21 to MCP-33).
 #[async_trait]
 pub trait McpConnector: Send + Sync {
@@ -154,6 +173,8 @@ pub trait McpConnector: Send + Sync {
     async fn shutdown(&self) {}
     /// Servers visible to an owner.
     fn list(&self, owner: &str) -> Vec<McpServerInfo>;
+    /// Who to tell when a server ends and when it runs again. Set once, before anything connects.
+    fn watch(&self, _watch: ServerWatch) {}
 }
 
 /// Extra policy checks that can only tighten (Extension interfaces: PermissionPolicy).

@@ -349,3 +349,14 @@ test("an attempt says how it stands, and never looks better or cheaper than it i
   assert.deepEqual(['create', 'replace', 'remove'].flatMap((action) => [L.fileDid({ action }), L.fileDid({ action }, true)]), ['new', 'only here', 'changed', 'differs', 'removed', 'only in the other']);
   assert.deepEqual([L.checkWord({ outcome: 'passed', failed_before: true }), L.checkWord({ outcome: 'failed', failed_before: true }), L.checkWord({ outcome: 'timeout' })], ['passed', 'failed, as before the changes', 'took too long']);
 });
+
+test("a server that ended and a changed plugin are told in words", () => {
+  const server = (more) => L.serverNote({ name: 'docs', ...more });
+  assert.deepEqual(server({ state: 'ended', restarting: true, reason: 'exit 1' }), { text: 'MCP server docs ended and is started again: exit 1', look: 'bad' });
+  assert.equal(server({ state: 'ended' }).text, 'MCP server docs ended and stays off until it is used');
+  assert.deepEqual(server({ state: 'back' }), { text: 'MCP server docs runs again', look: 'loud' });
+  assert.equal(L.serverNote(undefined), null, 'what a session loaded at its start is no news');
+  const change = { by: 'user', user: 'me', kind: 'plugin', action: 'installed', name: 'kit', version: '1.0', capabilities: { exec: ['git', 'make'], network: ['example.org'] } };
+  assert.deepEqual(L.changeText(change), { did: 'Plugin kit 1.0 installed', by: 'me', can: 'Runs git, make. Contacts example.org.' });
+  assert.deepEqual(L.changeText({ ...change, by: 'c_1', kind: 'hook', action: 'revoked', name: 'PreToolUse', capabilities: {} }), { did: 'Hook on PreToolUse no longer approved', by: 'client c_1', can: '' });
+});

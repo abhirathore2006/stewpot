@@ -157,6 +157,7 @@
         {"do": "client.flags.list", "get": {"flags": [{"name": "memory"}]}},
         {"do": "client.mcp.list", "get": {"servers": []}},
         {"do": "client.telemetry.get", "get": {"to": []}},
+        {"do": "client.changes.list", "with": {"limit": 5}, "get": {"changes": []}},
         {"do": "client.settings.list", "with": {}, "get": {"changeable": [{"key": "mode"}]}},
         {"do": "client.external_agents.list", "get": {"agents": [{"name": "gemini", "enabled": false}]}},
         {"do": "client.untrusted.list", "with": {"workspace": "$workspace"}, "get": {"files": []}},

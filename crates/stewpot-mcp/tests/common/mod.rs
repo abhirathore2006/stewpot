@@ -122,6 +122,8 @@ pub struct Recorded {
 pub struct MockHttp {
     pub url: String,
     pub log: Arc<Mutex<Vec<Recorded>>>,
+    /// Ends the server and every connection to it.
+    pub server: tokio::task::AbortHandle,
 }
 
 impl MockHttp {
@@ -138,16 +140,18 @@ pub async fn mock_http(mode: HttpMode) -> MockHttp {
     let addr = listener.local_addr().unwrap();
     let log: Arc<Mutex<Vec<Recorded>>> = Arc::default();
     let l2 = log.clone();
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
+        let mut open = tokio::task::JoinSet::new();
         loop {
             let Ok((sock, _)) = listener.accept().await else { return };
             let log = l2.clone();
-            tokio::spawn(async move {
+            open.spawn(async move {
                 let _ = serve(sock, mode, log).await;
             });
         }
-    });
-    MockHttp { url: format!("http://{addr}/mcp"), log }
+    })
+    .abort_handle();
+    MockHttp { url: format!("http://{addr}/mcp"), log, server }
 }
 
 async fn serve(mut sock: TcpStream, mode: HttpMode, log: Arc<Mutex<Vec<Recorded>>>) -> std::io::Result<()> {

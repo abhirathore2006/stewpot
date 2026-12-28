@@ -171,6 +171,7 @@ const SECTIONS = [
   ['checks', 'check', 'Checks, setup and language servers', 'Commands of a project that show whether the work is right.', () => false],
   ['external', 'agents', 'External agents', 'Other agent programs that a session here can give work to.', (k) => k.startsWith('external_agents.')],
   ['servers', 'tool', 'MCP servers', 'Where agents get more tools.', () => false],
+  ['plugins', 'files', 'Plugins and hooks', 'What was installed, approved or taken back, when and by whom. Both are changed on the command line, with stewpot plugin and stewpot hooks.', () => false],
   ['memory', 'memory', 'Memory', 'What agents remember between sessions.', () => false],
   ['budgets', 'schedules', 'Budgets', 'Where a session stops by itself. Agents have limits for each day too, on the Team page.', () => false],
   ['notifications', 'notifications', 'Notifications', 'How Stewpot tells you that something needs you.', () => false],
@@ -195,10 +196,10 @@ const settings = {
   title: 'Settings', cls: 'settings', query: '', tried: {},
   load: seldom(async () => {
     const quiet = (method) => (knows(method) ? call(method).catch(() => null) : null);
-    const [s, r, have, sent, servers, external] = await Promise.all([may('manage_config') ? call('settings/list') : null, fetch('/auth/devices'), models().catch(() => null), quiet('telemetry/get'), quiet('mcp/list'), quiet('external_agent/list')]);
+    const [s, r, have, sent, servers, external, changes] = await Promise.all([may('manage_config') ? call('settings/list') : null, fetch('/auth/devices'), models().catch(() => null), quiet('telemetry/get'), quiet('mcp/list'), quiet('external_agent/list'), quiet('change/list')]);
     if (!r.ok) throw new Error('The settings could not be read.');
     const d = await r.json();
-    return { ...(s || { settings: [], changeable: [], left_out: [], none: true }), have, sent, servers, external, until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
+    return { ...(s || { settings: [], changeable: [], left_out: [], none: true }), have, sent, servers, external, changes, until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
   }),
   draw: (s) => {
     const open = s.until * 1000 > Date.now();
@@ -230,7 +231,7 @@ const settings = {
         more: el('details', { class: 'setting-line', 'data-key': `line-${x.key}` }, el('summary', null, x.cmd ? 'How to change it' : 'How to set it in the file'),
           x.cmd ? takeAlong(x.cmd, 'Run this on the computer that runs Stewpot:') : takeAlong(x.line, 'For example, in config.toml on the computer that runs Stewpot:')) };
     };
-    const extra = { models: () => providersPart(s.have), sandbox: () => null, masking: () => maskingTry(settings.tried), guardrails: () => guardrailsTry(settings.tried), external: () => externalPart(s.external), servers: () => serversPart(s.servers),
+    const extra = { models: () => providersPart(s.have), sandbox: () => null, masking: () => maskingTry(settings.tried), guardrails: () => guardrailsTry(settings.tried), external: () => externalPart(s.external), servers: () => serversPart(s.servers), plugins: () => changesPart(s.changes),
       memory: () => el('p', null, el('a', { href: '#/memory' }, 'See and change what they remember')), budgets: () => el('p', null, el('a', { href: '#/team' }, 'Daily limits of agents')),
       notifications: () => el('p', null, el('a', { href: '#/notifications' }, 'Notifications of this browser, and what was sent')), telemetry: () => s.sent && el('p', null, telemetryLine(s.sent).flat().slice(0, -1)) };
     const all = SECTIONS.map(([id, sign, title, about, mine]) => ({ id, sign, title, about, counts: COUNTS[s.changeable.find((c) => mine(c.key))?.counts], rows: id === 'appearance' ? appearanceRows() : [...s.changeable.filter((c) => mine(c.key)).map(own), ...(s.none ? [] : (FILE_ONLY[id] || []).map(inFile))] }));
@@ -306,6 +307,12 @@ const SERVER_STATE = { running: 'Running', stopped: 'Not running. It starts when
 function serversPart(d) {
   return d && el('div', { class: 'beside' }, el('h3', null, 'Now'), d.servers.length ? el('ul', { class: 'list' }, d.servers.map((m) => el('li', { class: 'entry' }, el('div', null, el('b', null, m.name), el('p', { class: 'small quiet' }, `From ${m.scope}, ${m.instance === 'shared' ? 'shared by sessions' : 'one for each session'}`)),
     el('span', { class: `small${m.state === 'failed' ? ' bad' : ''}` }, SERVER_STATE[m.state] || m.state, m.sessions > 0 && `, ${plural(m.sessions, 'session')}`)))) : el('p', { class: 'quiet' }, 'No session uses one.'));
+}
+function changesPart(d) {
+  return d && el('div', { class: 'beside' }, el('h3', null, 'Changes'), d.changes.length ? el('ul', { class: 'list' }, d.changes.map((c) => {
+    const { did, by, can } = Logic.changeText(c);
+    return el('li', { class: 'wrap' }, el('b', null, did), el('p', { class: 'small quiet' }, `${moment(c.ts)}, by ${by}. From ${short(c.source)}. ${can}`), el('p', { class: 'small quiet' }, 'Hash ', el('code', null, c.hash.slice(0, 12))));
+  })) : el('p', { class: 'quiet' }, 'Nothing was changed yet.'), d.more && el('p', { class: 'small quiet' }, 'Older ones are shown by ', el('code', null, 'stewpot changes --limit 1000'), '.'));
 }
 /** A form that asks the service what its rules do with a text. Nothing of it is stored or sent on. */
 function tryForm(kept, key, { fields, note, work }) {

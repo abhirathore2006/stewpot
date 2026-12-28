@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
 use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
+use crate::changes::{ChangeListParams, ChangeListResult};
 use crate::content::Usage;
 use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
@@ -2811,6 +2812,7 @@ methods! {
     ConfigGet = "config/get", Some(Scope::ManageConfig), SessionRef => ConfigGetResult;
     ConfigExplain = "config/explain", Some(Scope::ManageConfig), SessionRef => ConfigExplainResult;
     SettingsList = "settings/list", Some(Scope::ManageConfig), SettingsListParams => SettingsListResult;
+    ChangeList = "change/list", Some(Scope::ManageConfig), ChangeListParams => ChangeListResult;
     TelemetryGet = "telemetry/get", Some(Scope::ManageConfig), Empty => TelemetryGetResult;
     FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;

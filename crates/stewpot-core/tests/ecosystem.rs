@@ -447,6 +447,57 @@ async fn a_subagent_of_a_plugin_gets_no_more_than_the_session_has() {
     assert!(!sub.tools.iter().any(|t| t.name.contains("shell")) && sub.tools.iter().any(|t| t.name.contains("read")));
 }
 
+/// Every change to a plugin is recorded, and an agent cannot write that record (TEL-5).
+#[tokio::test]
+async fn what_is_done_to_plugins_is_recorded() {
+    let model = Scripted::new(vec![]);
+    let mut h = harness(model.clone());
+    let src = h.home.join("kit");
+    std::fs::create_dir_all(&src).unwrap();
+    let write = |version: &str| std::fs::write(src.join("stewpot-plugin.toml"), format!("api_version = 1\nname = \"kit\"\nversion = \"{version}\"\n[capabilities]\nexec = [\"git\"]\nnetwork = [\"example.org\"]\n")).unwrap();
+    write("1.0.0");
+    let first = h.engine.plugin_install(&src, None).unwrap();
+    write("1.1.0");
+    let second = h.engine.plugin_install(&src, None).unwrap();
+    // Asked for twice, done once.
+    for on in [false, false, true] {
+        h.engine.plugin_set_enabled("kit", on).unwrap();
+    }
+    h.engine.plugin_uninstall("kit").unwrap();
+    assert!(h.engine.plugin_uninstall("kit").is_err());
+    async fn list(h: &H) -> Vec<Change> {
+        serde_json::from_value::<ChangeListResult>(h.engine.handle(&h.client, "change/list", json!({})).await.unwrap()).unwrap().changes
+    }
+    let all = list(&h).await;
+    use ChangeAction::*;
+    assert_eq!(all.iter().rev().map(|c| c.action).collect::<Vec<_>>(), [Installed, Updated, Disabled, Enabled, Removed]);
+    assert_eq!((&all[4].hash, &all[3].hash, &all[0].hash), (&first.hash, &second.hash, &second.hash));
+    let c = &all[3];
+    assert_eq!((c.name.as_str(), c.version.as_deref(), c.by.as_str(), c.kind, c.source.as_str()), ("kit", Some("1.1.0"), "user", ChangeKind::Plugin, src.canonicalize().unwrap().to_str().unwrap()));
+    assert_eq!((&c.capabilities.exec[..], &c.capabilities.network[..]), (&["git".to_string()][..], &["example.org".to_string()][..]));
+
+    // Not even in dangerous mode, by a tool or a command.
+    let file = h.data.join("changes.jsonl");
+    let before = std::fs::read(&file).unwrap();
+    model.steps.lock().unwrap().extend([call("c1", "core__write", json!({"path": file, "content": ""})), call("c2", "core__shell", json!({"command": format!("echo > '{}'", file.display())})), Message::assistant_text("ok")]);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let outs = outputs(&h.turn(&id, "hide it", None).await);
+    assert!(outs.len() == 2 && outs.iter().all(|o| o.1 != ToolOutcome::Ok), "{outs:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    // A client that may not see the settings does not see it, and nor does one that is limited to some sessions.
+    let reader = ClientCtx { scopes: vec![Scope::ReadEvents], ..h.client.clone() };
+    assert!(h.engine.handle(&reader, "change/list", json!({})).await.is_err());
+    let limited = ClientCtx { sessions: Some(vec![]), ..h.client.clone() };
+    assert!(h.engine.handle(&limited, "change/list", json!({})).await.is_err());
+
+    // What cannot be recorded is not done.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(h.engine.plugin_install(&src, None).unwrap_err().to_string().contains("nothing was changed"));
+    assert!(h.engine.plugin_list().is_empty());
+}
+
 /// Hooks under the names Claude Code and Codex share, as scripts written for those would be.
 #[cfg(unix)]
 mod shared_hooks {
@@ -730,7 +781,7 @@ mod shared_hooks {
 
     #[tokio::test]
     async fn hooks_of_a_project_run_after_trust_and_approval() {
-        use stewpot_core::import::{find_hooks, Approvals};
+        use stewpot_core::import::find_hooks;
         let model = Scripted::new(vec![]);
         let mut h = harness(model.clone());
         std::fs::create_dir_all(h.ws.join(".claude/hooks")).unwrap();
@@ -738,13 +789,12 @@ mod shared_hooks {
         let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no.sh", "if": "Bash(echo *)", "timeout": 5}]}]}});
         std::fs::write(h.ws.join(".claude/settings.json"), settings.to_string()).unwrap();
         let ws = stewpot_core::paths::normalize(&h.ws);
-        let ids: Vec<String> = find_hooks("claude", &ws, &h.home).0.into_iter().map(|f| f.id).collect();
-        let approvals = Approvals::new(&h.data);
+        let found = find_hooks("claude", &ws, &h.home).0;
         let mut tries = vec![];
         for step in 0..4 {
             match step {
                 1 => Trust::new(&h.data).trust(&h.ws).unwrap(),
-                2 => approvals.set(&ids, true).unwrap(),
+                2 => h.engine.hooks_approve(&found, true).unwrap(),
                 _ => {}
             }
             model.steps.lock().unwrap().extend([sh("c1", "echo hi"), sh("c2", "true"), Message::assistant_text("ok")]);
@@ -762,6 +812,15 @@ mod shared_hooks {
         assert!(tries[1].0 == ToolOutcome::Ok && tries[1].2.contains("not approved"), "{tries:?}");
         assert!(tries[2].0 == ToolOutcome::Rejected && tries[2].1.contains("no"), "{tries:?}");
         assert!(tries[3].0 == ToolOutcome::Rejected && tries[3].1.contains("changed since you approved"), "{tries:?}");
+
+        // Approved once and taken back once, with the file it runs and without its arguments (TEL-5).
+        for on in [true, false, false] {
+            h.engine.hooks_approve(&found, on).unwrap();
+        }
+        let r: ChangeListResult = serde_json::from_value(h.engine.handle(&h.client, "change/list", json!({})).await.unwrap()).unwrap();
+        assert_eq!(r.changes.iter().map(|c| (c.kind, c.action, c.name.as_str(), c.hash == found[0].id)).collect::<Vec<_>>(), [(ChangeKind::Hook, ChangeAction::Revoked, "PreToolUse", true), (ChangeKind::Hook, ChangeAction::Approved, "PreToolUse", true)]);
+        let runs = &r.changes[0].capabilities.exec;
+        assert!(runs.len() == 2 && runs[0] == "sh" && runs[1].ends_with(".claude/hooks/no.sh"), "{runs:?}");
     }
 
     /// A plugin in the Agent Plugins format: every payload against the published schema.

@@ -129,6 +129,25 @@ pub fn holds_a_key(name: &str) -> bool {
     ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| name.contains(w))
 }
 
+/// An engine that changes plugins and hooks and runs nothing. Collectors that get the audit log hear of it.
+pub fn engine_for_changes(mut cfg: EngineConfig) -> Result<Engine> {
+    cfg.providers = Default::default();
+    let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
+    for to in stewpot_server::OtlpSettings::all(&cfg.data_dir, &admin, &cfg.admin).context("telemetry")? {
+        if to.signals.contains(&stewpot_core::config::Signal::Logs) {
+            cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
+        }
+    }
+    Engine::new(cfg)
+}
+
+/// Send what the collectors have not got, before the process ends.
+pub async fn send_changes(engine: &Engine) {
+    for t in &engine.config().telemetry {
+        t.flush().await;
+    }
+}
+
 /// A fully wired engine. Each session chooses its own reviewer model for auto mode.
 pub fn engine(common: &Common) -> Result<Engine> {
     engine_ext(common, false, None)

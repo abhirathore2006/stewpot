@@ -147,6 +147,8 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- external_agents
   const { agents } = await client.externalAgents.list();
   console.log(agents.filter((a) => a.enabled).map((a) => a.name));
+  // -- changes
+  for (const c of (await client.changes.list({ limit: 20 })).changes) console.log(c.ts, c.user, c.action, c.kind, c.name, c.hash);
   // -- telemetry
   for (const to of (await client.telemetry.get()).to) console.log(to.host, to.signals, to.content);
   // -- settings

@@ -14,7 +14,7 @@
 //! - `--page-size N`: tools per `tools/list` page (default 1).
 //!
 //! Tools: `echo` (readOnlyHint) echoes `text` and honours `delay_ms`, `is_error`,
-//! `crash`, `sh` (run a command), `leave` (start a program and forget it), `input_required`, `image` and `env` (report an environment variable);
+//! `crash`, `busy_ms`, `then_hangs_ms`, `sh` (run a command), `leave` (start a program and forget it), `input_required`, `image` and `env` (report an environment variable);
 //! `wipe` (destructiveHint); `stats` reports the PID, cancelled request IDs and
 //! whether the client answered the server's ping.
 
@@ -227,6 +227,16 @@ fn main() {
                 let out = out.clone();
                 let state = state.clone();
                 let id = id.clone();
+                // It does nothing else meanwhile, or hangs once it has answered.
+                let freeze = |key: &str| arguments.get(key).and_then(Value::as_u64).map(Duration::from_millis);
+                if let Some(t) = freeze("busy_ms") {
+                    std::thread::sleep(t);
+                }
+                if let Some(t) = freeze("then_hangs_ms") {
+                    send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": {"content": [text("hangs")]}}));
+                    std::thread::sleep(t);
+                    continue;
+                }
                 // Calls run concurrently, so replies can arrive out of order.
                 std::thread::spawn(move || {
                     let result = call(&name, &arguments, &state);

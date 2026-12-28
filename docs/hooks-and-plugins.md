@@ -233,3 +233,19 @@ Where the specification leaves a choice, or Stewpot differs:
 - Sessions of one user share a plugin's MCP servers.
 - A skill's files are copied into the session's scratchpad when the skill is loaded, with the rest of the plugin, because
   agents cannot open Stewpot's own folder.
+
+## What was changed, and by whom
+
+```sh
+stewpot changes                    # the newest first; --limit 1000 and --json
+```
+
+Each time a plugin is installed, updated, enabled, disabled or removed, and each time a hook is approved or an approval is
+taken back, Stewpot adds a line to `changes.jsonl` in its data folder: when, which user of the computer, the hash, where it came
+from, and what it may do. Of a hook it has the program and the files that were approved, not the arguments, because those can hold
+a key. If the record cannot be written, nothing is changed. Agents cannot write there, in any mode, and hooks and servers in the
+sandbox cannot either. You can, so it is no proof against yourself: an organisation has it sent to its
+[collector](telemetry.md) with the audit log.
+
+The web app shows it under **Settings**, **Plugins and hooks**, and programs get it with `change/list`. It is not part of a
+backup, and restoring one, which can bring other plugins, is not in it.

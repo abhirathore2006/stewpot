@@ -57,7 +57,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use stewpot_policy as policy;
-use stewpot_protocol::{ConfigItem, ConfigSource, Effect, FlagState, McpServerSpec, SandboxGrant, RuleSpec};
+use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, ConfigItem, ConfigSource, Effect, FlagState, McpServerSpec, SandboxGrant, RuleSpec};
 
 use crate::agent_plugins;
 use crate::confine::{Loaded, Whose};
@@ -558,7 +558,7 @@ pub fn preview(data_dir: &Path, src: &Path) -> Result<Preview, PluginError> {
 /// Install a plugin from a local folder, replacing an installed one of the same
 /// name. The plugin starts enabled: installing is the user's approval of what it can do
 /// (PLG-2). With `approved`, the hash of a [`preview`], it must still be what the user saw.
-pub fn install(data_dir: &Path, src: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
+pub(crate) fn install(data_dir: &Path, src: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
     let staged = stage(data_dir, src)?;
     let rec = staged.preview.record.clone();
     if approved.is_some_and(|h| h != rec.hash) {
@@ -581,7 +581,7 @@ pub fn list(data_dir: &Path) -> Vec<PluginRecord> {
 }
 
 /// Enable or disable an installed plugin for the user (PLG-4).
-pub fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<PluginRecord, PluginError> {
+pub(crate) fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<PluginRecord, PluginError> {
     let mut reg = load_registry(data_dir);
     let rec = reg.get_mut(name).ok_or_else(|| err(format!("no plugin named {name} is installed")))?;
     rec.enabled = enabled;
@@ -591,7 +591,7 @@ pub fn set_enabled(data_dir: &Path, name: &str, enabled: bool) -> Result<PluginR
 }
 
 /// Remove an installed plugin, with what it stored.
-pub fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
+pub(crate) fn uninstall(data_dir: &Path, name: &str) -> Result<(), PluginError> {
     let mut reg = load_registry(data_dir);
     if reg.remove(name).is_none() {
         return Err(err(format!("no plugin named {name} is installed")));
@@ -831,10 +831,22 @@ pub async fn session_ecosystem(
     SessionEcosystem { builtins, custom, link }
 }
 
+/// What the record of changes has of one with a plugin (TEL-5).
+fn change(action: ChangeAction, r: &PluginRecord) -> Change {
+    let c = r.capabilities.clone();
+    let can = ChangeCapabilities { fs_read: c.fs_read, fs_write: c.fs_write, network: c.network, exec: c.exec, effect: c.effect };
+    Change { version: Some(r.version.clone()), ..crate::changes::new(ChangeKind::Plugin, action, &r.name, &r.hash, &r.source, can) }
+}
+
 impl crate::Engine {
     /// Install a plugin from a local folder (PLG-1, PLG-2).
     pub fn plugin_install(&self, path: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
-        install(&self.config().data_dir, path, approved)
+        self.recorded(|dir| {
+            let before = load_registry(dir);
+            let r = install(dir, path, approved)?;
+            let change = change(if before.contains_key(&r.name) { ChangeAction::Updated } else { ChangeAction::Installed }, &r);
+            Ok((r, vec![change]))
+        })
     }
 
     /// Look at a plugin without installing it.
@@ -849,12 +861,21 @@ impl crate::Engine {
 
     /// Enable or disable a plugin for the user (PLG-4).
     pub fn plugin_set_enabled(&self, name: &str, enabled: bool) -> Result<PluginRecord, PluginError> {
-        set_enabled(&self.config().data_dir, name, enabled)
+        self.recorded(|dir| {
+            let was = load_registry(dir).get(name).map(|r| r.enabled);
+            let r = set_enabled(dir, name, enabled)?;
+            let news = (was != Some(enabled)).then(|| change(if enabled { ChangeAction::Enabled } else { ChangeAction::Disabled }, &r));
+            Ok((r, news.into_iter().collect()))
+        })
     }
 
     /// Remove a plugin.
     pub fn plugin_uninstall(&self, name: &str) -> Result<(), PluginError> {
-        uninstall(&self.config().data_dir, name)
+        self.recorded(|dir| {
+            let was = load_registry(dir).remove(name);
+            uninstall(dir, name)?;
+            Ok(((), was.iter().map(|r| change(ChangeAction::Removed, r)).collect()))
+        })
     }
 
     /// The memory store for an owner and workspace, for listing, editing and

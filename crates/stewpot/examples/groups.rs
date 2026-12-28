@@ -204,6 +204,10 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     // -- external_agents
     let agents = client.external_agents().list().await?.agents;
     said.extend(agents.into_iter().filter(|a| a.enabled).map(|a| a.name));
+    // -- changes
+    for c in client.changes().list(ChangeListParams { limit: Some(20) }).await?.changes {
+        said.push(format!("{} {} {:?} {:?} {} {}", c.ts, c.user, c.action, c.kind, c.name, c.hash));
+    }
     // -- telemetry
     for to in client.telemetry().get().await?.to {
         said.push(format!("{} {:?}", to.host, to.signals));

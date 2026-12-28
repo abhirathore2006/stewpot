@@ -487,6 +487,10 @@ impl Masker {
                     texts.extend(&mut r.note);
                 });
             }
+            ConfigLoaded { skipped, server, .. } => {
+                texts.extend(skipped);
+                texts.extend(server.iter_mut().filter_map(|c| c.reason.as_mut()));
+            }
             FileChanged { change } => texts.push(&mut change.diff),
             TaskUpdated { task } => {
                 texts.push(&mut task.title);
