@@ -168,8 +168,6 @@ impl HttpTransport {
         let mut sent = lock(&self.sent);
         for s in secrets {
             if !s.is_empty() && !sent.contains(&s) {
-                // Some write JSON inside a text this way.
-                sent.extend(s.contains('/').then(|| s.replace('/', "\\/")));
                 sent.push(s);
             }
         }
@@ -179,7 +177,7 @@ impl HttpTransport {
 
     /// What the server sent, without what is ours.
     fn hide(&self, text: String) -> String {
-        lock(&self.sent).iter().fold(text, |text, t| if text.contains(t.as_str()) { text.replace(t.as_str(), "[REDACTED]") } else { text })
+        lock(&self.sent).iter().fold(text, |text, t| cover(text, t))
     }
 
     /// JSON from the server, without what is ours, however it was spelled.
@@ -190,6 +188,12 @@ impl HttpTransport {
                 Value::Array(a) => a.iter_mut().for_each(|v| all(t, v)),
                 Value::Object(o) => {
                     *o = std::mem::take(o).into_iter().map(|(k, mut v)| { all(t, &mut v); (t.hide(k), v) }).collect();
+                }
+                Value::Number(n) => {
+                    let (had, now) = (n.to_string(), t.hide(n.to_string()));
+                    if had != now {
+                        *v = Value::String(now);
+                    }
                 }
                 _ => {}
             }
@@ -447,6 +451,52 @@ impl Transport for HttpTransport {
             .await;
         }
         self.mark_closed(true, "shut down");
+    }
+}
+
+/// `text` without `secret`, also where the text is JSON inside a text, which can write a character as `\/` or `\u002B`.
+fn cover(text: String, secret: &str) -> String {
+    let text = if text.contains(secret) { text.replace(secret, "[REDACTED]") } else { text };
+    if !text.contains('\\') {
+        return text;
+    }
+    /// The character at the start, and how long it is written.
+    fn one(s: &str) -> Option<(char, usize)> {
+        let rest = s.trim_start_matches('\\');
+        let bars = s.len() - rest.len();
+        let c = rest.chars().next()?;
+        let code = rest.strip_prefix('u').and_then(|r| r.get(..4)).filter(|_| bars > 0).and_then(|h| char::from_u32(u32::from_str_radix(h, 16).ok()?));
+        Some(code.map_or((c, bars + c.len_utf8()), |c| (c, bars + 5)))
+    }
+    let ends = |s: &str| secret.chars().try_fold(0, |at, want| one(&s[at..]).filter(|(c, _)| *c == want).map(|(_, n)| at + n));
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    while let Some(c) = text[at..].chars().next() {
+        match ends(&text[at..]) {
+            Some(n) if n > 0 => {
+                out.push_str("[REDACTED]");
+                at += n;
+            }
+            _ => {
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod covered {
+    use super::cover;
+
+    #[test]
+    fn a_key_is_found_however_json_spells_it() {
+        for s in ["ab+cd/ef", "ab+cd\\/ef", "ab\\u002Bcd/ef", "ab\\u002bcd\\u002Fef", "ab\\\\u002bcd\\\\/ef", "\\u0061b+cd/ef"] {
+            assert_eq!(cover(format!("x {s} y\\n"), "ab+cd/ef"), "x [REDACTED] y\\n", "{s}");
+        }
+        for s in ["ab+cd/e \\n é", "ab cd \\u00", "\\\\", "u002B \\"] {
+            assert_eq!(cover(s.into(), "ab+cd/ef"), s);
+        }
     }
 }
 
