@@ -125,12 +125,15 @@ test("only a command at the start and a name after a space are looked for", () =
   assert.deepEqual(L.typed('/mo', 3), { sign: '/', word: 'mo', from: 0 });
   assert.deepEqual(L.typed('see @src/a', 10), { sign: '@', word: 'src/a', from: 4 });
   assert.deepEqual(L.typed('/acme.re', 8), { sign: '/', word: 'acme.re', from: 0 });
+  for (const t of ['mail ann@b', 'a /mode', '/mode now']) assert.equal(L.typed(t, t.length), null);
+});
+
+test("a command made of a prompt starts only with its whole name, and never takes one of the app", () => {
   const own = [{ name: 'release', description: 'Makes one', hint: 'VERSION', from: 'user' }, { name: 'acme.ship', description: 'Ships', from: 'plugin', plugin: 'acme' }, { name: 'fork', description: 'x', from: 'project' }];
   assert.deepEqual(L.commandOf('/release 1.4\nnow', own, ['fork']), { command: 'release', text: '1.4\nnow' });
   assert.deepEqual(L.commandOf('/acme.ship', own), { command: 'acme.ship', text: '' });
   for (const t of ['/fork a', '/releases', '/release/x', 'see /release', '/usr/bin']) assert.equal(L.commandOf(t, own, ['fork']), null, t);
   assert.deepEqual(own.map(L.commandAbout), ['VERSION: Makes one', 'Ships (plugin acme)', 'x (project)']);
-  for (const t of ['mail ann@b', 'a /mode', '/mode now']) assert.equal(L.typed(t, t.length), null);
 });
 
 test("folders with one folder in them are one line", () => {

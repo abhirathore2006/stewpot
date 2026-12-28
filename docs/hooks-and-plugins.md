@@ -250,6 +250,19 @@ permissions = { write = ["workspace/notes"] }
 - Its files are compared with those you approved each time one of its programs starts, not only when a session does.
 - What this version of Stewpot does not know in such a manifest is an error, so that nothing is left out in silence.
 
+### Themes and commands
+
+```toml
+[themes.dusk]
+file = "themes/dusk.toml"
+
+[commands.release]
+file = "commands/release.md"
+```
+
+A [theme](themes.md) is called `acme.dusk`, a [command](commands.md) `/acme.release`. The install lists them, and refuses a plugin with one that cannot
+be used. A theme changes nothing before you choose it.
+
 ### Settings of a plugin
 
 `type` is `text`, `number`, `switch`, `choice` (with `options`), `host` or `secret`. Each has `about`, and can have a `default`, `optional = true`, and for
@@ -286,8 +299,6 @@ mode = "plan"
 ### What a plugin cannot bring
 
 - **Adapters**, on purpose. They connect Stewpot to other programs and would run inside it, past the sandbox and the rules.
-- **Commands** such as `/review`. Stewpot has no commands made of a prompt, not even in your own config, so there is nothing a
-  plugin could add to. A skill does much the same: the agent loads it when it fits.
 - For a `plugin.json`, subagents and commands: the specification has neither. A field for them in the manifest is reported and not used.
 
 ### Agent Plugins

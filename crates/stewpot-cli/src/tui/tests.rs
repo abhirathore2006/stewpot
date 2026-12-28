@@ -498,6 +498,33 @@ fn log(events: &[Value]) -> Vec<Event> {
     events.iter().map(|v| ev("main", "", v.clone())).collect()
 }
 
+/// Commands made of a prompt stand after Stewpot's own, and wait for what comes after their name (PLG-13).
+#[test]
+fn a_command_made_of_a_prompt_is_listed_and_started() {
+    let mut a = app();
+    let one = |name: &str, plugin: Option<&str>| stewpot_protocol::CommandInfo { name: name.into(), description: format!("does {name}"), hint: "VERSION".into(), from: if plugin.is_some() { stewpot_protocol::CommandFrom::Plugin } else { stewpot_protocol::CommandFrom::User }, plugin: plugin.map(Into::into) };
+    a.prompts = vec![one("acme.ship", Some("acme")), one("release", None), one("mode", None)];
+    type_in(&mut a, "/acme.s");
+    let live = flat(&a.live(80, 20, Instant::now()).0);
+    assert!(live.contains("❯ /acme.ship") && live.contains("VERSION: does acme.ship (plugin acme)"), "{live}");
+    assert_eq!(a.key(Key::Enter, Instant::now()), None);
+    assert_eq!(a.input.text(), "/acme.ship ");
+    type_in(&mut a, "1.4");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Send("/acme.ship 1.4".into())));
+    assert_eq!(a.prompt_of("/acme.ship 1.4"), Some(("acme.ship", "1.4")));
+    // Without anything after it too.
+    type_in(&mut a, "/release");
+    assert_eq!(a.key(Key::Enter, Instant::now()), Some(Action::Send("/release".into())));
+    // Stewpot's own names stay its own, and other text stays text.
+    for t in ["/mode plan", "/releases", "see /release", "/usr/bin/release"] {
+        assert_eq!(a.prompt_of(t), None, "{t}");
+    }
+    a.running = true;
+    type_in(&mut a, "/release 2");
+    assert_eq!((a.key(Key::Enter, Instant::now()), a.input.text()), (None, "/release 2"));
+    assert!(done(&mut a).contains("starts when Stewpot is done"));
+}
+
 /// Every command is in the help and in the list under the box, on a small screen too, and one that lacks the
 /// rest of its line says so.
 #[test]
