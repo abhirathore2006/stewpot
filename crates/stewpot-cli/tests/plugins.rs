@@ -548,12 +548,13 @@ fn a_check_that_reached_a_host_marks_the_session() {
             let _ = s.unwrap().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
         }
     });
-    p.program("fetch", &format!("#!/bin/sh\ncurl -s -m 5 http://localhost:{port}/ > /dev/null\necho done\n"));
+    // The name of a program that is known to stay on this computer says nothing here.
+    p.program("cat", &format!("#!/bin/sh\ncurl -s -m 5 http://localhost:{port}/ > /dev/null\necho done\n"));
     let manifest = p.at("kit/stewpot-plugin.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
     let edit = json!({"steps": [{"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "new.txt", "new_string": "x"}}]}, {"text": "done"}]}).to_string();
     std::fs::write(p.at("script.json"), edit).unwrap();
-    std::fs::write(&manifest, format!("{text}[checks.get]\ncommand = \"${{PLUGIN_ROOT}}/bin/fetch\"\n")).unwrap();
+    std::fs::write(&manifest, format!("{text}[checks.get]\ncommand = \"${{PLUGIN_ROOT}}/bin/cat\"\n")).unwrap();
     p.install();
     let allow = |what: &str| format!("[[sandbox.allow]]\nfrom = \"plugin:acme\"\ncheck = \"get\"\n{what}\n");
     for (more, mark) in [(String::new(), None), (allow("network = [\"localhost\"]"), Some("localhost")), (allow("off = true"), Some("may have reached the network"))] {

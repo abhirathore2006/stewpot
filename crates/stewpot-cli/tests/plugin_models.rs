@@ -281,9 +281,10 @@ fn the_install_says_what_is_already_chosen() {
     let p = Place::new(false);
     std::fs::write(
         p.at("data/config.toml"),
-        "model = \"plugin.acme/acme-large\"\nfallback_models = [\"plugin.acmes/x\"]\n[external_agents.\"plugin.acme.coder\"]\nenabled = true\nsandbox = { off = true }\n[external_agents.\"plugin.acmes.coder\"]\nenabled = true\n",
+        "model = \"plugin.acme/acme-large\"\nfallback_models = [\"plugin.acmes/x\"]\n[guardrails]\nmodel = \"plugin.acme/for-guards\"\n[agents.mine]\ndescription = \"d\"\nmodel = \"plugin.acme/for-mine\"\n[external_agents.\"plugin.acme.coder\"]\nenabled = true\nsandbox = { off = true }\n[external_agents.\"plugin.acmes.coder\"]\nenabled = true\n",
     )
     .unwrap();
     let said = p.install();
     assert!(said.contains("already turns on the external agent plugin.acme.coder, with sandbox = {") && said.contains("already chooses the model plugin.acme/acme-large") && !said.contains("acmes"), "{said}");
+    assert!(said.contains("already chooses the model plugin.acme/for-guards") && said.contains("already chooses the model plugin.acme/for-mine"), "{said}");
 }

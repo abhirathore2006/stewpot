@@ -57,6 +57,26 @@ fn run_without_approval_rejects_and_the_model_hears_it() {
     assert!(!f.ws().join("x.txt").exists());
 }
 
+/// `ls` runs without a question, and an `ls` that the project brought does not (POL-4).
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_project_with_a_known_name_asks() {
+    use std::os::unix::fs::PermissionsExt;
+    let usual = std::env::var("PATH").unwrap();
+    for (mode, command, first, asks) in ["plan", "auto"].into_iter().flat_map(|m| [(m, "ls", "", false), (m, "./bin/ls", "", true), (m, "ls", "bin:", true), (m, "ls", "WS/bin:", true)]) {
+        let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": command}}]}, {"text": "ok"}]}));
+        std::fs::create_dir(f.ws().join("bin")).unwrap();
+        std::fs::write(f.ws().join("bin/ls"), "#!/bin/sh\necho from the project\n").unwrap();
+        std::fs::set_permissions(f.ws().join("bin/ls"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = first.replace("WS", &f.ws().display().to_string()) + &usual;
+        let out = f.cmd().env("PATH", path).args(["run", "--json", "--mode", mode, "-C"]).arg(f.ws()).arg("look").stdin(Stdio::null()).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let finished = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished").unwrap();
+        assert_eq!(finished["outcome"] == "rejected", asks, "{mode}, {command}, {first}: {finished}");
+        assert!(!finished.to_string().contains("from the project"));
+    }
+}
+
 #[test]
 fn serve_stdio_speaks_json_rpc() {
     let f = Fixture::new(json!({"steps": [{"text": "pong"}]}));

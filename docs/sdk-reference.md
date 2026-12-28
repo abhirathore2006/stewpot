@@ -369,6 +369,24 @@ Returns `ChangeListResult`: `changes`, `more`.
 
 ## commands
 
+```ts
+for (const c of (await session.commands.list()).commands) console.log(`/${c.name} ${c.hint ?? ""}: ${c.description}`);
+// `client.sessions.send({ session_id, command: "release", text: "1.4" })` starts one.
+```
+
+```python
+for c in (await session.commands.list())["commands"]:
+    print(f"/{c['name']} {c.get('hint', '')}: {c['description']}")
+# `session.send("1.4", command="release")` starts one.
+```
+
+```rust,ignore
+for c in session.commands().list().await?.commands {
+    said.push(format!("/{} {}: {}", c.name, c.hint, c.description));
+}
+// `session.send_command("release", "1.4")` starts one.
+```
+
 **`client.commands.list`, `session.commands.list`**: The commands made of a prompt that a session has. `turn/send` starts one. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.

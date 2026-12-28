@@ -794,6 +794,9 @@ pub(crate) fn collect(all: &mut Setup, from: BTreeMap<String, ExternalAgentToml>
         if admin {
             all.fixed.insert(name.clone());
         }
+        if name.starts_with(crate::provider::PLUGIN_PREFIX) {
+            all.opened.extend(t.sandbox.iter().flat_map(|s| &s.write).map(|w| (name.clone(), w.clone())));
+        }
         if t.enabled == Some(false) {
             all.agents.remove(&name);
             all.chosen.remove(&name);
@@ -834,6 +837,8 @@ pub struct Setup {
     most: Vec<Vec<&'static str>>,
     /// Those of plugins that the user or the administrator turned on.
     chosen: BTreeMap<String, ExternalAgentToml>,
+    /// Where the user lets those of plugins write, also one that is off now: a link it made is still there.
+    opened: Vec<(String, String)>,
     /// The tools that a project leaves to one of a plugin.
     left: Vec<(String, Vec<&'static str>)>,
     /// Those that plugins offer and nobody turned on, for lists.
@@ -851,7 +856,7 @@ impl Setup {
     /// The folders in which the user lets those of a plugin write.
     pub(crate) fn opened(&self, plugin: &str) -> Vec<String> {
         let of = format!("{}{plugin}.", crate::provider::PLUGIN_PREFIX);
-        self.chosen.iter().filter(|(n, _)| n.starts_with(&of)).filter_map(|(_, t)| t.sandbox.as_ref()).flat_map(|s| s.write.iter().cloned()).collect()
+        self.opened.iter().filter(|(n, _)| n.starts_with(&of)).map(|(_, w)| w.clone()).collect()
     }
 
     /// Whether it is turned on.
@@ -2734,6 +2739,12 @@ mod tests {
         let mut all = Setup::default();
         collect(&mut all, toml(&format!("{on}sandbox = {{ write = ['~/x'] }}\n")), &home(), false);
         assert_eq!((all.opened("p"), all.opened("q")), (vec!["~/x".to_string()], vec![]));
+        // Also when it is off.
+        all.narrow("plugin.p.a", &::toml::from_str("enabled = false").unwrap()).unwrap();
+        assert_eq!(all.opened("p"), ["~/x"]);
+        let mut all = Setup::default();
+        collect(&mut all, toml("['plugin.p.a']\nenabled = false\nsandbox = { write = ['~/x'] }\n"), &home(), false);
+        assert_eq!(all.opened("p"), ["~/x"]);
         // The administrator allows no others, or said no to this one.
         assert!(load("['*']\nenabled = false\n", on, &[]).is_none());
         assert!(load("['plugin.p.a']\nenabled = false\n", on, &[]).is_none());

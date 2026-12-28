@@ -824,7 +824,8 @@ fn granted(data_dir: &Path, name: &str) -> Vec<String> {
         let more = t.sandbox.as_ref().map_or(String::new(), |s| format!(", with sandbox = {}", serde_json::to_string(s).unwrap_or_default()));
         out.push(format!("your config.toml already turns on the external agent {n}{more}"));
     }
-    let chosen = [&cfg.model, &cfg.reviewer_model, &cfg.compaction_model].into_iter().flatten().chain(&cfg.fallback_models);
+    let chosen = [&cfg.model, &cfg.reviewer_model, &cfg.compaction_model, &cfg.guardrails.model].into_iter().flatten().chain(&cfg.fallback_models);
+    let chosen = chosen.chain(cfg.agents.values().filter_map(|a| a.model.as_ref()));
     out.extend(chosen.filter(|m| m.strip_prefix(&own).is_some_and(|r| r.starts_with('/'))).map(|m| format!("your config.toml already chooses the model {m}")));
     out
 }

@@ -33,7 +33,7 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
         let Some(prog) = argv.first() else { continue };
         let name = prog.rsplit('/').next().unwrap_or(prog);
         let args: Vec<&String> = argv.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
-        let ro = is_read_only(name, argv);
+        let ro = is_the_systems(prog) && is_read_only(name, argv);
         if !ro {
             read_only = false;
         }
@@ -73,9 +73,40 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
     (effect, reads, writes)
 }
 
+/// Whether a program is the one that its name says: a name alone, or a path to where the system has its programs.
+/// A `./bin/ls` is whatever the project put there.
+fn is_the_systems(program: &str) -> bool {
+    program.rsplit_once('/').is_none_or(|(dir, _)| ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].contains(&dir))
+}
+
+/// Whether one of the names leads to a program of the project or the scratchpad, as with an activated environment
+/// or a `./node_modules/.bin` in the user's `PATH`.
+fn replaced(p: &ParsedCommand, path: &std::ffi::OsStr, env: &PlanEnv) -> bool {
+    let all = || p.pipelines.iter().flatten().filter_map(|a| a.first());
+    // A folder that is not written out is another one after it.
+    let moves = all().any(|n| n == "cd");
+    let theirs = [env.workspace.clone(), env.scratch.clone()];
+    all().filter(|n| !n.contains('/')).any(|name| {
+        for dir in std::env::split_paths(path) {
+            if !dir.is_absolute() && moves {
+                return true;
+            }
+            let program = env.workspace.join(&dir).join(name);
+            if program.is_file() {
+                return !dir.is_absolute() || crate::confine::inside(&program, &theirs);
+            }
+        }
+        false
+    })
+}
+
 /// Whether this command surely stays on this computer: it only reads or moves files.
 pub(crate) fn is_local(argv: &[String]) -> bool {
-    let name = argv.first().map(|p| p.rsplit('/').next().unwrap_or(p)).unwrap_or_default();
+    let program = argv.first().map(String::as_str).unwrap_or_default();
+    if !is_the_systems(program) {
+        return false;
+    }
+    let name = program.rsplit('/').next().unwrap_or(program);
     name == "(redirect)" || WRITERS.contains(&name) || is_read_only(name, argv)
 }
 
@@ -226,7 +257,10 @@ impl Tool for ShellTool {
             return Err(ToolError::InvalidInput("command is empty".into()));
         }
         let parsed = parse(command);
-        let (effect, reads, writes) = classify_command(&parsed);
+        let (mut effect, reads, writes) = classify_command(&parsed);
+        if effect == Effect::ReadOnly && replaced(&parsed, &std::env::var_os("PATH").unwrap_or_default(), env) {
+            effect = Effect::Mutating;
+        }
         let mut pipelines = parsed.pipelines.clone();
         // An allow rule must cover every entry here, so list what runs besides plain commands.
         // A rule for `git` then does not allow `git $(…)`, `PATH=. git` or `git log > file`.
@@ -297,6 +331,41 @@ mod tests {
 
     fn classify(s: &str) -> (Effect, Vec<String>, Vec<String>) {
         classify_command(&parse(s))
+    }
+
+    #[test]
+    fn a_name_that_leads_into_the_project_is_not_the_systems() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |p: &str| t.path().canonicalize().unwrap().join(p);
+        for d in ["ws/bin", "ws/empty", "scratch", "tools"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        for f in ["ws/bin/ls", "scratch/ls", "tools/ls"] {
+            std::fs::write(at(f), "").unwrap();
+        }
+        let env = PlanEnv { workspace: at("ws"), scratch: at("scratch"), home: at("") };
+        let is = |c: &str, path: &[PathBuf]| replaced(&parse(c), &std::env::join_paths(path).unwrap(), &env);
+        let tools = at("tools");
+        for first in [at("ws/bin"), at("scratch"), "bin".into(), "./bin".into()] {
+            assert!(is("cat a | ls", &[first.clone(), tools.clone()]), "{first:?}");
+            assert!(!is("ls", &[tools.clone(), first]), "the first one counts");
+        }
+        assert!(!is("ls", &[at("ws/empty"), "empty".into(), tools.clone()]) && !is("wc", &[at("ws/bin")]));
+        assert!(is("cd x && ls", &["empty".into(), tools]), "it is another folder there");
+    }
+
+    #[test]
+    fn a_program_of_the_project_is_not_what_it_is_called() {
+        for c in ["./ls", "bin/cat a", "../ls", "/work/bin/ls", "/usr/bin/../../work/ls", "$HOME/ls", "~/bin/ls", "cat a | ./sort", "env ./ls", "env ls", "command ./ls", "./git status", "PATH=. ls", "./cat a > /dev/null"] {
+            if c != "env ls" {
+                assert_ne!(classify(c).0, Effect::ReadOnly, "{c}");
+            }
+            let own = parse(c).pipelines.iter().flatten().any(|a| a.first().is_some_and(|p| p.contains('/') && !p.starts_with("/usr/bin/ls") && is_local(a)));
+            assert!(!own, "{c}");
+        }
+        for c in ["ls", "/bin/ls", "/usr/bin/git status", "cat a | /usr/bin/sort"] {
+            assert_eq!(classify(c).0, Effect::ReadOnly, "{c}");
+        }
     }
 
     #[test]
