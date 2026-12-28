@@ -458,3 +458,17 @@ async fn each_command_says_which_hosts_it_reached() {
     // Once released, its proxy is gone.
     good.reached.as_ref().unwrap().release();
 }
+
+#[tokio::test]
+async fn what_is_closed_in_an_exception_cannot_be_moved_away() {
+    let Some(sb) = sandbox().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let at = |p: &str| dir.path().join(p);
+    std::fs::create_dir_all(at("closed/tool/prod")).unwrap();
+    std::fs::write(at("closed/tool/prod/key"), "KEY").unwrap();
+    let mut p = profile(vec![], NetworkAccess::None);
+    p.deny_paths = vec![at("closed"), at("closed/tool/prod/key")];
+    p.exceptions = vec![(at("closed/tool"), true)];
+    let o = run(&sb, spec("sh", &["-c", "mv closed/tool/prod closed/tool/p2; echo x > closed/tool/prod/new"], dir.path()), &p).await;
+    assert!(at("closed/tool/prod/key").exists() && at("closed/tool/prod/new").exists(), "{o:?}");
+}

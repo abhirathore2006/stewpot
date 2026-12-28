@@ -193,6 +193,17 @@ impl BubblewrapSandbox {
         let mut later = vec![];
         let mut mounts: Vec<(&PathBuf, Option<bool>)> = denies.iter().map(|d| (d, None)).chain(open.iter().map(|(e, w)| (e, Some(*w)))).collect();
         mounts.extend(patterns.iter().map(|(p, only_writing)| (p, only_writing.then_some(false))));
+        // An exception that can be written is mounted over the pins, so it gets its own.
+        let there: BTreeMap<_, _> = mounts.iter().copied().collect();
+        let mut held = BTreeSet::new();
+        for d in there.keys() {
+            let between: Vec<_> = d.ancestors().skip(1).take_while(|a| !there.contains_key(&a.to_path_buf())).map(Path::to_path_buf).collect();
+            let above = between.last().unwrap_or(d).parent().map(Path::to_path_buf);
+            if above.is_some_and(|a| there.get(&a) == Some(&Some(true))) {
+                held.extend(between);
+            }
+        }
+        mounts.extend(held.iter().map(|p| (p, Some(true))));
         mounts.sort();
         for (d, how) in mounts {
             let s = path_string(d)?;
@@ -229,7 +240,8 @@ fn matches(profile: &SandboxProfile, budget: Budget) -> Result<BTreeMap<PathBuf,
         return Ok(BTreeMap::new());
     }
     let whole = [PathBuf::from("/")];
-    let shown = [profile.read_roots.as_slice(), profile.write_roots.as_slice()].concat();
+    let mut shown = [profile.read_roots.as_slice(), profile.write_roots.as_slice()].concat();
+    shown.extend(profile.exceptions.iter().map(|e| e.0.clone()));
     let skip = [&["/dev", "/proc", "/sys"], SYSTEM_READ_PATHS].concat();
     let found = find(&profile.denied, if profile.read_roots.is_empty() { &whole } else { &shown }, &skip, budget)?;
     let advice = "Name a smaller place in the rule, such as `workspace/*.env`, or name the files without `*`";
@@ -397,6 +409,42 @@ mod tests {
         assert!(pos(&a, &["--ro-bind", "/", "/"]).is_none());
         assert!(pos(&a, &["--ro-bind-try", "/usr", "/usr"]).is_some());
         assert!(pos(&a, &["--ro-bind-try", "/nonexistent-src", "/nonexistent-src"]).is_some());
+    }
+
+    #[test]
+    fn patterns_are_looked_up_in_exceptions_too() {
+        let t = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(at.join("closed/tool")).unwrap();
+        std::fs::write(at.join("closed/tool/a.key"), "").unwrap();
+        let mut p = profile(NetworkAccess::None);
+        p.read_roots = vec!["/usr".into()];
+        p.exceptions = vec![(at.join("closed/tool"), true)];
+        p.denied.paths = vec![stewpot_core::denied::ClosedPattern { glob: format!("{}/closed/tool/*.key", at.display()), only_writing: false }];
+        assert!(matches(&p, Budget::default()).unwrap().contains_key(&at.join("closed/tool/a.key")));
+    }
+
+    #[test]
+    fn what_is_closed_in_an_exception_stays_where_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(at.join("closed/tool/prod/deep")).unwrap();
+        std::fs::write(at.join("closed/tool/prod/deep/key"), "").unwrap();
+        let s = |p: &str| at.join(p).display().to_string();
+        let mut p = profile(NetworkAccess::None);
+        p.deny_paths = vec![at.join("closed"), at.join("closed/tool/prod/deep/key")];
+        for write in [true, false] {
+            p.exceptions = vec![(at.join("closed/tool"), write)];
+            let args = BubblewrapSandbox::with_program("/usr/bin/bwrap").build_args(&cmd(), &p).unwrap();
+            let bind = |f: &str| pos(&args, &["--bind", &s(f), &s(f)]);
+            let key = pos(&args, &["--ro-bind", "/dev/null", &s("closed/tool/prod/deep/key")]).unwrap();
+            if write {
+                let order = ["closed/tool", "closed/tool/prod", "closed/tool/prod/deep"].map(|f| bind(f).unwrap());
+                assert!(order.is_sorted() && order[2] < key, "{args:?}");
+            } else {
+                assert!(bind("closed/tool/prod").is_none(), "nothing is opened by it: {args:?}");
+            }
+        }
     }
 
     #[test]
