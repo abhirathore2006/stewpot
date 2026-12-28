@@ -465,8 +465,8 @@ fn a_servers_question_in_the_full_interface() {
     t.press("\x1b[B\r");
     t.wait("Do not type passwords");
     t.press("hush-note\r");
-    let last = t.wait("This will be sent");
-    assert!(last.contains("place: Production (p)") && last.contains("note: hush-note"), "{last}");
+    let last = t.wait("note: hush-note");
+    assert!(last.contains("This will be sent") && last.contains("place: Production (p)"), "{last}");
     std::thread::sleep(Duration::from_millis(700));
     t.press("s");
     assert_eq!(t.exit(), 0);

@@ -246,7 +246,9 @@ pub(crate) fn get(rt: &Runtime) -> DictationGetResult {
 /// Folders where an agent could have put a program.
 fn theirs(rt: &Runtime) -> Vec<PathBuf> {
     let mut all = vec![rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
-    for s in lock(&rt.sessions).values() {
+    // Not under the lock of all sessions: others take that while they hold one of these.
+    let open: Vec<_> = lock(&rt.sessions).values().cloned().collect();
+    for s in open {
         all.extend([PathBuf::from(&lock(&s.meta).workspace), s.env.workspace.clone()]);
     }
     all
@@ -420,6 +422,8 @@ pub fn installed(command: &str, path: Option<&String>, home: &Path, mut theirs: 
     if command.contains(['/', '\\']) {
         return match Path::new(&command) {
             p if !p.is_absolute() => Err(format!("{command} is neither a name nor a whole path")),
+            // Windows adds it, too.
+            p if !p.is_file() && cfg!(windows) && Path::new(&format!("{command}.exe")).is_file() => Ok((format!("{command}.exe"), path)),
             p if !p.is_file() => Err(format!("{command} is not there")),
             _ => Ok((command, path)),
         };

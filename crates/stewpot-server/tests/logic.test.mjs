@@ -251,7 +251,7 @@ test("after a recording that ended by itself, the press for done does nothing el
   // Who ended it knows it.
   const own = ownDictation(PROGRAM); await own.press(); own.speak(); await own.press(); assert.ok(!own.D.done());
   const composer = readFileSync(new URL('../web/composer.js', import.meta.url), 'utf8');
-  assert.ok(/async function submit\(e\) \{[^}]*?if \(Dictation\.done\(\)\) return;/s.test(composer));
+  assert.ok(/async function submit\(e\) \{[^}]*?if \(Dictation\.done\(\) && !stops\) return;/s.test(composer));
 });
 
 test("a recording that is thrown away is not sent, and its words go nowhere", async () => {

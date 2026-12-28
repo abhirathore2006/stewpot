@@ -736,6 +736,47 @@ async fn a_lead_counts_what_its_subagents_use_meanwhile() {
     assert_eq!(h.used(&id).await, 20);
 }
 
+/// CTX-5: what a subagent used before a crash, or in another process, counts though nobody wrote it down here.
+#[tokio::test]
+async fn use_that_nobody_was_charged_with_counts() {
+    let none = json!({"input_tokens": 0, "output_tokens": 0});
+    for (n, left) in [json!({"billed": none, "closed": false}), json!({"owes": {"input_tokens": 10, "output_tokens": 5}})].into_iter().enumerate() {
+        let h = harness(vec![start(), say("ok"), say("too much")], vec![say("blue")]);
+        let id = h.create(json!({"budgets": {"max_tokens": 60}})).await;
+        assert_eq!(h.turn(&id, "go").await, "ok");
+        // 45 of them are used. The file of the subagent then says that 15 more are not charged.
+        let file = h.dir.path().join("data/sessions").join(h.sub(&id).await).join("meta.json");
+        let mut meta: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        meta.as_object_mut().unwrap().extend(left.as_object().unwrap().clone());
+        std::fs::write(&file, meta.to_string()).unwrap();
+        assert!(h.turn(&id, "more").await.contains("the tokens budget was reached"), "{n}");
+        // Opened and closed again without a turn, it is charged, and once.
+        if n == 0 {
+            let sub = h.sub(&id).await;
+            h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+            h.call("session/close", json!({"session_id": sub})).await.unwrap();
+            assert_eq!(h.used(&id).await, 40);
+        }
+    }
+}
+
+/// CTX-5: a lead goes on with a subagent whose own subagent did something for the user meanwhile.
+#[tokio::test]
+async fn going_on_counts_what_is_below_once() {
+    let h = harness(vec![start(), say("ok"), go_on("again"), say("too much")], vec![start(), say("b"), say("a"), say("b again"), say("a again")]);
+    // 75 are used, then 15 by the user, and the lead asks with 15 more. So 15 are left.
+    let id = h.create(json!({"budgets": {"max_tokens": 120}})).await;
+    h.turn(&id, "go").await;
+    let a = h.sub(&id).await;
+    let b = h.sub(&a).await;
+    h.call("session/resume", json!({"session_id": b})).await.unwrap();
+    assert_eq!(h.turn(&b, "more").await, "b again");
+    h.call("session/close", json!({"session_id": b})).await.unwrap();
+    h.turn(&id, "go on").await;
+    let outs = h.outputs(&id).await;
+    assert!(outs[1].1.contains("a again"), "{outs:?}");
+}
+
 /// CTX-5: so does what the user has two subagents do while their lead is closed.
 #[tokio::test]
 async fn subagents_of_a_closed_lead_share_its_budget() {

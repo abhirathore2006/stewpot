@@ -8,7 +8,9 @@
 //! It is closed when it has answered, and can be gone on with: by its parent, whose answer it then
 //! gives, or by the user, who has the answer to themselves (SUB-8). Its limits are worked out again each time.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -92,7 +94,8 @@ fn mode_above(rt: &Runtime, meta: &SessionMeta) -> Option<Mode> {
 
 /// Whether a session may have this mode: a subagent none that is looser than those above it have (SUB-2).
 pub(crate) fn may_have(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), String> {
-    match mode_above(rt, &lock(&s.meta).clone()) {
+    let meta = lock(&s.meta).clone();
+    match mode_above(rt, &meta) {
         Some(most) if stricter(most, mode) != mode => Err("a subagent may not do more than the session that started it: change the mode there first".into()),
         _ => Ok(()),
     }
@@ -145,6 +148,8 @@ pub(crate) fn hold(rt: &Runtime, s: &Session) {
     // From before this was written down: then its parent was charged when it ended.
     lock(&s.meta).billed.get_or_insert(used);
     s.save_meta();
+    // What it did before a crash, perhaps.
+    charge(rt, s);
 }
 
 fn tighten(rt: &Runtime, s: &Session) {
@@ -160,19 +165,48 @@ fn tighten(rt: &Runtime, s: &Session) {
 /// Before the user has a subagent do more: what holds above it holds here too.
 pub(crate) fn may_start(rt: &Runtime, s: &Session) -> Result<(), String> {
     tighten(rt, s);
-    if above(rt, &lock(&s.meta).clone()).is_empty() {
-        return Ok(());
-    }
     // Another process may have written some down.
-    *lock(&rt.longrun.owed) = None;
+    lock(&rt.longrun.owed).read = None;
     match over_shared(rt, s) {
         Some((LEADS_TOKENS | LEADS_COST, ..)) => Err("the budget of the session that started this subagent is used up".into()),
         _ => Ok(()),
     }
 }
 
-/// What subagents that are closed used and nobody was charged with yet, with the sessions above each.
-pub(crate) type Owed = std::collections::HashMap<SessionId, (Vec<SessionId>, Usage)>;
+/// What is known of sessions that are not open here, so that a step need not read all of them. Its lock is taken
+/// before those of sessions, never while one of these is held.
+#[derive(Default)]
+pub(crate) struct Owed {
+    read: Option<Instant>,
+    /// What subagents used and nobody was charged with yet, with the sessions above each.
+    owes: HashMap<SessionId, (Vec<SessionId>, Usage)>,
+    /// What the ones above used themselves.
+    own: HashMap<SessionId, Usage>,
+}
+
+/// Other processes can have sessions work as well, so it is read again after this time.
+const OWED_FOR: Duration = Duration::from_secs(10);
+
+impl Owed {
+    fn fresh(&mut self, rt: &Runtime) {
+        if self.read.is_some_and(|t| t.elapsed() < OWED_FOR) {
+            return;
+        }
+        let owes = |m: &SessionMeta| match m.closed {
+            true => m.owes,
+            // It was not closed in order: only its log says what it used.
+            false => Some(less(&crate::agents::usage_of(rt, &m.session_id), &m.billed?)),
+        };
+        let subagents = rt.all_meta().into_iter().filter(is_subagent);
+        self.owes = subagents.filter_map(|m| Some((m.session_id.clone(), (ids_above(rt, &m), owes(&m).filter(|o| o.total_tokens() > 0)?)))).collect();
+        self.own.clear();
+        self.read = Some(Instant::now());
+    }
+}
+
+fn is_subagent(m: &SessionMeta) -> bool {
+    m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent)
+}
 
 fn ids_above(rt: &Runtime, meta: &SessionMeta) -> Vec<SessionId> {
     above(rt, meta).into_iter().map(|m| m.session_id).collect()
@@ -181,30 +215,29 @@ fn ids_above(rt: &Runtime, meta: &SessionMeta) -> Vec<SessionId> {
 /// Its description was saved: keep what is known of what it owes the same.
 fn note_owed(rt: &Runtime, meta: &SessionMeta) {
     let of = meta.owes.map(|o| (ids_above(rt, meta), o));
-    if let Some(all) = lock(&rt.longrun.owed).as_mut() {
-        match of {
-            Some(o) => all.insert(meta.session_id.clone(), o),
-            None => all.remove(&meta.session_id),
-        };
-    }
+    let mut all = lock(&rt.longrun.owed);
+    match of {
+        Some(o) => all.owes.insert(meta.session_id.clone(), o),
+        None => all.owes.remove(&meta.session_id),
+    };
 }
 
 /// What a session used, with all that is below it and was not charged to anybody yet: of subagents that are open,
-/// whoever has them work, and of those that are closed. Looked at in each step, so the store is read only once.
+/// whoever has them work, and of those that are not.
 fn with_all_below(rt: &Runtime, id: &SessionId) -> Usage {
-    let mut used = crate::agents::usage_of(rt, id);
+    let live = rt.live(id).map(|s| lock(&s.live).usage);
     let open: Vec<Arc<Session>> = lock(&rt.sessions).values().cloned().collect();
+    let mut used = Usage::default();
     for s in open.iter().filter(|s| s.id != *id) {
-        let meta = lock(&s.meta).clone();
-        if meta.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent) && ids_above(rt, &meta).contains(id) {
+        let Some(meta) = Some(lock(&s.meta)).filter(|m| is_subagent(m)).map(|m| m.clone()) else { continue };
+        if ids_above(rt, &meta).contains(id) {
             used.add(&less(&lock(&s.live).usage, &meta.billed.unwrap_or_default()));
         }
     }
-    if lock(&rt.longrun.owed).is_none() {
-        let all = rt.all_meta().into_iter().filter_map(|m| Some((m.session_id.clone(), (ids_above(rt, &m), m.owes?)))).collect();
-        *lock(&rt.longrun.owed) = Some(all);
-    }
-    for (sub, (above, owes)) in lock(&rt.longrun.owed).iter().flatten() {
+    let mut known = lock(&rt.longrun.owed);
+    known.fresh(rt);
+    used.add(&live.unwrap_or_else(|| *known.own.entry(id.clone()).or_insert_with(|| crate::agents::usage_of(rt, id))));
+    for (sub, (above, owes)) in &known.owes {
         if above.contains(id) && !open.iter().any(|s| s.id == *sub) {
             used.add(owes);
         }
@@ -277,7 +310,8 @@ fn bill(rt: &Runtime, parent: &Session, sub: &Session, meta: EventMeta) {
     };
     // First, so that a crash does not charge it twice.
     sub.save_meta();
-    note_owed(rt, &lock(&sub.meta).clone());
+    let now = lock(&sub.meta).clone();
+    note_owed(rt, &now);
     add_use(parent, &sub.id, spent, meta);
 }
 
@@ -310,7 +344,8 @@ pub(crate) fn charge(rt: &Runtime, s: &Session) {
         m.owes = Some(less(&used, &m.billed.unwrap_or_default())).filter(|o| o.total_tokens() > 0);
     }
     s.save_meta();
-    note_owed(rt, &lock(&s.meta).clone());
+    let now = lock(&s.meta).clone();
+    note_owed(rt, &now);
 }
 
 /// A session is open again: charge it with what its subagents used meanwhile.
@@ -718,12 +753,15 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
         return Err("The user closed this subagent. Do not go on with it, unless they ask for that.".into());
     }
     let had = crate::agents::usage_of(rt, &meta.session_id);
-    let budgets = budgets_below(rt, parent, meta.params.budgets.clone(), &had)?;
+    let (own, first) = (meta.params.budgets.clone(), budgets_below(rt, parent, meta.params.budgets.clone(), &had)?);
     // The user confirmed that mode for this session, and what it starts may have it.
     let dangerous = lock(&parent.live).policy.mode() == stewpot_policy::Mode::Dangerous;
     let name = meta.agent.clone().unwrap_or_else(|| "subagent".into());
     let sub = crate::dispatch::resume_inner(rt, &client, meta, dangerous).await.map_err(|e| format!("Could not go on with the subagent: {}", e.message))?;
     tighten(rt, &sub);
+    // It was charged just now with what those below it owed, so that is a part of what it had.
+    let had = lock(&sub.live).usage;
+    let budgets = budgets_below(rt, parent, own, &had).unwrap_or(first);
     lock(&sub.meta).params.budgets = budgets;
     // The new task can be what untrusted content wants, like the first one.
     sub.inherit(parent);

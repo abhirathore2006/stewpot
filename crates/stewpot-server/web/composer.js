@@ -99,8 +99,10 @@ function composer(of) {
   async function submit(e) {
     e?.preventDefault();
     if (sending) return;
-    // Nobody has read these words yet, so they are not sent along: they go into the box first.
-    if (Dictation.done()) return;
+    // Nobody has read these words yet, so they are not sent along: they go into the box first. A button that
+    // says Stop does that at once.
+    const stops = e?.submitter === go && go.dataset.is === 'true' && !box.value.trim() && !files.count;
+    if (Dictation.done() && !stops) return;
     if (!box.value.trim() && !files.count) { if (of.busy()) try { await of.stop(); } catch (err) { toast(err.message); } return; }
     let text = box.value.trim();
     const command = text.match(/^\/([\w-]+)$/) && of.commands().find((c) => c.name === text.slice(1));

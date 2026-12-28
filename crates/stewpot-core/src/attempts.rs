@@ -64,7 +64,9 @@ fn cut(t: &str, most: usize) -> String {
 
 /// Attempts that work now, or wait for the user.
 fn working(rt: &Runtime, owner: &str) -> usize {
-    lock(&rt.sessions).values().filter(|s| lock(&s.turn).is_some() && { let m = lock(&s.meta); m.attempt.is_some() && m.owner == owner }).count()
+    // Not under the lock of all sessions: others take that while they hold one of these.
+    let open: Vec<_> = lock(&rt.sessions).values().cloned().collect();
+    open.iter().filter(|s| lock(&s.turn).is_some() && { let m = lock(&s.meta); m.attempt.is_some() && m.owner == owner }).count()
 }
 
 /// What is wrong with a request, before anything is made.
