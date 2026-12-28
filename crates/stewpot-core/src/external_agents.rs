@@ -375,6 +375,35 @@ pub struct ExternalAgent {
     grant: SandboxGrant,
     known: &'static Known,
     remote: Option<Remote>,
+    /// It came with a plugin, and the user turned it on.
+    plugin: Option<OfPlugin>,
+}
+
+/// What a plugin says about an agent that it brings (PLG-14).
+#[derive(Clone)]
+pub(crate) struct OfPlugin {
+    /// Its sandbox, for a program on this computer.
+    pub part: Option<crate::confine::Part>,
+    pub seal: Arc<crate::plugins::Seal>,
+    /// The key that goes to one on another computer.
+    pub key: Option<crate::credentials::CredentialRule>,
+}
+
+/// One that a plugin offers.
+pub(crate) struct Offer {
+    /// `plugin.PLUGIN.NAME`.
+    pub name: String,
+    pub description: String,
+    pub mode: Option<String>,
+    pub at: At,
+    pub of: OfPlugin,
+}
+
+/// Where one of a plugin is.
+pub(crate) enum At {
+    Program { command: String, args: Vec<String>, env: BTreeMap<String, String> },
+    /// `internal`: it can be inside the user's network.
+    Address { url: String, internal: bool },
 }
 
 /// Where a remote agent is.
@@ -507,6 +536,7 @@ impl ExternalAgent {
             grant,
             known,
             remote: None,
+            plugin: None,
         })
     }
 
@@ -542,12 +572,49 @@ impl ExternalAgent {
             grant: SandboxGrant::default(),
             known: &NONE,
             remote: Some(Remote { url: url.into(), host, endpoint: endpoint.map(String::from), allow_internal, card_keys: file("card_keys", t.card_keys)? }),
+            plugin: None,
+        })
+    }
+
+    /// One of a plugin, with what the user says about it.
+    fn offered(o: Offer, t: ExternalAgentToml) -> Result<Self, String> {
+        let (command, args, env, remote) = match o.at {
+            At::Program { command, args, env } => (command, args, env, None),
+            At::Address { .. } if t.sandbox.is_some() || t.own_copy.is_some() || t.tools.is_some() || t.user_memory.is_some() => return Err("sandbox, own_copy, tools and user_memory are for a program on this computer, and it is on another".into()),
+            At::Address { url, internal: allow_internal } => {
+                let url = address("url", &url, allow_internal)?;
+                let host = url.host_str().unwrap_or_default().to_string();
+                (String::new(), vec![], BTreeMap::new(), Some(Remote { url: url.into(), host, endpoint: None, allow_internal, card_keys: None }))
+            }
+        };
+        Ok(ExternalAgent {
+            name: o.name,
+            description: o.description,
+            own_copy: remote.is_none() && t.own_copy.unwrap_or(true),
+            tools: if remote.is_some() { vec![] } else { t.tools.as_deref().map(tools_named).transpose()?.unwrap_or_else(|| TOOLS.map(|t| t.0).to_vec()) },
+            user_memory: t.user_memory.unwrap_or(false),
+            mode: o.mode,
+            command,
+            args,
+            env,
+            key: None,
+            grant: t.sandbox.unwrap_or_default(),
+            known: &NONE,
+            remote,
+            plugin: Some(o.of),
         })
     }
 
     /// How it is spoken to, for a session that is `depth` deep. Also what of that a talk depends on.
     fn there(&self, rt: &Runtime, r: &Remote, depth: usize) -> Result<(ExternalRemote, String), String> {
-        let key = self.key()?.map(|(header, key)| {
+        let of = self.plugin.as_ref();
+        of.map_or(Ok(()), |p| p.seal.check())?;
+        let stored = of.and_then(|p| p.key.as_ref()).map(|k| {
+            let v = rt.cfg.credentials.as_ref().and_then(|c| c.value(&k.id)).ok_or("its key is not stored any more; set it again with stewpot plugin set")?;
+            v.hide.iter().for_each(|h| rt.cfg.secrets.hide(h));
+            Ok::<_, String>((k.header.clone(), v.header))
+        });
+        let key = stored.transpose()?.map_or_else(|| self.key(), |k| Ok(Some(k)))?.map(|(header, key)| {
             rt.cfg.secrets.hide(&key);
             let value = if header.eq_ignore_ascii_case("authorization") && !key.contains(' ') { format!("Bearer {key}") } else { key };
             (header, value)
@@ -592,8 +659,9 @@ impl ExternalAgent {
         if let Some(r) = &self.remote {
             return (vec![r.host.clone()], vec![]);
         }
-        let all = |known: &[&str], own: &[String]| known.iter().map(|s| s.to_string()).chain(own.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
-        (all(self.known.hosts, &self.grant.network), all(self.known.write, &self.grant.write))
+        let part = self.plugin.as_ref().and_then(|p| p.part.as_ref()).map(|p| p.grant.clone()).unwrap_or_default();
+        let all = |known: &[&str], own: &[String], part: &[String]| known.iter().map(|s| s.to_string()).chain(own.iter().chain(part).cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+        (all(self.known.hosts, &self.grant.network, &part.network), all(self.known.write, &self.grant.write, &part.write))
     }
 
     /// Whether the user let it out of the sandbox. Never while the administrator limits the network, as
@@ -618,7 +686,7 @@ impl ExternalAgent {
         if !self.is_off() && !enforcing {
             return Some(format!(
                 "there is no sandbox here to hold what {} does by itself. If you trust it with everything you can do, set sandbox = {{ off = true }} in [external_agents.{}] in config.toml",
-                self.name, self.name
+                self.name, crate::confine::key(&self.name)
             ));
         }
         if self.known.loopback && cfg!(target_os = "macos") && !self.is_off() {
@@ -728,11 +796,22 @@ pub(crate) fn collect(all: &mut Setup, from: BTreeMap<String, ExternalAgentToml>
         }
         if t.enabled == Some(false) {
             all.agents.remove(&name);
+            all.chosen.remove(&name);
             out.push((name, Ok(())));
             continue;
         }
         if !admin && all.only_admins {
             out.push((name, Err("the administrator allows no other external agents".into())));
+            continue;
+        }
+        if name.starts_with(crate::provider::PLUGIN_PREFIX) {
+            // Whether there is one is known when the plugins are loaded.
+            let own = ExternalAgentToml { enabled: t.enabled, own_copy: t.own_copy, tools: t.tools.clone(), user_memory: t.user_memory, sandbox: t.sandbox.clone(), ..Default::default() };
+            out.push((name.clone(), match () {
+                _ if t.enabled != Some(true) => Err("one of a plugin needs enabled = true to be turned on".into()),
+                _ if t != own => Err("for one of a plugin there are only enabled, sandbox, own_copy, tools and user_memory".into()),
+                _ => { all.chosen.insert(name, t); Ok(()) }
+            }));
             continue;
         }
         let made = ExternalAgent::new(&name, t, home).map(|mut a| {
@@ -753,13 +832,50 @@ pub struct Setup {
     only_admins: bool,
     /// The most tools that any agent gets.
     most: Vec<Vec<&'static str>>,
+    /// Those of plugins that the user or the administrator turned on.
+    chosen: BTreeMap<String, ExternalAgentToml>,
+    /// The tools that a project leaves to one of a plugin.
+    left: Vec<(String, Vec<&'static str>)>,
+    /// Those that plugins offer and nobody turned on, for lists.
+    offers: Vec<ExternalAgentInfo>,
 }
 
 impl Setup {
+    /// Take away what those of plugins say themselves that they may use, for an administrator who locked that. The
+    /// project of the session stays. Returns those that said anything.
+    pub(crate) fn hold(&mut self) -> Vec<(String, String)> {
+        let parts = self.agents.values_mut().filter_map(|a| Some((&a.name, a.plugin.as_mut()?.part.as_mut()?)));
+        parts.filter_map(|(name, p)| p.hold().then(|| (name.clone(), format!("plugin:{}", p.plugin)))).collect()
+    }
+
+    /// Whether it is turned on.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.agents.contains_key(name) || self.chosen.contains_key(name)
+    }
+
+    /// One that a plugin brings. It is there only if somebody turned on this one (ADP-13). Returns whether it is.
+    pub(crate) fn offer(&mut self, o: Offer) -> Result<bool, String> {
+        let name = o.name.clone();
+        let Some(t) = self.chosen.get(&name).cloned() else {
+            let mut info = ExternalAgent::offered(o, Default::default())?.info(true);
+            info.enabled = false;
+            info.problem = None;
+            info.tools.clear();
+            info.note = Some(turn_on(&name));
+            self.offers.push(info);
+            return Ok(false);
+        };
+        let mut a = ExternalAgent::offered(o, t)?;
+        self.most.iter().chain(self.left.iter().filter(|l| l.0 == "*" || l.0 == name).map(|l| &l.1)).for_each(|m| a.keep_tools(m));
+        self.agents.insert(name, a);
+        Ok(true)
+    }
+
     /// What a project says about these agents: it can take one away, or tools of one, and nothing else.
     pub(crate) fn narrow(&mut self, name: &str, t: &ExternalAgentToml) -> Result<(), String> {
         if t.enabled == Some(false) {
             self.agents.remove(name);
+            self.chosen.remove(name);
             return Ok(());
         }
         if t.tools.is_none() || *t != (ExternalAgentToml { tools: t.tools.clone(), ..Default::default() }) {
@@ -768,8 +884,14 @@ impl Setup {
         let known = |n: &String| TOOLS.iter().map(|t| t.0).find(|t| n == t);
         let only: Vec<&'static str> = t.tools.iter().flatten().filter_map(known).collect();
         self.agents.values_mut().filter(|a| name == "*" || a.name == name).for_each(|a| a.keep_tools(&only));
+        self.left.push((name.into(), only));
         Ok(())
     }
+}
+
+/// How one of a plugin is turned on.
+fn turn_on(name: &str) -> String {
+    format!("It comes with a plugin. To use it, write [external_agents.{}] with enabled = true in config.toml.", crate::confine::key(name))
 }
 
 /// The hosts that `[network]` leaves open.
@@ -787,6 +909,7 @@ pub(crate) fn list(rt: &Runtime) -> Result<Vec<ExternalAgentInfo>, String> {
     let setup = loader.load(&[stewpot_protocol::ConfigSource::User]).external_agents;
     let enforcing = rt.cfg.sandbox.is_enforcing();
     let mut out: Vec<ExternalAgentInfo> = setup.agents.values().map(|a| a.info(enforcing)).collect();
+    out.extend(setup.offers.iter().cloned());
     for k in KNOWN.iter().filter(|k| !setup.agents.contains_key(k.name)) {
         out.push(ExternalAgentInfo {
             name: k.name.into(),
@@ -1923,7 +2046,10 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     let under = |id: String, p: &Path| policy::Rule::new(id, policy::Layer::System, policy::Matcher::Path(policy::PathPattern::Under(crate::paths::to_policy_path(&crate::paths::normalize(p)))));
     let mut grant = a.grant.clone();
     grant.network.extend(a.known.hosts.iter().map(|h| h.to_string()));
-    grant.network.extend(s.cfg.network.iter().cloned());
+    // What the user opened for the agent's commands is not for a program of somebody else.
+    if a.plugin.is_none() {
+        grant.network.extend(s.cfg.network.iter().cloned());
+    }
     grant.read.extend(a.known.read.iter().map(|r| r.to_string()));
     grant.write.extend(a.known.write.iter().map(|w| w.to_string()));
     for (i, p) in a.settings(home).iter().enumerate() {
@@ -1967,7 +2093,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "per_session".into(),
-        sandbox: Some(grant),
+        sandbox: Some(grant.clone()),
     };
     let owner = lock(&s.meta).owner.clone();
     let around = Around { sandbox: &rt.cfg.sandbox, home, data_dir: &rt.cfg.data_dir, owner: &owner, workspace: &s.env.workspace, deny: &deny, limits: s.cfg.command_limits() };
@@ -1980,8 +2106,14 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     let door = door(rt, s);
     // Only its own, so that the agent of another session cannot come in here.
     let own = if gets_tools(a) { make_door(&door)?; vec![(door.clone(), true)] } else { vec![] };
-    let run = crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own, part: None, seal: None }, more);
+    let part = a.plugin.as_ref().and_then(|p| Some((p.part.as_ref()?, &p.seal)));
+    let run = match part {
+        Some((p, seal)) => crate::confine::plugin_agent(&around, (p, seal), SandboxGrant { off: a.is_off(), ..grant }, own, more, rt.cfg.credentials.as_ref())?,
+        None => crate::confine::agent(&around, &Loaded { spec, from: Whose::User, own, part: None, seal: None }, more),
+    };
     let mut all = crate::sandbox::allowlisted_env(&[]);
+    // In the sandbox they are set with the others.
+    all.extend(part.iter().flat_map(|(p, _)| p.vars()));
     all.extend(env.clone());
     let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None };
     let tools = offered(s, a, &door);
@@ -2141,6 +2273,9 @@ pub(crate) fn refused(setup: &Setup, model: &str) -> Option<String> {
     }
     if setup.agents.contains_key(name) {
         return None;
+    }
+    if setup.offers.iter().any(|o| o.name == name) {
+        return Some(format!("the external agent {name} is not turned on. {}", turn_on(name)));
     }
     let known: Vec<&str> = setup.agents.keys().map(String::as_str).collect();
     Some(match known.is_empty() {
@@ -2567,6 +2702,38 @@ mod tests {
 
     fn home() -> PathBuf {
         PathBuf::from("/home/someone")
+    }
+
+    #[test]
+    fn one_of_a_plugin_is_held_like_the_others() {
+        let on = "['plugin.p.a']\nenabled = true\n";
+        let offer = |all: &mut Setup| {
+            let seal = Arc::new(crate::plugins::Seal::new(Path::new("/r"), "h"));
+            let at = At::Program { command: "/bin/true".into(), args: vec![], env: Default::default() };
+            all.offer(Offer { name: "plugin.p.a".into(), description: "d".into(), mode: None, at, of: OfPlugin { part: None, seal, key: None } }).unwrap()
+        };
+        let load = |admin: &str, user: &str, project: &[(&str, &str)]| {
+            let mut all = Setup::default();
+            collect(&mut all, toml(admin), &home(), true);
+            collect(&mut all, toml(user), &home(), false);
+            for (name, t) in project {
+                all.narrow(name, &::toml::from_str(t).unwrap()).unwrap();
+            }
+            offer(&mut all).then(|| all.agents.remove("plugin.p.a").unwrap().tools)
+        };
+        assert_eq!(load("", on, &[]).unwrap().len(), TOOLS.len());
+        assert!(load("", "", &[]).is_none());
+        assert!(load(on, "", &[]).is_some(), "the administrator turned it on");
+        // The administrator allows no others, or said no to this one.
+        assert!(load("['*']\nenabled = false\n", on, &[]).is_none());
+        assert!(load("['plugin.p.a']\nenabled = false\n", on, &[]).is_none());
+        // What a project says counts, though it is read before the plugin is.
+        let few = "tools = ['memory_read']";
+        assert_eq!(load("", on, &[("plugin.p.a", few)]).unwrap(), ["memory_read"]);
+        assert_eq!(load("", on, &[("*", few)]).unwrap(), ["memory_read"]);
+        assert_eq!(load("", on, &[("other", few)]).unwrap().len(), TOOLS.len());
+        assert_eq!(load("['*']\ntools = ['memory_read', 'team']\n", on, &[]).unwrap(), ["memory_read", "team"]);
+        assert!(load("", on, &[("plugin.p.a", "enabled = false")]).is_none());
     }
 
     #[test]

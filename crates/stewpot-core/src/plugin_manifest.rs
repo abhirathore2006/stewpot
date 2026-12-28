@@ -252,6 +252,8 @@ pub(crate) struct ManifestV2 {
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderV2>,
     #[serde(default)]
+    pub external_agents: BTreeMap<String, ExternalV2>,
+    #[serde(default)]
     pub deny: Vec<RuleSpec>,
 }
 
@@ -288,6 +290,37 @@ pub(crate) struct ProviderV2 {
     /// Tokens of context of its models.
     #[serde(default)]
     pub context: Option<u64>,
+}
+
+/// `[external_agents.NAME]`: a program that speaks ACP, or the address of an agent that speaks A2A. The session's
+/// project is there without being named.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExternalV2 {
+    pub description: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// The ACP mode it has to work in.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// `settings.NAME`, a secret, for one at an address.
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+impl ExternalV2 {
+    /// The secret that is its key.
+    pub fn setting(&self) -> Option<&str> {
+        self.key.as_deref().and_then(|k| k.strip_prefix("settings."))
+    }
 }
 
 impl ProviderV2 {
@@ -509,20 +542,7 @@ impl ManifestV2 {
         for (name, p) in &self.providers {
             let at = |e: &str| (format!("model provider {name}"), e.to_string());
             own_name(name).map_err(|e| at(&e))?;
-            self.fits(&p.base_url, true).map_err(|e| at(&e))?;
-            let internal = named(&p.base_url).iter().any(|n| self.settings.get(*n).is_some_and(|s| s.internal));
-            let sample = self.settings.keys().fold(p.base_url.clone(), |s, k| s.replace(&format!("${{settings.{k}}}"), "host.example"));
-            let rest = sample.strip_prefix("https://").or_else(|| sample.strip_prefix("http://").filter(|_| internal));
-            let (host, path) = rest.map(|r| r.split_once('/').unwrap_or((r, ""))).ok_or_else(|| at("base_url must start with https://; http:// is for a host setting with internal = true"))?;
-            check_host(host, false).map_err(|e| at(&e))?;
-            if !path.is_empty() {
-                check_goes(&[], Some(&format!("/{path}")), "x", None).map_err(|e| at(&e))?;
-            }
-            // The whole of one, so that `https://${settings.a}.example.com` is not another host than the user typed.
-            let whole = p.base_url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
-            if !named(&p.base_url).is_empty() && !(named(whole).len() == 1 && named(&p.base_url).len() == 1 && whole.starts_with("${settings.") && whole.ends_with('}')) {
-                return Err(at("a setting in base_url is the whole host"));
-            }
+            self.where_to(&p.base_url).map_err(|e| at(&format!("base_url: {e}")))?;
             if p.models.is_empty() || p.models.len() > MAX_MODELS {
                 return Err(at(&format!("models must name 1 to {MAX_MODELS}")));
             }
@@ -536,6 +556,38 @@ impl ManifestV2 {
                 if !p.setting().is_some_and(|s| self.settings.get(s).is_some_and(|d| d.kind == Kind::Secret)) {
                     return Err(at(&format!("key is {k:?}; name a setting of the type secret, such as settings.key")));
                 }
+            }
+        }
+        for (name, a) in &self.external_agents {
+            let at = |e: String| (format!("external agent {name}"), e);
+            own_name(name).map_err(at)?;
+            if a.description.trim().is_empty() || a.description.chars().count() > 300 || a.description.contains(char::is_control) {
+                return Err(at("its description must say in one line what it is good for".into()));
+            }
+            match (&a.command, &a.url) {
+                (Some(c), None) => {
+                    self.run((c, &a.args), &a.permissions).and_then(|()| self.vars(&a.env)).map_err(at)?;
+                    if a.permissions.read.iter().chain(&a.permissions.write).any(|f| f == "workspace" || f.starts_with("workspace/")) {
+                        return Err(at("it works in the project of its session, so its permissions do not name workspace".into()));
+                    }
+                    if a.key.is_some() {
+                        return Err(at("key is for an agent at an address; a program gets a secret by its hosts".into()));
+                    }
+                }
+                (None, Some(u)) => {
+                    self.where_to(u).map_err(at)?;
+                    if a.permissions != Permissions::default() || !a.args.is_empty() || !a.env.is_empty() || a.mode.is_some() {
+                        return Err(at("args, env, mode and permissions are for a program, and this one is elsewhere".into()));
+                    }
+                    if let Some(k) = &a.key {
+                        let d = a.setting().and_then(|s| self.settings.get(s)).filter(|d| d.kind == Kind::Secret).ok_or_else(|| at(format!("key is {k:?}; name a setting of the type secret, such as settings.key")))?;
+                        // Its card says at which path of this host it is spoken to.
+                        if !d.paths.is_empty() || !d.methods.is_empty() {
+                            return Err(at("its key goes with every request to it, so that setting has no paths or methods".into()));
+                        }
+                    }
+                }
+                _ => return Err(at("it has either a command or a url".into())),
             }
         }
         for (name, a) in &self.agents {
@@ -588,6 +640,25 @@ impl ManifestV2 {
         args.iter().try_for_each(|a| self.fits(a, false))
     }
 
+    /// An address that Stewpot itself connects to: its host, and whether that may be inside the user's network.
+    fn where_to(&self, url: &str) -> Result<(String, bool), String> {
+        self.fits(url, true)?;
+        let internal = named(url).iter().any(|n| self.settings.get(*n).is_some_and(|s| s.internal));
+        let sample = self.settings.keys().fold(url.to_string(), |s, k| s.replace(&format!("${{settings.{k}}}"), "host.example"));
+        let rest = sample.strip_prefix("https://").or_else(|| sample.strip_prefix("http://").filter(|_| internal));
+        let (host, path) = rest.map(|r| r.split_once('/').unwrap_or((r, ""))).ok_or("it must start with https://; http:// is for a host setting with internal = true")?;
+        check_host(host, false)?;
+        if !path.is_empty() {
+            check_goes(&[], Some(&format!("/{path}")), "x", None)?;
+        }
+        // The whole of one, so that `https://${settings.a}.example.com` is not another host than the user typed.
+        let whole = url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
+        if !named(url).is_empty() && !(named(whole).len() == 1 && named(url).len() == 1 && whole.starts_with("${settings.") && whole.ends_with('}')) {
+            return Err("a setting in it is the whole host".into());
+        }
+        Ok((host.into(), internal))
+    }
+
     /// Variables of a program.
     fn vars(&self, env: &BTreeMap<String, String>) -> Result<(), String> {
         if let Some(k) = env.keys().find(|k| check_goes(&[], None, "x", Some(k)).is_err() || crate::plugins::OWN_VARS.contains(&k.as_str())) {
@@ -599,17 +670,18 @@ impl ManifestV2 {
     /// What each of its programs may use.
     pub fn all_permissions(&self) -> impl Iterator<Item = &Permissions> {
         let (tools, hooks, servers) = (self.tools.values().map(|t| &t.permissions), self.hooks.iter().map(|h| &h.permissions), self.mcp_servers.values().map(|s| &s.permissions));
-        let more = self.guardrails.values().map(|g| &g.permissions).chain(self.checks.values().map(|c| &c.permissions)).chain(self.lsp_servers.values().map(|l| &l.permissions));
+        let more = self.guardrails.values().map(|g| &g.permissions).chain(self.checks.values().map(|c| &c.permissions)).chain(self.lsp_servers.values().map(|l| &l.permissions)).chain(self.external_agents.values().map(|a| &a.permissions));
         tools.chain(hooks).chain(servers).chain(more)
     }
 
     /// All programs that it starts.
     pub fn programs(&self) -> impl Iterator<Item = &String> {
-        let more = self.guardrails.values().filter_map(|g| g.command.as_ref()).chain(self.checks.values().map(|c| &c.command)).chain(self.lsp_servers.values().map(|l| &l.command));
+        let more = self.guardrails.values().filter_map(|g| g.command.as_ref()).chain(self.checks.values().map(|c| &c.command)).chain(self.lsp_servers.values().map(|l| &l.command)).chain(self.external_agents.values().filter_map(|a| a.command.as_ref()));
         self.tools.values().filter_map(|t| t.command.first()).chain(self.hooks.iter().map(|h| &h.command)).chain(self.mcp_servers.values().filter_map(|s| s.command.as_ref())).chain(more)
     }
 
-    /// Whether a program of it gets to see conversations.
+    /// Whether a program of it gets to see conversations. Models and external agents see those that the user gives
+    /// them, which the install says of each.
     pub fn sees(&self) -> bool {
         !self.hooks.is_empty() || self.guardrails.values().any(|g| g.command.is_some())
     }
@@ -856,17 +928,17 @@ impl Filled<'_> {
         out
     }
 
-    /// Where a provider is, and whether that may be inside the network.
-    pub fn address(&self, p: &ProviderV2) -> Result<(String, bool), String> {
-        let internal = named(&p.base_url).iter().any(|n| self.m.settings.get(*n).is_some_and(|s| s.internal));
-        Ok((self.text(&p.base_url)?.trim_end_matches('/').to_string(), internal))
+    /// An address with the settings in it, and whether that may be inside the network.
+    pub fn address(&self, url: &str) -> Result<(String, bool), String> {
+        let internal = named(url).iter().any(|n| self.m.settings.get(*n).is_some_and(|s| s.internal));
+        Ok((self.text(url)?.trim_end_matches('/').to_string(), internal))
     }
 
-    /// The key of a provider at this address. It goes where the install said, or nowhere.
-    pub fn key(&self, name: &str, base_url: &str, api: Api) -> Result<CredentialRule, String> {
+    /// The key for this address. It goes where the install said, or nowhere.
+    pub fn key(&self, name: &str, url: &str) -> Result<CredentialRule, String> {
         let d = self.m.settings.get(name).ok_or("its key is not set")?;
         let rules = self.secret(name, d).ok_or_else(|| format!("its key {name} is not set; run: stewpot plugin set {} {name}", self.m.name))?;
-        let url = url::Url::parse(&format!("{base_url}{}", api.path())).map_err(|_| "its base_url is not a web address")?;
+        let url = url::Url::parse(url).map_err(|_| "that is not a web address")?;
         rules.into_iter().find(|r| crate::plugin_models::covers(r, &url)).ok_or_else(|| format!("its key {name} does not go to {url}, so it is not sent there"))
     }
 
@@ -949,6 +1021,13 @@ impl Filled<'_> {
         out.extend(m.providers.values().map(|p| {
             let all = p.models.iter().map(|x| format!("plugin.{}/{x}", m.name)).collect::<Vec<_>>().join(", ");
             format!("models {all} at {}: they read all of a conversation. Used only where you choose one", self.or_named(&p.base_url))
+        }));
+        out.extend(m.external_agents.iter().map(|(n, a)| {
+            let what = match &a.url {
+                Some(u) => format!("is at {}, and gets the tasks you give it", self.or_named(u)),
+                None => format!("runs {} in the project of its session, and can change that; {}", a.command.iter().chain(&a.args).map(String::as_str).collect::<Vec<_>>().join(" "), self.reach(&a.permissions)),
+            };
+            format!("external agent plugin.{}.{n}, off until you turn it on: {what}", m.name)
         }));
         out.extend(m.deny.iter().map(|r| format!("deny rule {}", r.id)));
         out

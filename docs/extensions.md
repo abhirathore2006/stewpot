@@ -134,7 +134,7 @@ just because the session uses it. Auto mode asks you instead, until you name a r
 
 ### External harnesses
 
-An agent that speaks ACP or A2A. Requirement ADP-13 said that a plugin must not add one. It becomes: a plugin MAY bring one, and it is
+An agent that speaks ACP or A2A. A plugin MAY bring one (ADP-13), and it is
 off until the user turns on that one by its name, or the administrator does. It runs in the sandbox as a plugin's program, not as one
 of yours. Entries of the public ACP registry can be installed the same way: the version and the hash are kept, and `npx` or `uvx` packages
 only with an exact version, with a note that their dependencies are fetched later and are not part of the hash.

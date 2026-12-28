@@ -893,6 +893,29 @@ pub(crate) fn agent(around: &Around, a: &Loaded, needs: AgentNeeds) -> ServerRun
     run
 }
 
+/// How an external agent of a plugin is started (PLG-14): as every part of a plugin, with what it declares and what
+/// the user adds to that. The project, and `own`, the folder that leads to Stewpot's tools, are in `grant` and here.
+pub(crate) fn plugin_agent(around: &Around, (p, seal): (&Part, &Arc<crate::plugins::Seal>), grant: SandboxGrant, own: Vec<(PathBuf, bool)>, needs: AgentNeeds, store: Store) -> Result<ServerRun, String> {
+    seal.check()?;
+    let mut p = p.clone();
+    p.grant.network.extend(grant.network);
+    p.grant.read.extend(grant.read);
+    p.grant.write.extend(grant.write);
+    p.grant.off = grant.off;
+    let mut run = part(around, &[], &p, store)?;
+    if let Some(c) = &mut run.sandbox {
+        for (d, write) in own {
+            c.profile.exceptions.push((d.clone(), write));
+            c.profile.write_roots.extend(write.then(|| d.clone()));
+            c.profile.read_roots.push(d);
+        }
+        c.profile.read_roots.extend(needs.read);
+        c.setting = format!("[external_agents.{}.sandbox]", key(&format!("plugin.{}.{}", p.plugin, p.name)));
+        c.what = "agent";
+    }
+    Ok(ServerRun { seal: Some(seal.clone()), ..run })
+}
+
 /// How a language server is started (LSP-4): as an external agent, but it can only read the project.
 pub(crate) fn lsp_server(around: &Around, a: &Loaded, name: &str, read: Vec<PathBuf>) -> ServerRun {
     let mut run = agent(around, a, AgentNeeds { read, ..Default::default() });
@@ -1047,7 +1070,7 @@ fn quoted(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     let bare = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
     if bare { name.into() } else { quoted(name) }
 }

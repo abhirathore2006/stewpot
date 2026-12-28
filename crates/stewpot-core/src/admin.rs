@@ -348,6 +348,7 @@ impl Admin {
             out.checks.of_plugins(&mut held);
             out.lsp_servers.of_plugins(&mut held);
             gone.extend(out.guardrails.hold().into_iter().map(|(name, origin)| ("sandbox", name, origin)));
+            gone.extend(out.external_agents.hold().into_iter().map(|(name, origin)| ("sandbox", name, origin)));
             for s in out.mcp_servers.iter_mut().filter(|s| s.spec.sandbox.is_some()) {
                 if !self.has_server(&s.spec) {
                     s.spec.sandbox = None;

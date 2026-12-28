@@ -17,6 +17,7 @@ pub async fn list(common: &Common, json: bool) -> Result<()> {
     let r: ExternalListResult = serde_json::from_value(r)?;
     for a in &r.agents {
         let state = match (&a.problem, a.enabled) {
+            (_, false) if a.name.starts_with("plugin.") => format!("off. {}", a.note.as_deref().unwrap_or_default()),
             (_, false) => format!("off; add [external_agents.{}] to config.toml to use it", a.name),
             (Some(why), _) => format!("cannot start: {why}"),
             _ => "ready".into(),

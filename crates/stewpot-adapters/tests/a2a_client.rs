@@ -108,6 +108,8 @@ async fn remote(streaming: bool, brain: impl Fn(&Got) -> Reply + Send + Sync + '
                 };
                 let text = String::from_utf8_lossy(&buf[..head]).into_owned();
                 let headers: HashMap<String, String> = text.lines().skip(1).filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_lowercase(), v.to_string())).collect();
+                // It calls itself what it was called.
+                let base = headers.get("host").map_or(base, |h| format!("http://{h}"));
                 let len: usize = headers.get("content-length").map_or(0, |l| l.parse().unwrap());
                 while buf.len() < head + len {
                     if c.read_buf(&mut buf).await.unwrap_or(0) == 0 {
@@ -218,6 +220,7 @@ fn place(url: &str, more: &str, model: Vec<Message>, depth: usize) -> Place {
     reg.set_default("fake", "m1");
     cfg.providers = reg;
     cfg.telemetry = vec![Arc::new(Traced)];
+    cfg.credentials = Some(Arc::new(Keys::default()));
     let engine = Engine::new(cfg).unwrap();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     std::mem::forget(rx);
@@ -728,4 +731,78 @@ async fn masking_and_guardrails_hold_for_remote_agents() {
     p.ended(&sid, 2).await;
     let text = r.all("SendStreamingMessage")[3].text().to_string();
     assert!(text.starts_with("ONLY-REVIEW") && text.ends_with("Look at the shop.") && !text.contains("Pay with"), "{text}");
+}
+
+/// The keys that the user stored.
+#[derive(Default)]
+struct Keys(Mutex<HashMap<String, (stewpot_core::credentials::CredentialRule, String)>>);
+
+impl stewpot_core::credentials::CredentialStore for Keys {
+    fn rules(&self) -> Result<Vec<stewpot_core::credentials::CredentialRule>, String> {
+        Ok(self.0.lock().unwrap().values().map(|v| v.0.clone()).collect())
+    }
+    fn value(&self, id: &str) -> Option<stewpot_core::credentials::CredentialValue> {
+        self.0.lock().unwrap().values().find(|v| v.0.id == id).map(|(_, v)| stewpot_core::credentials::CredentialValue { header: v.clone(), hide: vec![v.clone()] })
+    }
+    fn put(&self, name: &str, rule: &stewpot_core::credentials::CredentialRule, prefix: &str, value: &str) -> Result<String, String> {
+        let id = format!("id-{name}");
+        self.0.lock().unwrap().insert(name.into(), (stewpot_core::credentials::CredentialRule { id: id.clone(), ..rule.clone() }, format!("{prefix}{value}")));
+        Ok(id)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+/// One at an address that a plugin names (PLG-14): off until the user turns it on, with a key that only it gets.
+#[tokio::test]
+async fn one_of_a_plugin_gets_its_own_key() {
+    let far = remote(false, |g| match g.method.as_str() {
+        "SendMessage" => Reply::One(task("COMPLETED", "done", json!([]))),
+        _ => Reply::Error(-32601, "no"),
+    })
+    .await;
+    let on = "[external_agents.\"plugin.acme.far\"]\nenabled = true\n";
+    let p = place("https://a.example", on, vec![], 0);
+    let kit = p.root.join("kit");
+    std::fs::create_dir(&kit).unwrap();
+    std::fs::write(kit.join("stewpot-plugin.toml"), r#"api_version = 2
+name = "acme"
+version = "1.0"
+[settings.server]
+type = "host"
+about = "Your server"
+internal = true
+[settings.key]
+type = "secret"
+about = "Key of the server"
+hosts = ["${settings.server}"]
+[external_agents.far]
+description = "Works far away"
+url = "http://${settings.server}"
+key = "settings.key"
+"#).unwrap();
+    let seen = p.engine.plugin_preview(&kit).unwrap();
+    assert!(seen.does.iter().any(|d| d.contains("external agent plugin.acme.far, off until you turn it on")), "{:?}", seen.does);
+    p.engine.plugin_install(&kit, Some(&seen.record.hash)).unwrap();
+    let port = far.url.rsplit(':').next().unwrap();
+    p.engine.plugin_configure(None, "acme", "server", Some(json!(format!("localhost:{port}")))).unwrap();
+    p.engine.plugin_configure(None, "acme", "key", Some(json!("s3cret-key-of-acme"))).unwrap();
+    let sid = p.create(json!({"model": "external/plugin.acme.far"})).await;
+    p.send(&sid, "Look at this").await;
+    let end = p.ended(&sid, 1).await;
+    assert!(end["result"].as_str().is_some_and(|r| r.contains("done")), "{end}");
+    let sent = far.all("SendMessage");
+    assert!(sent[0].headers["authorization"] == "Bearer s3cret-key-of-acme", "{sent:?}");
+    assert!(!std::fs::read_to_string(p.root.join("data/sessions").join(&sid).join("events.jsonl")).unwrap().contains("s3cret-key"));
+    // Without the key nothing is sent.
+    p.engine.plugin_configure(None, "acme", "key", None).unwrap();
+    let n = far.got.lock().unwrap().len();
+    if let Ok(v) = p.call("session/create", json!({"workspace": p.root.join("ws"), "model": "external/plugin.acme.far", "config_sources": [{"kind": "user"}]})).await {
+        let sid = v["session_id"].as_str().unwrap().to_string();
+        p.send(&sid, "Look again").await;
+        p.ended(&sid, 1).await;
+    }
+    assert_eq!(far.got.lock().unwrap().len(), n);
 }

@@ -82,10 +82,10 @@ impl PluginModels {
         let (rec, m) = self.plugin(name)?;
         let p = m.providers.values().find(|p| p.models.iter().any(|x| x == model)).ok_or_else(|| format!("the plugin {name} has no model {model}"))?;
         let filled = m.filled(&rec.settings);
-        let (base_url, internal) = filled.address(p)?;
+        let (base_url, internal) = filled.address(&p.base_url)?;
         let (mut key, mut hide) = (None, vec![]);
         if let Some(setting) = p.setting() {
-            let rule = filled.key(setting, &base_url, p.api)?;
+            let rule = filled.key(setting, &format!("{base_url}{}", p.api.path()))?;
             let v = self.credentials.as_ref().and_then(|c| c.value(&rule.id)).ok_or_else(|| format!("the key {setting} is not stored any more; run: stewpot plugin set {name} {setting}"))?;
             (key, hide) = (Some((rule.header, v.header)), v.hide);
         }

@@ -503,5 +503,29 @@ fn what_a_manifest_cannot_say() {
     refused("api_version = 2", "api_version = 2\nmin_stewpot = \"99.1\"", "needs Stewpot 99.1 or newer");
     refused("api_version = 2", "api_version = 3", "supports versions 1 to 2");
     refused("[settings.place]", "[future.x]\ny = 1\n[settings.place]", "may be for a newer Stewpot");
+    let agent = |s: &str| format!("[external_agents.x]\ndescription = \"d\"\n{s}\n[settings.place]");
+    for (s, why) in [
+        ("", "either a command or a url"),
+        ("command = \"${PLUGIN_ROOT}/bin/probe\"\nurl = \"https://a.example\"", "either a command or a url"),
+        ("command = \"${PLUGIN_ROOT}/bin/probe\"\npermissions = { write = [\"workspace\"] }", "do not name workspace"),
+        ("command = \"${PLUGIN_ROOT}/bin/probe\"\nkey = \"settings.key\"", "key is for an agent at an address"),
+        ("command = \"bin/probe\"", "${PLUGIN_ROOT}/bin/probe"),
+        ("url = \"http://a.example\"", "must start with https://"),
+        ("url = \"https://${settings.server}.evil.example\"", "the whole host"),
+        ("url = \"https://a.example\"\nmode = \"x\"", "are for a program"),
+        ("url = \"https://a.example\"\nkey = \"settings.server\"", "a setting of the type secret"),
+        ("url = \"https://a.example\"\nsandbox = { off = true }", "unknown field"),
+    ] {
+        refused("[settings.place]", &agent(s), why);
+    }
+    let model = |s: &str| format!("[providers.x]\napi = \"openai\"\n{s}\n[settings.place]");
+    for (s, why) in [
+        ("base_url = \"https://a.example/v1\"\nmodels = []", "models"),
+        ("base_url = \"http://a.example/v1\"\nmodels = [\"m\"]", "must start with https://"),
+        ("base_url = \"https://${settings.server}.evil.example\"\nmodels = [\"m\"]", "the whole host"),
+        ("base_url = \"https://a.example\"\nmodels = [\"m\"]\nkey = \"settings.server\"", "a setting of the type secret"),
+    ] {
+        refused("[settings.place]", &model(s), why);
+    }
     assert!(Path::new(&p.at("data/plugins")).read_dir().unwrap().next().is_none(), "nothing stays behind");
 }

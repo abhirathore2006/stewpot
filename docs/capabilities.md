@@ -18,7 +18,7 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 15 | 2 | 9 | 7 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 17 | 2 | 8 | 6 |
 | [MCP](#mcp) | 18 | 0 | 5 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 524** | **390** | **16** | **81** | **37** |
+| **All 524** | **392** | **16** | **80** | **36** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -299,10 +299,10 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-8 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-9 | Partial | Which plugins may be used: `admin::only_approved_plugins_are_installed_and_loaded`. Not yet: requiring one. The rest is designed in [extensions.md](extensions.md) |
 | PLG-10 | Built | `plugins::an_update_is_whole_and_from_the_same_place`, `plugins::install_load_tamper_disable`; at each start of a program: `cli-plugins::files_changed_during_a_session_do_not_run`; what is new is shown: `cli::plugin_install_shows_what_it_does_and_asks` |
-| PLG-11 | Missing | Designed in [extensions.md](extensions.md) |
+| PLG-11 | Built | A session whose model came from a plugin that is off, gone or changed: `cli-plugin-models::a_plugin_that_is_off_or_changed_answers_nothing_more` |
 | PLG-12 | Built | From a file in the user's own folder, for the web app, the desktop app and the terminal. Colours only: `themes::what_is_no_theme_is_refused_and_says_why`, `web-theme::only colours are set, whatever is kept`. One that cannot be read is refused: `themes::a_theme_that_cannot_be_read_is_refused`, `themes::colors_have_to_work_in_a_terminal_too`. Contrast and colour vision stay above it: `themes::color_vision_stays_above_a_theme`, `web-theme::what a person needs to see counts more than a theme`. Clients: `theme-methods::clients_get_the_users_themes_and_hear_what_is_wrong`, `web-theme::a theme of the user's own is there at once and before the next page is`, `tui::a_theme_of_the_user_is_shown_and_missed`, `cli-themes::own_themes_are_listed_chosen_and_checked`. From a plugin that is on: `ecosystem::a_theme_of_a_plugin_is_there_while_the_plugin_is_on`. The desktop app's own list of places has the built-in theme below it |
 | PLG-13 | Built | From the user, a trusted project and a plugin, with whose words they are: `ecosystem::commands_come_from_three_places_and_say_whose_words_they_are`. In the terminal: `tui-words::a_command_made_of_a_prompt_is_listed_and_started`, in the web app `web-logic::a command made of a prompt starts only with its whole name, and never takes one of the app`, in editors `acp::an_editor_sees_the_commands_and_starts_one`, in the SDKs and scripts `cli-commands::a_script_starts_a_command` |
-| PLG-14 | Partial | Guardrails, checks and language servers, each in a sandbox of its own: `cli-plugins::guardrails_checks_and_language_servers_of_a_plugin`. The administrator's locks hold for them: `config::of_locked_lists_only_the_administrators_part_stays`. Model providers and external agents are designed in [extensions.md](extensions.md) and not built |
+| PLG-14 | Built | Guardrails, checks and language servers, each in a sandbox of its own: `cli-plugins::guardrails_checks_and_language_servers_of_a_plugin`. The administrator's locks hold for them: `config::of_locked_lists_only_the_administrators_part_stays`. Model providers: `cli-plugin-models::a_model_of_a_plugin_answers_with_the_key_of_the_user`. External agents, on this computer and elsewhere: `external-agents::one_of_a_plugin_works_only_when_the_user_turns_it_on`, `external-agents::the_sandbox_gives_one_of_a_plugin_what_it_declares`, `a2a-client::one_of_a_plugin_gets_its_own_key` |
 | PLG-15 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-16 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-17 | Built | `cli-plugins::a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said` |
@@ -495,7 +495,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
 | ADP-11 | Built | `external-agents::a_lead_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Goose and OpenCode were run once each in the sandbox, and Claude Code through an entry of its own. The entries for Codex, Gemini CLI and Claude Agent have not been run |
 | ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::a_guess_at_a_closed_file_is_not_confirmed`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::a_known_agent_finds_its_folders_at_its_first_start`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
-| ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-config::the_administrators_word_stands` |
+| ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-agents::one_of_a_plugin_works_only_when_the_user_turns_it_on`, `external-config::the_administrators_word_stands` |
 | ADP-14 | Built | `external-agents::known_agents_have_to_be_in_the_mode_they_need_and_have_a_key_only_they_get`, `external-agents::it_gets_nothing_of_ours`, `external-config::entries_that_need_a_key_take_nothing_else` |
 | ADP-15 | Built | `external-agents::it_gets_some_of_our_tools_and_calls_go_through_the_rules`, `external-agents::in_plan_mode_its_tools_change_nothing`, `external-agents::guardrails_and_masking_hold_for_its_calls`, `external-agents::the_tools_can_be_narrowed_and_taken_away`, `config::external_agents_can_be_locked`, `external_agents::remote_agents_are_named_whole`. Not on Windows. No real agent has been tried |
 | ADP-16 | Built | `external-agents::only_the_program_of_the_session_comes_in`, `external-agents::the_sandbox_has_only_the_door_of_its_session`, `external-agents::a_call_ends_with_its_turn_and_none_is_taken_between_turns`, `external-agents::calls_that_are_open_are_limited_and_those_of_an_old_turn_do_not_count`, `external-agents::it_may_be_silent_while_a_call_runs`, `door::one_at_a_time_comes_in_and_both_sides_end_together`, `door::links_in_the_place_of_the_folder_lead_nowhere` |
@@ -1112,6 +1112,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | py-spawn | [sdk/python/tests/test_spawn.py](../sdk/python/tests/test_spawn.py) |
 | themes | [crates/stewpot-core/src/themes/tests.rs](../crates/stewpot-core/src/themes/tests.rs) |
 | theme-methods | [crates/stewpot-core/tests/themes.rs](../crates/stewpot-core/tests/themes.rs) |
+| cli-plugin-models | [crates/stewpot-cli/tests/plugin_models.rs](../crates/stewpot-cli/tests/plugin_models.rs) |
 | cli-plugins | [crates/stewpot-cli/tests/plugins.rs](../crates/stewpot-cli/tests/plugins.rs) |
 | cli-commands | [crates/stewpot-cli/tests/commands.rs](../crates/stewpot-cli/tests/commands.rs) |
 | cli-themes | [crates/stewpot-cli/tests/themes.rs](../crates/stewpot-cli/tests/themes.rs) |

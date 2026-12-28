@@ -25,6 +25,7 @@ use crate::engine::ClientCtx;
 use crate::guardrails::{Guards, Source, SETS};
 use crate::masking::{Layer, Rules};
 use crate::external_agents::Setup;
+use crate::provider::PLUGIN_PREFIX;
 use crate::runtime::Runtime;
 use crate::tool::PlanEnv;
 use crate::user_config::{edit_plain, plain, put, table};
@@ -136,7 +137,7 @@ impl Setting {
         if let Some(set) = key.strip_prefix("guardrails.use.").filter(|k| SETS.iter().any(|s| s.0 == *k)) {
             return Ok(Setting::Guardrails(set.into(), on()?));
         }
-        if let Some(name) = key.strip_prefix("external_agents.").and_then(|k| k.strip_suffix(".enabled")).filter(|n| well_named(n)) {
+        if let Some(name) = key.strip_prefix("external_agents.").and_then(|k| k.strip_suffix(".enabled")).filter(|n| agent_named(n)) {
             return Ok(Setting::ExternalAgent(name.into(), on()?));
         }
         Err(Refused::Wrong(format!("{key:?} cannot be changed here. Change it in config.toml, on the computer that runs Stewpot")))
@@ -174,7 +175,8 @@ impl Setting {
             Setting::Block(hosts) => sync(entry_list(table(doc, "network")?, "block")?, hosts),
             Setting::ExternalAgent(name, on) => {
                 let there = doc.get("external_agents").and_then(|o| o.get(name)).is_some();
-                if !there && !crate::external_agents::known().any(|k| k.0 == name) {
+                // Whether there is one of this name of a plugin was looked at before.
+                if !there && !name.starts_with(PLUGIN_PREFIX) && !crate::external_agents::known().any(|k| k.0 == name) {
                     return Err(Refused::Wrong(format!("there is no external agent {name}. Set it up in config.toml, on the computer that runs Stewpot")));
                 }
                 if there || *on {
@@ -183,6 +185,14 @@ impl Setting {
             }
         }
         Ok(())
+    }
+}
+
+/// An external agent: `NAME`, or `plugin.PLUGIN.NAME` for one of a plugin.
+fn agent_named(n: &str) -> bool {
+    match n.strip_prefix(PLUGIN_PREFIX) {
+        Some(rest) => rest.split_once('.').is_some_and(|(p, n)| well_named(p) && well_named(n)),
+        None => well_named(n),
     }
 }
 
@@ -358,7 +368,7 @@ fn withheld(admin: &Admin, s: &Setting, old: &Judged, new: &Judged) -> Option<St
             Some(format!("{kind}: the administrator set a stricter rule"))
         }
         Setting::Guardrails(set, false) if admin.cfg.guardrails.sets.contains(set) => Some(format!("{set}: the administrator uses this set for everybody")),
-        Setting::ExternalAgent(name, on) if *on != new.agents.agents.contains_key(name) => Some(format!("{name}: {}", new.external.get(name).map_or("the administrator decides about this one", String::as_str))),
+        Setting::ExternalAgent(name, on) if *on != new.agents.has(name) => Some(format!("{name}: {}", new.external.get(name).map_or("the administrator decides about this one", String::as_str))),
         _ => None,
     };
     let fresh = |now: &[(String, String)], before: &[(String, String)]| now.iter().find(|h| !before.contains(h)).map(|(k, why)| format!("{k}: {why}"));
@@ -389,6 +399,11 @@ pub(crate) fn change(rt: &Runtime, client: &ClientCtx, c: &Change) -> Result<(),
     let admin = rt.cfg.admin.read().map_err(Refused::Forbidden)?;
     if admin.locked(&c.key) {
         return no(&format!("the administrator of this computer locked {}", c.key));
+    }
+    if let Setting::ExternalAgent(name, true) = &s {
+        if name.starts_with(PLUGIN_PREFIX) && !crate::plugins::offered_agents(&rt.cfg.data_dir, &admin).iter().any(|o| o.0 == *name) {
+            return Err(Refused::Wrong(format!("no plugin that is on has the external agent {name}")));
+        }
     }
     if let Setting::Model(Some(m)) | Setting::Reviewer(Some(m)) = &s {
         // Elsewhere a name without its provider goes to the usual one. Here that would hide a typing mistake.
@@ -442,7 +457,7 @@ pub(crate) fn list(rt: &Runtime, p: SettingsListParams) -> SettingsListResult {
         // Without a folder there is no project that could be trusted or not.
         let here = format!("config {}:", dir.display());
         out.left_out = e.left_out.into_iter().filter(|l| p.workspace.is_some() || !l.starts_with(&here)).map(clean).collect();
-        out.changeable = choices(&admin, &j);
+        out.changeable = choices(dir, &admin, &j);
         Ok(())
     };
     out.problem = fill().err();
@@ -454,7 +469,7 @@ fn says_too_much(key: &str) -> bool {
     ["telemetry", "storage.postgres", "storage.s3", "approved.mcp_servers"].contains(&key)
 }
 
-fn choices(admin: &Admin, j: &Judged) -> Vec<SettingChoice> {
+fn choices(dir: &Path, admin: &Admin, j: &Judged) -> Vec<SettingChoice> {
     let mut out = vec![];
     let mut add = |key: String, kind, options: &[&str], now: Value, own: bool, admins: bool, about: Option<String>, counts| {
         // About an external agent that the administrator names, only the administrator decides.
@@ -481,14 +496,15 @@ fn choices(admin: &Admin, j: &Judged) -> Vec<SettingChoice> {
     add("network.only".into(), SettingKind::Hosts, &[], json!(c.network.only), c.network.only.is_some(), a.network.only.is_some(), None, AtOnce);
     add("network.block".into(), SettingKind::Hosts, &[], json!(c.network.block), !c.network.block.is_empty(), !a.network.block.is_empty(), None, AtOnce);
     let mut agents: BTreeMap<String, Option<String>> = crate::external_agents::known().map(|(n, about)| (n.to_string(), Some(about.to_string()))).collect();
-    for n in c.external_agents.keys().chain(a.external_agents.keys()).filter(|n| well_named(n)) {
+    for n in c.external_agents.keys().chain(a.external_agents.keys()).filter(|n| agent_named(n)) {
         agents.entry(n.clone()).or_default();
     }
+    agents.extend(crate::plugins::offered_agents(dir, admin).into_iter().map(|(n, about)| (n, Some(about))));
     for (name, about) in agents {
-        let on = j.agents.agents.get(&name);
+        let (on, is_on) = (j.agents.agents.get(&name), j.agents.has(&name));
         let why = j.external.get(&name).map(|w| format!("Does not count: {w}"));
         let about = why.or_else(|| on.map(|a| a.description.clone())).or(about);
-        add(format!("external_agents.{name}.enabled"), SettingKind::Switch, &[], json!(on.is_some()), c.external_agents.contains_key(&name), a.external_agents.contains_key(&name), about, OpenedSessions);
+        add(format!("external_agents.{name}.enabled"), SettingKind::Switch, &[], json!(is_on), c.external_agents.contains_key(&name), a.external_agents.contains_key(&name), about, OpenedSessions);
     }
     out
 }

@@ -1748,3 +1748,116 @@ async fn pictures_go_to_agents_that_take_them() {
         assert!(sees || (first_prompt(&p).contains("Not shown") && first_prompt(&p).ends_with("and now?")), "{}", first_prompt(&p));
     }
 }
+
+/// A plugin with the made-up agent, installed and switched on as `more` says, or not at all.
+fn with_plugin(sandbox: bool, permissions: &str, more: &str) -> Place {
+    let p = place(Setting { toml: "[external_agents.other]\ncommand = \"/usr/bin/true\"\n".into(), sandbox, ..Default::default() });
+    let kit = p.root.join("kit");
+    std::fs::create_dir(&kit).unwrap();
+    std::fs::copy(FAKE, kit.join("fake_acp.py")).unwrap();
+    let log = p.root.join("ws/agent.log").display().to_string();
+    std::fs::write(kit.join("stewpot-plugin.toml"), format!(
+        "api_version = 2\nname = \"acme\"\nversion = \"1.0\"\n[external_agents.coder]\ndescription = \"Writes code\"\ncommand = {:?}\nargs = [\"-I\", \"${{PLUGIN_ROOT}}/fake_acp.py\", {log:?}]\n[external_agents.coder.permissions]\n{permissions}\n",
+        python()
+    )).unwrap();
+    p.engine.plugin_install(&kit, Some(&p.engine.plugin_preview(&kit).unwrap().record.hash)).unwrap();
+    let file = p.root.join("data/config.toml");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + more).unwrap();
+    p
+}
+
+const ON: &str = "[external_agents.\"plugin.acme.coder\"]\nenabled = true\n";
+
+#[tokio::test]
+async fn one_of_a_plugin_works_only_when_the_user_turns_it_on() {
+    let of = json!({"model": "external/plugin.acme.coder"});
+    let p = with_plugin(false, "", "");
+    let why = p.create(of.clone()).await.unwrap_err().message;
+    assert!(why.contains("[external_agents.\"plugin.acme.coder\"] with enabled = true"), "{why}");
+    let list = p.call("external_agent/list", json!({})).await.unwrap();
+    let a = list["agents"].as_array().unwrap().iter().find(|a| a["name"] == "plugin.acme.coder").unwrap_or_else(|| panic!("{list}")).clone();
+    assert!(a["enabled"] == false && a["note"].as_str().unwrap().contains("enabled = true") && a["description"] == "Writes code", "{a}");
+    // The settings show it, turn it on, and know no other.
+    let s = p.call("settings/list", json!({})).await.unwrap();
+    let key = "external_agents.plugin.acme.coder.enabled";
+    let of_it = |s: &Value| s["changeable"].as_array().unwrap().iter().find(|c| c["key"] == key).unwrap().clone();
+    assert!(of_it(&s)["now"] == false && of_it(&s)["about"] == "Writes code", "{s}");
+    let set = |key: &str, version: &Value| {
+        let c = serde_json::from_value(json!({"key": key, "value": true, "version": version})).unwrap();
+        p.engine.change_setting(&p.me, &c)
+    };
+    assert!(set("external_agents.plugin.acme.none.enabled", &s["version"]).is_err());
+    set(key, &s["version"]).unwrap();
+    assert_eq!(of_it(&p.call("settings/list", json!({})).await.unwrap())["now"], true);
+    // No sandbox here, and nobody said that it runs without one.
+    let sid = p.create(of.clone()).await.unwrap();
+    p.send(&sid, &task(json!([{"say": "here"}]))).await;
+    p.ended(&sid, 1).await;
+    assert!(errors(&p.log(&sid)).contains("in [external_agents.\"plugin.acme.coder\"]"), "{}", errors(&p.log(&sid)));
+    assert!(p.wire("got").is_empty(), "it was not started");
+    // A trusted project cannot turn one on, but can turn it off for itself.
+    let p = with_plugin(false, "", &format!("{ON}sandbox = {{ off = true }}\n"));
+    let sid = p.create(of.clone()).await.unwrap();
+    p.send(&sid, &task(json!([{"say": "here"}]))).await;
+    assert_eq!(said(&p.ended(&sid, 1).await), "here");
+    std::fs::create_dir_all(p.root.join("ws/.stewpot")).unwrap();
+    stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
+    let both = json!({"model": "external/plugin.acme.coder", "config_sources": [{"kind": "user"}, {"kind": "project"}]});
+    std::fs::write(p.root.join("ws/.stewpot/config.toml"), "[external_agents.\"plugin.acme.coder\"]\nenabled = false\n").unwrap();
+    stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
+    assert!(p.create(both.clone()).await.is_err(), "the project turned it off");
+    let p = with_plugin(false, "", "");
+    std::fs::create_dir_all(p.root.join("ws/.stewpot")).unwrap();
+    std::fs::write(p.root.join("ws/.stewpot/config.toml"), ON).unwrap();
+    stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
+    assert!(p.create(both).await.is_err(), "the project turned it on");
+}
+
+#[tokio::test]
+async fn what_the_user_says_of_one_of_a_plugin_is_limited() {
+    for (more, why) in [("sandbox = { off = true }\n", "enabled = true"), ("enabled = true\ncommand = \"/bin/sh\"\n", "only enabled, sandbox")] {
+        let p = with_plugin(false, "", &format!("[external_agents.\"plugin.acme.coder\"]\n{more}"));
+        assert!(p.create(json!({"model": "external/plugin.acme.coder"})).await.is_err(), "{more}");
+        let s = p.call("settings/list", json!({})).await.unwrap().to_string();
+        assert!(s.contains(why), "{more}: {s}");
+    }
+}
+
+#[tokio::test]
+async fn the_sandbox_gives_one_of_a_plugin_what_it_declares() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none(), "{}", stewpot_sandbox::availability_report());
+        eprintln!("no sandbox here; skipping");
+        return;
+    }
+    let p = with_plugin(true, "read = [\"~/shared\"]\nnetwork = [\"declared.example\"]", &format!("{ON}sandbox = {{ network = [\"added.example\"] }}\n[sandbox]\nnetwork = [\"opened.example\"]\n"));
+    let home = p.root.join("home");
+    std::fs::create_dir(home.join("shared")).unwrap();
+    std::fs::write(home.join("shared/a"), "x").unwrap();
+    let sid = p.create(json!({"model": "external/plugin.acme.coder"})).await.unwrap();
+    let steps = json!([
+        {"write": ["inside.txt", "x"]}, {"say": "|"}, {"read": home.join("shared/a")}, {"say": "|"}, {"write": [home.join("shared/b"), "x"]}, {"say": "|"},
+        {"read": home.join(".ssh/id")}, {"say": "|"}, {"read": home.join("diary.txt")}, {"say": "|"}, {"read": p.root.join("data/config.toml")}, {"say": "|"}, {"connect": "192.0.2.1:80"}
+    ]);
+    p.send(&sid, &task(steps)).await;
+    let end = p.ended(&sid, 1).await;
+    let did: Vec<bool> = said(&end).split('|').map(|s| s.trim().starts_with("ok")).collect();
+    assert_eq!(did, [true, true, false, false, false, false, false], "{end} {}", errors(&p.log(&sid)));
+    let told = p.log(&sid).iter().find(|e| e["type"] == "config.changed").unwrap()["what"].as_str().unwrap().to_string();
+    assert!(told.contains("declared.example") && told.contains("added.example") && !told.contains("opened.example"), "{told}");
+    // In plan mode it cannot change the project by itself.
+    p.call("mode/set", json!({"session_id": sid, "mode": "plan"})).await.unwrap();
+    p.send(&sid, &task(json!([{"write": ["planned.txt", "x"]}]))).await;
+    p.ended(&sid, 2).await;
+    assert!(!p.root.join("ws/planned.txt").exists());
+    // Somebody changed its files after the install: it does not start again.
+    let file = p.root.join("data/plugins");
+    let script = std::process::Command::new("/usr/bin/find").arg(&file).args(["-name", "fake_acp.py"]).output().unwrap();
+    let script = PathBuf::from(String::from_utf8(script.stdout).unwrap().lines().next().expect("the script").to_string());
+    std::process::Command::new("/bin/chmod").arg("u+w").arg(&script).status().unwrap();
+    std::fs::write(&script, "changed").unwrap();
+    p.call("mode/set", json!({"session_id": sid, "mode": "manual"})).await.unwrap();
+    p.send(&sid, &task(json!([{"say": "again"}]))).await;
+    p.ended(&sid, 3).await;
+    assert!(errors(&p.log(&sid)).contains("changed"), "{}", errors(&p.log(&sid)));
+}

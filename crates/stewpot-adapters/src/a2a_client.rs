@@ -292,7 +292,8 @@ async fn limited(mut r: reqwest::Response, max: usize) -> Result<Vec<u8>, Fault>
 impl Talk {
     /// One request to the user's server. `stream`: the answer may go on for long.
     async fn send(&self, url: &Url, body: Option<Value>, trace: Option<&str>, stream: bool, time: Duration) -> Result<reqwest::Response, Fault> {
-        let ours = |e: String| Fault::Final(e.replace("--allow-internal", &format!("allow_internal = true in [external_agents.{}]", self.to.name)));
+        let place = if self.to.name.starts_with("plugin.") { "internal = true at the setting for its host, in its plugin".into() } else { format!("allow_internal = true in [external_agents.{}]", self.to.name) };
+        let ours = |e: String| Fault::Final(e.replace("--allow-internal", &place));
         let (url, http) = match stream {
             true => stewpot_net::guarded_long(url.as_str(), self.to.allow_internal, time),
             false => stewpot_net::guarded(url.as_str(), self.to.allow_internal, time),

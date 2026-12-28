@@ -1750,8 +1750,14 @@ mod tests {
             out.guardrails.add_of("q", rule, Some(own("guardrail"))).unwrap();
             let check = crate::checks::Check { name: "q.c".into(), def: toml::from_str("run = 'true'").unwrap(), origin: "plugin:q".into(), program: Some(own("check")) };
             assert!(!out.checks.add_of(check));
+            let on = toml::from_str("['plugin.q.a']\nenabled = true").unwrap();
+            crate::external_agents::collect(&mut out.external_agents, on, Path::new("/h"), false);
+            let of = crate::external_agents::OfPlugin { part: Some(part("external_agent")), seal: own("x").seal, key: None };
+            let at = crate::external_agents::At::Program { command: "true".into(), args: vec![], env: Default::default() };
+            assert!(out.external_agents.offer(crate::external_agents::Offer { name: "plugin.q.a".into(), description: "d".into(), mode: None, at, of }).unwrap());
             admin.hold_loaded(&mut out);
             let held = locked.contains("sandbox");
+            assert_eq!(out.skipped.iter().any(|i| i.kind == "sandbox" && i.name == "plugin.q.a"), held, "{locked}");
             assert_eq!(out.skipped.iter().filter(|i| i.kind == "sandbox" && (i.name == "q.g" || i.name == "q.c")).count(), if held { 2 } else { 0 }, "{locked}");
             assert_eq!(out.checks.all().any(|c| c.name == "q.c"), !locked.contains("\"checks\""), "{locked}");
             // One that is elsewhere keeps its host and so its key: Stewpot asks it, not a program in a sandbox.

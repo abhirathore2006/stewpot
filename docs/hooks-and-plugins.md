@@ -300,6 +300,52 @@ permissions = { read = ["workspace"] }
   only with their plugin.
 - A check or language server of a plugin gets no network while [untrusted content](untrusted-content.md) is about, also when you allowed it some.
 
+### Models
+
+```toml
+[providers.models]                   # plugin.acme/acme-large
+api = "openai"                       # or "anthropic"
+base_url = "https://${settings.server}/v1"
+key = "settings.key"
+models = ["acme-large"]
+context = 200000
+```
+
+- **You choose it, nobody else does.** Its models are in the list for you to pick as `plugin.acme/acme-large`. Neither a project nor a subagent of a plugin can
+  name one, and Stewpot never falls back to one by itself. It then reads all that a session says to it, which the install points out;
+  [masking](masking.md) comes first, and `[approved]` holds.
+- **It never decides about its own calls.** In auto mode, and for the question of a guardrail, a plugin's model is not taken only because the
+  session uses it. Auto mode asks you, until you set `reviewer_model`.
+- If the plugin is gone, turned off or changed, a session with its model stops with an error. It goes on with another model only if you
+  named one as a fallback.
+- Stewpot speaks to the address itself; no code of the plugin runs. It goes there directly, not through a [proxy](network.md) of your company.
+
+### External agents of a plugin
+
+```toml
+[external_agents.coder]              # plugin.acme.coder
+description = "Writes code for Acme's framework"
+command = "${PLUGIN_ROOT}/bin/coder" # speaks ACP
+args = ["--acp"]
+permissions = { network = ["${settings.server}"], write = ["~/.acme-coder"] }
+
+[external_agents.reviews]            # one on another computer, that speaks A2A
+description = "Reviews changes"
+url = "https://${settings.server}"
+key = "settings.agent_key"           # a secret without paths and methods
+```
+
+- **It is off until you turn it on**, by its name, in **Settings** in the web app or in your `config.toml`. A project cannot do that:
+
+  ```toml
+  [external_agents."plugin.acme.coder"]
+  enabled = true
+  ```
+- Next to `enabled` you can set `own_copy`, `tools`, `user_memory` and `sandbox`, as for an [external agent](external-agents.md) of your own. What
+  it is and how it starts is up to the plugin, and changes only with an update that you approve.
+- It works in the project of its session, in a sandbox with that, what it declares and what you add in `sandbox`. The hosts you opened for the
+  agent's commands, and your build tools, are not among it.
+
 ### Settings of a plugin
 
 `type` is `text`, `number`, `switch`, `choice` (with `options`), `host` or `secret`. Each has `about`, and can have a `default`, `optional = true`, and for

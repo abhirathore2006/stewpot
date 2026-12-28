@@ -1212,10 +1212,45 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             Err(why) => out.skipped.push(item("lsp_server", &name, &origin, Some(why))),
         }
     }
+    for (key, a) in &m.external_agents {
+        let name = format!("{}{}.{key}", crate::provider::PLUGIN_PREFIX, rec.name);
+        let made = (|| {
+            use crate::external_agents::At;
+            let (at, of) = match (&a.command, &a.url) {
+                (Some(c), _) => {
+                    let p = program("external_agent", key, (c, &a.args), &a.permissions)?;
+                    let vars = a.env.iter().map(|(k, v)| Ok((k.clone(), filled.text(&own(v))?))).collect::<Result<BTreeMap<_, _>, String>>()?;
+                    (At::Program { command: p.part.command.clone(), args: p.args, env: vars }, crate::external_agents::OfPlugin { part: Some(p.part), seal: seal.clone(), key: None })
+                }
+                (None, Some(u)) => {
+                    let (url, internal) = filled.address(u)?;
+                    let key = a.setting().map(|s| filled.key(s, &url)).transpose()?;
+                    (At::Address { url, internal }, crate::external_agents::OfPlugin { part: None, seal: seal.clone(), key })
+                }
+                (None, None) => return Err("it has neither a command nor a url".to_string()),
+            };
+            out.external_agents.offer(crate::external_agents::Offer { name: name.clone(), description: a.description.clone(), mode: a.mode.clone(), at, of })
+        })();
+        match made {
+            Ok(on) => out.items.push(item("external_agent", &name, &origin, (!on).then(|| "not turned on".into()))),
+            Err(why) => out.skipped.push(item("external_agent", &name, &origin, Some(why))),
+        }
+    }
     out.command_files.extend(m.commands.iter().map(|(name, f)| (rec.name.clone(), name.clone(), root.join(&f.file))));
     let skills = skill_dirs(&m.skills, root);
     load_words(out, &rec.name, (m.agents, &m.deny, skills), root, env);
     Ok(())
+}
+
+/// The external agents that plugins which are on offer, by name, and what each is good for. For settings, where
+/// nothing of them runs.
+pub(crate) fn offered_agents(data_dir: &Path, admin: &crate::admin::Admin) -> Vec<(String, String)> {
+    let on = list(data_dir).into_iter().filter(|r| r.enabled && admin.check_plugin(&r.name, &r.source, &r.hash).is_ok());
+    let all = on.filter_map(|r| approved_v2(data_dir, &r).ok().flatten()).flat_map(|(_, m)| {
+        let plugin = m.name.clone();
+        m.external_agents.into_iter().map(move |(n, a)| (format!("{}{plugin}.{n}", crate::provider::PLUGIN_PREFIX), a.description))
+    });
+    all.collect()
 }
 
 /// The themes of plugins that are on, are what was approved and may be used. No session is asked: a theme is
