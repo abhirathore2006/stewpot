@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
 use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
 use crate::content::Usage;
+use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
 use crate::flags::{FlagDef, FlagSetting, FlagState};
 use crate::scope::Scope;
@@ -2842,6 +2843,8 @@ methods! {
     AgentSetLead = "agent/set_lead", Some(Scope::ManageConfig), AgentSetLeadParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
     AttachmentRead = "attachment/read", Some(Scope::ReadEvents), AttachmentReadParams => AttachmentReadResult;
+    DictationGet = "dictation/get", Some(Scope::SendTurns), Empty => DictationGetResult;
+    DictationTranscribe = "dictation/transcribe", Some(Scope::SendTurns), DictationTranscribeParams => DictationTranscribeResult;
     ArtifactList = "artifact/list", Some(Scope::ReadEvents), ArtifactListParams => ArtifactListResult;
     ArtifactRead = "artifact/read", Some(Scope::ReadEvents), ArtifactReadParams => ArtifactReadResult;
     ArtifactPublish = "artifact/publish", Some(Scope::ManageConfig), ArtifactPublishParams => ArtifactInfo;

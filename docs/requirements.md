@@ -65,6 +65,7 @@ Clients drive the harness through one JSON-RPC 2.0 protocol: they call methods, 
 |Session |session/create, session/resume, session/fork, session/list, session/close, session/ask |
 |Turn |turn/send, turn/interrupt, turn/steer |
 |Events |events/subscribe |
+|Dictation |dictation/get, dictation/transcribe |
 |Approvals |approval/respond, question/respond |
 |Tools |tool/register, tool/list, tool/result |
 |Policy |mode/set, policy/get, policy/explain |
@@ -611,6 +612,21 @@ What the user adds to a message, by paste, drop or path.
 |ATT-10 |Masking and guardrails MUST look at the text of PDFs. That masking cannot look into pictures MUST be said. |
 |ATT-11 |The administrator MUST be able to forbid pictures, PDFs or both, for every session. |
 |ATT-12 |Files MUST count in token estimates. When a conversation is summed up or has too many, the model MUST be told which it does not see any more. |
+
+## Dictation
+
+|ID |Requirement |
+|--|--|
+|DIC-1 |Who turns speech into text MUST be named by the user or the administrator, never by a project. The administrator MUST be able to forbid it. Nothing MUST be built in or downloaded, and without a setting the user MUST be told what to set. When what is set cannot run now, that MUST be said before somebody speaks. |
+|DIC-2 |A server MUST be one with the usual address for transcriptions, with a model and a key like that of a model provider. The key MUST go to its own address only, and MUST NOT be shown. |
+|DIC-3 |Before sound goes to a server, the person MUST agree to that place by its name. The sound MUST NOT go to another one. A web page MUST ask also before sound goes to a Stewpot, and name the computer that it runs on. |
+|DIC-4 |A program MUST run in the sandbox without network, and MUST find only the recording, its model and what the user names. |
+|DIC-5 |While the terminal records, that MUST be visible with the time. A key MUST end it and another throw it away, also while something else waits for another computer. The text MUST go into the box where the cursor is, and MUST NOT be sent. |
+|DIC-6 |A recorder MUST be one the user installed or named, started without a shell, and MUST end with Stewpot, with all that it started, also when Stewpot is killed (macOS and Linux). A file it wrote MUST be deleted, also after an error, and at the next start when that was not possible. That no recorder is there, that nothing was heard and that the system may refuse the microphone MUST be said. |
+|DIC-7 |Logs, events and telemetry MUST NOT hold the sound or the words. |
+|DIC-8 |A server MUST be reached under the lists of the network, encrypted outside the own network, without following redirects, and within a time limit. |
+|DIC-9 |Size, length, kind and number of recordings MUST be checked by content before anything starts. The text MUST be limited, without control characters, and never a command. |
+|DIC-10 |The web and desktop app MUST use what the user set up before the speech service of the browser, and MUST NOT use that service where the administrator forbids dictation, or where what was set up cannot run now. |
 
 ## Project checks
 What a project has to find its own mistakes: format, types, lint, tests.

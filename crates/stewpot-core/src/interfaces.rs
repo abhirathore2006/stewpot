@@ -227,6 +227,32 @@ pub trait WebhookSender: Send + Sync {
     async fn send(&self, hook: &Webhook) -> Result<(), WebhookError>;
 }
 
+/// A recording on its way to a server that turns speech into text.
+#[derive(Clone, Copy)]
+pub struct Speech<'a> {
+    /// Address of the API, as in the settings.
+    pub base_url: &'a str,
+    /// The model to ask for.
+    pub model: &'a str,
+    /// The language that is spoken, such as `en`.
+    pub language: Option<&'a str>,
+    /// What the server wants to have, if anything.
+    pub key: Option<&'a str>,
+    /// The recording.
+    pub sound: &'a crate::dictation::sound::Sound,
+    /// How long to wait.
+    pub timeout: std::time::Duration,
+}
+
+/// Asks a server with the OpenAI API to turn speech into text (DIC-2).
+#[async_trait]
+pub trait SpeechToText: Send + Sync {
+    /// The key for an address: that in the named variable, or the stored one. The error is for the user.
+    fn key(&self, base_url: &str, variable: Option<&str>) -> Result<Option<String>, String>;
+    /// The words in a recording. The error is for the user.
+    async fn transcribe(&self, speech: Speech<'_>) -> Result<String, String>;
+}
+
 /// One Web Push message. The browser's maker passes it on without being able to read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PushMessage {

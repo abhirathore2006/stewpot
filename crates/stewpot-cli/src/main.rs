@@ -11,6 +11,9 @@ mod backup;
 mod config;
 mod connect;
 mod credentials;
+mod dictation;
+#[cfg(unix)]
+mod guard;
 mod eval;
 mod install;
 mod mcp;
@@ -174,7 +177,8 @@ enum Cmd {
         /// Only print the address; do not open a browser.
         #[arg(long)]
         no_browser: bool,
-        /// Address of a service that works like OpenAI's, such as https://openrouter.ai/api/v1.
+        /// Address of a service that works like OpenAI's, such as https://openrouter.ai/api/v1. For dictation
+        /// the one in config.toml counts otherwise.
         #[arg(long)]
         base_url: Option<String>,
     },
@@ -283,6 +287,13 @@ enum Cmd {
         /// Folder of the project (default: the current directory).
         #[arg(short = 'C', long, global = true)]
         workspace: Option<PathBuf>,
+    },
+    /// See who turns speech into text when you dictate, and try it with a recording.
+    ///
+    /// Without a setting it shows what to write. Nothing is installed, and the microphone stays off here.
+    Dictation {
+        #[command(subcommand)]
+        cmd: Option<dictation::DictationCmd>,
     },
     /// See which files hold untrusted content, and say which you have looked at.
     ///
@@ -480,6 +491,8 @@ enum Plan {
     Anthropic,
     /// An API key for OpenAI or a service like it, read from the standard input.
     Openai,
+    /// An API key for the server that turns speech into text, read from the standard input.
+    Dictation,
 }
 
 #[derive(Args)]
@@ -696,6 +709,10 @@ fn log_file(common: &Common) -> Option<std::fs::File> {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(unix)]
+    if let Some(code) = guard::main() {
+        std::process::exit(code);
+    }
     // Windows gives the first thread 1 MB of stack, which is too little; elsewhere it has 8 MB.
     let run = std::thread::Builder::new().stack_size(8 << 20).spawn(start).expect("a thread to run in");
     run.join().unwrap_or(std::process::ExitCode::from(101))
@@ -784,7 +801,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Attempts(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
-            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Disconnect { .. } | Cmd::Schema
+            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
@@ -890,16 +907,24 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Login { with, no_browser, base_url } => {
             match with {
                 Plan::Chatgpt => login(&common, no_browser).await?,
-                Plan::Anthropic if base_url.is_some() => bail!("--base-url is for `stewpot login openai`"),
+                Plan::Anthropic if base_url.is_some() => bail!("--base-url is for `stewpot login openai` and `stewpot login dictation`"),
                 Plan::Anthropic => store_key(&common, "anthropic", None)?,
                 Plan::Openai => store_key(&common, "openai", base_url)?,
+                Plan::Dictation => {
+                    let at = dictation::address(&setup::engine_config(&common)?.data_dir, base_url)?;
+                    store_key(&common, "dictation", Some(at))?
+                }
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Cmd::Logout { from: from @ (Plan::Anthropic | Plan::Openai), .. } => {
-            let name = if matches!(from, Plan::Openai) { "openai" } else { "anthropic" };
+        Cmd::Logout { from: from @ (Plan::Anthropic | Plan::Openai | Plan::Dictation), .. } => {
+            let name = match from {
+                Plan::Openai => "openai",
+                Plan::Dictation => "dictation",
+                _ => "anthropic",
+            };
             let had = stewpot_auth::set_model_key(&setup::engine_config(&common)?.data_dir, name, None)?;
-            println!("{}", if had { "Key forgotten. A running service keeps using it until it restarts." } else { "No key was stored." });
+            println!("{}", if had && name == "dictation" { "Key forgotten." } else if had { "Key forgotten. A running service keeps using it until it restarts." } else { "No key was stored." });
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Logout { from: Plan::Chatgpt, forget } => {
@@ -945,6 +970,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Lsp { cmd, workspace } => lsp::main(&common, cmd, workspace).await,
         Cmd::Checks { cmd, workspace } => checks::main(&common, cmd, workspace).await,
+        Cmd::Dictation { cmd } => dictation::main(&common, cmd).await,
         Cmd::Untrusted { cmd } => {
             untrusted::main(&common, cmd).await?;
             Ok(std::process::ExitCode::SUCCESS)
@@ -1407,7 +1433,12 @@ fn store_key(common: &Common, provider: &str, base_url: Option<String>) -> Resul
         bail!("that is not a key; nothing was changed");
     }
     let data = setup::engine_config(common)?.data_dir;
+    let at = base_url.clone();
     stewpot_auth::set_model_key(&data, provider, Some(stewpot_auth::ModelKey { key, base_url }))?;
+    if provider == "dictation" {
+        println!("Key stored for {}. Agents cannot read it.", tui::clean(&at.unwrap_or_default()));
+        return Ok(());
+    }
     println!("Key stored. Agents cannot read it. A running service uses it after a restart.");
     let var = if provider == "openai" { "OPENAI_API_KEY" } else { "ANTHROPIC_API_KEY" };
     if std::env::var(var).is_ok_and(|v| !v.trim().is_empty()) {

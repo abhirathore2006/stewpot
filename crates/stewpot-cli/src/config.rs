@@ -63,6 +63,9 @@ fn out_of_reach(data_dir: &Path, admin: &Admin) -> Vec<String> {
         let at = set("OPENAI_BASE_URL").or_else(|| key("openai").and_then(|k| k.base_url)).unwrap_or_else(|| stewpot_providers::DEFAULT_OPENAI_BASE_URL.into());
         used.push(("Models at the OpenAI address", host(&at)));
     }
+    if let Some(u) = stewpot_core::dictation::Dictation::load(data_dir, admin).ok().and_then(|d| d.set.base_url) {
+        used.push(("The server for dictation", host(&u)));
+    }
     if let Some(e) = &admin.cfg.telemetry.endpoint {
         used.push(("The administrator's telemetry", host(e)));
     }

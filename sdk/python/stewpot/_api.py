@@ -30,6 +30,8 @@ from ._generated import (
     CopyDiffResult,
     CopyListResult,
     DailyBudget,
+    DictationGetResult,
+    DictationTranscribeResult,
     EventsReadResult,
     ExternalListResult,
     FileFindResult,
@@ -476,6 +478,25 @@ class Copies:
         `copy/list`, needs the `read_events` scope.
         """
         return cast(CopyListResult, await self._client.request("copy/list", _given({"workspace": workspace})))
+
+
+class Dictation:
+    """``client.dictation``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def get(self) -> DictationGetResult:
+        """Who turns speech into text there, and where the sound goes.
+        `dictation/get`, needs the `send_turns` scope.
+        """
+        return cast(DictationGetResult, await self._client.request("dictation/get", {}))
+
+    async def transcribe(self, data: str, *, language: Optional[str] = None, to: Optional[str] = None) -> DictationTranscribeResult:
+        """Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept.
+        `dictation/transcribe`, needs the `send_turns` scope.
+        """
+        return cast(DictationTranscribeResult, await self._client.request("dictation/transcribe", {"data": data, **_given({"language": language, "to": to})}))
 
 
 class ExternalAgents:
@@ -1417,6 +1438,7 @@ class ClientApi:
         self.config = Config(client)
         self.context = Context(client)
         self.copies = Copies(client)
+        self.dictation = Dictation(client)
         self.external_agents = ExternalAgents(client)
         self.files = Files(client)
         self.flags = Flags(client)
@@ -1555,6 +1577,8 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "copy/diff": ("copies.diff", None),
     "copy/discard": ("copies.discard", None),
     "copy/list": ("copies.list", None),
+    "dictation/get": ("dictation.get", None),
+    "dictation/transcribe": ("dictation.transcribe", None),
     "external_agent/list": ("external_agents.list", None),
     "file/find": ("files.find", "files.find"),
     "file/list": ("files.list", "files.list"),

@@ -181,6 +181,100 @@ test("what is said becomes text in the box, after a yes, and is never sent", asy
   // The last words come after the end, and are waited for.
   await D.toggle(box, btn, () => {}, { ...by, start: (_, here, to) => () => setTimeout(() => { to.words('and test it', true); to.end(null); }, 20) });
   await D.finish(); assert.ok(box.value.endsWith('and test it') && !D.on, box.value);
+  const empty = { ...box, value: '', selectionStart: 0, selectionEnd: 0 };
+  D.put(empty, ' /quit'); assert.equal(empty.value, 'quit', 'words are no command');
+});
+
+/** Dictation with a program or server of one's own, in a page that stands in for a browser. */
+function ownDictation(d, { host = 'localhost', yes = true, answer = async () => ({ text: 'Fix the parser.' }) } = {}) {
+  const kept = new Map(), out = { asked: [], sent: [], told: [], toasts: [], shown: [], tracks: 0, mic: 0 }, on = {}, listen = { addEventListener: (k, f) => { on[k] = f; } };
+  let port = null;
+  class AudioContext { constructor() { this.sampleRate = 48000; this.audioWorklet = { addModule: async () => {} }; } createMediaStreamSource() { const n = { connect: (x) => x }; return n; } async resume() {} async close() {} }
+  class AudioWorkletNode { constructor() { port = this.port = {}; } connect(x) { return x; } }
+  const track = () => { let live = true; return { stop: () => { if (live) out.tracks -= 1; live = false; } }; };
+  const navigator = { language: 'en-US', userAgent: '', mediaDevices: { getUserMedia: async () => { out.mic += 1; out.tracks += 1; if (d.refuses) { out.tracks -= 1; throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); } const one = track(); return { getTracks: () => [one] }; } } };
+  const g = {
+    keep: { get: (k, x) => kept.get(k) ?? x, set: (k, v) => kept.set(k, v) }, ask: async (x) => { out.asked.push(x.body); return yes; }, tell: (_, b) => out.told.push(b), el: (_, __, ...more) => more.flat(9).filter(Boolean).join(''), toast: (t) => out.toasts.push(t),
+    window: { ...listen, isSecureContext: true, AudioWorkletNode }, document: { ...listen, hidden: true }, navigator, Event, location: { hostname: host, host }, setInterval: (f, ms) => setInterval(f, ms).unref(), AudioContext, AudioWorkletNode, Logic: L, clean: String, may: () => true, knows: () => true,
+    call: async (method, p) => { if (method === 'dictation/get') { if (d.fails) throw new Error(d.fails); return d; } out.sent.push(p); return answer(); },
+  };
+  const D = new Function(...Object.keys(g), `${readFileSync(new URL('../web/dictation.js', import.meta.url), 'utf8')}\nreturn Dictation;`)(...Object.values(g));
+  const box = { value: '', selectionStart: 0, selectionEnd: 0, setRangeText(t) { this.value += t; this.selectionStart = this.selectionEnd = this.value.length; }, dispatchEvent() {}, focus() {} };
+  const btn = { setAttribute: (_, v) => { out.pressed = v; } }, turn = () => new Promise((r) => { setTimeout(r, 5); });
+  const speak = (seconds = 1, level = 0.3) => port.onmessage({ data: Float32Array.from({ length: 48000 * seconds }, (_, i) => Math.sin(i / 20) * level) });
+  return { d, D, out, box, on, kept, speak, turn, press: async () => { await D.toggle(box, btn, (...x) => out.shown.push(x)); await turn(); } };
+}
+const SERVER = { by: 'server', computer: 'pot', to: 'speech.example.com', model: 'whisper-1', local: false, max_seconds: 300 }, PROGRAM = { by: 'program', computer: 'pot', to: 'whisper-cli', local: true, max_seconds: 300 };
+
+test("a recording goes where the settings say, after a yes that names the place", async () => {
+  const no = ownDictation(SERVER, { yes: false });
+  await no.press();
+  assert.ok(no.out.asked[0].includes('speech.example.com') && no.out.mic === 0 && !no.D.on, 'without a yes the microphone stays off');
+  const t = ownDictation(SERVER);
+  await t.press(); assert.ok(t.out.shown.some((x) => x[1] === 'Waiting for the microphone.') && t.D.on && t.D.late && t.out.pressed === 'true' && t.out.shown.at(-1)[1] === 'Listening');
+  t.speak();
+  await t.press();
+  assert.equal(t.box.value, 'Fix the parser.');
+  assert.ok(!t.D.on && t.out.tracks === 0 && t.out.pressed === 'false' && t.out.shown.at(-1)[0] === null);
+  assert.equal(t.out.sent[0].to, 'speech.example.com');
+  const wav = Buffer.from(t.out.sent[0].data, 'base64');
+  assert.ok(wav.subarray(0, 4).toString() === 'RIFF' && wav.readUInt32LE(24) === 16000 && wav.length === 44 + 32000, 'one second of 16 kHz');
+  await t.press(); assert.equal(t.out.asked.length, 1, 'the yes is remembered');
+  t.D.drop();
+  // A yes is for one place.
+  t.kept.set('dictation.to', 'elsewhere.example'); await t.press(); assert.equal(t.out.asked.length, 2);
+  t.D.drop();
+  // An address such as localhost can be a tunnel, so the page asks there too, with the name the service gives.
+  for (const host of ['localhost', 'pot.example.com']) {
+    const p = ownDictation({ ...PROGRAM }, { host }); await p.press(); assert.ok(p.out.asked.length === 1 && p.out.asked[0].includes('the Stewpot on pot'), p.out.asked[0]);
+    p.D.drop(); await p.press(); assert.equal(p.out.asked.length, 1); p.D.drop();
+    // The tunnel leads elsewhere now.
+    p.d.computer = 'other'; await p.press(); assert.ok(p.out.asked[1].includes('the Stewpot on other')); p.D.drop();
+  }
+  const nameless = ownDictation({ ...PROGRAM, computer: undefined }); await nameless.press(); assert.ok(nameless.out.asked[0].includes('localhost')); nameless.D.drop();
+});
+
+test("a recording that is thrown away is not sent, and its words go nowhere", async () => {
+  const t = ownDictation(PROGRAM);
+  await t.press(); t.speak(); t.D.drop(); await t.turn();
+  assert.ok(t.out.sent.length === 0 && !t.D.on && t.out.tracks === 0 && t.box.value === '');
+  // Also while it becomes text, and when somebody leaves the page.
+  let answered = null;
+  const late = ownDictation(PROGRAM, { answer: () => new Promise((r) => { answered = r; }) });
+  await late.press(); late.speak(); await late.press();
+  assert.ok(late.D.on && late.out.pressed === 'false' && late.out.tracks === 0, 'the microphone is off while it is written down');
+  late.on.hashchange(); answered({ text: 'too late' }); await late.turn();
+  assert.ok(!late.D.on && late.box.value === '');
+  // A page nobody looks at stops listening, and what was said until then is not lost.
+  const hidden = ownDictation(PROGRAM); await hidden.press(); hidden.speak(); hidden.on.visibilitychange(); await hidden.turn();
+  assert.ok(hidden.out.tracks === 0 && hidden.box.value === 'Fix the parser.');
+});
+
+test("a recording ends at its longest time, and silence is not sent", async () => {
+  const t = ownDictation({ ...PROGRAM, max_seconds: 2 });
+  await t.press(); t.speak(1); assert.ok(t.out.tracks === 1); t.speak(1); await t.turn();
+  assert.ok(t.out.tracks === 0 && t.box.value === 'Fix the parser.');
+  for (const [level, says] of [[0, /no sound at all/], [0.001, /Nothing was heard/]]) {
+    const q = ownDictation(PROGRAM); await q.press(); q.speak(1, level); await q.press();
+    assert.ok(q.out.sent.length === 0 && says.test(q.out.toasts[0]), q.out.toasts[0]);
+  }
+  const refused = ownDictation({ ...PROGRAM, refuses: true }); await refused.press();
+  assert.ok(!refused.D.on && /does not let this page use the microphone/.test(refused.out.toasts[0]));
+  const broken = ownDictation(PROGRAM, { answer: async () => { throw new Error('whisper-cli ended with code 3'); } });
+  await broken.press(); broken.speak(); await broken.press();
+  assert.ok(!broken.D.on && broken.out.toasts[0] === 'whisper-cli ended with code 3');
+});
+
+test("where dictation is forbidden, the browser's own service is no way around", async () => {
+  const t = ownDictation({ by: 'nobody', forbidden: true, why: 'the administrator of this computer does not allow dictation' });
+  await t.press(); assert.ok(/^The administrator .* dictation\.$/.test(t.out.told[0]) && t.out.mic === 0 && !t.D.on);
+  // Set up, and not possible now. Who agreed to the browser's service before did not agree to it for this.
+  const broken = ownDictation({ ...PROGRAM, why: 'there is no sandbox here' }); broken.kept.set('dictation.away', true);
+  await broken.press(); assert.ok(broken.out.told[0] === 'There is no sandbox here.' && broken.out.mic === 0 && broken.out.asked.length === 0 && !broken.D.on);
+  const lost = ownDictation({ fails: 'the link is down' }); await lost.press(); assert.equal(lost.out.told[0], 'The link is down.');
+  // Not set up: the browser, which cannot here, and what to do about it.
+  const none = ownDictation({ by: 'nobody', forbidden: false, why: 'dictation is not set up; name a program' }); await none.press();
+  assert.ok(/This browser cannot turn speech into text.*[Nn]ame a program\./.test(none.out.told[0]), none.out.told[0]);
 });
 
 test("a command that is cut or holds what cannot be seen is shown in full", () => {

@@ -27,7 +27,10 @@ Keys are never in it. It names them where that is needed, and they are kept in t
 | --- | --- |
 | `[telemetry]`: address, names of headers, whether content is sent | The values of the headers |
 | `[notifications]`: `web` and `kinds` | The address for notifications, which is often a key itself, its signing secret, and whose notifications they are |
+| `[dictation]`: the program or the server | The key of the server |
 | `[storage.postgres]`, `[storage.s3]` | The password and the keys: the file you name, or the environment |
+
+`[dictation]` is only in your file or the administrator's, never in that of a project. It says [who turns speech into text](dictation.md).
 
 `[notifications]` counts once you have set up notifications with `stewpot notifications`, which records whose they are.
 
@@ -106,6 +109,7 @@ limited = ["mode", "storage.scratch_max"]
   `agents`, `external_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
   `sandbox.allow` it covers what a server, hook or setup command says about itself too. A new session that asks for something else is refused
   with the reason; flags and budgets it asks for do not count instead.
+  `dictation` that is locked without a value [forbids it](dictation.md#choose-who-does-it).
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
   and `storage.scratch_total_max`.
 - **Always limits,** without being named: `deny`, `limits`, [`masking`](masking.md), [`guardrails`](guardrails.md),

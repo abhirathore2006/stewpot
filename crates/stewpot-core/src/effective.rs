@@ -185,7 +185,13 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             push(&key, Some(on.to_string()), from);
         }
     }
-    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "compact_at", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "no_push", "limits", "budgets", "flags"].contains(&key) || key.starts_with("storage.");
+    // Not its command or address, which can hold more than is to be shown.
+    if let Ok(d) = crate::dictation::Dictation::load(data_dir, admin) {
+        let model = d.set.model.as_ref().map(|m| format!(" ({m})")).unwrap_or_default();
+        let from = if d.administrators { "administrator" } else { "user" };
+        push("dictation", d.to().map(|t| format!("{t}{model}")), from);
+    }
+    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "compact_at", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "no_push", "limits", "budgets", "flags", "dictation"].contains(&key) || key.starts_with("storage.");
     // The rest have one value from the user, or else from the administrator.
     for (key, _) in SETTINGS.iter().filter(|(k, _)| !known(k)) {
         let only_theirs = key.starts_with("approved.") || key.starts_with("telemetry.");

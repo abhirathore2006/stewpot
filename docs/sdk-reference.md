@@ -462,6 +462,46 @@ Returns nothing.
 
 Returns `CopyListResult`: `copies`.
 
+## dictation
+
+```ts
+const speech = await client.dictation.get();
+console.log(speech.why ?? `The sound goes to ${speech.to}, through ${speech.computer}`);
+if (!speech.why) console.log((await client.dictation.transcribe({ data: readFileSync("note.wav").toString("base64"), to: speech.to })).text);
+```
+
+```python
+speech = await client.dictation.get()
+print(speech.get("why") or f"The sound goes to {speech['to']}, through {speech.get('computer')}")
+if not speech.get("why"):
+    with open("note.wav", "rb") as f:
+        data = base64.b64encode(f.read()).decode()
+    print((await client.dictation.transcribe(data=data, to=speech["to"]))["text"])
+```
+
+```rust,ignore
+let speech = client.dictation().get().await?;
+if let Some(why) = speech.why {
+    said.push(why);
+} else {
+    // The recording is base64, and goes where it was shown to go or nowhere.
+    let data = attachment("note.wav", &std::fs::read("note.wav").unwrap_or_default()).data;
+    said.push(client.dictation().transcribe(DictationTranscribeParams { data, to: speech.to, ..Default::default() }).await?.text);
+}
+```
+
+**`client.dictation.get`**: Who turns speech into text there, and where the sound goes. Needs `send_turns`.
+
+Returns `DictationGetResult`: `by`, `max_bytes`, `max_seconds`, `computer`, `forbidden`, `language`, `local`, `model`, `to`, `why`.
+
+**`client.dictation.transcribe`**: Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept. Needs `send_turns`.
+
+- `data`, text: The sound: WAV, FLAC, Ogg (Opus or Vorbis) or MP3, in base64. Its content says which.
+- `language`, text, may be left out: The language that is spoken, such as `en` or `de-DE`. Otherwise the one in the settings counts, and without one the program or server finds out.
+- `to`, text, may be left out: Where the person agreed that the sound goes: `to` of `dictation/get`. It is refused when the settings say another place by now.
+
+Returns `DictationTranscribeResult`: `text`.
+
 ## external_agents
 
 ```ts

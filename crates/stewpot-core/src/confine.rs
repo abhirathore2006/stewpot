@@ -445,11 +445,10 @@ pub(crate) fn for_session(spec: &mut McpServerSpec, workspace: &Path) {
 
 /// The folder of a server. Of its own, so that servers cannot change each other's downloads. What it
 /// is called and where it is from decide which: the next version finds its files again.
-fn own_home(around: &Around, server: &Loaded) -> PathBuf {
-    let name = &server.spec.name;
-    let id = crate::ids::sha256_hex(format!("{}\0{}\0{name}", around.owner, server.from.written()).as_bytes());
+pub(crate) fn own_home(data_dir: &Path, owner: &str, from: &Whose, name: &str) -> PathBuf {
+    let id = crate::ids::sha256_hex(format!("{owner}\0{}\0{name}", from.written()).as_bytes());
     let label: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
-    crate::paths::normalize(around.data_dir).join("servers").join(format!("{label}-{}", &id[..12]))
+    crate::paths::normalize(data_dir).join("servers").join(format!("{label}-{}", &id[..12]))
 }
 
 /// Whether `p` is in one of the folders, as written or where links lead.
@@ -486,7 +485,7 @@ pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> 
     }
     let path = path_without(server.spec.env.get("PATH"), &theirs)?;
     server.spec.env.insert("PATH".into(), path);
-    let own = own_home(around, server);
+    let own = own_home(around.data_dir, around.owner, &server.from, &server.spec.name);
     make_private(&own).map_err(|e| format!("{}: {e}", own.display()))?;
     server.spec.cwd = Some(own.display().to_string());
     Ok(())
@@ -503,7 +502,7 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
     // say in `sandbox.read` what it needs; what else it passes on may come from a project.
     let user = matches!(from, Whose::User);
-    let own_home = own_home(around, server);
+    let own_home = own_home(around.data_dir, around.owner, &server.from, &server.spec.name);
 
     let cwd = match (&spec.cwd, from) {
         (Some(d), Whose::Folder(f)) => f.join(d),

@@ -593,6 +593,9 @@ pub struct ConfigFile {
     /// What to be told about. Not in a project's file.
     #[serde(default)]
     pub notifications: NotificationsToml,
+    /// Who turns speech into text. Not in a project's file.
+    #[serde(default)]
+    pub dictation: crate::dictation::DictationToml,
     /// Which hosts may be reached, by anything. Not in a project's file.
     #[serde(default)]
     pub network: crate::reach::NetworkToml,
@@ -668,7 +671,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
-    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| cfg.dictation.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -1029,7 +1032,7 @@ impl Loader<'_> {
         if weak && cfg.storage != StorageToml::default() {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
-        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notifications != NotificationsToml::default(), "notifications"), (cfg.network != Default::default(), "network")] {
+        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notifications != NotificationsToml::default(), "notifications"), (cfg.dictation != Default::default(), "dictation"), (cfg.network != Default::default(), "network")] {
             if weak && there {
                 out.skipped.push(item(key, key, origin, Some(format!("project config cannot set {key}"))));
             }

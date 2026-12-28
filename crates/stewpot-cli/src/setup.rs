@@ -108,14 +108,16 @@ impl stewpot_core::secrets::SecretsBroker for Secrets {
     }
 
     fn known_values(&self) -> Vec<String> {
-        [self.env.known_values(), self.sign_ins.secrets(), self.credentials.secrets()].concat()
+        // The key for dictation too: no model provider names that one.
+        let dictation = stewpot_auth::model_key(&self.credentials.0, "dictation").ok().flatten().map(|k| k.key);
+        [dictation.into_iter().collect(), self.env.known_values(), self.sign_ins.secrets(), self.credentials.secrets()].concat()
     }
 }
 
 /// Keys that must not leave with telemetry: stored model keys, and variables that look like they
 /// hold one.
 fn keys(data_dir: &std::path::Path) -> Vec<String> {
-    let stored = ["anthropic", "openai"].into_iter().filter_map(|p| stewpot_auth::model_key(data_dir, p).ok().flatten()).map(|k| k.key);
+    let stored = ["anthropic", "openai", "dictation"].into_iter().filter_map(|p| stewpot_auth::model_key(data_dir, p).ok().flatten()).map(|k| k.key);
     let named = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
     let secret = named.filter(|(k, v)| v.len() >= 8 && holds_a_key(k)).map(|(_, v)| v);
     stored.chain(secret).collect()
@@ -172,6 +174,7 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
     }
     cfg.trace = Some(stewpot_server::trace);
     cfg.webhooks = Some(Arc::new(stewpot_server::HttpWebhooks::default()));
+    cfg.speech = Some(Arc::new(crate::dictation::Server(cfg.data_dir.clone())));
     cfg.push = Some(Arc::new(stewpot_server::WebPush::new(&cfg.data_dir)));
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
     cfg.mcp = Some(Arc::new(stewpot_mcp::McpBroker::new(stewpot_mcp::BrokerConfig {

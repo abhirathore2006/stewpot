@@ -217,6 +217,7 @@ a.tag:hover { border-color: var(--quiet); }
 .mic[aria-pressed=true], .mic[aria-pressed=true]:hover { background: var(--strong); color: var(--on-strong); }
 .heard { padding: .25rem .375rem .5rem; color: var(--quiet); overflow-wrap: anywhere; }
 .heard strong { color: var(--waiting); }
+.heard .clock { font-variant-numeric: tabular-nums; }
 .ring-box { display: inline-flex; padding: .25rem; }
 .ring { width: 1.25rem; height: 1.25rem; transform: rotate(-90deg); fill: none; stroke-width: 2.5; }
 .ring-of { stroke: var(--line); }

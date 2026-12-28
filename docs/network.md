@@ -46,6 +46,7 @@ administrator blocks names and has no `only` list: nobody could say which name i
 | Credentials for commands | Before a key is added |
 | Model providers, and signing in to them | Each request |
 | [Pushes, pull requests and their checks](review.md#push-and-open-a-pull-request) | Before `git` or `gh` starts. They look the name up again themselves, and `gh` follows redirects to where GitHub keeps logs; the usual hosts for that are checked too |
+| The server for [dictation](dictation.md) | Each request |
 | Remote MCP servers, and signing in to them | Each request |
 | [External agents](external-agents.md) on this computer | Through the proxy of the sandbox. Neither the hosts Stewpot knows an agent needs nor `sandbox.network` opens what a list closes |
 | External agents on other computers (A2A) | Each request |

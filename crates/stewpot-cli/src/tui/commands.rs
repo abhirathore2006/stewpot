@@ -248,6 +248,7 @@ impl Ui {
         let id = self.session().to_string();
         match t {
             Then::Leave => self.app.note("Nothing was changed."),
+            Then::Dictate { to, place } => return self.agreed(to, &place),
             Then::Rewind(c) => {
                 let r = self.call("session/rewind", json!({"session_id": id, "checkpoint_id": c, "preview": true})).await?;
                 self.rewound(&serde_json::from_value(r)?, "would be ");

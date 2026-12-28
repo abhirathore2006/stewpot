@@ -49,6 +49,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `notification/set` | No, and it is not repeated: each call makes a new signing secret, which is not kept in a second place | Look with `stewpot notifications show` |
 | `notification/test` | No, and it is not repeated: it would send a second test | — |
 | `session/ask` | No, and it is not repeated: it would ask, and cost, a second time | Ask again |
+| `dictation/transcribe` | No, and it is not repeated: a server could charge a second time | Send the recording again |
 | Everything that only reads | No | Safe |
 
 ## What is stored

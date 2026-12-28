@@ -158,6 +158,13 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     for i in items:
         print(i["kind"], i["session"].get("title"), i.get("approvals", 0) + i.get("questions", 0))
     await client.inbox.seen(sessions=[i["session"]["session_id"] for i in items])
+    # -- dictation
+    speech = await client.dictation.get()
+    print(speech.get("why") or f"The sound goes to {speech['to']}, through {speech.get('computer')}")
+    if not speech.get("why"):
+        with open("note.wav", "rb") as f:
+            data = base64.b64encode(f.read()).decode()
+        print((await client.dictation.transcribe(data=data, to=speech["to"]))["text"])
     # -- usage
     for r in (await client.usage.get(workspace=workspace))["rows"]:
         print(r["day"], r["model"], r.get("purpose"), r["usage"]["output_tokens"], r["usage"].get("cost_usd"))

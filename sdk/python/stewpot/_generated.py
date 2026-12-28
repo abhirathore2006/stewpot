@@ -1259,6 +1259,76 @@ DeliveryState = Literal[
 ]
 
 
+# Who turns speech into text.
+DictationBy = Literal[
+    "nobody",  # Nobody: it is not set up, or the administrator forbids it.
+    "program",  # A program on the computer that runs Stewpot.
+    "server",  # A server that the user named.
+]
+
+
+class _DictationGetResultOptional(TypedDict, total=False):
+    #: The name of the computer that runs Stewpot. The sound goes there in any case, and an address such as
+    #: `localhost` does not say which one that is.
+    computer: Optional[str]
+
+    #: The administrator forbids it, or the settings cannot be read. Do not use another service instead.
+    forbidden: bool
+
+    #: The language that is spoken, such as `en`, when the settings name one.
+    language: Optional[str]
+
+    #: Whether the sound stays on the computer that runs Stewpot.
+    local: bool
+
+    #: The model that the server is asked for.
+    model: Optional[str]
+
+    #: The name of the program, or the host of the server. Tell the person before sound goes there.
+    to: Optional[str]
+
+    #: Why it is not possible now, and what to do. It is there with `nobody`, and also when the settings name
+    #: somebody who cannot do it now. Then use nobody else instead: the settings chose.
+    why: Optional[str]
+
+
+class DictationGetResult(_DictationGetResultOptional):
+    """`dictation/get` result."""
+
+    #: Who turns speech into text, as the settings say. Whether it is possible now is in `why`.
+    by: DictationBy
+
+    #: Most bytes of one recording.
+    max_bytes: int
+
+    #: Most seconds of one recording.
+    max_seconds: int
+
+
+class _DictationTranscribeParamsOptional(TypedDict, total=False):
+    #: The language that is spoken, such as `en` or `de-DE`. Otherwise the one in the settings counts, and
+    #: without one the program or server finds out.
+    language: Optional[str]
+
+    #: Where the person agreed that the sound goes: `to` of `dictation/get`. It is refused when the settings
+    #: say another place by now.
+    to: Optional[str]
+
+
+class DictationTranscribeParams(_DictationTranscribeParamsOptional):
+    """`dictation/transcribe` parameters."""
+
+    #: The sound: WAV, FLAC, Ogg (Opus or Vorbis) or MP3, in base64. Its content says which.
+    data: str
+
+
+class DictationTranscribeResult(TypedDict):
+    """`dictation/transcribe` result."""
+
+    #: The words, on one line, for the message box. Never send them by themselves. Empty when nothing was heard.
+    text: str
+
+
 # What a tool call does to the world.
 Effect = Literal[
     "read_only",  # Reads only.
@@ -5837,6 +5907,8 @@ METHODS: Dict[str, MethodSpec] = {
     "copy/diff": MethodSpec("CopyDiffParams", "CopyDiffResult", "read_events"),
     "copy/discard": MethodSpec("CopyDiscardParams", "Empty", "manage_config"),
     "copy/list": MethodSpec("CopyListParams", "CopyListResult", "read_events"),
+    "dictation/get": MethodSpec("Empty", "DictationGetResult", "send_turns"),
+    "dictation/transcribe": MethodSpec("DictationTranscribeParams", "DictationTranscribeResult", "send_turns"),
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "external_agent/list": MethodSpec("Empty", "ExternalListResult", "read_events"),
@@ -6080,6 +6152,16 @@ class TypedRequests:
     async def request(
         self, method: Literal["copy/list"], params: Optional[CopyListParams] = None
     ) -> CopyListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["dictation/get"], params: Optional[Empty] = None
+    ) -> DictationGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["dictation/transcribe"], params: DictationTranscribeParams
+    ) -> DictationTranscribeResult: ...
 
     @overload
     async def request(

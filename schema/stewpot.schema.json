@@ -2431,6 +2431,139 @@
         }
       ]
     },
+    "DictationBy": {
+      "description": "Who turns speech into text.",
+      "oneOf": [
+        {
+          "const": "nobody",
+          "description": "Nobody: it is not set up, or the administrator forbids it.",
+          "type": "string"
+        },
+        {
+          "const": "program",
+          "description": "A program on the computer that runs Stewpot.",
+          "type": "string"
+        },
+        {
+          "const": "server",
+          "description": "A server that the user named.",
+          "type": "string"
+        }
+      ]
+    },
+    "DictationGetResult": {
+      "description": "`dictation/get` result.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/DictationBy",
+          "description": "Who turns speech into text, as the settings say. Whether it is possible now is in `why`."
+        },
+        "computer": {
+          "description": "The name of the computer that runs Stewpot. The sound goes there in any case, and an address such as\n`localhost` does not say which one that is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forbidden": {
+          "default": false,
+          "description": "The administrator forbids it, or the settings cannot be read. Do not use another service instead.",
+          "type": "boolean"
+        },
+        "language": {
+          "description": "The language that is spoken, such as `en`, when the settings name one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local": {
+          "default": false,
+          "description": "Whether the sound stays on the computer that runs Stewpot.",
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "description": "Most bytes of one recording.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_seconds": {
+          "description": "Most seconds of one recording.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "description": "The model that the server is asked for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The name of the program, or the host of the server. Tell the person before sound goes there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "Why it is not possible now, and what to do. It is there with `nobody`, and also when the settings name\nsomebody who cannot do it now. Then use nobody else instead: the settings chose.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by",
+        "max_bytes",
+        "max_seconds"
+      ],
+      "type": "object"
+    },
+    "DictationTranscribeParams": {
+      "additionalProperties": false,
+      "description": "`dictation/transcribe` parameters.",
+      "properties": {
+        "data": {
+          "description": "The sound: WAV, FLAC, Ogg (Opus or Vorbis) or MP3, in base64. Its content says which.",
+          "type": "string"
+        },
+        "language": {
+          "description": "The language that is spoken, such as `en` or `de-DE`. Otherwise the one in the settings counts, and\nwithout one the program or server finds out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Where the person agreed that the sound goes: `to` of `dictation/get`. It is refused when the settings\nsay another place by now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "DictationTranscribeResult": {
+      "description": "`dictation/transcribe` result.",
+      "properties": {
+        "text": {
+          "description": "The words, on one line, for the message box. Never send them by themselves. Empty when nothing was heard.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
     "Effect": {
       "description": "What a tool call does to the world.",
       "oneOf": [
@@ -11663,6 +11796,28 @@
         "$ref": "#/$defs/CopyListResult"
       },
       "scope": "read_events"
+    },
+    "dictation/get": {
+      "about": "Who turns speech into text there, and where the sound goes.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationGetResult"
+      },
+      "scope": "send_turns"
+    },
+    "dictation/transcribe": {
+      "about": "Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/DictationTranscribeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationTranscribeResult"
+      },
+      "scope": "send_turns"
     },
     "events/read": {
       "about": "Read events that are in the log.",

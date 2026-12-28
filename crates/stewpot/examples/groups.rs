@@ -174,6 +174,15 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     let items = client.inbox().list().await?.items;
     said.extend(items.iter().map(|i| format!("{:?} {:?} {}", i.kind, i.session.title, i.approvals + i.questions)));
     client.inbox().seen(InboxSeenParams { sessions: items.into_iter().map(|i| i.session.session_id).collect() }).await?;
+    // -- dictation
+    let speech = client.dictation().get().await?;
+    if let Some(why) = speech.why {
+        said.push(why);
+    } else {
+        // The recording is base64, and goes where it was shown to go or nowhere.
+        let data = attachment("note.wav", &std::fs::read("note.wav").unwrap_or_default()).data;
+        said.push(client.dictation().transcribe(DictationTranscribeParams { data, to: speech.to, ..Default::default() }).await?.text);
+    }
     // -- usage
     let used = client.usage().get(UsageGetParams { workspace: Some(workspace.into()), ..Default::default() }).await?;
     said.extend(used.rows.iter().map(|r| format!("{} {} {:?} {} {:?}", r.day, r.model, r.purpose, r.usage.output_tokens, r.usage.cost_usd)));

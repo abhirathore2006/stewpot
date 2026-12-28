@@ -39,6 +39,8 @@ pub async fn call(client: &Client, session: Option<&Session>, name: &str, params
         (None, "copies.diff") => give(Box::pin(client.copies().diff(whole(params, "copy_id")?)).await),
         (None, "copies.discard") => give(Box::pin(client.copies().discard(whole(params, "copy_id")?)).await),
         (None, "copies.list") => give(Box::pin(client.copies().list(whole(params, "")?)).await),
+        (None, "dictation.get") => give(Box::pin(client.dictation().get()).await),
+        (None, "dictation.transcribe") => give(Box::pin(client.dictation().transcribe(whole(params, "data")?)).await),
         (None, "external_agents.list") => give(Box::pin(client.external_agents().list()).await),
         (None, "files.find") => give(Box::pin(client.files().find(whole(params, "")?)).await),
         (None, "files.list") => give(Box::pin(client.files().list(whole(params, "session_id")?)).await),

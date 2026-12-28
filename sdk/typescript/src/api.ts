@@ -19,6 +19,8 @@ import type {
   CopyApplyResult,
   CopyDiffResult,
   CopyListResult,
+  DictationGetResult,
+  DictationTranscribeResult,
   EventsReadResult,
   ExternalListResult,
   FileFindResult,
@@ -455,6 +457,27 @@ export class Copies {
    */
   async list(params: Methods["copy/list"]["params"] = {}): Promise<CopyListResult> {
     return this.client.request("copy/list", params);
+  }
+}
+
+/** `client.dictation` */
+export class Dictation {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Who turns speech into text there, and where the sound goes.
+   * `dictation/get`, needs the `send_turns` scope.
+   */
+  async get(): Promise<DictationGetResult> {
+    return this.client.request("dictation/get", {});
+  }
+
+  /**
+   * Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept.
+   * `dictation/transcribe`, needs the `send_turns` scope.
+   */
+  async transcribe(params: Methods["dictation/transcribe"]["params"] | string): Promise<DictationTranscribeResult> {
+    return this.client.request("dictation/transcribe", (typeof params === "string" ? { data: params } : params) as Methods["dictation/transcribe"]["params"]);
   }
 }
 
@@ -1321,6 +1344,7 @@ export abstract class ClientApi implements Caller {
   readonly config: Config = new Config(this);
   readonly context: Context = new Context(this);
   readonly copies: Copies = new Copies(this);
+  readonly dictation: Dictation = new Dictation(this);
   readonly externalAgents: ExternalAgents = new ExternalAgents(this);
   readonly files: Files = new Files(this);
   readonly flags: Flags = new Flags(this);
@@ -1467,6 +1491,8 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "copy/diff": { client: "copies.diff" },
   "copy/discard": { client: "copies.discard" },
   "copy/list": { client: "copies.list" },
+  "dictation/get": { client: "dictation.get" },
+  "dictation/transcribe": { client: "dictation.transcribe" },
   "external_agent/list": { client: "externalAgents.list" },
   "file/find": { client: "files.find", session: "files.find" },
   "file/list": { client: "files.list", session: "files.list" },

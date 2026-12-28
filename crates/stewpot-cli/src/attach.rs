@@ -87,6 +87,11 @@ impl Reader {
         Reader { cfg, folder: folder.into(), clipboard }
     }
 
+    /// The microphone of this computer. Its recorder is no program from the same folder.
+    pub fn microphone(&self) -> crate::dictation::System {
+        crate::dictation::System { cfg: self.cfg.clone(), folder: self.folder.clone() }
+    }
+
     pub fn read(&self, path: &Path) -> Result<AttachmentInput> {
         // As in a shell: from the folder the user is in, which can be another than the project.
         stewpot_core::attachments::read_local(&self.cfg, &self.folder, &std::path::absolute(path)?).map_err(|e| anyhow!("{e}"))

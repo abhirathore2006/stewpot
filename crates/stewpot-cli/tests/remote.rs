@@ -492,6 +492,27 @@ fn schedules_and_requests_of_the_other_computer() {
 }
 
 /// Attempts that were started there go on without this program, and are looked at and stopped from here.
+/// DIC-1, DIC-9: the settings of the service count, and the longest recording gets there.
+#[cfg(unix)]
+#[test]
+fn speech_becomes_text_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Pot::new(json!({"steps": []}));
+    let whisper = p.dir.path().canonicalize().unwrap().join("whisper");
+    std::fs::write(&whisper, "#!/bin/sh\nwc -c < \"$1\"\n").unwrap();
+    std::fs::set_permissions(&whisper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.connect();
+    let say = |args: &[&str]| text(&p.here().args(["--remote", "dictation"]).args(args).output().unwrap());
+    assert!(say(&[]).contains("dictation is not set up"), "{}", say(&[]));
+    std::fs::write(p.dir.path().join("there/config.toml"), format!("[dictation]\ncommand = {:?}\nargs = [\"{{file}}\"]\n", whisper.display().to_string())).unwrap();
+    assert!(say(&[]).contains("becomes text there with whisper"), "{}", say(&[]));
+    let samples: Vec<u8> = (0..16_000 * 299).flat_map(|i: i32| ((i % 200 - 100) as i16 * 90).to_le_bytes()).collect();
+    let file = p.dir.path().join("long.wav");
+    std::fs::write(&file, stewpot_core::dictation::sound::wav(16_000, &samples)).unwrap();
+    let said = say(&["test", &file.display().to_string()]);
+    assert_eq!(said.trim(), (samples.len() + 44).to_string());
+}
+
 #[test]
 fn attempts_go_on_there() {
     let p = Pot::new(json!({"steps": [{"text": "one of them is done"}, {"text": "one of them is done"}]}));

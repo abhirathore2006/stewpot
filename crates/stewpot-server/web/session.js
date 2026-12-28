@@ -223,6 +223,6 @@ function sessionScreen(id) {
   return {
     title: 'Session', id, poll, box: write.box, panel,
     show(tab, rest) { panel.show(tab, rest); for (const a of parts.children) { const on = a.dataset.part === tab; a.setAttribute('aria-current', String(on)); } document.body.dataset.at = TABS[tab] ? 'panel' : 'main'; },
-    close() { ears.delete(hear); talk.close(); panel.close(); Dictation.stop(); view = null; },
+    close() { ears.delete(hear); talk.close(); panel.close(); Dictation.drop(); view = null; },
   };
 }
