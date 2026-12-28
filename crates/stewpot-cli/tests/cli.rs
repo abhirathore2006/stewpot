@@ -691,9 +691,9 @@ fn notifications_go_where_the_user_says_and_nowhere_else() {
     assert!(std::fs::read_to_string(&kept).unwrap().contains("whsec_"));
     assert!(run(&["app", "on"]).1.contains("the web app while it is open"));
     // Finished work only for those who want to hear of it.
-    assert!(run(&["show"]).1.contains("They are about: permission, question, failed-run, limit, plugin."));
-    assert!(run(&["kind", "finished", "on"]).1.contains("They are about: permission, question, failed-run, limit, finished, plugin."));
-    assert!(run(&["kind", "limit", "off"]).1.contains("They are about: permission, question, failed-run, finished, plugin."));
+    assert!(run(&["show"]).1.contains("They are about: permission, question, failed-run, limit, plugin, board."));
+    assert!(run(&["kind", "finished", "on"]).1.contains("They are about: permission, question, failed-run, limit, finished, plugin, board."));
+    assert!(run(&["kind", "limit", "off"]).1.contains("They are about: permission, question, failed-run, finished, plugin, board."));
     assert!(run(&["browsers"]).1.contains("no browser gets notifications"));
     let auth = stewpot_auth::TokenIssuer::open(&f.dir.path().join("data")).unwrap();
     let phone = |i: u32| {

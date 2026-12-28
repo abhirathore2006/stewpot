@@ -41,6 +41,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("sessions", "Switch to another session in this folder, or to a subagent"),
     ("status", "Session, model, sandbox and spending"),
     ("tasks", "Work running in the background"),
+    ("board", "This project's tasks: what works, waits, needs you or is to review"),
     ("panel", "What plugins show beside this session: /panel acme.status"),
     ("team", "What your named agents are doing, and what they cost"),
     ("output", "Show the last step's output in full (ctrl+o)"),

@@ -252,6 +252,44 @@ impl SessionAttempts<'_> {
     }
 }
 
+/// `client.boards()`
+#[derive(Clone, Copy, Debug)]
+pub struct Boards<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Boards<'_> {
+    /// Change a task that nobody works on.
+    /// `board/edit_task`, needs the `send_turns` scope.
+    pub async fn edit_task(&self, params: p::BoardEditParams) -> Result<p::SharedTask, Error> {
+        self.client.ask("board/edit_task", serde_json::to_value(params)?).await
+    }
+
+    /// The work board of a project: its tasks by column, its limits, and why nothing starts.
+    /// `board/get`, needs the `read_events` scope.
+    pub async fn get(&self, workspace: impl Into<String>) -> Result<p::BoardInfo, Error> {
+        self.client.ask("board/get", json!({"workspace": Into::<String>::into(workspace)})).await
+    }
+
+    /// How many tasks each project has in each column of its work board.
+    /// `board/list`, needs the `read_events` scope.
+    pub async fn list(&self) -> Result<p::BoardListResult, Error> {
+        self.client.ask("board/list", json!({})).await
+    }
+
+    /// Put a task in the queue, back to the ideas, or accept it as done.
+    /// `board/move_task`, needs the `send_turns` scope.
+    pub async fn move_task(&self, params: p::BoardMoveParams) -> Result<p::SharedTask, Error> {
+        self.client.ask("board/move_task", serde_json::to_value(params)?).await
+    }
+
+    /// Turn picking up tasks on or off, and set the limits of a board.
+    /// `board/set`, needs the `manage_schedules` scope.
+    pub async fn set(&self, params: p::BoardSetParams) -> Result<p::BoardInfo, Error> {
+        self.client.ask("board/set", serde_json::to_value(params)?).await
+    }
+}
+
 /// `client.changes()`
 #[derive(Clone, Copy, Debug)]
 pub struct Changes<'a> {
@@ -1344,6 +1382,11 @@ impl Client {
         Attempts { client: self }
     }
 
+    /// The functions about boards.
+    pub fn boards(&self) -> Boards<'_> {
+        Boards { client: self }
+    }
+
     /// The functions about changes.
     pub fn changes(&self) -> Changes<'_> {
         Changes { client: self }
@@ -1842,6 +1885,11 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("attempt/get", "attempts.get", None),
     ("attempt/list", "attempts.list", None),
     ("attempt/start", "attempts.start", None),
+    ("board/edit_task", "boards.edit_task", None),
+    ("board/get", "boards.get", None),
+    ("board/list", "boards.list", None),
+    ("board/move_task", "boards.move_task", None),
+    ("board/set", "boards.set", None),
     ("change/list", "changes.list", None),
     ("command/list", "commands.list", Some("commands.list")),
     ("config/explain", "config.explain", Some("config.explain")),

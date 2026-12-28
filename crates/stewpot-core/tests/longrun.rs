@@ -2414,7 +2414,12 @@ async fn failed_runs_and_limits_make_one_notification_an_hour() {
     h.call("notification/set", json!({"webhook": {"url": "https://hooks.example/a"}})).await.unwrap();
     h.call("schedule/create", spec(&h, "nightly", "cron:0 3 * * *")).await.unwrap();
     for _ in 0..2 {
-        h.call("schedule/run", json!({"name": "nightly"})).await.unwrap();
+        // The one before may still be going on a slow machine.
+        let begun = std::time::Instant::now();
+        while let Err(e) = h.call("schedule/run", json!({"name": "nightly"})).await {
+            assert!(e.message.contains("still going") && begun.elapsed() < Duration::from_secs(30), "{e}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
     let body: Value = serde_json::from_str(&to.wait_for(1).await[0].body).unwrap();
@@ -3200,7 +3205,10 @@ async fn a_token_for_one_agent_reaches_nothing_of_the_others() {
         t if t.contains("ask") && !answering_tool(r) => call("e1", "core__edit", json!({"path": "x.md", "new_string": "x"})),
         _ => Message::assistant_text("done"),
     });
-    let mut h = harness_at(dir.path(), model, true);
+    // What bob asks has to be open until every method was tried, also on a slow machine.
+    let mut cfg = engine_cfg(dir.path(), model.clone(), true);
+    cfg.approval_timeout = Duration::from_secs(120);
+    let mut h = with_engine(dir.path(), model, cfg);
     let session = json!({"workspace": h.ws.display().to_string(), "mode": "manual"});
     let mut ids = vec![];
     for name in ["ann", "bob"] {

@@ -29,6 +29,7 @@ stewpot notifications off                          # forget the address and the 
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | Work you asked for is over, done or not, and took more than a minute. Only if you turn it on | `agent_completed` | `notification.agent_completed` | Claude Code |
 | The program of a [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) has something to tell you | `plugin_message` | `notification.plugin_message` | Stewpot |
+| A task of the [work board](work-board.md) needs you, or its queue paused | `board_stopped` | `notification.board_stopped` | Stewpot |
 | You ran `stewpot notifications test` | `test` | `notification.test` | Stewpot |
 
 Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own, as is that of a plugin.

@@ -28,6 +28,7 @@ On GitHub, choose the content type `application/json` and paste the secret. Its 
   four of those hold up the rest. It loads your configuration, and that of the
   folder if you trust it. `--mode` and `--model` choose the rest. The mode is `manual` without one, so it waits for you before anything that no allow rule covers.
   `auto` and `dangerous` need a working sandbox, as schedules do; so does an agent in one of those modes.
+- **`--board`**: every event becomes an idea on the [work board](work-board.md) of that project, titled after the issue or pull request if it has one. Nothing starts before you queue it.
 
 Your `--do` text is the request. The event is added as untrusted content, marked with the webhook's name, and the model is told
 that it is not from you. It cannot change the mode, answer an approval or a question, add rules, or choose the folder, the model or the tools.

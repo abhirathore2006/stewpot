@@ -76,6 +76,8 @@ pub struct LongRun {
     pub(crate) webhooks: crate::webhooks::WebhookState,
     /// What sessions used, as their logs were when it was last asked.
     pub(crate) usage: Mutex<HashMap<SessionId, crate::usage::Read>>,
+    /// Providers that refuse requests for now, for the work boards.
+    pub(crate) resting: Mutex<HashMap<String, std::time::Instant>>,
     /// Held while attempts are started, so that together they are not more than may work at once.
     pub(crate) attempts: tokio::sync::Mutex<()>,
 }

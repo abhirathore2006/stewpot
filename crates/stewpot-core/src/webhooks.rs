@@ -76,6 +76,11 @@ pub enum WebhookTarget {
         /// Its model; by default the configured one.
         model: Option<String>,
     },
+    /// The ideas on the work board of a project. Nothing starts.
+    Board {
+        /// The project, absolute.
+        workspace: String,
+    },
 }
 
 /// A webhook to add.
@@ -376,6 +381,12 @@ impl crate::Engine {
                     return Err(RpcError::invalid_params(rt.cfg.providers.missing(m)));
                 }
             }
+            WebhookTarget::Board { workspace } => {
+                let ws = std::path::Path::new(workspace);
+                if !ws.is_absolute() || !ws.is_dir() {
+                    return Err(RpcError::invalid_params("workspace must be an existing absolute directory"));
+                }
+            }
         }
         if let Some(s) = &secret {
             check_secret(new.source, s)?;
@@ -607,8 +618,32 @@ fn shown(d: &WebhookDelivery, body: &[u8]) -> String {
     out
 }
 
+/// What an event is about, in one line.
+fn title(d: &WebhookDelivery, body: &[u8]) -> String {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let of = ["issue", "pull_request", "discussion"].iter().find_map(|k| v[k]["title"].as_str()).or(v["title"].as_str());
+    let kind = d.event.as_deref().or(v["type"].as_str()).unwrap_or("event");
+    let line = of.map_or(kind.to_string(), |t| format!("{t} ({kind})"));
+    line.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect()
+}
+
+/// Write an event down as an idea. The words are not the user's, and nothing works on it before the user wants that.
+fn suggest(rt: &Runtime, h: &Hook, d: &WebhookDelivery, workspace: &str) -> Result<(), NotNow> {
+    let body = rt.store.get(&body_key(&h.id, &d.id)).map_err(|e| NotNow::Later(e.to_string()))?.unwrap_or_default();
+    let mut details = format!("{}\n\n{}", h.instruction.trim(), shown(d, &body));
+    let most = crate::shared_tasks::MAX_TEXT - 1000;
+    if details.len() > most {
+        let end = (0..=most).rev().find(|i| details.is_char_boundary(*i)).unwrap_or(0);
+        details.truncate(end);
+        details += "\n[Cut here.]";
+    }
+    let p = stewpot_protocol::SharedTaskAddParams { workspace: workspace.into(), title: title(d, &body), details, ..Default::default() };
+    crate::shared_tasks::suggest(rt, &h.owner, &format!("webhook:{}", h.name), &d.id, p)?;
+    Ok(())
+}
+
 /// Start the turn for an event. Doing it again after a crash finds the same session and turn.
-async fn start(rt: &Arc<Runtime>, h: &Hook, d: &WebhookDelivery) -> Result<(SessionId, String), NotNow> {
+async fn start(rt: &Arc<Runtime>, h: &Hook, d: &WebhookDelivery) -> Result<Option<(SessionId, String)>, NotNow> {
     let from = format!("webhook:{}", h.name);
     let client = crate::extras::system_client(&h.owner, &from, h.scopes.clone());
     let key = format!("webhook:{}", d.id);
@@ -637,6 +672,10 @@ async fn start(rt: &Arc<Runtime>, h: &Hook, d: &WebhookDelivery) -> Result<(Sess
             let info = crate::extras::call(rt, &client, "session/create", p).await?;
             serde_json::from_value::<SessionInfo>(info).map_err(|e| NotNow::Never(e.to_string()))?.session_id
         }
+        WebhookTarget::Board { workspace } => {
+            suggest(rt, h, d, workspace)?;
+            return Ok(None);
+        }
     };
     // A turn a crash cut short goes on first. It may be the one for this event.
     if rt.meta(&session).is_some_and(|m| m.unfinished) {
@@ -651,7 +690,7 @@ async fn start(rt: &Arc<Runtime>, h: &Hook, d: &WebhookDelivery) -> Result<(Sess
     let p = TurnSendParams { session_id: session.clone(), text, output_schema: None, idempotency_key: Some(key.clone()), attachments: vec![], command: None };
     let event = crate::extras::Event { id: key, from, text: shown(d, &body) };
     let turn = crate::dispatch::start_turn(rt, &client, p, Some(event)).await?;
-    Ok((session, turn.turn_id))
+    Ok(Some((session, turn.turn_id)))
 }
 
 /// How the turn for an event ended. `None`: it has not.
@@ -701,10 +740,10 @@ async fn work(rt: &Arc<Runtime>, h: &Hook) -> std::io::Result<()> {
         let most = if matches!(h.target, WebhookTarget::Agent { .. }) { 1 } else { MAX_RUNS };
         let Some(d) = e.deliveries.iter().rev().find(|d| d.state == WebhookProgress::Waiting).filter(|_| running < most) else { return Ok(()) };
         match start(rt, h, d).await {
-            Ok((session, turn)) => {
+            Ok(at) => {
                 set(rt, &h.id, &d.id, |d| {
-                    (d.state, d.detail) = (WebhookProgress::Running, None);
-                    (d.session, d.turn) = (Some(session), Some(turn));
+                    (d.state, d.detail) = (if at.is_some() { WebhookProgress::Running } else { WebhookProgress::Done }, None);
+                    (d.session, d.turn) = at.unzip();
                 })?;
                 // The session's log has it now.
                 rt.store.delete(&body_key(&h.id, &d.id))?;

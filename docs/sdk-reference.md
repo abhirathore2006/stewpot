@@ -344,6 +344,82 @@ Returns `AttemptListResult`: `tasks`.
 
 Returns `AttemptsInfo`: `attempts_id`, `workspace`, `created_at`, `count`, `attempts`, `task`.
 
+## boards
+
+```ts
+await client.boards.set({ workspace, slots: 1 });
+const next = await client.sharedTasks.add({ workspace, title: "Water the plums", details: "All three trees.", queue: true });
+for (const t of (await client.boards.get({ workspace })).tasks) console.log(t.title, t.column, t.why);
+await client.boards.moveTask({ id: next.id, to: "done" });
+```
+
+```python
+await client.boards.set(workspace, slots=1)
+task = await client.shared_tasks.add(workspace=workspace, title="Water the plums", details="All three trees.", queue=True)
+for t in (await client.boards.get(workspace))["tasks"]:
+    print(t["title"], t["column"], t.get("why"))
+await client.boards.move_task(id=task["id"], to="done")
+```
+
+```rust,ignore
+client.boards().set(BoardSetParams { workspace: workspace.into(), slots: Some(1), ..Default::default() }).await?;
+let next = SharedTaskAddParams { workspace: workspace.into(), title: "Water the plums".into(), details: "All three trees.".into(), queue: true, ..Default::default() };
+let next = client.shared_tasks().add(next).await?;
+for t in client.boards().get(workspace).await?.tasks {
+    said.push(format!("{} {:?} {}", t.title, t.column, t.why.unwrap_or_default()));
+}
+client.boards().move_task(BoardMoveParams { id: next.id, to: TaskColumn::Done, before: None, unmerged: false }).await?;
+```
+
+**`client.boards.edit_task`**: Change a task that nobody works on. Needs `send_turns`.
+
+- `id`, text: Task ID.
+- `after`, list of text, may be left out: Tasks that must be done first.
+- `budgets`, `Budgets`, may be left out: Limits of its own. Empty ones: the board's.
+- `details`, text, may be left out: What the agent needs to know.
+- `files`, list of text, may be left out: Files and folders it is about.
+- `mode`, `Mode`, may be left out: A mode stricter than the board's. One of `plan`, `manual`, `auto`, `dangerous`.
+- `model`, text, may be left out: Model or `external/NAME`. Empty: the board's.
+- `title`, text, may be left out: Title.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `created_at`, `after`, `assignee`, `budgets`, `changed`, `checks`, `claimed_by`, `column`, `details`, `files`, `mode`, `model`, `overlaps`, `result`, `session_id`, `short`, `untrusted`, `why`.
+
+**`client.boards.get`**: The work board of a project: its tasks by column, its limits, and why nothing starts. Needs `read_events`.
+
+- `workspace`, text: Workspace, absolute.
+
+Returns `BoardInfo`: `workspace`, `on`, `service`, `slots`, `review_limit`, `mode`, `budgets`, `day_tokens`, `used`, `tasks`, `day_cost_usd`, `model`, `paused`, `unpriced`, `waits`.
+
+**`client.boards.list`**: How many tasks each project has in each column of its work board. Needs `read_events`.
+
+Returns `BoardListResult`: `boards`.
+
+**`client.boards.move_task`**: Put a task in the queue, back to the ideas, or accept it as done. Needs `send_turns`.
+
+- `id`, text: Task ID.
+- `to`, `TaskColumn`: `ideas`, `queue` or `done`. A task gets to the others by itself. One that a session already worked on starts over from the queue, with a new session. One of `ideas`, `queue`, `working`, `needs_you`, `review`, `done`.
+- `before`, text, may be left out: In the queue: the task that it comes before. Otherwise it is the last.
+- `unmerged`, boolean, may be left out: To done: also when its session changed files that are not in the project.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `created_at`, `after`, `assignee`, `budgets`, `changed`, `checks`, `claimed_by`, `column`, `details`, `files`, `mode`, `model`, `overlaps`, `result`, `session_id`, `short`, `untrusted`, `why`.
+
+**`client.boards.set`**: Turn picking up tasks on or off, and set the limits of a board. Needs `manage_schedules`.
+
+- `workspace`, text: Workspace, absolute.
+- `budgets`, `Budgets`, may be left out: Limits of each task. A limit that is left out gets the usual one or none.
+- `day_cost_usd`, number, may be left out: Most US dollars in a day. 0 for no such limit.
+- `day_tokens`, integer, may be left out: Most tokens that all tasks may use in a day.
+- `mode`, `Mode`, may be left out: Mode of its sessions. Not `dangerous`, and `auto` needs the change_mode scope. One of `plan`, `manual`, `auto`, `dangerous`.
+- `model`, text, may be left out: Model or `external/NAME`. Empty: what the configuration says.
+- `on`, boolean, may be left out: Start the next task by itself when there is room. Turning it on also ends a pause, and says that the person knows the project's settings as they are now.
+- `review_limit`, integer, may be left out: Most tasks that wait for review, 1 to 50.
+- `slots`, integer, may be left out: Most tasks that work at once, 1 to 16.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `BoardInfo`: `workspace`, `on`, `service`, `slots`, `review_limit`, `mode`, `budgets`, `day_tokens`, `used`, `tasks`, `day_cost_usd`, `model`, `paused`, `unpriced`, `waits`.
+
 ## changes
 
 ```ts
@@ -1520,11 +1596,16 @@ client.shared_tasks().remove(todo.id).await?;
 - `title`, text: Title.
 - `after`, list of text, may be left out: Tasks that must be done first.
 - `assignee`, text, may be left out: Agent it is meant for. It is told when the task is ready.
+- `budgets`, `Budgets`, may be left out: Limits of its own, instead of the board's.
 - `details`, text, may be left out: What the agent needs to know.
+- `files`, list of text, may be left out: Files and folders it is about, from the project's root.
 - `from_program`, boolean, may be left out: A program wrote it, not the user. Agents then treat it as untrusted content.
+- `mode`, `Mode`, may be left out: A mode stricter than the board's. One of `plan`, `manual`, `auto`, `dangerous`.
+- `model`, text, may be left out: Model or `external/NAME` that does it, instead of the board's.
+- `queue`, boolean, may be left out: Put it at the end of the queue. Not together with `from_program`: only a person decides that.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `created_at`, `after`, `assignee`, `claimed_by`, `details`, `result`.
+Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `created_at`, `after`, `assignee`, `budgets`, `changed`, `checks`, `claimed_by`, `column`, `details`, `files`, `mode`, `model`, `overlaps`, `result`, `session_id`, `short`, `untrusted`, `why`.
 
 **`client.shared_tasks.list`**: The tasks that agents share. Needs `read_events`.
 
@@ -1537,7 +1618,7 @@ Returns `SharedTaskListResult`: `tasks`.
 - `id`, text: Task ID.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `created_at`, `after`, `assignee`, `claimed_by`, `details`, `result`.
+Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `created_at`, `after`, `assignee`, `budgets`, `changed`, `checks`, `claimed_by`, `column`, `details`, `files`, `mode`, `model`, `overlaps`, `result`, `session_id`, `short`, `untrusted`, `why`.
 
 **`client.shared_tasks.remove`**: Remove a task. Needs `send_turns`.
 

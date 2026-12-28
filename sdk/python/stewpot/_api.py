@@ -22,6 +22,8 @@ from ._generated import (
     AttemptListResult,
     AttemptSpec,
     AttemptsInfo,
+    BoardInfo,
+    BoardListResult,
     Budgets,
     ChangeListResult,
     CommandListResult,
@@ -86,6 +88,7 @@ from ._generated import (
     SettingsListResult,
     SharedTask,
     SharedTaskListResult,
+    TaskColumn,
     TaskInfo,
     TaskListResult,
     TeamListResult,
@@ -384,6 +387,76 @@ class SessionAttempts:
         `attempt/diff`, needs the `read_events` scope.
         """
         return cast(AttemptDiffResult, await self._client.request("attempt/diff", {"session_id": self._id, "attempts_id": attempts_id, **_given({"against": against, "files": files})}))
+
+
+class Boards:
+    """``client.boards``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def edit_task(
+        self,
+        id: str,
+        *,
+        after: Optional[List[str]] = None,
+        budgets: Optional[Budgets] = None,
+        details: Optional[str] = None,
+        files: Optional[List[str]] = None,
+        mode: Optional[Mode] = None,
+        model: Optional[str] = None,
+        title: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> SharedTask:
+        """Change a task that nobody works on.
+        `board/edit_task`, needs the `send_turns` scope.
+        """
+        return cast(SharedTask, await self._client.request("board/edit_task", {"id": id, **_given({"after": after, "budgets": budgets, "details": details, "files": files, "mode": mode, "model": model, "title": title, "idempotency_key": idempotency_key})}))
+
+    async def get(self, workspace: str) -> BoardInfo:
+        """The work board of a project: its tasks by column, its limits, and why nothing starts.
+        `board/get`, needs the `read_events` scope.
+        """
+        return cast(BoardInfo, await self._client.request("board/get", {"workspace": workspace}))
+
+    async def list(self) -> BoardListResult:
+        """How many tasks each project has in each column of its work board.
+        `board/list`, needs the `read_events` scope.
+        """
+        return cast(BoardListResult, await self._client.request("board/list", {}))
+
+    async def move_task(
+        self,
+        *,
+        id: str,
+        to: TaskColumn,
+        before: Optional[str] = None,
+        unmerged: Optional[bool] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> SharedTask:
+        """Put a task in the queue, back to the ideas, or accept it as done.
+        `board/move_task`, needs the `send_turns` scope.
+        """
+        return cast(SharedTask, await self._client.request("board/move_task", {"id": id, "to": to, **_given({"before": before, "unmerged": unmerged, "idempotency_key": idempotency_key})}))
+
+    async def set(
+        self,
+        workspace: str,
+        *,
+        budgets: Optional[Budgets] = None,
+        day_cost_usd: Optional[float] = None,
+        day_tokens: Optional[int] = None,
+        mode: Optional[Mode] = None,
+        model: Optional[str] = None,
+        on: Optional[bool] = None,
+        review_limit: Optional[int] = None,
+        slots: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> BoardInfo:
+        """Turn picking up tasks on or off, and set the limits of a board.
+        `board/set`, needs the `manage_schedules` scope.
+        """
+        return cast(BoardInfo, await self._client.request("board/set", {"workspace": workspace, **_given({"budgets": budgets, "day_cost_usd": day_cost_usd, "day_tokens": day_tokens, "mode": mode, "model": model, "on": on, "review_limit": review_limit, "slots": slots, "idempotency_key": idempotency_key})}))
 
 
 class Changes:
@@ -1399,14 +1472,19 @@ class SharedTasks:
         title: str,
         after: Optional[List[str]] = None,
         assignee: Optional[str] = None,
+        budgets: Optional[Budgets] = None,
         details: Optional[str] = None,
+        files: Optional[List[str]] = None,
         from_program: Optional[bool] = None,
+        mode: Optional[Mode] = None,
+        model: Optional[str] = None,
+        queue: Optional[bool] = None,
         idempotency_key: Optional[str] = None,
     ) -> SharedTask:
         """Add a task for an agent, or for whoever takes it.
         `shared_task/add`, needs the `send_turns` scope.
         """
-        return cast(SharedTask, await self._client.request("shared_task/add", {"workspace": workspace, "title": title, **_given({"after": after, "assignee": assignee, "details": details, "from_program": from_program, "idempotency_key": idempotency_key})}))
+        return cast(SharedTask, await self._client.request("shared_task/add", {"workspace": workspace, "title": title, **_given({"after": after, "assignee": assignee, "budgets": budgets, "details": details, "files": files, "from_program": from_program, "mode": mode, "model": model, "queue": queue, "idempotency_key": idempotency_key})}))
 
     async def list(self, *, workspace: Optional[str] = None) -> SharedTaskListResult:
         """The tasks that agents share.
@@ -1630,6 +1708,7 @@ class ClientApi:
         self.artifacts = Artifacts(client)
         self.attachments = Attachments(client)
         self.attempts = Attempts(client)
+        self.boards = Boards(client)
         self.changes = Changes(client)
         self.commands = Commands(client)
         self.config = Config(client)
@@ -1773,6 +1852,11 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "attempt/get": ("attempts.get", None),
     "attempt/list": ("attempts.list", None),
     "attempt/start": ("attempts.start", None),
+    "board/edit_task": ("boards.edit_task", None),
+    "board/get": ("boards.get", None),
+    "board/list": ("boards.list", None),
+    "board/move_task": ("boards.move_task", None),
+    "board/set": ("boards.set", None),
     "change/list": ("changes.list", None),
     "command/list": ("commands.list", "commands.list"),
     "config/explain": ("config.explain", "config.explain"),

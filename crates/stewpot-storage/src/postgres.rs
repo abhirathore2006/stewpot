@@ -739,6 +739,13 @@ impl Store for PostgresStore {
         Ok(Some((Box::new(Log { lock, session: id.0.clone(), last, unsure: None }), lines)))
     }
 
+    fn log_is_held(&self, id: &SessionId) -> io::Result<bool> {
+        check_key(&id.0)?;
+        let name = format!("log:{}", id.0);
+        let free = wait(|| async { self.0.hold(&mut *self.0.state.lock().await, &name, HELD).await })?;
+        Ok(free.map(|_| Lock(self.0.clone(), name)).is_none())
+    }
+
     fn read_log(&self, id: &SessionId) -> io::Result<Vec<String>> {
         check_key(&id.0)?;
         let q = format!("SELECT line FROM {}.logs WHERE session = $1 ORDER BY seq", self.0.schema);

@@ -36,7 +36,7 @@ pub enum WebhookCmd {
 }
 
 #[derive(Args)]
-#[command(group(ArgGroup::new("target").required(true).args(["agent", "workspace"])))]
+#[command(group(ArgGroup::new("target").required(true).args(["agent", "workspace", "board"])))]
 pub struct AddArgs {
     /// A name for it.
     name: String,
@@ -52,6 +52,9 @@ pub struct AddArgs {
     /// Start a new session in this folder for every event.
     #[arg(long)]
     workspace: Option<PathBuf>,
+    /// Add every event to the ideas on the work board of this project. Nothing starts.
+    #[arg(long, value_name = "PROJECT")]
+    board: Option<PathBuf>,
     /// Mode of such a session. By default it asks before it changes anything.
     #[arg(long, value_parser = run::parse_mode, requires = "workspace")]
     mode: Option<Mode>,
@@ -101,6 +104,7 @@ fn show(h: &WebhookSummary) {
     };
     let to = match &h.target {
         WebhookTarget::Agent { name } => format!("agent {name}"),
+        WebhookTarget::Board { workspace } => format!("the ideas for {workspace}"),
         WebhookTarget::Run { workspace, mode, .. } => format!("a new session in {workspace}, {} mode", serde_json::to_value(mode).unwrap_or_default().as_str().unwrap_or_default()),
     };
     println!("{}  {source} to {}, up to {} an hour", clean(&h.name), clean(&to), h.per_hour);
@@ -130,13 +134,14 @@ pub fn main(common: &Common, cmd: WebhookCmd) -> Result<()> {
     let said = |e: RpcError| anyhow!(clean(&e.message));
     match cmd {
         WebhookCmd::Add(a) => {
+            let folder = |w: PathBuf| std::path::absolute(w).map(|w| stewpot_core::paths::normalize(&w).display().to_string());
             let target = match (a.agent, a.workspace) {
+                _ if a.board.is_some() => WebhookTarget::Board { workspace: folder(a.board.unwrap_or_default())? },
                 (Some(name), _) => WebhookTarget::Agent { name },
                 (None, Some(w)) => {
-                    let ws = stewpot_core::paths::normalize(&std::path::absolute(w)?);
-                    WebhookTarget::Run { workspace: ws.display().to_string(), mode: a.mode.unwrap_or(Mode::Manual), model: a.model }
+                    WebhookTarget::Run { workspace: folder(w)?, mode: a.mode.unwrap_or(Mode::Manual), model: a.model }
                 }
-                (None, None) => bail!("name an --agent or a --workspace"),
+                (None, None) => bail!("name an --agent, a --workspace or a --board"),
             };
             let source = match a.from {
                 From::Github => WebhookSource::Github,

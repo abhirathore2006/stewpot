@@ -20,24 +20,61 @@ const KEY: &str = store::SHARED_TASKS_RECORD;
 const MAX_OPEN: usize = 200;
 /// Finished tasks kept per workspace.
 const MAX_DONE: usize = 200;
-const MAX_TEXT: usize = 16 * 1024;
+pub(crate) const MAX_TEXT: usize = 16 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
-struct File {
+pub(crate) struct File {
     next: u64,
-    tasks: Vec<Stored>,
+    pub tasks: Vec<Stored>,
+    #[serde(default)]
+    pub boards: Vec<crate::board::Board>,
+}
+
+impl File {
+    pub(crate) fn board(&self, owner: &str, workspace: &str) -> Option<&crate::board::Board> {
+        self.boards.iter().find(|b| b.owner == owner && b.workspace == workspace)
+    }
+
+    /// Drop the oldest finished tasks. A missing task counts as done, so that holds nothing up.
+    pub(crate) fn prune(&mut self, owner: &str, workspace: &str) {
+        let over = |x: &&Stored| x.owner == owner && x.task.workspace == workspace && x.is_done();
+        let finished: Vec<String> = self.tasks.iter().filter(over).map(|x| x.task.id.clone()).collect();
+        let old = &finished[..finished.len().saturating_sub(MAX_DONE)];
+        self.tasks.retain(|x| x.owner != owner || !old.contains(&x.task.id));
+    }
+
+    /// Tasks for an agent that can start because this one is done.
+    pub(crate) fn next_after(&self, owner: &str, id: &str) -> Vec<SharedTask> {
+        let waited = |x: &&Stored| x.owner == owner && x.task.state == SharedTaskState::Open && x.task.after.iter().any(|a| a == id) && ready(&self.tasks, &x.task);
+        self.tasks.iter().filter(waited).map(|x| x.task.clone()).collect()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Stored {
-    owner: String,
-    task: SharedTask,
+pub(crate) struct Stored {
+    pub owner: String,
+    pub task: SharedTask,
     /// Untrusted content may be in it (SEC-5).
     #[serde(default, alias = "outside")]
-    untrusted: bool,
+    pub untrusted: bool,
+    /// What the work board keeps about it.
+    #[serde(default)]
+    pub card: crate::board::Card,
 }
 
-fn change<T>(rt: &Runtime, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, RpcError> {
+impl Stored {
+    /// Finished, and nobody has to look at it any more.
+    pub(crate) fn is_done(&self) -> bool {
+        self.task.state == SharedTaskState::Done && !self.card.review
+    }
+}
+
+/// All tasks and boards, as they are now.
+pub(crate) fn read(rt: &Runtime) -> File {
+    store::get_json(&*rt.store, KEY).unwrap_or_default()
+}
+
+pub(crate) fn change<T>(rt: &Runtime, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, RpcError> {
     let _g = store::wait_lock(&*rt.store, "shared_tasks").map_err(|e| RpcError::internal(e.to_string()))?;
     let mut file: File = store::read_json(&*rt.store, KEY).map_err(|e| RpcError::internal(format!("could not read the task list: {e}")))?;
     let out = f(&mut file).map_err(RpcError::conflict)?;
@@ -47,35 +84,47 @@ fn change<T>(rt: &Runtime, f: impl FnOnce(&mut File) -> Result<T, String>) -> Re
 
 /// Tasks of an owner, in one workspace or in all, oldest first.
 pub(crate) fn list(rt: &Runtime, owner: &str, workspace: Option<&str>) -> Vec<SharedTask> {
-    let file: File = store::get_json(&*rt.store, KEY).unwrap_or_default();
-    file.tasks.into_iter().filter(|t| t.owner == owner && workspace.is_none_or(|w| t.task.workspace == w)).map(|t| t.task).collect()
+    read(rt).tasks.into_iter().filter(|t| t.owner == owner && workspace.is_none_or(|w| t.task.workspace == w)).map(|t| t.task).collect()
 }
 
-fn ready(tasks: &[Stored], t: &SharedTask) -> bool {
+pub(crate) fn ready(tasks: &[Stored], t: &SharedTask) -> bool {
     t.after.iter().all(|id| tasks.iter().all(|x| x.task.id != *id || x.task.state == SharedTaskState::Done))
 }
 
-fn find<'a>(f: &'a mut File, owner: &str, workspace: Option<&str>, id: &str) -> Result<&'a mut SharedTask, String> {
+pub(crate) fn find<'a>(f: &'a mut File, owner: &str, workspace: Option<&str>, id: &str) -> Result<&'a mut SharedTask, String> {
     let hit = f.tasks.iter_mut().find(|t| t.owner == owner && t.task.id == id && workspace.is_none_or(|w| t.task.workspace == w));
     hit.map(|t| &mut t.task).ok_or_else(|| format!("there is no task {id}"))
 }
 
-/// Add a task. Returns it, and whether it can be started now.
-pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, mut p: SharedTaskAddParams, untrusted: bool) -> Result<(SharedTask, bool), RpcError> {
-    if p.title.trim().is_empty() || p.title.len() + p.details.len() > MAX_TEXT {
-        return Err(RpcError::invalid_params("a task needs a title, and at most 16 KB of text"));
-    }
-    // The list is kept and shown outside of sessions, so what is to be hidden never gets into it.
+/// The list is kept and shown outside of sessions, so what is to be hidden never gets into it.
+pub(crate) fn keep<'a>(rt: &Runtime, texts: impl IntoIterator<Item = &'a mut String>) -> Result<(), RpcError> {
     let mask = rt.mask();
-    for text in [&mut p.title, &mut p.details] {
+    for text in texts {
         if let Some(why) = mask.refuses(MaskPlace::Stored, text) {
-            return Err(RpcError::forbidden(format!("The task was not added: {why}, and a masking rule refuses that. Take it out first.")));
+            return Err(RpcError::forbidden(format!("The task was not saved: {why}, and a masking rule refuses that. Take it out first.")));
         }
         *text = mask.at(MaskPlace::Stored).text(text).into_owned();
     }
+    Ok(())
+}
+
+/// Add a task. Returns it, and whether it can be started now.
+pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, p: SharedTaskAddParams, untrusted: bool) -> Result<(SharedTask, bool), RpcError> {
+    add_as(rt, owner, by, p, untrusted, None)
+}
+
+fn add_as(rt: &Runtime, owner: &str, by: &str, mut p: SharedTaskAddParams, untrusted: bool, key: Option<String>) -> Result<(SharedTask, bool), RpcError> {
+    if p.title.trim().is_empty() || p.title.len() + p.details.len() > MAX_TEXT {
+        return Err(RpcError::invalid_params("a task needs a title, and at most 16 KB of text"));
+    }
+    if p.queue && (p.from_program || by != "user") {
+        return Err(RpcError::forbidden("only a person puts a task in the queue"));
+    }
+    crate::board::fits(rt, p.model.as_deref(), p.mode, &mut p.files)?;
+    keep(rt, [&mut p.title, &mut p.details])?;
     change(rt, |f| {
         let here = |t: &&Stored| t.owner == owner && t.task.workspace == p.workspace;
-        if f.tasks.iter().filter(here).filter(|t| t.task.state != SharedTaskState::Done).count() >= MAX_OPEN {
+        if f.tasks.iter().filter(here).filter(|t| !t.is_done()).count() >= MAX_OPEN {
             return Err(format!("the list already has {MAX_OPEN} unfinished tasks"));
         }
         // Tasks can only wait for older ones, so they never wait for each other.
@@ -95,20 +144,55 @@ pub(crate) fn add(rt: &Runtime, owner: &str, by: &str, mut p: SharedTaskAddParam
             result: None,
             created_by: by.into(),
             created_at: now(),
+            files: p.files,
+            model: p.model,
+            mode: p.mode,
+            budgets: p.budgets,
+            column: Default::default(),
+            why: None,
+            untrusted: false,
+            session_id: None,
+            changed: vec![],
+            overlaps: vec![],
+            checks: vec![],
+            short: false,
         };
         let start = ready(&f.tasks, &task);
-        f.tasks.push(Stored { owner: owner.into(), task: task.clone(), untrusted });
+        f.tasks.push(Stored { owner: owner.into(), task: task.clone(), untrusted, card: crate::board::Card { key, ..Default::default() } });
+        if p.queue {
+            crate::board::put_in_queue(f, owner, &task.id, None)?;
+        }
         Ok((task, start))
     })
+}
+
+/// Whether another program suggested it, and not a person or an agent.
+fn from_outside(t: &SharedTask) -> bool {
+    t.created_by.starts_with("webhook:") || t.created_by.starts_with("plugin:")
+}
+
+/// Add what a webhook or a plugin suggests, marked as not being the user's words. The same `key` adds it once.
+pub(crate) fn suggest(rt: &Runtime, owner: &str, by: &str, key: &str, p: SharedTaskAddParams) -> Result<SharedTask, RpcError> {
+    let had = read(rt).tasks.into_iter().find(|t| t.owner == owner && t.task.created_by == by && !key.is_empty() && t.card.key.as_deref() == Some(key));
+    if let Some(t) = had {
+        return Ok(t.task);
+    }
+    let workspace = crate::paths::normalize(std::path::Path::new(&p.workspace)).display().to_string();
+    let p = SharedTaskAddParams { workspace, queue: false, assignee: None, model: None, mode: None, budgets: None, ..p };
+    add_as(rt, owner, by, p, true, Some(key.to_string()).filter(|k| !k.is_empty())).map(|(t, _)| t)
 }
 
 fn claim(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str) -> Result<SharedTask, RpcError> {
     change(rt, |f| {
         let t = find(f, owner, Some(workspace), id)?.clone();
+        if f.tasks.iter().any(|x| x.owner == owner && x.task.id == id && x.card.taken) {
+            return Err(format!("the queue of the work board has {id}"));
+        }
         match (&t.state, &t.claimed_by, &t.assignee) {
             (SharedTaskState::Done, ..) => return Err(format!("{id} is already done")),
             (_, Some(c), _) if c == who => return Ok(t),
             (_, Some(c), _) => return Err(format!("{c} is already working on {id}")),
+            _ if from_outside(&t) => return Err(format!("{} only suggested {id}; the user decides whether it is done", t.created_by)),
             (_, _, Some(a)) if a != who => return Err(format!("{id} is meant for {a}")),
             _ => {}
         }
@@ -118,6 +202,7 @@ fn claim(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str) -> Res
         let t = find(f, owner, Some(workspace), id)?;
         t.state = SharedTaskState::Claimed;
         t.claimed_by = Some(who.into());
+        // It keeps its place in the queue, for when the agent gives it back.
         Ok(t.clone())
     })
 }
@@ -133,20 +218,14 @@ fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, resul
         t.state = SharedTaskState::Done;
         t.result = Some(result.chars().take(MAX_TEXT).collect());
         let done = t.clone();
+        // Where there is a board, a person looks at it.
+        let review = f.board(owner, workspace).is_some();
         if let Some(s) = f.tasks.iter_mut().find(|x| x.owner == owner && x.task.id == done.id) {
             s.untrusted |= untrusted;
+            (s.card.review, s.card.place) = (review, 0);
         }
-        let next = f
-            .tasks
-            .iter()
-            .filter(|x| x.owner == owner && x.task.state == SharedTaskState::Open && x.task.after.contains(&done.id) && ready(&f.tasks, &x.task))
-            .map(|x| x.task.clone())
-            .collect();
-        let finished: Vec<String> =
-            f.tasks.iter().filter(|x| x.owner == owner && x.task.workspace == workspace && x.task.state == SharedTaskState::Done).map(|x| x.task.id.clone()).collect();
-        // A missing task counts as done, so dropping old ones holds nothing up.
-        let old = &finished[..finished.len().saturating_sub(MAX_DONE)];
-        f.tasks.retain(|x| x.owner != owner || !old.contains(&x.task.id));
+        let next = f.next_after(owner, &done.id);
+        f.prune(owner, workspace);
         Ok((done, next))
     })
 }
@@ -155,7 +234,11 @@ fn finish(rt: &Runtime, owner: &str, workspace: &str, who: &str, id: &str, resul
 /// by this agent.
 pub(crate) fn release(rt: &Runtime, owner: &str, workspace: Option<&str>, id: &str, to: Option<String>, may: impl Fn(Option<&str>) -> bool) -> Result<SharedTask, RpcError> {
     change(rt, |f| {
+        let taken = f.tasks.iter().any(|x| x.owner == owner && x.task.id == id && x.card.taken);
         let t = find(f, owner, workspace, id)?;
+        if taken {
+            return Err(format!("the queue of the work board has {id}; move it there"));
+        }
         if t.state == SharedTaskState::Done {
             return Err(format!("{id} is already done"));
         }
@@ -165,13 +248,20 @@ pub(crate) fn release(rt: &Runtime, owner: &str, workspace: Option<&str>, id: &s
         t.state = SharedTaskState::Open;
         t.claimed_by = None;
         t.assignee = to;
-        Ok(t.clone())
+        let t = t.clone();
+        if t.assignee.is_some() {
+            f.tasks.iter_mut().filter(|x| x.owner == owner && x.task.id == id).for_each(|x| x.card.place = 0);
+        }
+        Ok(t)
     })
 }
 
 pub(crate) fn remove(rt: &Runtime, owner: &str, id: &str) -> Result<(), RpcError> {
     change(rt, |f| {
         find(f, owner, None, id)?;
+        if f.tasks.iter().any(|x| x.owner == owner && x.task.id == id && crate::board::at_work(rt, x)) {
+            return Err(format!("a session works on {id}; stop that first"));
+        }
         f.tasks.retain(|t| t.owner != owner || t.task.id != id);
         Ok(())
     })
@@ -179,8 +269,7 @@ pub(crate) fn remove(rt: &Runtime, owner: &str, id: &str) -> Result<(), RpcError
 
 /// Whether untrusted content may be in one of these tasks.
 fn untrusted(rt: &Runtime, owner: &str, workspace: &str, ids: impl Fn(&str) -> bool) -> bool {
-    let file: File = store::get_json(&*rt.store, KEY).unwrap_or_default();
-    file.tasks.iter().any(|t| t.owner == owner && t.task.workspace == workspace && t.untrusted && ids(&t.task.id))
+    read(rt).tasks.iter().any(|t| t.owner == owner && t.task.workspace == workspace && t.untrusted && ids(&t.task.id))
 }
 
 /// Tell an agent that a task is ready for it.
@@ -221,6 +310,7 @@ impl Tool for SharedTasksTool {
                     "title": {"type": "string", "description": "For add"},
                     "details": {"type": "string", "description": "For add: all the agent needs to know"},
                     "after": {"type": "array", "items": {"type": "string"}, "description": "For add: tasks that must be done first"},
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "For add: files and folders it is about, from the project's root"},
                     "assignee": {"type": "string", "description": "For add and hand_over: agent name"},
                     "result": {"type": "string", "description": "For finish"}
                 },
@@ -264,7 +354,7 @@ impl Tool for SharedTasksTool {
 }
 
 /// Title, details and what the tasks before it gave. Untrusted content in them counts for the session.
-fn all_of(rt: &Runtime, s: &Session, owner: &str, t: &SharedTask) -> String {
+pub(crate) fn all_of(rt: &Runtime, s: &Session, owner: &str, t: &SharedTask) -> String {
     if untrusted(rt, owner, &t.workspace, |id| t.id == id || t.after.iter().any(|a| a == id)) {
         s.mark(UntrustedKind::Session, &format!("behind task {}", t.id));
     }
@@ -351,8 +441,9 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
     }
     match get("action") {
         "add" => {
-            let after = input["after"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-            let p = SharedTaskAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee, from_program: false };
+            let all = |k: &str| input[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>();
+            let (after, files) = (all("after"), all("files"));
+            let p = SharedTaskAddParams { workspace: ws.into(), title: get("title").into(), details: get("details").into(), after, assignee, files, ..Default::default() };
             let (t, start) = add(rt, owner, &who, p, s.has_untrusted())?;
             if start {
                 tell(rt, owner, &who, hops, &t).await;

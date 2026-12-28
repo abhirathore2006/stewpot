@@ -1506,6 +1506,16 @@ pub(crate) struct Differs {
     /// Each with what stands against bringing it back, and whether the copy's setup changed it too.
     pub files: Vec<(String, Option<String>)>,
     pub left_out: Vec<LeftOut>,
+    /// Something could not be looked at that could be when the copy was made, so `files` may lack changes.
+    pub hidden: bool,
+    /// What stays in the copy when its files are brought back.
+    pub kept: Option<&'static str>,
+}
+
+/// Whether a copy that was made from this one, such as that of a subagent, has something that is only there.
+fn unmerged_below(rt: &Runtime, r: &Record) -> bool {
+    let below = rt.copies.all().into_iter().filter(|o| o.ready && !o.discarded && o.source() == Path::new(&r.place.path));
+    below.into_iter().any(|o| compared(rt, &o).map_or(true, |n| n.unmerged()) || unmerged_below(rt, &o))
 }
 
 pub(crate) fn differs(rt: &Runtime, id: &str) -> io::Result<Differs> {
@@ -1514,7 +1524,17 @@ pub(crate) fn differs(rt: &Runtime, id: &str) -> io::Result<Differs> {
     let by_setup = |i: &Item| i.by_setup.then(|| "the setup of the copy changed it too".to_string());
     let note = |i: &Item| Some([i.conflict.as_ref().map(|c| c.0.clone()), by_setup(i)].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty());
     let files = now.items.iter().map(|i| (i.path.clone(), note(i))).collect();
-    Ok(Differs { source: r.source().to_path_buf(), files, left_out: now.left_out })
+    let kept = if unmerged_below(rt, &r) {
+        Some("a subagent changed files in a copy of its own, and they were not brought back")
+    } else {
+        now.commits.then_some("it made commits, which are not brought back with its files")
+    };
+    Ok(Differs { source: r.source().to_path_buf(), files, left_out: now.left_out, hidden: now.hidden, kept })
+}
+
+/// Whether nothing is left of a copy, because somebody threw it away or it has no record any more.
+pub(crate) fn is_gone(rt: &Runtime, id: &str) -> io::Result<bool> {
+    Ok(rt.copies.record(id)?.is_none_or(|r| r.discarded))
 }
 
 /// Sessions here that work in a copy, or below one of them.

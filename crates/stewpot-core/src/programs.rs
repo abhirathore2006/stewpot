@@ -72,6 +72,9 @@ pub enum Api {
     /// Send the user a notification.
     #[serde(rename = "notify")]
     Notify,
+    /// Suggest tasks for the work boards of their folders.
+    #[serde(rename = "tasks.add")]
+    TasksAdd,
 }
 
 impl Api {
@@ -83,6 +86,7 @@ impl Api {
             Api::FilesRead => "reads the files in their folders that agents may read",
             Api::Memory => "reads and adds what is remembered of their folders",
             Api::Notify => "sends you notifications, up to 6 in an hour",
+            Api::TasksAdd => "suggests tasks for the work boards of their folders, which nothing works on before you want that",
         }
     }
 }
@@ -116,10 +120,11 @@ const GATE: &[(&str, Option<Api>)] = &[
     ("memory/list", Some(Api::Memory)),
     ("memory/add", Some(Api::Memory)),
     ("program/notify", Some(Api::Notify)),
+    ("shared_task/add", Some(Api::TasksAdd)),
 ];
 
 /// How often it may do what costs the user something, in an hour. The count goes on when it is started again.
-const IN_AN_HOUR: [(Api, usize); 4] = [(Api::SessionsSend, 60), (Api::SessionsStart, 20), (Api::Memory, 60), (Api::Notify, 6)];
+const IN_AN_HOUR: [(Api, usize); 5] = [(Api::SessionsSend, 60), (Api::SessionsStart, 20), (Api::Memory, 60), (Api::Notify, 6), (Api::TasksAdd, 60)];
 /// Sessions of its own that may be open at once.
 const MAX_OWN: usize = 4;
 /// Longest message to a session, in bytes.
@@ -923,6 +928,16 @@ impl Running {
                 let origin = format!("plugin {}; {}", self.plugin, crate::untrusted::IN_MEMORY);
                 let p = stewpot_protocol::MemoryAddParams { workspace: folder(&p.workspace)?, ..p };
                 Ok(json!(crate::dispatch::memory_add(rt, &self.owner, p, &origin).await?))
+            }
+            "shared_task/add" => {
+                let given = params.as_object().ok_or_else(|| RpcError::invalid_params("no parameters"))?;
+                if let Some(k) = given.keys().find(|k| !["workspace", "title", "details", "files", "after", "idempotency_key"].contains(&k.as_str())) {
+                    return Err(RpcError::forbidden(format!("a plugin cannot choose {k} of a task")));
+                }
+                let key = given.get("idempotency_key").and_then(Value::as_str).unwrap_or_default().chars().take(200).collect::<String>();
+                let p: stewpot_protocol::SharedTaskAddParams = read(params)?;
+                let p = stewpot_protocol::SharedTaskAddParams { workspace: folder(&p.workspace)?, ..p };
+                Ok(json!(crate::shared_tasks::suggest(rt, &self.owner, &format!("plugin:{}", self.plugin), &key, p)?))
             }
             "program/notify" => {
                 let p: stewpot_protocol::ProgramNotifyParams = read(params)?;

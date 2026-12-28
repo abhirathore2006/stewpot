@@ -81,6 +81,8 @@ pub enum Kind {
     Finished,
     /// A plugin has something to tell you.
     Plugin,
+    /// A task of a work board needs you, or its queue paused.
+    Board,
 }
 
 impl Kind {
@@ -92,6 +94,7 @@ impl Kind {
             Kind::Limit => NotificationType::BudgetExceeded,
             Kind::Finished => NotificationType::AgentCompleted,
             Kind::Plugin => NotificationType::PluginMessage,
+            Kind::Board => NotificationType::BoardStopped,
         }
     }
 }

@@ -12,6 +12,7 @@ const KINDS = [
   ['permission_prompt', 'An agent needs your permission'], ['agent_needs_input', 'An agent asks you something'],
   ['scheduled_run_failed', 'A scheduled run failed'], ['budget_exceeded', 'An agent reached a limit'],
   ['agent_completed', 'Work you asked for is over, after more than a minute'], ['plugin_message', 'A plugin has something to tell you'],
+  ['board_stopped', 'A task of the board needs you, or its queue paused'],
 ];
 // The only script address the page's policy lets through, and it is this one.
 const workerUrl = window.trustedTypes ? window.trustedTypes.createPolicy('stewpot-worker', { createScriptURL: () => '/worker.js' }).createScriptURL('') : '/worker.js';

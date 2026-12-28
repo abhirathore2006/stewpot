@@ -37,7 +37,7 @@ code and its tests on 27 December 2026.
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
 | [Usage and inbox](#usage-and-inbox) | 4 | 0 | 0 | 0 |
-| [Work board](#work-board) | 0 | 0 | 0 | 12 |
+| [Work board](#work-board) | 12 | 0 | 0 | 0 |
 | [The terminal interface](#the-terminal-interface) | 3 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
@@ -54,7 +54,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 536** | **402** | **16** | **77** | **41** |
+| **All 536** | **414** | **16** | **77** | **29** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -697,18 +697,18 @@ What each asks for: [requirements.md](requirements.md#usage-and-inbox). How it i
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| WBD-1 | Missing | Designed in [work-board.md](work-board.md) |
-| WBD-2 | Missing | As above |
-| WBD-3 | Missing | As above |
-| WBD-4 | Missing | As above |
-| WBD-5 | Missing | As above |
-| WBD-6 | Missing | As above |
-| WBD-7 | Missing | As above |
-| WBD-8 | Missing | As above |
-| WBD-9 | Missing | As above |
-| WBD-10 | Missing | As above |
-| WBD-11 | Missing | As above |
-| WBD-12 | Missing | As above |
+| WBD-1 | Built | `board::the_queue_starts_tasks_in_their_order_and_within_its_limits`, `board::it_is_the_list_that_agents_share`, `cli-board::a_board_on_the_command_line`, `board::another_process_sees_the_same` |
+| WBD-2 | Built | `board::the_queue_starts_tasks_in_their_order_and_within_its_limits`, `board::a_task_that_asks_gives_its_place_to_another`, `board::a_task_asks_when_its_subagent_does` |
+| WBD-3 | Built | `board::only_a_person_puts_a_task_in_the_queue`, `incoming::an_event_can_be_an_idea_that_nobody_works_on`, `plugin_programs::a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions` |
+| WBD-4 | Built | `board::the_queue_starts_tasks_in_their_order_and_within_its_limits`, `board::a_refusing_provider_is_left_alone` |
+| WBD-5 | Built | `board::the_queue_starts_tasks_in_their_order_and_within_its_limits` |
+| WBD-6 | Built | `board::a_task_waits_for_others_and_for_their_files` |
+| WBD-7 | Built | `board::a_board_has_a_budget_and_no_more_rights_than_a_session` |
+| WBD-8 | Built | `board::a_board_has_a_budget_and_no_more_rights_than_a_session`, `board::the_queue_pauses_when_the_projects_settings_change` |
+| WBD-9 | Built | `board::a_fault_is_tried_once_more_and_three_failures_pause_the_queue` |
+| WBD-10 | Built | `board::a_task_waits_for_others_and_for_their_files`, `board::a_fault_is_tried_once_more_and_three_failures_pause_the_queue` |
+| WBD-11 | Built | `board::only_a_person_puts_a_task_in_the_queue`, `board::what_cannot_be_compared_is_not_accepted_unseen`, `board::what_an_agent_locked_away_is_said`, `board::what_stays_behind_in_copies_is_said` |
+| WBD-12 | Built | `board::a_restart_loses_and_repeats_nothing`, `board::a_session_that_cannot_go_on_is_not_at_work`, `board::a_task_that_left_its_session_does_not_go_on_in_it`, `board::a_session_at_work_is_not_called_a_failed_start` |
 
 ## The terminal interface
 
@@ -964,6 +964,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | settings | [crates/stewpot-server/tests/settings.rs](../crates/stewpot-server/tests/settings.rs) |
 | settings-file | [crates/stewpot-core/src/settings/tests.rs](../crates/stewpot-core/src/settings/tests.rs) |
 | web-sign-in | [crates/stewpot-auth/src/web.rs](../crates/stewpot-auth/src/web.rs) |
+| board | [crates/stewpot-core/tests/board.rs](../crates/stewpot-core/tests/board.rs) |
+| cli-board | [crates/stewpot-cli/tests/board.rs](../crates/stewpot-cli/tests/board.rs) |
 | evaluation | [crates/stewpot-core/tests/evaluation.rs](../crates/stewpot-core/tests/evaluation.rs) |
 | replay | [crates/stewpot-core/tests/replay.rs](../crates/stewpot-core/tests/replay.rs) |
 | dictation | [crates/stewpot-core/tests/dictation.rs](../crates/stewpot-core/tests/dictation.rs) |

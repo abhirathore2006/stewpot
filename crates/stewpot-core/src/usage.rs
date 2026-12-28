@@ -135,7 +135,7 @@ pub(crate) async fn get(rt: &Arc<Runtime>, client: &ClientCtx, p: UsageGetParams
 /// Day, workspace, agent, model and purpose of a row, which is also their order.
 type Key = (std::cmp::Reverse<String>, String, Option<String>, String, Option<u8>);
 
-fn sum(rt: &Arc<Runtime>, mine: Vec<SessionMeta>, known: &HashSet<SessionId>, since: OffsetDateTime, until: Option<OffsetDateTime>, offset: UtcOffset) -> UsageGetResult {
+pub(crate) fn sum(rt: &Arc<Runtime>, mine: Vec<SessionMeta>, known: &HashSet<SessionId>, since: OffsetDateTime, until: Option<OffsetDateTime>, offset: UtcOffset) -> UsageGetResult {
     let quarter = |t: OffsetDateTime| t.unix_timestamp().div_euclid(QUARTER);
     let (first, last) = (quarter(since), until.map(|t| (t.unix_timestamp() + QUARTER - 1).div_euclid(QUARTER)));
     let mut rows: BTreeMap<Key, UsageRow> = BTreeMap::new();

@@ -1261,6 +1261,394 @@
       ],
       "type": "object"
     },
+    "BoardEditParams": {
+      "description": "`board/edit_task` parameters: change a task that nobody works on. What is absent stays as it is.",
+      "properties": {
+        "after": {
+          "description": "Tasks that must be done first.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits of its own. Empty ones: the board's."
+        },
+        "details": {
+          "description": "What the agent needs to know.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "description": "Files and folders it is about.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Task ID.",
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A mode stricter than the board's."
+        },
+        "model": {
+          "description": "Model or `external/NAME`. Empty: the board's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "BoardGetParams": {
+      "description": "`board/get` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Workspace, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "BoardInfo": {
+      "description": "The work board of a project (WBD-1).",
+      "properties": {
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "description": "Limits of each task."
+        },
+        "day_cost_usd": {
+          "description": "Most US dollars that all tasks may cost in a day.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "day_tokens": {
+          "description": "Most tokens that all tasks may use in a day.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "description": "Mode of its sessions."
+        },
+        "model": {
+          "description": "Model or `external/NAME`. None: what the configuration says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "description": "The next task starts by itself when there is room.",
+          "type": "boolean"
+        },
+        "paused": {
+          "description": "Why Stewpot stopped that until a person turns it on again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_limit": {
+          "description": "Most tasks that wait for review before nothing new starts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service": {
+          "description": "A service runs that can start tasks.",
+          "type": "boolean"
+        },
+        "slots": {
+          "description": "Most tasks that work at once.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tasks": {
+          "description": "Tasks: the queue in its order, and the others oldest first.",
+          "items": {
+            "$ref": "#/$defs/SharedTask"
+          },
+          "type": "array"
+        },
+        "unpriced": {
+          "default": 0,
+          "description": "Model calls since midnight whose cost is not known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "$ref": "#/$defs/Usage",
+          "description": "What its tasks used since midnight."
+        },
+        "waits": {
+          "description": "Why nothing starts at the moment, whatever is in the queue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "on",
+        "service",
+        "slots",
+        "review_limit",
+        "mode",
+        "budgets",
+        "day_tokens",
+        "used",
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "BoardListResult": {
+      "description": "`board/list` result.",
+      "properties": {
+        "boards": {
+          "description": "Projects with tasks or a board, by path.",
+          "items": {
+            "$ref": "#/$defs/BoardSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "boards"
+      ],
+      "type": "object"
+    },
+    "BoardMoveParams": {
+      "description": "`board/move_task` parameters.",
+      "properties": {
+        "before": {
+          "description": "In the queue: the task that it comes before. Otherwise it is the last.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Task ID.",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/TaskColumn",
+          "description": "`ideas`, `queue` or `done`. A task gets to the others by itself. One that a session already worked on starts\nover from the queue, with a new session."
+        },
+        "unmerged": {
+          "description": "To done: also when its session changed files that are not in the project.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "to"
+      ],
+      "type": "object"
+    },
+    "BoardSetParams": {
+      "description": "`board/set` parameters. What is absent stays as it is.",
+      "properties": {
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits of each task. A limit that is left out gets the usual one or none."
+        },
+        "day_cost_usd": {
+          "description": "Most US dollars in a day. 0 for no such limit.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "day_tokens": {
+          "description": "Most tokens that all tasks may use in a day.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mode of its sessions. Not `dangerous`, and `auto` needs the change_mode scope."
+        },
+        "model": {
+          "description": "Model or `external/NAME`. Empty: what the configuration says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "description": "Start the next task by itself when there is room. Turning it on also ends a pause, and says that the person\nknows the project's settings as they are now.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "review_limit": {
+          "description": "Most tasks that wait for review, 1 to 50.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "slots": {
+          "description": "Most tasks that work at once, 1 to 16.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "BoardSummary": {
+      "description": "How many tasks a project has in each column.",
+      "properties": {
+        "done": {
+          "description": "Done.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ideas": {
+          "description": "Ideas.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_you": {
+          "description": "Needing the user.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on": {
+          "description": "The next task starts by itself when there is room.",
+          "type": "boolean"
+        },
+        "paused": {
+          "description": "Why Stewpot stopped that until a person turns it on again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queue": {
+          "description": "In the queue.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "review": {
+          "description": "Waiting for review.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "description": "Working.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspace": {
+          "description": "Workspace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "on",
+        "ideas",
+        "queue",
+        "working",
+        "needs_you",
+        "review",
+        "done"
+      ],
+      "type": "object"
+    },
     "Budgets": {
       "description": "Hard limits for a session or subagent (CTX-5). `None` means no limit.",
       "properties": {
@@ -8451,6 +8839,11 @@
           "type": "string"
         },
         {
+          "const": "board_stopped",
+          "description": "The queue of a work board stopped, or one of its tasks did not work.",
+          "type": "string"
+        },
+        {
           "const": "test",
           "description": "Sent by `notification/test`.",
           "type": "string"
@@ -12396,12 +12789,42 @@
             "null"
           ]
         },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits of its own, instead of the board's."
+        },
+        "changed": {
+          "description": "Files that its session changed and that are not in the project yet.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "description": "Checks that ran at the end, and whether each passed.",
+          "items": {
+            "$ref": "#/$defs/TaskCheck"
+          },
+          "type": "array"
+        },
         "claimed_by": {
           "description": "Agent working on it.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "column": {
+          "$ref": "#/$defs/TaskColumn",
+          "default": "ideas",
+          "description": "Where it stands on the board."
         },
         "created_at": {
           "description": "Creation time, RFC 3339.",
@@ -12416,9 +12839,41 @@
           "description": "What the agent needs to know.",
           "type": "string"
         },
+        "files": {
+          "description": "Files and folders it is about, from the project's root. Tasks about the same ones do not work at the same time.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "id": {
           "description": "ID, such as `t7`.",
           "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A mode stricter than the board's."
+        },
+        "model": {
+          "description": "Model or `external/NAME` that does it, instead of the board's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overlaps": {
+          "description": "Other tasks whose sessions changed some of the same files.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "result": {
           "description": "Its result, once done.",
@@ -12427,6 +12882,21 @@
             "null"
           ]
         },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that the queue started for it."
+        },
+        "short": {
+          "description": "It says so little that the result is often not what was meant.",
+          "type": "boolean"
+        },
         "state": {
           "$ref": "#/$defs/SharedTaskState",
           "description": "State."
@@ -12434,6 +12904,17 @@
         "title": {
           "description": "Title.",
           "type": "string"
+        },
+        "untrusted": {
+          "description": "Somebody other than the user wrote some of it.",
+          "type": "boolean"
+        },
+        "why": {
+          "description": "Why it is there: what it waits for, or what went wrong.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "workspace": {
           "description": "Workspace.",
@@ -12468,13 +12949,53 @@
             "null"
           ]
         },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits of its own, instead of the board's."
+        },
         "details": {
           "default": "",
           "description": "What the agent needs to know.",
           "type": "string"
         },
+        "files": {
+          "description": "Files and folders it is about, from the project's root.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "from_program": {
           "description": "A program wrote it, not the user. Agents then treat it as untrusted content.",
+          "type": "boolean"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A mode stricter than the board's."
+        },
+        "model": {
+          "description": "Model or `external/NAME` that does it, instead of the board's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queue": {
+          "description": "Put it at the end of the queue. Not together with `from_program`: only a person decides that.",
           "type": "boolean"
         },
         "title": {
@@ -12585,6 +13106,59 @@
         {
           "const": "other",
           "description": "Anything else.",
+          "type": "string"
+        }
+      ]
+    },
+    "TaskCheck": {
+      "description": "A check that ran when a task was finished.",
+      "properties": {
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "passed": {
+          "description": "It passed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "type": "object"
+    },
+    "TaskColumn": {
+      "description": "Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session\nor agent does.",
+      "oneOf": [
+        {
+          "const": "ideas",
+          "description": "Suggested, or not ready. Nothing starts it.",
+          "type": "string"
+        },
+        {
+          "const": "queue",
+          "description": "It starts when there is room.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "Something works on it now.",
+          "type": "string"
+        },
+        {
+          "const": "needs_you",
+          "description": "It waits for an answer, or did not work.",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "Finished, and nobody accepted it yet.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "A person accepted it or put it away, or it was finished where there is no board.",
           "type": "string"
         }
       ]
@@ -14440,6 +15014,61 @@
         "$ref": "#/$defs/AttemptsInfo"
       },
       "scope": "send_turns"
+    },
+    "board/edit_task": {
+      "about": "Change a task that nobody works on.",
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/BoardEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SharedTask"
+      },
+      "scope": "send_turns"
+    },
+    "board/get": {
+      "about": "The work board of a project: its tasks by column, its limits, and why nothing starts.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/BoardGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BoardInfo"
+      },
+      "scope": "read_events"
+    },
+    "board/list": {
+      "about": "How many tasks each project has in each column of its work board.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/BoardListResult"
+      },
+      "scope": "read_events"
+    },
+    "board/move_task": {
+      "about": "Put a task in the queue, back to the ideas, or accept it as done.",
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/BoardMoveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SharedTask"
+      },
+      "scope": "send_turns"
+    },
+    "board/set": {
+      "about": "Turn picking up tasks on or off, and set the limits of a board.",
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/BoardSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BoardInfo"
+      },
+      "scope": "manage_schedules"
     },
     "change/list": {
       "about": "Plugins and hooks that were installed, approved or taken back, with when and by whom.",

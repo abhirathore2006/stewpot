@@ -1,5 +1,5 @@
 'use strict';
-// The pages about copies, going back, marked files, shared tasks, artifacts, memory and signed-in browsers.
+// The pages about copies, going back, marked files, artifacts, memory and signed-in browsers.
 
 // ------------------------------------------------------------------ going back
 const DONE_BACK = [['replace', 'Gets its earlier content back'], ['create', 'Was deleted, and comes back'], ['remove', 'Was not there then, and is removed']];
@@ -237,56 +237,6 @@ const untrusted = {
   },
 };
 const folderOf = (path) => path.replace(/[\\/][^\\/]*$/, '') || '/';
-
-// ------------------------------------------------------------------ tasks
-const tasks = {
-  title: 'Tasks',
-  load: async () => ({ ...(await call('shared_task/list')), ...(await places()) }),
-  draw: ({ tasks: all, workspaces, agents }) => {
-    const add = async () => {
-      const before = all.filter((t) => t.state !== 'done');
-      const f = await ask({
-        title: 'Add a task', action: 'Add task',
-        fields: [
-          el('label', null, 'Task', el('input', { name: 'title', required: true, maxLength: 200 })),
-          el('label', null, 'Details', el('textarea', { name: 'details', rows: 3 })),
-          el('label', null, 'Folder', el('select', { name: 'workspace', required: true }, workspaces.map((w) => el('option', { value: w }, short(w))))),
-          el('label', null, 'For', el('select', { name: 'assignee' }, el('option', { value: '' }, 'Any agent'), agents.map((a) => el('option', { value: a.spec.name }, a.spec.name)))),
-          before.length > 0 && el('details', null, el('summary', null, 'Only after other tasks'), el('div', { class: 'pick' }, before.map((t) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: `after ${t.id}` }), el('span', null, `${t.id} ${t.title}`, el('span', { class: 'small quiet' }, folder(t.workspace))))))),
-        ],
-      });
-      if (!f) return;
-      const t = await call('shared_task/add', { title: f.title, details: f.details, workspace: f.workspace, assignee: f.assignee || undefined, after: before.filter((t) => f[`after ${t.id}`]).map((t) => t.id) });
-      toast(`Added task ${t.id}`);
-      refresh();
-    };
-    const row = (t) => {
-      const waits = t.after.filter((id) => !all.some((x) => x.id === id && x.workspace === t.workspace && x.state === 'done'));
-      const state = t.state === 'done' ? `Done by ${t.claimed_by || 'someone'}` : t.state === 'claimed' ? `${t.claimed_by} is on it` : waits.length ? `Waits for ${waits.join(', ')}` : t.assignee ? `Ready for ${t.assignee}` : 'Ready for anyone';
-      const remove = async () => {
-        if (!(await ask({ title: `Remove task ${t.id}?`, body: el('p', { class: 'wrap' }, t.title), action: 'Remove task', danger: true }))) return;
-        await call('shared_task/remove', { id: t.id });
-        toast(`Removed task ${t.id}`);
-        refresh();
-      };
-      const release = async () => { await call('shared_task/release', { id: t.id }); toast(`Task ${t.id} is free again`); refresh(); };
-      return el('li', { class: 'stack' },
-        el('div', { class: 'entry' }, el('h3', { class: 'wrap' }, `${t.id}  ${t.title}`), el('span', { class: t.state === 'done' ? 'small good' : t.state === 'claimed' ? 'small hot' : 'small quiet' }, state)),
-        t.details && el('p', { class: 'small text' }, t.details),
-        t.result && el('details', { class: 'small', 'data-key': `t${t.id}` }, el('summary', null, 'Result'), el('div', { class: 'stack' }, rich(t.result))),
-        may('send_turns') && el('div', { class: 'row' }, t.state === 'claimed' && button('Take back', release, '', `b${t.id}`), button('Remove', remove, 'plain', `x${t.id}`)));
-    };
-    const order = { claimed: 0, open: 1, done: 2 };
-    const groups = [...new Set(all.map((t) => t.workspace))];
-    return [
-      head('Tasks', workspaces.length > 0 && may('send_turns') && button('Add a task', add, 'main')),
-      groups.length
-        ? groups.map((w) => el('section', { class: 'group' }, el('h2', { class: 'wrap', title: w }, folder(w)),
-          el('ul', { class: 'list' }, all.filter((t) => t.workspace === w).sort((a, b) => order[a.state] - order[b.state]).map(row))))
-        : el('div', { class: 'empty' }, el('h2', null, 'The list is empty'), el('p', null, 'Agents in one folder share this list. Add a task and one of them can take it.')),
-    ];
-  },
-};
 
 // ------------------------------------------------------------------ artifacts
 const reach = (a) => (!a.published ? 'Private' : a.published.public ? `Version ${a.published.version} is public` : `Version ${a.published.version} is open to people with the link`);

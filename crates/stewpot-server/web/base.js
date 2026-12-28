@@ -45,7 +45,7 @@ function pot(look, label) {
 /** One pen, one width, on a field of 20 by 20. */
 const ICONS = {
   new: 'M10 4v12M4 10h12', add: 'M10 4v12M4 10h12', search: 'M9 3.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zM13 13l4 4', close: 'M5 5l10 10M15 5L5 15', check: 'M4 10.5l4 4 8-9', back: 'M12 4l-6 6 6 6', next: 'M8 4l6 6-6 6', down: 'M4 8l6 6 6-6', latest: 'M10 3v13M4.5 10.5L10 16l5.5-5.5',
-  team: 'M7 4.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM2.5 16c0-2.6 2-4.5 4.5-4.5s4.5 1.9 4.5 4.5M13 5.5a2.2 2.2 0 1 1 0 4.4M14 12c2 .3 3.5 1.9 3.5 4', tasks: 'M3 5l1.5 1.5L7 4M3 13l1.5 1.5L7 12M10 5.5h7M10 13.5h7',
+  team: 'M7 4.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM2.5 16c0-2.6 2-4.5 4.5-4.5s4.5 1.9 4.5 4.5M13 5.5a2.2 2.2 0 1 1 0 4.4M14 12c2 .3 3.5 1.9 3.5 4', tasks: 'M3 4h4v12H3zM8 4h4v7H8zM13 4h4v4.5h-4z',
   schedules: 'M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM10 6v4.3l3 1.7', artifacts: 'M5 2.5h7l3.5 3.5v11.5H5zM12 2.5V6h3.5M8 13l1.5-2 1.5 1.5 1-1', memory: 'M5.5 3h9v14L10 13.5 5.5 17z', notifications: 'M5 14V9a5 5 0 0 1 10 0v5l1.5 1h-13zM8.5 17.5h3', settings: 'M3 6h8M15 6h2M3 14h2M9 14h8M13 4v4M7 12v4',
   usage: 'M3 17h14M5 14v-4M8.5 14V5M12 14V8M15.5 14v-2.5',
   more: 'M4.5 10h.01M10 10h.01M15.5 10h.01', attempts: 'M3 4h4v12H3zM8.5 4h4v12h-4zM14 4h3v12h-3z', copies: 'M7 7h9.5v9.5H7zM13 7V3.5H3.5V13H7', untrusted: 'M10 3l7.5 13.5h-15zM10 8v4M10 14.2h.01', devices: 'M3 4.5h14v9H3zM7.5 16.5h5M10 13.5v3', requests: 'M3 6h14v3a1.5 1.5 0 0 0 0 3v3H3v-3a1.5 1.5 0 0 0 0-3zM12 6v9', sessions: 'M3 5h14M3 10h14M3 15h9',

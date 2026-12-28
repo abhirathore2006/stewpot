@@ -148,6 +148,12 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # -- shared_tasks
     todo = await client.shared_tasks.add(workspace=workspace, title="Pick the plums", details="The ripe ones.")
     await client.shared_tasks.remove(todo["id"])
+    # -- boards
+    await client.boards.set(workspace, slots=1)
+    task = await client.shared_tasks.add(workspace=workspace, title="Water the plums", details="All three trees.", queue=True)
+    for t in (await client.boards.get(workspace))["tasks"]:
+        print(t["title"], t["column"], t.get("why"))
+    await client.boards.move_task(id=task["id"], to="done")
     # -- schedules
     await client.schedules.create(name="nightly", when="cron:0 7 * * *", time_zone="Europe/Berlin", prompt="Look for dead links.", workspace=workspace)
     await client.schedules.pause("nightly")

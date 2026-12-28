@@ -8,6 +8,7 @@ mod artifacts;
 mod attach;
 mod attempts;
 mod backup;
+mod board;
 mod config;
 mod connect;
 mod credentials;
@@ -211,6 +212,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: schedules::ScheduleCmd,
     },
+    /// The tasks of a project in columns, and a queue that starts the next one when there is room.
+    ///
+    /// Each task gets a session with its own copy of the project. Nothing comes back into the project before you bring it back.
+    Board(board::BoardArgs),
     /// See what the service's agents ask permission for, and decide on one request at a time.
     Approvals {
         #[command(subcommand)]
@@ -866,7 +871,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     let anywhere = matches!(
         cmd,
         Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Attempts(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
-            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Changes { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
+            | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Changes { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Board(_) | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
@@ -1030,6 +1035,10 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Agents { cmd } => {
             agents::main(&common, cmd).await?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Cmd::Board(a) => {
+            board::main(&common, a).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Schedules { cmd } => {

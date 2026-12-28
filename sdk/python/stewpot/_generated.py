@@ -668,6 +668,187 @@ class AttemptsInfo(_AttemptsInfoOptional):
     attempts: List[AttemptInfo]
 
 
+class _BoardEditParamsOptional(TypedDict, total=False):
+    #: Tasks that must be done first.
+    after: Optional[List[str]]
+
+    #: Limits of its own. Empty ones: the board's.
+    budgets: Optional[Budgets]
+
+    #: What the agent needs to know.
+    details: Optional[str]
+
+    #: Files and folders it is about.
+    files: Optional[List[str]]
+
+    #: A mode stricter than the board's.
+    mode: Optional[Mode]
+
+    #: Model or `external/NAME`. Empty: the board's.
+    model: Optional[str]
+
+    #: Title.
+    title: Optional[str]
+
+
+class BoardEditParams(_BoardEditParamsOptional):
+    """`board/edit_task` parameters: change a task that nobody works on. What is absent stays as it is."""
+
+    #: Task ID.
+    id: str
+
+
+class BoardGetParams(TypedDict):
+    """`board/get` parameters."""
+
+    #: Workspace, absolute.
+    workspace: str
+
+
+class _BoardInfoOptional(TypedDict, total=False):
+    #: Most US dollars that all tasks may cost in a day.
+    day_cost_usd: Optional[float]
+
+    #: Model or `external/NAME`. None: what the configuration says.
+    model: Optional[str]
+
+    #: Why Stewpot stopped that until a person turns it on again.
+    paused: Optional[str]
+
+    #: Model calls since midnight whose cost is not known.
+    unpriced: int
+
+    #: Why nothing starts at the moment, whatever is in the queue.
+    waits: Optional[str]
+
+
+class BoardInfo(_BoardInfoOptional):
+    """The work board of a project (WBD-1)."""
+
+    #: Workspace.
+    workspace: str
+
+    #: The next task starts by itself when there is room.
+    on: bool
+
+    #: A service runs that can start tasks.
+    service: bool
+
+    #: Most tasks that work at once.
+    slots: int
+
+    #: Most tasks that wait for review before nothing new starts.
+    review_limit: int
+
+    #: Mode of its sessions.
+    mode: Mode
+
+    #: Limits of each task.
+    budgets: Budgets
+
+    #: Most tokens that all tasks may use in a day.
+    day_tokens: int
+
+    #: What its tasks used since midnight.
+    used: Usage
+
+    #: Tasks: the queue in its order, and the others oldest first.
+    tasks: List[SharedTask]
+
+
+class BoardListResult(TypedDict):
+    """`board/list` result."""
+
+    #: Projects with tasks or a board, by path.
+    boards: List[BoardSummary]
+
+
+class _BoardMoveParamsOptional(TypedDict, total=False):
+    #: In the queue: the task that it comes before. Otherwise it is the last.
+    before: Optional[str]
+
+    #: To done: also when its session changed files that are not in the project.
+    unmerged: bool
+
+
+class BoardMoveParams(_BoardMoveParamsOptional):
+    """`board/move_task` parameters."""
+
+    #: Task ID.
+    id: str
+
+    #: `ideas`, `queue` or `done`. A task gets to the others by itself. One that a session already worked on starts
+    #: over from the queue, with a new session.
+    to: TaskColumn
+
+
+class _BoardSetParamsOptional(TypedDict, total=False):
+    #: Limits of each task. A limit that is left out gets the usual one or none.
+    budgets: Optional[Budgets]
+
+    #: Most US dollars in a day. 0 for no such limit.
+    day_cost_usd: Optional[float]
+
+    #: Most tokens that all tasks may use in a day.
+    day_tokens: Optional[int]
+
+    #: Mode of its sessions. Not `dangerous`, and `auto` needs the change_mode scope.
+    mode: Optional[Mode]
+
+    #: Model or `external/NAME`. Empty: what the configuration says.
+    model: Optional[str]
+
+    #: Start the next task by itself when there is room. Turning it on also ends a pause, and says that the person
+    #: knows the project's settings as they are now.
+    on: Optional[bool]
+
+    #: Most tasks that wait for review, 1 to 50.
+    review_limit: Optional[int]
+
+    #: Most tasks that work at once, 1 to 16.
+    slots: Optional[int]
+
+
+class BoardSetParams(_BoardSetParamsOptional):
+    """`board/set` parameters. What is absent stays as it is."""
+
+    #: Workspace, absolute.
+    workspace: str
+
+
+class _BoardSummaryOptional(TypedDict, total=False):
+    #: Why Stewpot stopped that until a person turns it on again.
+    paused: Optional[str]
+
+
+class BoardSummary(_BoardSummaryOptional):
+    """How many tasks a project has in each column."""
+
+    #: Workspace.
+    workspace: str
+
+    #: The next task starts by itself when there is room.
+    on: bool
+
+    #: Ideas.
+    ideas: int
+
+    #: In the queue.
+    queue: int
+
+    #: Working.
+    working: int
+
+    #: Needing the user.
+    needs_you: int
+
+    #: Waiting for review.
+    review: int
+
+    #: Done.
+    done: int
+
+
 class Budgets(TypedDict, total=False):
     """Hard limits for a session or subagent (CTX-5). `None` means no limit."""
 
@@ -4387,6 +4568,7 @@ NotificationType = Literal[
     "budget_exceeded",  # A budget or daily limit stopped an agent.
     "agent_completed",  # Work the user asked for is over, done or not, and it took a while.
     "plugin_message",  # The program of a plugin has something to say.
+    "board_stopped",  # The queue of a work board stopped, or one of its tasks did not work.
     "test",  # Sent by `notification/test`.
 ]
 
@@ -6407,14 +6589,50 @@ class _SharedTaskOptional(TypedDict, total=False):
     #: Agent it is meant for.
     assignee: Optional[str]
 
+    #: Limits of its own, instead of the board's.
+    budgets: Optional[Budgets]
+
+    #: Files that its session changed and that are not in the project yet.
+    changed: List[str]
+
+    #: Checks that ran at the end, and whether each passed.
+    checks: List[TaskCheck]
+
     #: Agent working on it.
     claimed_by: Optional[str]
+
+    #: Where it stands on the board.
+    column: TaskColumn
 
     #: What the agent needs to know.
     details: str
 
+    #: Files and folders it is about, from the project's root. Tasks about the same ones do not work at the same time.
+    files: List[str]
+
+    #: A mode stricter than the board's.
+    mode: Optional[Mode]
+
+    #: Model or `external/NAME` that does it, instead of the board's.
+    model: Optional[str]
+
+    #: Other tasks whose sessions changed some of the same files.
+    overlaps: List[str]
+
     #: Its result, once done.
     result: Optional[str]
+
+    #: The session that the queue started for it.
+    session_id: Optional[SessionId]
+
+    #: It says so little that the result is often not what was meant.
+    short: bool
+
+    #: Somebody other than the user wrote some of it.
+    untrusted: bool
+
+    #: Why it is there: what it waits for, or what went wrong.
+    why: Optional[str]
 
 
 class SharedTask(_SharedTaskOptional):
@@ -6446,11 +6664,26 @@ class _SharedTaskAddParamsOptional(TypedDict, total=False):
     #: Agent it is meant for. It is told when the task is ready.
     assignee: Optional[str]
 
+    #: Limits of its own, instead of the board's.
+    budgets: Optional[Budgets]
+
     #: What the agent needs to know.
     details: str
 
+    #: Files and folders it is about, from the project's root.
+    files: List[str]
+
     #: A program wrote it, not the user. Agents then treat it as untrusted content.
     from_program: bool
+
+    #: A mode stricter than the board's.
+    mode: Optional[Mode]
+
+    #: Model or `external/NAME` that does it, instead of the board's.
+    model: Optional[str]
+
+    #: Put it at the end of the queue. Not together with `from_program`: only a person decides that.
+    queue: bool
 
 
 class SharedTaskAddParams(_SharedTaskAddParamsOptional):
@@ -6500,6 +6733,28 @@ StopReason = Literal[
     "stop_sequence",  # Hit a stop sequence.
     "refusal",  # The provider refused.
     "other",  # Anything else.
+]
+
+
+class TaskCheck(TypedDict):
+    """A check that ran when a task was finished."""
+
+    #: Its name.
+    name: str
+
+    #: It passed.
+    passed: bool
+
+
+# Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session
+# or agent does.
+TaskColumn = Literal[
+    "ideas",  # Suggested, or not ready. Nothing starts it.
+    "queue",  # It starts when there is room.
+    "working",  # Something works on it now.
+    "needs_you",  # It waits for an answer, or did not work.
+    "review",  # Finished, and nobody accepted it yet.
+    "done",  # A person accepted it or put it away, or it was finished where there is no board.
 ]
 
 
@@ -7295,6 +7550,11 @@ METHODS: Dict[str, MethodSpec] = {
     "attempt/get": MethodSpec("AttemptGetParams", "AttemptsInfo", "read_events"),
     "attempt/list": MethodSpec("AttemptListParams", "AttemptListResult", "read_events"),
     "attempt/start": MethodSpec("AttemptStartParams", "AttemptsInfo", "send_turns"),
+    "board/edit_task": MethodSpec("BoardEditParams", "SharedTask", "send_turns"),
+    "board/get": MethodSpec("BoardGetParams", "BoardInfo", "read_events"),
+    "board/list": MethodSpec("Empty", "BoardListResult", "read_events"),
+    "board/move_task": MethodSpec("BoardMoveParams", "SharedTask", "send_turns"),
+    "board/set": MethodSpec("BoardSetParams", "BoardInfo", "manage_schedules"),
     "change/list": MethodSpec("ChangeListParams", "ChangeListResult", "manage_config"),
     "command/list": MethodSpec("CommandListParams", "CommandListResult", "read_events"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
@@ -7529,6 +7789,31 @@ class TypedRequests:
     async def request(
         self, method: Literal["attempt/start"], params: AttemptStartParams
     ) -> AttemptsInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/edit_task"], params: BoardEditParams
+    ) -> SharedTask: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/get"], params: BoardGetParams
+    ) -> BoardInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/list"], params: Optional[Empty] = None
+    ) -> BoardListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/move_task"], params: BoardMoveParams
+    ) -> SharedTask: ...
+
+    @overload
+    async def request(
+        self, method: Literal["board/set"], params: BoardSetParams
+    ) -> BoardInfo: ...
 
     @overload
     async def request(

@@ -258,6 +258,7 @@ fn message(kind: NotificationType, agent: Option<&str>) -> String {
         Some(a) => match a.split_once(':') {
             Some(("schedule", s)) => format!("Scheduled run {s}"),
             Some(("webhook", s)) => format!("Webhook run {s}"),
+            Some(("board", s)) => format!("Task {s}"),
             _ => a.to_string(),
         },
         None if kind == NotificationType::ScheduledRunFailed => "A scheduled run".into(),
@@ -270,6 +271,7 @@ fn message(kind: NotificationType, agent: Option<&str>) -> String {
         NotificationType::BudgetExceeded => format!("{who} reached a limit and stopped"),
         NotificationType::AgentCompleted => format!("{who} finished"),
         NotificationType::PluginMessage => "A plugin has something to tell you".into(),
+        NotificationType::BoardStopped => "A work board needs you".into(),
         NotificationType::Test => "This is a test notification from Stewpot".into(),
     }
 }
@@ -415,13 +417,23 @@ pub(crate) fn plugin_says(rt: &Runtime, owner: &str, plugin: &str, text: &str, s
     if !crate::schedule::is_service(rt) {
         return Err("only the Stewpot that runs as a service sends notifications".into());
     }
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(300).collect();
+    let line = plain_line(text);
     if line.is_empty() {
         return Err("the message is empty".into());
     }
     let text = Some((format!("The plugin {plugin} says: {line}"), message(NotificationType::PluginMessage, None)));
     raise(rt, Raised { kind: NotificationType::PluginMessage, owner, agent: None, session, key: new_id("plugin"), text }, |_| false);
     Ok(())
+}
+
+/// The queue of a work board stopped, or a task of it needs the user. `text` names no contents.
+pub(crate) fn board_says(rt: &Runtime, owner: &str, text: String, session: Option<SessionId>) {
+    let text = Some((plain_line(&text), message(NotificationType::BoardStopped, None)));
+    raise(rt, Raised { kind: NotificationType::BoardStopped, owner, agent: None, session, key: new_id("board"), text }, |_| false);
+}
+
+fn plain_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(300).collect()
 }
 
 /// A run nobody started by hand could not start or did not end well. `agent` is `schedule:` or

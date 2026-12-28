@@ -354,7 +354,7 @@ fn changing(rt: &Runtime) -> Result<(Box<dyn store::StoreLock>, StoreFile), RpcE
 }
 
 /// True when some process runs the scheduler for this store (SCH-8).
-fn service_running(rt: &Runtime) -> bool {
+pub(crate) fn service_running(rt: &Runtime) -> bool {
     lock(&rt.longrun.scheduler.lock).is_some() || matches!(rt.store.try_lock(LOCK), Ok(None))
 }
 
@@ -939,6 +939,7 @@ pub(crate) fn start(rt: &Arc<Runtime>) {
             }
         }
         tokio::spawn(crate::webhooks::run(weak.clone()));
+        tokio::spawn(crate::board::run(weak.clone()));
         loop {
             match weak.upgrade() {
                 Some(rt) if rt.stopping.is_cancelled() => return,

@@ -13,6 +13,8 @@ import type {
   AttemptDiffResult,
   AttemptListResult,
   AttemptsInfo,
+  BoardInfo,
+  BoardListResult,
   ChangeListResult,
   CommandListResult,
   ConfigExplainResult,
@@ -357,6 +359,51 @@ export class SessionAttempts {
    */
   async diff(params: Omit<Methods["attempt/diff"]["params"], "session_id"> | string): Promise<AttemptDiffResult> {
     return this.client.request("attempt/diff", { ...(typeof params === "string" ? { attempts_id: params } : params), session_id: this.id } as Methods["attempt/diff"]["params"]);
+  }
+}
+
+/** `client.boards` */
+export class Boards {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Change a task that nobody works on.
+   * `board/edit_task`, needs the `send_turns` scope.
+   */
+  async editTask(params: Methods["board/edit_task"]["params"] | string): Promise<SharedTask> {
+    return this.client.request("board/edit_task", (typeof params === "string" ? { id: params } : params) as Methods["board/edit_task"]["params"]);
+  }
+
+  /**
+   * The work board of a project: its tasks by column, its limits, and why nothing starts.
+   * `board/get`, needs the `read_events` scope.
+   */
+  async get(params: Methods["board/get"]["params"] | string): Promise<BoardInfo> {
+    return this.client.request("board/get", (typeof params === "string" ? { workspace: params } : params) as Methods["board/get"]["params"]);
+  }
+
+  /**
+   * How many tasks each project has in each column of its work board.
+   * `board/list`, needs the `read_events` scope.
+   */
+  async list(): Promise<BoardListResult> {
+    return this.client.request("board/list", {});
+  }
+
+  /**
+   * Put a task in the queue, back to the ideas, or accept it as done.
+   * `board/move_task`, needs the `send_turns` scope.
+   */
+  async moveTask(params: Methods["board/move_task"]["params"]): Promise<SharedTask> {
+    return this.client.request("board/move_task", params);
+  }
+
+  /**
+   * Turn picking up tasks on or off, and set the limits of a board.
+   * `board/set`, needs the `manage_schedules` scope.
+   */
+  async set(params: Methods["board/set"]["params"] | string): Promise<BoardInfo> {
+    return this.client.request("board/set", (typeof params === "string" ? { workspace: params } : params) as Methods["board/set"]["params"]);
   }
 }
 
@@ -1542,6 +1589,7 @@ export abstract class ClientApi implements Caller {
   readonly artifacts: Artifacts = new Artifacts(this);
   readonly attachments: Attachments = new Attachments(this);
   readonly attempts: Attempts = new Attempts(this);
+  readonly boards: Boards = new Boards(this);
   readonly changes: Changes = new Changes(this);
   readonly commands: Commands = new Commands(this);
   readonly config: Config = new Config(this);
@@ -1695,6 +1743,11 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "attempt/get": { client: "attempts.get" },
   "attempt/list": { client: "attempts.list" },
   "attempt/start": { client: "attempts.start" },
+  "board/edit_task": { client: "boards.editTask" },
+  "board/get": { client: "boards.get" },
+  "board/list": { client: "boards.list" },
+  "board/move_task": { client: "boards.moveTask" },
+  "board/set": { client: "boards.set" },
   "change/list": { client: "changes.list" },
   "command/list": { client: "commands.list", session: "commands.list" },
   "config/explain": { client: "config.explain", session: "config.explain" },

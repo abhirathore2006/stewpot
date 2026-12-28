@@ -156,8 +156,8 @@ the limits.
 It can serve commands, tools, hooks, guardrails, model providers, notification channels, speech to text, memory, telemetry and [panels](#panels-pages-and-results).
 Each has to be in the manifest, so the install shows all of them.
 
-**What it may ask for** is a list of its own, finer than the scopes of tokens: `sessions.read`, `sessions.send`, `sessions.start`, `files.read`, `memory`
-and `notify`. Each holds only for open sessions that have the plugin, and for their folders.
+**What it may ask for** is a list of its own, finer than the scopes of tokens: `sessions.read`, `sessions.send`, `sessions.start`, `files.read`, `memory`,
+`notify` and `tasks.add`. Each holds only for open sessions that have the plugin, and for their folders.
 
 Two that were planned are left out:
 

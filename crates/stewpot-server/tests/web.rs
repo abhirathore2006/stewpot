@@ -29,7 +29,7 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 23] = [
+const SCRIPTS: [(&str, &str); 24] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
@@ -46,6 +46,7 @@ const SCRIPTS: [(&str, &str); 23] = [
     ("/session.js", include_str!("../web/session.js")),
     ("/usage.js", include_str!("../web/usage.js")),
     ("/pages.js", include_str!("../web/pages.js")),
+    ("/board.js", include_str!("../web/board.js")),
     ("/attempts.js", include_str!("../web/attempts.js")),
     ("/agents.js", include_str!("../web/agents.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),
@@ -203,7 +204,7 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(scopes, json!(["read_events", "send_turns", "answer_approvals", "change_mode", "manage_config", "manage_schedules"]), "only the scopes the app needs");
     assert_eq!(call(&mut ws, "schedule/list", json!({})).await["result"]["schedules"], json!([]));
     // The app shows notifications, but where they go is set on the computer itself.
-    assert_eq!(call(&mut ws, "notification/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded", "plugin_message"], "notifications": []}));
+    assert_eq!(call(&mut ws, "notification/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded", "plugin_message", "board_stopped"], "notifications": []}));
     let set = call(&mut ws, "notification/set", json!({"webhook": {"url": "https://example.com/"}})).await;
     assert_eq!(common::err_code(&set).as_deref(), Some("forbidden"), "{set}");
 }

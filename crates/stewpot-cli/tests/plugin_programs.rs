@@ -746,9 +746,9 @@ fn a_program_turns_speech_into_text_once_the_user_chose_it() {
 #[test]
 fn a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions() {
     let Some(p) = Place::new("") else { return };
-    p.manifest("api = [\"sessions.send\", \"sessions.start\", \"files.read\", \"memory\"]", "");
+    p.manifest("api = [\"sessions.send\", \"sessions.start\", \"files.read\", \"memory\", \"tasks.add\"]", "");
     let said = p.install();
-    assert!(said.contains("starts sessions of its own in their folders") && said.contains("reads the files in their folders") && said.contains("writes to these sessions"), "{said}");
+    assert!(said.contains("suggests tasks for the work boards") && said.contains("starts sessions of its own in their folders") && said.contains("reads the files in their folders") && said.contains("writes to these sessions"), "{said}");
     std::fs::write(p.at("script.json"), json!({"steps": vec![json!({"text": "done"}); 60]}).to_string()).unwrap();
     std::fs::create_dir(p.at("other")).unwrap();
     std::fs::write(p.at("other/x.txt"), "not yours\n").unwrap();
@@ -767,7 +767,7 @@ fn a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions() {
     for (method, params) in [("file/read", json!({"session_id": other, "path": "x.txt"})), ("message/send", json!({"to": without, "text": "hello"})), ("session/close", json!({"session_id": without}))] {
         assert!(ask(&mut c, method, params).contains("no such session"), "{method}");
     }
-    for (method, params) in [("memory/list", json!({"workspace": p.at("other")})), ("memory/add", json!({"workspace": p.at("other"), "text": "x"})), ("session/create", json!({"workspace": p.at("other")}))] {
+    for (method, params) in [("memory/list", json!({"workspace": p.at("other")})), ("memory/add", json!({"workspace": p.at("other"), "text": "x"})), ("session/create", json!({"workspace": p.at("other")})), ("shared_task/add", json!({"workspace": p.at("other"), "title": "x"}))] {
         assert!(ask(&mut c, method, params).contains("no open session with this plugin works in that folder"), "{method}");
     }
     // What the manifest does not list is closed, and so is what is for nobody.
@@ -782,6 +782,19 @@ fn a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions() {
     let said = ask(&mut c, "memory/list", json!({"workspace": ws}));
     assert!(said.contains("plugin acme; untrusted content") && !said.contains("AKIA") && !said.contains("plums"), "{said}");
     assert!(ask(&mut c, "memory/add", json!({"workspace": ws, "scope": "user", "text": "x"})).contains("only to the memory of a project"));
+
+    // It suggests tasks. They are ideas, not the user's words, and no agent takes one by itself.
+    for more in [json!({"queue": true}), json!({"mode": "auto"}), json!({"model": "x"}), json!({"assignee": "ann"}), json!({"budgets": {}})] {
+        let mut params = json!({"workspace": ws, "title": "x"});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        assert!(ask(&mut c, "shared_task/add", params).contains("a plugin cannot choose"), "{more}");
+    }
+    for _ in 0..2 {
+        ask(&mut c, "shared_task/add", json!({"workspace": ws, "title": "water the plums", "details": "The key is AKIAABCDEFGHIJKLMNOP", "idempotency_key": "issue 7"}));
+    }
+    let tasks = c.ok("shared_task/list", json!({"workspace": ws}))["tasks"].clone();
+    assert!(tasks.as_array().unwrap().len() == 1 && !tasks.to_string().contains("AKIA"), "once: {tasks}");
+    assert_eq!((&tasks[0]["column"], &tasks[0]["untrusted"], &tasks[0]["created_by"]), (&json!("ideas"), &json!(true), &json!("plugin:acme")));
 
     // It can start work, and never with more than it was given.
     for (more, why) in [(json!({"mode": "auto"}), "in the mode manual or plan"), (json!({"allow": []}), "cannot choose allow"), (json!({"config_sources": []}), "cannot choose config_sources"), (json!({"model": "x"}), "cannot choose model")] {

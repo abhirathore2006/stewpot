@@ -27,6 +27,7 @@ use screen::Screen;
 pub use text::{clean, fit, reveal};
 use form::Reply;
 use view::{Action, App, Info, Key};
+pub use view::count;
 
 /// What to show.
 pub struct Start {
@@ -438,6 +439,10 @@ impl Ui {
                 } else {
                     self.app.table(&rows);
                 }
+            }
+            "board" => {
+                let b = serde_json::from_value(self.call("board/get", json!({"workspace": self.app.info.project()})).await?)?;
+                self.app.table(&crate::board::rows(&b));
             }
             "tasks" => {
                 let r = self.call("task/list", json!({"session_id": id})).await?;

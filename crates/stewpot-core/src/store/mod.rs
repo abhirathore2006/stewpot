@@ -95,6 +95,11 @@ pub trait Store: Send + Sync {
     /// between reading them and holding the log.
     fn open_log(&self, id: &SessionId) -> io::Result<Option<OpenedLog>>;
 
+    /// Whether a writer has the log open, asked once and without reading it. For what is shown and looked at again.
+    fn log_is_held(&self, id: &SessionId) -> io::Result<bool> {
+        Ok(self.open_log(id)?.is_none())
+    }
+
     /// The complete lines of a log, oldest first; none if it does not exist. Works while a
     /// writer has the log open. A line that was only partly written is left out.
     fn read_log(&self, id: &SessionId) -> io::Result<Vec<String>>;

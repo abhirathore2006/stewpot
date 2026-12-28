@@ -135,6 +135,11 @@ impl Store for FileStore {
         Ok(Some((Box::new(log), lines)))
     }
 
+    fn log_is_held(&self, id: &SessionId) -> io::Result<bool> {
+        let lock = self.session_dir(id)?.join("writer.lock");
+        Ok(lock.exists() && lock_file(&lock, 0)?.is_none())
+    }
+
     fn read_log(&self, id: &SessionId) -> io::Result<Vec<String>> {
         Ok(complete_lines(&self.session_dir(id)?.join("events.jsonl"))?.0)
     }

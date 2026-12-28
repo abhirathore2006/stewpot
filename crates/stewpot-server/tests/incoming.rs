@@ -373,6 +373,25 @@ async fn an_agent_gets_events_one_by_one_and_after_a_pause() {
 }
 
 #[tokio::test]
+async fn an_event_can_be_an_idea_that_nobody_works_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let addr = s.listen().await;
+    let ws = s.ws.display().to_string();
+    s.call("board/set", json!({"workspace": ws, "on": true})).await;
+    let (path, secret) = s.add("repo", WebhookSource::Github, WebhookTarget::Board { workspace: ws.clone() }, 60);
+    let body = format!("{{\"issue\":{{\"title\":\"Plums\\nfall\"}},\"more\":\"{}\"}}", "x".repeat(40_000));
+    assert_eq!(post(addr, &path, &github(&secret, "d1", "issues", &body), &body).await.0, 202);
+    assert!(s.reaches("repo", WebhookProgress::Done).await.session.is_none());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let all = s.call("board/get", json!({"workspace": ws})).await["tasks"].clone();
+    let t = &all[0];
+    assert!(all.as_array().unwrap().len() == 1 && t["details"].as_str().unwrap().starts_with("Sum up what happened."), "{t}");
+    assert_eq!((&t["title"], &t["column"], &t["untrusted"], &t["created_by"]), (&json!("Plums fall (issues)"), &json!("ideas"), &json!(true), &json!("webhook:repo")));
+    assert_eq!(s.model.calls(), 0);
+}
+
+#[tokio::test]
 async fn limits_hold_and_unwatched_auto_runs_need_a_sandbox() {
     let dir = tempfile::tempdir().unwrap();
     let s = open(dir.path());

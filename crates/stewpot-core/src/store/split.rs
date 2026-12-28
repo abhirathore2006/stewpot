@@ -164,6 +164,10 @@ impl Store for SplitStore {
         self.main.open_log(id)
     }
 
+    fn log_is_held(&self, id: &SessionId) -> io::Result<bool> {
+        self.main.log_is_held(id)
+    }
+
     fn read_log(&self, id: &SessionId) -> io::Result<Vec<String>> {
         self.main.read_log(id)
     }

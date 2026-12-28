@@ -482,6 +482,134 @@ export interface AttemptsInfo {
   task?: string | null;
 }
 
+/** `board/edit_task` parameters: change a task that nobody works on. What is absent stays as it is. */
+export interface BoardEditParams {
+  /** Task ID. */
+  id: string;
+  /** Tasks that must be done first. */
+  after?: string[] | null;
+  /** Limits of its own. Empty ones: the board's. */
+  budgets?: Budgets | null;
+  /** What the agent needs to know. */
+  details?: string | null;
+  /** Files and folders it is about. */
+  files?: string[] | null;
+  /** A mode stricter than the board's. */
+  mode?: Mode | null;
+  /** Model or `external/NAME`. Empty: the board's. */
+  model?: string | null;
+  /** Title. */
+  title?: string | null;
+}
+
+/** `board/get` parameters. */
+export interface BoardGetParams {
+  /** Workspace, absolute. */
+  workspace: string;
+}
+
+/** The work board of a project (WBD-1). */
+export interface BoardInfo {
+  /** Workspace. */
+  workspace: string;
+  /** The next task starts by itself when there is room. */
+  on: boolean;
+  /** A service runs that can start tasks. */
+  service: boolean;
+  /** Most tasks that work at once. */
+  slots: number;
+  /** Most tasks that wait for review before nothing new starts. */
+  review_limit: number;
+  /** Mode of its sessions. */
+  mode: Mode;
+  /** Limits of each task. */
+  budgets: Budgets;
+  /** Most tokens that all tasks may use in a day. */
+  day_tokens: number;
+  /** What its tasks used since midnight. */
+  used: Usage;
+  /** Tasks: the queue in its order, and the others oldest first. */
+  tasks: SharedTask[];
+  /** Most US dollars that all tasks may cost in a day. */
+  day_cost_usd?: number | null;
+  /** Model or `external/NAME`. None: what the configuration says. */
+  model?: string | null;
+  /** Why Stewpot stopped that until a person turns it on again. */
+  paused?: string | null;
+  /** Model calls since midnight whose cost is not known. */
+  unpriced?: number;
+  /** Why nothing starts at the moment, whatever is in the queue. */
+  waits?: string | null;
+}
+
+/** `board/list` result. */
+export interface BoardListResult {
+  /** Projects with tasks or a board, by path. */
+  boards: BoardSummary[];
+}
+
+/** `board/move_task` parameters. */
+export interface BoardMoveParams {
+  /** Task ID. */
+  id: string;
+  /**
+   * `ideas`, `queue` or `done`. A task gets to the others by itself. One that a session already worked on starts
+   * over from the queue, with a new session.
+   */
+  to: TaskColumn;
+  /** In the queue: the task that it comes before. Otherwise it is the last. */
+  before?: string | null;
+  /** To done: also when its session changed files that are not in the project. */
+  unmerged?: boolean;
+}
+
+/** `board/set` parameters. What is absent stays as it is. */
+export interface BoardSetParams {
+  /** Workspace, absolute. */
+  workspace: string;
+  /** Limits of each task. A limit that is left out gets the usual one or none. */
+  budgets?: Budgets | null;
+  /** Most US dollars in a day. 0 for no such limit. */
+  day_cost_usd?: number | null;
+  /** Most tokens that all tasks may use in a day. */
+  day_tokens?: number | null;
+  /** Mode of its sessions. Not `dangerous`, and `auto` needs the change_mode scope. */
+  mode?: Mode | null;
+  /** Model or `external/NAME`. Empty: what the configuration says. */
+  model?: string | null;
+  /**
+   * Start the next task by itself when there is room. Turning it on also ends a pause, and says that the person
+   * knows the project's settings as they are now.
+   */
+  on?: boolean | null;
+  /** Most tasks that wait for review, 1 to 50. */
+  review_limit?: number | null;
+  /** Most tasks that work at once, 1 to 16. */
+  slots?: number | null;
+}
+
+/** How many tasks a project has in each column. */
+export interface BoardSummary {
+  /** Workspace. */
+  workspace: string;
+  /** The next task starts by itself when there is room. */
+  on: boolean;
+  /** Ideas. */
+  ideas: number;
+  /** In the queue. */
+  queue: number;
+  /** Working. */
+  working: number;
+  /** Needing the user. */
+  needs_you: number;
+  /** Waiting for review. */
+  review: number;
+  /** Done. */
+  done: number;
+  /** Why Stewpot stopped that until a person turns it on again. */
+  paused?: string | null;
+}
+
 /** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
 export interface Budgets {
   /** Estimated cost in US dollars. */
@@ -3243,6 +3371,7 @@ export type NotificationType =
   | "budget_exceeded" // A budget or daily limit stopped an agent.
   | "agent_completed" // Work the user asked for is over, done or not, and it took a while.
   | "plugin_message" // The program of a plugin has something to say.
+  | "board_stopped" // The queue of a work board stopped, or one of its tasks did not work.
   | "test"; // Sent by `notification/test`.
 
 /** `notification/watching` parameters: what the user has before them now. */
@@ -4776,12 +4905,36 @@ export interface SharedTask {
   after?: string[];
   /** Agent it is meant for. */
   assignee?: string | null;
+  /** Limits of its own, instead of the board's. */
+  budgets?: Budgets | null;
+  /** Files that its session changed and that are not in the project yet. */
+  changed?: string[];
+  /** Checks that ran at the end, and whether each passed. */
+  checks?: TaskCheck[];
   /** Agent working on it. */
   claimed_by?: string | null;
+  /** Where it stands on the board. */
+  column?: TaskColumn;
   /** What the agent needs to know. */
   details?: string;
+  /** Files and folders it is about, from the project's root. Tasks about the same ones do not work at the same time. */
+  files?: string[];
+  /** A mode stricter than the board's. */
+  mode?: Mode | null;
+  /** Model or `external/NAME` that does it, instead of the board's. */
+  model?: string | null;
+  /** Other tasks whose sessions changed some of the same files. */
+  overlaps?: string[];
   /** Its result, once done. */
   result?: string | null;
+  /** The session that the queue started for it. */
+  session_id?: SessionId | null;
+  /** It says so little that the result is often not what was meant. */
+  short?: boolean;
+  /** Somebody other than the user wrote some of it. */
+  untrusted?: boolean;
+  /** Why it is there: what it waits for, or what went wrong. */
+  why?: string | null;
 }
 
 /** `shared_task/add` parameters. */
@@ -4794,10 +4947,20 @@ export interface SharedTaskAddParams {
   after?: string[];
   /** Agent it is meant for. It is told when the task is ready. */
   assignee?: string | null;
+  /** Limits of its own, instead of the board's. */
+  budgets?: Budgets | null;
   /** What the agent needs to know. */
   details?: string;
+  /** Files and folders it is about, from the project's root. */
+  files?: string[];
   /** A program wrote it, not the user. Agents then treat it as untrusted content. */
   from_program?: boolean;
+  /** A mode stricter than the board's. */
+  mode?: Mode | null;
+  /** Model or `external/NAME` that does it, instead of the board's. */
+  model?: string | null;
+  /** Put it at the end of the queue. Not together with `from_program`: only a person decides that. */
+  queue?: boolean;
 }
 
 /** `shared_task/list` parameters. */
@@ -4832,6 +4995,26 @@ export type StopReason =
   | "stop_sequence" // Hit a stop sequence.
   | "refusal" // The provider refused.
   | "other"; // Anything else.
+
+/** A check that ran when a task was finished. */
+export interface TaskCheck {
+  /** Its name. */
+  name: string;
+  /** It passed. */
+  passed: boolean;
+}
+
+/**
+ * Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session
+ * or agent does.
+ */
+export type TaskColumn =
+  | "ideas" // Suggested, or not ready. Nothing starts it.
+  | "queue" // It starts when there is room.
+  | "working" // Something works on it now.
+  | "needs_you" // It waits for an answer, or did not work.
+  | "review" // Finished, and nobody accepted it yet.
+  | "done"; // A person accepted it or put it away, or it was finished where there is no board.
 
 /** A background task. */
 export interface TaskInfo {
@@ -5406,6 +5589,11 @@ export interface Methods {
   "attempt/get": { params: AttemptGetParams; result: AttemptsInfo };
   "attempt/list": { params: AttemptListParams; result: AttemptListResult };
   "attempt/start": { params: AttemptStartParams & IdempotencyKey; result: AttemptsInfo };
+  "board/edit_task": { params: BoardEditParams & IdempotencyKey; result: SharedTask };
+  "board/get": { params: BoardGetParams; result: BoardInfo };
+  "board/list": { params: Empty; result: BoardListResult };
+  "board/move_task": { params: BoardMoveParams & IdempotencyKey; result: SharedTask };
+  "board/set": { params: BoardSetParams & IdempotencyKey; result: BoardInfo };
   "change/list": { params: ChangeListParams; result: ChangeListResult };
   "command/list": { params: CommandListParams; result: CommandListResult };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
@@ -5536,6 +5724,11 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "attempt/get": "read_events",
   "attempt/list": "read_events",
   "attempt/start": "send_turns",
+  "board/edit_task": "send_turns",
+  "board/get": "read_events",
+  "board/list": "read_events",
+  "board/move_task": "send_turns",
+  "board/set": "manage_schedules",
   "change/list": "manage_config",
   "command/list": "read_events",
   "config/explain": "manage_config",

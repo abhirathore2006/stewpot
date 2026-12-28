@@ -212,6 +212,17 @@ stewpot schedules change nightly --allow "command:cargo test" --allow "write:wor
 An agent can propose a schedule. You are always asked, also in auto and dangerous mode, and its runs can do no more than the
 session it came from. [Times, clock changes, rules and pausing](docs/notifications.md#times-in-schedules).
 
+### A queue of tasks
+
+```sh
+stewpot board add "Round the total" --details "total() in src/cart.py has to round to 2 decimals." --file src/cart.py
+stewpot board on          # tasks start by themselves while the service runs, two at once at first
+stewpot board             # what works, waits, needs you or is to review
+```
+
+Each task gets a session with its own copy of the project, and nothing comes back before you bring it back. When three tasks wait for your
+review, nothing new starts. [The work board](docs/work-board.md), also in the web and desktop apps.
+
 ### Working together
 
 ```sh
@@ -629,7 +640,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/attachments.md` | Pictures and PDFs in a request: how to add them, limits, what a model gets, where they are kept |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/attempts.md` | One task for several models or agents at once, compared side by side |
-| `docs/work-board.md` | The design of a queue of tasks and a view of where each stands; not built yet |
+| `docs/work-board.md` | The work board: a queue of tasks, a view of where each stands, and what starts the next one |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
 | `docs/evaluation.md` | Tasks with checks, how results are compared, and what an agent can and cannot fake |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |

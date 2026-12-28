@@ -17,6 +17,7 @@ pub mod attachments;
 mod attempts;
 pub mod backup;
 pub mod shared_tasks;
+pub(crate) mod board;
 pub mod checkpoint;
 pub mod client_hooks;
 mod changes;

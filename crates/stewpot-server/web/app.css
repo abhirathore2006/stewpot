@@ -97,6 +97,21 @@ a.tag:hover { border-color: var(--quiet); }
 .entry > :first-child { min-width: 0; }
 .entry > :last-child:not(:first-child) { flex: none; }
 
+/* The board: as many columns as fit, and the others by scrolling to the side. */
+.page.wide-page { max-width: none; }
+.board-state { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; justify-content: space-between; align-items: baseline; margin: -.5rem 0 1rem; }
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(13rem, 1fr); gap: 1rem; overflow-x: auto; align-items: start; padding: 0 .25rem 1rem; margin: 0 -.25rem; }
+.lane { display: grid; gap: .5rem; align-content: start; min-height: 12rem; min-width: 0; }
+.lane h2 { font-size: 1rem; border-bottom: 2px solid var(--line); padding-bottom: .375rem; }
+.lane ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.card { display: grid; gap: .375rem; padding: .75rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.card[draggable=true] { cursor: grab; }
+.card.hot-edge { border-color: var(--ember-edge); }
+.card h3 { font-size: .9375rem; }
+.card .tags { display: flex; flex-wrap: wrap; gap: .25rem; }
+.card-foot { display: flex; justify-content: space-between; align-items: center; min-height: 2rem; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+
 /* Team: who leads whom reads as a tree. */
 .agent { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr) auto auto; gap: .25rem .875rem; align-items: center; margin-left: calc(var(--depth, 0) * 1.75rem); }
 .agent small { font: 400 .875rem system-ui, sans-serif; }
@@ -547,6 +562,9 @@ dt { font-weight: 600; margin-bottom: .125rem; }
 }
 @media (max-width: 60rem) { .part span { display: none; } }
 @media (max-width: 47.99rem) {
+  .board { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); overflow: visible; }
+  .lane { min-height: 0; }
+  .lane.vacant { display: none; }
   html, html[data-text=small] { font-size: 100%; }
   .not-phone, .only-wide { display: none !important; }
   .only-phone { display: inline-flex; }

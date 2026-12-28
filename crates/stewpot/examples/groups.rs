@@ -157,6 +157,14 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     let todo = SharedTaskAddParams { workspace: workspace.into(), title: "Pick the plums".into(), details: "The ripe ones.".into(), ..Default::default() };
     let todo = client.shared_tasks().add(todo).await?;
     client.shared_tasks().remove(todo.id).await?;
+    // -- boards
+    client.boards().set(BoardSetParams { workspace: workspace.into(), slots: Some(1), ..Default::default() }).await?;
+    let next = SharedTaskAddParams { workspace: workspace.into(), title: "Water the plums".into(), details: "All three trees.".into(), queue: true, ..Default::default() };
+    let next = client.shared_tasks().add(next).await?;
+    for t in client.boards().get(workspace).await?.tasks {
+        said.push(format!("{} {:?} {}", t.title, t.column, t.why.unwrap_or_default()));
+    }
+    client.boards().move_task(BoardMoveParams { id: next.id, to: TaskColumn::Done, before: None, unmerged: false }).await?;
     // -- schedules
     let nightly = ScheduleSpec {
         name: "nightly".into(),

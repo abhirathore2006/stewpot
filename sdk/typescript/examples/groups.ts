@@ -116,6 +116,11 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- shared_tasks
   const todo = await client.sharedTasks.add({ workspace, title: "Pick the plums", details: "The ripe ones." });
   await client.sharedTasks.remove(todo.id);
+  // -- boards
+  await client.boards.set({ workspace, slots: 1 });
+  const next = await client.sharedTasks.add({ workspace, title: "Water the plums", details: "All three trees.", queue: true });
+  for (const t of (await client.boards.get({ workspace })).tasks) console.log(t.title, t.column, t.why);
+  await client.boards.moveTask({ id: next.id, to: "done" });
   // -- schedules
   await client.schedules.create({ name: "nightly", when: "cron:0 7 * * *", time_zone: "Europe/Berlin", prompt: "Look for dead links.", workspace });
   await client.schedules.pause("nightly");

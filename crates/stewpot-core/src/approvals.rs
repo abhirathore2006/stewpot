@@ -71,12 +71,12 @@ fn open_in(meta: &SessionMeta, events: Vec<Event>) -> Vec<ApprovalInfo> {
 
 /// Open requests of a session that another process runs and takes answers for: the service, or one
 /// that works for a program.
-fn elsewhere(rt: &Runtime, meta: &SessionMeta) -> Vec<ApprovalInfo> {
+fn elsewhere(rt: &Runtime, meta: &SessionMeta, held: fn(&Runtime, &SessionMeta) -> bool) -> Vec<ApprovalInfo> {
     if !running(rt, meta) {
         return vec![];
     }
     let open = open_in(meta, rt.events(&meta.session_id).unwrap_or_default());
-    if open.is_empty() || !held_elsewhere(rt, meta) {
+    if open.is_empty() || !held(rt, meta) {
         return vec![];
     }
     open
@@ -91,6 +91,16 @@ fn running(rt: &Runtime, meta: &SessionMeta) -> bool {
 /// an answer.
 fn held_elsewhere(rt: &Runtime, meta: &SessionMeta) -> bool {
     running(rt, meta) && matches!(rt.store.open_log(&meta.session_id), Ok(None))
+}
+
+/// The same for what is only shown: it does not wait to be sure.
+pub(crate) fn seen_elsewhere(rt: &Runtime, meta: &SessionMeta) -> bool {
+    running(rt, meta) && rt.store.log_is_held(&meta.session_id).unwrap_or(false)
+}
+
+/// Whether a session asks for permission, open here or in another process.
+pub(crate) fn asks(rt: &Runtime, meta: &SessionMeta) -> bool {
+    rt.live(&meta.session_id).map_or_else(|| !elsewhere(rt, meta, seen_elsewhere).is_empty(), |s| !lock(&s.approvals).is_empty())
 }
 
 /// Every open request the client may see, oldest first.
@@ -109,7 +119,7 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> Result<Vec<Approval
         all.extend(asked.filter(|a| open.contains_key(&a.request_id) && seen.insert(a.request_id.clone())));
     }
     for m in rt.all_meta().iter().filter(|m| client.may_see(&m.owner, &m.session_id)) {
-        all.extend(elsewhere(rt, m));
+        all.extend(elsewhere(rt, m, seen_elsewhere));
     }
     all.sort_by(|a, b| a.requested_at.cmp(&b.requested_at));
     Ok(all)
@@ -119,7 +129,7 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> Result<Vec<Approval
 pub(crate) async fn respond(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalRespondParams) -> Result<(), RpcError> {
     let gone = || RpcError::not_found("no open approval request with that ID");
     let meta = rt.meta(&r.session_id).filter(|m| client.may_see(&m.owner, &m.session_id));
-    if meta.as_ref().is_some_and(|m| elsewhere(rt, m).iter().any(|a| a.request_id == r.request_id)) {
+    if meta.as_ref().is_some_and(|m| elsewhere(rt, m, held_elsewhere).iter().any(|a| a.request_id == r.request_id)) {
         return leave(rt, r).await;
     }
     // Answered already, or too late. Going on would only say that the service has the session.

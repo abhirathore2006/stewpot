@@ -484,6 +484,7 @@ program gets. It cannot take the keyboard by itself. The file is part of what yo
 | `files.read` | List, find and read files that the agent may read |
 | `memory` | Read what is remembered of a project, and add to it, 60 times in an hour. Not what is remembered of you |
 | `notify` | Send you a notification, 6 in an hour, which starts with the plugin's name. Only from the service |
+| `tasks.add` | Suggest tasks for the [work board](work-board.md) of their folders, 60 in an hour. They are ideas marked as untrusted, and nothing works on one before you queue it. With an `idempotency_key` the same is added once |
 
 It can never answer an approval or a question, change a mode or a setting, or see tokens and keys.
 

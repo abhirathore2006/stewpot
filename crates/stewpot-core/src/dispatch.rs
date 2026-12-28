@@ -439,7 +439,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(crate::agents::lead(rt, client, &r.name, r.lead)?)
         }
         "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
-        "shared_task/list" | "shared_task/add" | "shared_task/release" | "shared_task/remove" if client.sessions.is_some() => {
+        "shared_task/list" | "shared_task/add" | "shared_task/release" | "shared_task/remove" | "board/list" | "board/get" | "board/set" | "board/move_task" | "board/edit_task" if client.sessions.is_some() => {
             Err(RpcError::forbidden("this client is limited to some sessions"))
         }
         m if m.starts_with("artifact/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
@@ -494,13 +494,14 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "masking/try" => ok(masking_try(rt, client, params(p)?)?),
         "shared_task/list" => {
             let r: SharedTaskListParams = params(p)?;
-            ok(SharedTaskListResult { tasks: crate::shared_tasks::list(rt, &client.owner, r.workspace.map(real).as_deref()) })
+            ok(SharedTaskListResult { tasks: crate::board::listed(rt, &client.owner, r.workspace.map(real).as_deref()) })
         }
         "shared_task/add" => {
             let mut r: SharedTaskAddParams = params(p)?;
             let from_program = r.from_program;
             let by = if from_program { "a program" } else { "user" };
             r.workspace = real(r.workspace);
+            r.mode = if r.queue { crate::board::held(client, r.mode) } else { r.mode };
             if let Some(a) = r.assignee.as_deref().filter(|a| crate::messaging::resolve(rt, &client.owner, a).is_none()) {
                 return Err(RpcError::not_found(format!("there is no agent {a}")));
             }
@@ -508,13 +509,24 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             if start {
                 crate::shared_tasks::tell(rt, &client.owner, by, 0, &t).await;
             }
-            ok(t)
+            ok(crate::board::one(rt, &client.owner, &t.id)?)
         }
         "shared_task/release" => ok(crate::shared_tasks::release(rt, &client.owner, None, &params::<SharedTaskRef>(p)?.id, None, |_| true)?),
         "shared_task/remove" => {
-            crate::shared_tasks::remove(rt, &client.owner, &params::<SharedTaskRef>(p)?.id)?;
+            let r: SharedTaskRef = params(p)?;
+            crate::board::let_go(rt, &client.owner, &r.id).await?;
+            crate::shared_tasks::remove(rt, &client.owner, &r.id)?;
             ok(Empty {})
         }
+        "board/list" => ok(crate::board::summaries(rt, &client.owner)),
+        "board/get" => ok(crate::board::get(rt, &client.owner, &real(params::<BoardGetParams>(p)?.workspace)).await?),
+        "board/set" => {
+            let mut r: BoardSetParams = params(p)?;
+            r.workspace = real(r.workspace);
+            ok(crate::board::set(rt, client, r).await?)
+        }
+        "board/move_task" => ok(crate::board::put(rt, client, params(p)?).await?),
+        "board/edit_task" => ok(crate::board::edit(rt, client, params(p)?)?),
         "agent/team" => ok(crate::team::list(rt, client)),
         "agent/pause" => ok(crate::team::set_state(rt, client, params(p)?, AgentState::Paused).await?),
         "agent/resume" => ok(crate::team::set_state(rt, client, params(p)?, AgentState::Active).await?),

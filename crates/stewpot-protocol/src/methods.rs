@@ -94,7 +94,7 @@ macro_rules! methods {
 pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
-    "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove",
+    "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove", "board/set", "board/move_task", "board/edit_task",
     "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send", "attempt/start",
 ];
 
@@ -1798,14 +1798,16 @@ pub enum NotificationType {
     AgentCompleted,
     /// The program of a plugin has something to say.
     PluginMessage,
+    /// The queue of a work board stopped, or one of its tasks did not work.
+    BoardStopped,
     /// Sent by `notification/test`.
     Test,
 }
 
 impl NotificationType {
     /// Every kind the user can choose.
-    pub const CHOICES: [NotificationType; 6] =
-        [NotificationType::PermissionPrompt, NotificationType::AgentNeedsInput, NotificationType::ScheduledRunFailed, NotificationType::BudgetExceeded, NotificationType::AgentCompleted, NotificationType::PluginMessage];
+    pub const CHOICES: [NotificationType; 7] =
+        [NotificationType::PermissionPrompt, NotificationType::AgentNeedsInput, NotificationType::ScheduledRunFailed, NotificationType::BudgetExceeded, NotificationType::AgentCompleted, NotificationType::PluginMessage, NotificationType::BoardStopped];
 
     /// The kinds sent unless the user chose others: all but finished work.
     pub fn usual() -> Vec<NotificationType> {
@@ -1821,6 +1823,7 @@ impl NotificationType {
             NotificationType::BudgetExceeded => "budget_exceeded",
             NotificationType::AgentCompleted => "agent_completed",
             NotificationType::PluginMessage => "plugin_message",
+            NotificationType::BoardStopped => "board_stopped",
             NotificationType::Test => "test",
         }
     }
@@ -1834,6 +1837,7 @@ impl NotificationType {
             NotificationType::BudgetExceeded => "notification.budget_exceeded",
             NotificationType::AgentCompleted => "notification.agent_completed",
             NotificationType::PluginMessage => "notification.plugin_message",
+            NotificationType::BoardStopped => "notification.board_stopped",
             NotificationType::Test => "notification.test",
         }
     }
@@ -2293,8 +2297,28 @@ pub enum SharedTaskState {
     Done,
 }
 
+/// Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session
+/// or agent does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskColumn {
+    /// Suggested, or not ready. Nothing starts it.
+    #[default]
+    Ideas,
+    /// It starts when there is room.
+    Queue,
+    /// Something works on it now.
+    Working,
+    /// It waits for an answer, or did not work.
+    NeedsYou,
+    /// Finished, and nobody accepted it yet.
+    Review,
+    /// A person accepted it or put it away, or it was finished where there is no board.
+    Done,
+}
+
 /// A task on the list that named agents in one workspace share.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SharedTask {
     /// ID, such as `t7`.
     pub id: String,
@@ -2323,10 +2347,55 @@ pub struct SharedTask {
     pub created_by: String,
     /// Creation time, RFC 3339.
     pub created_at: String,
+    /// Where it stands on the board.
+    #[serde(default)]
+    pub column: TaskColumn,
+    /// Why it is there: what it waits for, or what went wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Somebody other than the user wrote some of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
+    /// Files and folders it is about, from the project's root. Tasks about the same ones do not work at the same time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Model or `external/NAME` that does it, instead of the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A mode stricter than the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Limits of its own, instead of the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<Budgets>,
+    /// The session that the queue started for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// Files that its session changed and that are not in the project yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// Other tasks whose sessions changed some of the same files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<String>,
+    /// Checks that ran at the end, and whether each passed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<TaskCheck>,
+    /// It says so little that the result is often not what was meant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
+}
+
+/// A check that ran when a task was finished.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskCheck {
+    /// Its name.
+    pub name: String,
+    /// It passed.
+    pub passed: bool,
 }
 
 /// `shared_task/add` parameters.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SharedTaskAddParams {
     /// Workspace, absolute.
     pub workspace: String,
@@ -2344,6 +2413,21 @@ pub struct SharedTaskAddParams {
     /// A program wrote it, not the user. Agents then treat it as untrusted content.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_program: bool,
+    /// Files and folders it is about, from the project's root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Model or `external/NAME` that does it, instead of the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A mode stricter than the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Limits of its own, instead of the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<Budgets>,
+    /// Put it at the end of the queue. Not together with `from_program`: only a person decides that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue: bool,
 }
 
 /// `shared_task/list` parameters.
@@ -2355,7 +2439,7 @@ pub struct SharedTaskListParams {
 }
 
 /// `shared_task/list` result.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SharedTaskListResult {
     /// Tasks, oldest first.
     pub tasks: Vec<SharedTask>,
@@ -2366,6 +2450,162 @@ pub struct SharedTaskListResult {
 pub struct SharedTaskRef {
     /// Task ID.
     pub id: String,
+}
+
+// ------------------------------------------------------------------ work board
+
+/// The work board of a project (WBD-1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardInfo {
+    /// Workspace.
+    pub workspace: String,
+    /// The next task starts by itself when there is room.
+    pub on: bool,
+    /// Why Stewpot stopped that until a person turns it on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
+    /// Why nothing starts at the moment, whatever is in the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
+    /// A service runs that can start tasks.
+    pub service: bool,
+    /// Most tasks that work at once.
+    pub slots: u32,
+    /// Most tasks that wait for review before nothing new starts.
+    pub review_limit: u32,
+    /// Model or `external/NAME`. None: what the configuration says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Mode of its sessions.
+    pub mode: Mode,
+    /// Limits of each task.
+    pub budgets: Budgets,
+    /// Most tokens that all tasks may use in a day.
+    pub day_tokens: u64,
+    /// Most US dollars that all tasks may cost in a day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_cost_usd: Option<f64>,
+    /// What its tasks used since midnight.
+    pub used: Usage,
+    /// Model calls since midnight whose cost is not known.
+    #[serde(default)]
+    pub unpriced: u32,
+    /// Tasks: the queue in its order, and the others oldest first.
+    pub tasks: Vec<SharedTask>,
+}
+
+/// `board/get` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardGetParams {
+    /// Workspace, absolute.
+    pub workspace: String,
+}
+
+/// How many tasks a project has in each column.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardSummary {
+    /// Workspace.
+    pub workspace: String,
+    /// The next task starts by itself when there is room.
+    pub on: bool,
+    /// Why Stewpot stopped that until a person turns it on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
+    /// Ideas.
+    pub ideas: u32,
+    /// In the queue.
+    pub queue: u32,
+    /// Working.
+    pub working: u32,
+    /// Needing the user.
+    pub needs_you: u32,
+    /// Waiting for review.
+    pub review: u32,
+    /// Done.
+    pub done: u32,
+}
+
+/// `board/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardListResult {
+    /// Projects with tasks or a board, by path.
+    pub boards: Vec<BoardSummary>,
+}
+
+/// `board/set` parameters. What is absent stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardSetParams {
+    /// Workspace, absolute.
+    pub workspace: String,
+    /// Start the next task by itself when there is room. Turning it on also ends a pause, and says that the person
+    /// knows the project's settings as they are now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
+    /// Most tasks that work at once, 1 to 16.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
+    /// Most tasks that wait for review, 1 to 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_limit: Option<u32>,
+    /// Model or `external/NAME`. Empty: what the configuration says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Mode of its sessions. Not `dangerous`, and `auto` needs the change_mode scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Limits of each task. A limit that is left out gets the usual one or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<Budgets>,
+    /// Most tokens that all tasks may use in a day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_tokens: Option<u64>,
+    /// Most US dollars in a day. 0 for no such limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_cost_usd: Option<f64>,
+}
+
+/// `board/move_task` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardMoveParams {
+    /// Task ID.
+    pub id: String,
+    /// `ideas`, `queue` or `done`. A task gets to the others by itself. One that a session already worked on starts
+    /// over from the queue, with a new session.
+    pub to: TaskColumn,
+    /// In the queue: the task that it comes before. Otherwise it is the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// To done: also when its session changed files that are not in the project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmerged: bool,
+}
+
+/// `board/edit_task` parameters: change a task that nobody works on. What is absent stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardEditParams {
+    /// Task ID.
+    pub id: String,
+    /// Title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What the agent needs to know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    /// Tasks that must be done first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<String>>,
+    /// Files and folders it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// Model or `external/NAME`. Empty: the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A mode stricter than the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Limits of its own. Empty ones: the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<Budgets>,
 }
 
 // ------------------------------------------------------------------ artifacts
@@ -2982,6 +3222,11 @@ methods! {
     SharedTaskAdd = "shared_task/add", Some(Scope::SendTurns), SharedTaskAddParams => SharedTask;
     SharedTaskRelease = "shared_task/release", Some(Scope::SendTurns), SharedTaskRef => SharedTask;
     SharedTaskRemove = "shared_task/remove", Some(Scope::SendTurns), SharedTaskRef => Empty;
+    BoardList = "board/list", Some(Scope::ReadEvents), Empty => BoardListResult;
+    BoardGet = "board/get", Some(Scope::ReadEvents), BoardGetParams => BoardInfo;
+    BoardSet = "board/set", Some(Scope::ManageSchedules), BoardSetParams => BoardInfo;
+    BoardMove = "board/move_task", Some(Scope::SendTurns), BoardMoveParams => SharedTask;
+    BoardEdit = "board/edit_task", Some(Scope::SendTurns), BoardEditParams => SharedTask;
     AgentTeam = "agent/team", Some(Scope::ReadEvents), Empty => TeamListResult;
     AgentPause = "agent/pause", Some(Scope::SendTurns), AgentStateParams => AgentInfo;
     AgentResume = "agent/resume", Some(Scope::SendTurns), AgentStateParams => AgentInfo;

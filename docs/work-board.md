@@ -1,8 +1,15 @@
-# The work board: the design
+# The work board
 
 A queue of tasks, and a view of where each stands. You write down what is to be done, Stewpot starts the next task when there is room,
-and the cards move as the sessions do. **It is not built yet.** [capabilities.md](capabilities.md#work-board) says so for each
-requirement (WBD-1 to WBD-12).
+and the cards move as the sessions do. The requirements are WBD-1 to WBD-12, with their tests in [capabilities.md](capabilities.md#work-board).
+
+```sh
+stewpot board add "Round the total" --details "total() in src/cart.py has to round to 2 decimals." --file src/cart.py
+stewpot board set --slots 2 --review 3 --day-cost 5
+stewpot board on          # from now on, tasks start by themselves while the service runs
+stewpot board             # what works, waits, needs you or is to review
+stewpot board done t1     # accept it
+```
 
 ## What it is for
 
@@ -29,41 +36,44 @@ For one quick task a session is simpler, and the board stays out of the way: it 
 
 | Column | What is in it | Gets there by |
 | --- | --- | --- |
-| **Ideas** | Suggestions, and what is not ready | Anybody: you, an agent, a plugin, a webhook |
-| **Queue** | What may start, in your order | You only |
+| **Ideas** | Suggestions, and what is not ready | Anybody: you, an agent, a [plugin](hooks-and-plugins.md#a-program-that-goes-on-running), a [webhook](webhooks.md) |
+| **Queue** | What may start, in your order. Also what you gave to a named agent, which takes it when it is free | You only |
 | **Working** | A session works on it | Stewpot, when it starts one |
 | **Needs you** | It waits for an approval or an answer, or it failed | The session |
 | **Review** | The turn is over, and there are changes or an answer to look at | The session |
 | **Done** | You accepted it, or put it away | You only |
 
-A card can be moved by hand between Ideas and Queue, within the Queue, and to Done. Everything else is what happened.
+A card can be moved by hand between Ideas and Queue, within the Queue, and to Done. Everything else is what happened. One that ended can go back to the
+Queue: it then starts over in a new session, and the old one stays. Accepting a task whose session changed files that are not in the project asks you first,
+and so does one whose copy cannot be compared at the moment.
 
 ## Picking up the next task
 
-Stewpot does that itself, when something changes: a task ended, an answer came, a limit was raised, a day began. No model decides it, so
-waiting costs nothing. From the top of the queue it takes the first task that can start:
+The service does that, about once a second. No model decides it, so waiting costs nothing. From the top of the queue it takes the first task that can start:
 
 1. A slot is free. There are two at first.
 2. Review has room. It holds three at first.
-3. The tasks it comes after are done.
-4. No running task names the same files, where the tasks say which they are about. Files that a running session has changed count too.
-5. The budget of the day is not used up.
-6. The provider of its model does not refuse requests at the moment.
-7. There is room on the disk for another copy.
+3. The budget of the day is not used up: 25 million tokens at first, and an amount of money if you set one.
+4. 5 GB are free on the disk.
+5. The tasks it comes after are done, which means that you accepted them.
+6. No task that works, or waits for an answer in the middle of its work, is about the same files. Files that its session has changed count too. So do
+   changes that wait in Review or Needs you, as a task that starts now would not see them. This is only looked at for a task that says which files it is about.
+7. The provider of its model does not refuse requests at the moment.
 
-The first, second, fifth and seventh stop the whole queue, the others only that task. Each waiting card says why it waits, such as
-"Review is full (3 of 3)" or "after t4".
+The first four stop the whole queue, the others only that task. Each waiting card says why it waits, such as "Review is full (3 of 3)" or "after t4".
 
-A task that needs you gives up its slot, so that others go on. When you answered, it is first in line for the next one.
+A task that asks you something gives up its slot, so that others go on. When you have answered, it goes on at once, so for a while one more than the number of
+slots can work. What a subagent of its session asks counts as asked by the task, and the task works while one of them does.
 
-**When it does not work:** a connection that broke or a restart is tried once more. A wrong result, a failed check or a refusal is not, as that
-mostly costs the same again; the card goes to Needs you with the reason. After three failures in a row the queue pauses and tells you.
+**When it does not work:** after a fault such as a connection that broke, the session is told to go on, once. A wrong result, a failed check or a refusal is not tried again, as that
+mostly costs the same; the card goes to Needs you with the reason. After three failures in a row the queue pauses and tells you. After a restart of the service, sessions go on where they were.
 
 ## What a task has
 
-A title and what the agent needs to know, and if you like: the tasks it comes after, the files it is about, the agent, model or external
-harness that does it, a mode, a budget, and what has to pass. What is not given comes from the board of the project. With no more than a
-title, the board says that a task so short often comes back wrong, and starts it all the same if you want.
+A title and what the agent needs to know, and if you like: the tasks it comes after, the files it is about, a model or
+[external agent](external-agents.md), a stricter mode, and a budget. What is not given comes from the board of the project. A task without a budget gets
+5 million tokens. What has to pass are the [checks](checks.md) of the project; how they went is on the card. With no more than a short title, the board says
+that such a task often comes back wrong, and starts it all the same if you want.
 
 ## What holds it
 
@@ -73,12 +83,14 @@ title, the board says that a task so short often comes back wrong, and starts it
 - Nothing is approved because it was queued. A task that asks waits in Needs you.
 - Picking up is off until you turn it on for a project, stops with one button, and is off after the project's rules changed until you
   looked at them.
-- Agents and plugins see the board of their project. They add ideas and nothing else.
+- Agents see the tasks of their project. They and other programs add ideas, and what a plugin or a webhook suggested no agent takes by itself.
+- Text of others keeps its mark, also when you queue it: the session that gets it counts as one that read [untrusted content](untrusted-content.md).
+- Whoever turns a board on needs the scopes `manage_schedules` and `send_turns`, and `change_mode` for auto mode. Without that one, what is put in the queue runs in manual mode at most.
 
 ## Where it is
 
-In the web and desktop apps as columns with a narrow form for phones, in the terminal as a list by column, as `stewpot board` on the command line,
-and in the three SDKs. It needs the service, as something has to be there when a slot gets free.
+Under Board in the web and desktop apps, where cards can be dragged and every move is also a button; as `/board` in the terminal; as `stewpot board` on the command line;
+and in the three SDKs as `boards` and `shared_tasks`. Tasks start only while the service runs, as something has to be there when a slot gets free.
 
 ## Not in it
 
