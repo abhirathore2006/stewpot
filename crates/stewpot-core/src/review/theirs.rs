@@ -1,7 +1,7 @@
 //! Where agents can write, and what of the user's settings lies there or leads there (REV-12). Git and ssh
 //! run outside the sandbox for a push, so neither a setting nor a program may come from such a place.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,8 +83,32 @@ impl Theirs {
         None
     }
 
-    /// What a command line names of these places. A name without a folder is looked for on the `PATH`,
-    /// which has none of them. What a script does in its turn, or a variable holds, is not known.
+    /// The program that a shell starts for a name: the first in these folders. When that one is in such a
+    /// place, or a link there leads to one, it is refused, as a later one is not what would run. That counts
+    /// also for one that is not there yet, or cannot be started now.
+    pub fn program(&self, name: &str, path: &OsStr) -> Result<Option<PathBuf>, String> {
+        for p in std::env::split_paths(path).map(|d| d.join(name)) {
+            if fs::symlink_metadata(&p).is_err() {
+                continue;
+            }
+            if let Some(why) = self.has(&p) {
+                return Err(format!("the first {} on the PATH is, or leads to a place, {}", file_shown(name), self.says(&p, why)));
+            }
+            if runs(&p) {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a command line starts by its name alone that comes from these places. It is not known which of
+    /// the words is a program, so all are looked for.
+    pub fn started(&self, command: &str, path: &OsStr) -> Option<String> {
+        names(command).iter().find_map(|n| self.program(n, path).err())
+    }
+
+    /// What a command line names of these places by a path. What a script does in its turn, or a variable
+    /// holds, is not known.
     pub fn named(&self, command: &str, home: &Path) -> Option<String> {
         paths(command, home).into_iter().find_map(|p| Some(self.says(&p, self.has(&p)?)))
     }
@@ -133,28 +157,53 @@ pub(in crate::review) fn words(line: &str) -> Vec<String> {
     out
 }
 
-/// Every path from the root or the home folder that a command line names, also inside a command that is
-/// one word of it. Rather one too many than one too few.
-fn paths(line: &str, home: &Path) -> Vec<PathBuf> {
+fn runs(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    p.is_file()
+}
+
+/// The words of a command line, and of each command that is one word of it.
+fn all_words(line: &str) -> Vec<String> {
     let (mut out, mut lines) = (vec![], vec![line.to_string()]);
     while let Some(line) = lines.pop() {
         for w in words(&line) {
-            // As in `-F/a`, `--file=/a`, `!/a` and `PATH=/a:/b`.
-            let starts = w.char_indices().filter(|(n, c)| *n == 0 || matches!(c, '/' | '~' | '$' | '%') && (w[..*n].ends_with(['=', ':', ',', '!']) || w.starts_with('-') && !w[..*n].contains(['/', '~', '$', '%'])));
-            for (n, _) in starts {
-                let from = &w[n..];
-                for p in [from, from.split([':', ',']).next().unwrap_or_default()] {
-                    let at = ["~", "$HOME", "${HOME}", "%d"].iter().find_map(|h| p.strip_prefix(h)).filter(|r| r.is_empty() || r.starts_with('/'));
-                    match at {
-                        Some(rest) => out.push(home.join(rest.trim_start_matches('/'))),
-                        None if p.starts_with('/') => out.push(p.into()),
-                        None => {}
-                    }
-                }
-            }
             // Shorter each time, as the quotes or the other words are gone.
             if w.len() < line.len() && w.contains(char::is_whitespace) {
-                lines.push(w);
+                lines.push(w.clone());
+            }
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// What can be the name of a program in a command line, as in `x`, `!x` and `ProxyCommand=x`.
+fn names(line: &str) -> Vec<String> {
+    let is = |n: &&str| !n.is_empty() && *n != "." && *n != ".." && !n.starts_with('-') && !n.contains(|c: char| c == '/' || c == '$' || c.is_whitespace());
+    all_words(line).iter().flat_map(|w| w.split(['=', '!', ':', ',']).filter(is).map(String::from).collect::<Vec<_>>()).collect()
+}
+
+/// Every path from the root or the home folder that a command line names, also inside a command that is
+/// one word of it. Rather one too many than one too few.
+fn paths(line: &str, home: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for w in all_words(line) {
+        // As in `-F/a`, `--file=/a`, `!/a` and `PATH=/a:/b`.
+        let starts = w.char_indices().filter(|(n, c)| *n == 0 || matches!(c, '/' | '~' | '$' | '%') && (w[..*n].ends_with(['=', ':', ',', '!']) || w.starts_with('-') && !w[..*n].contains(['/', '~', '$', '%'])));
+        for (n, _) in starts {
+            let from = &w[n..];
+            for p in [from, from.split([':', ',']).next().unwrap_or_default()] {
+                let at = ["~", "$HOME", "${HOME}", "%d"].iter().find_map(|h| p.strip_prefix(h)).filter(|r| r.is_empty() || r.starts_with('/'));
+                match at {
+                    Some(rest) => out.push(home.join(rest.trim_start_matches('/'))),
+                    None if p.starts_with('/') => out.push(p.into()),
+                    None => {}
+                }
             }
         }
     }
@@ -183,6 +232,8 @@ mod tests {
         ] {
             assert!(all(line).contains(path), "{line}: {:?}", all(line));
         }
+        let line = "!sh -c 'a -o ProxyCommand=b x/y' | c; $(d) -e";
+        assert!(["sh", "a", "b", "c", "d"].iter().all(|n| names(line).contains(&n.to_string())) && !names(line).iter().any(|n| n.starts_with('-') || n.contains('/')), "{:?}", names(line));
         assert!(all("osxkeychain a/b user@host:x/y ~ada/x").is_empty());
         assert_eq!(words("a 'b c'\"d\" ''"), ["a", "b cd", ""]);
     }

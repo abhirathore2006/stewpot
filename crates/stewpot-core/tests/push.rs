@@ -205,6 +205,9 @@ async fn programs_are_the_users_and_get_no_token() {
     };
     std::fs::write(h.home("gh.opened"), pull(&"a".repeat(40), "open").to_string()).unwrap();
     let p = PushParams { pull: true, title: "T".into(), ..h.params(&id) };
+    // The first one decides, and not a later one that is fine.
+    assert!(h.look(&p).await.unwrap_err().message.contains("the first gh on the PATH"));
+    std::fs::remove_file(h.root.join("one/gh")).unwrap();
     let seen = h.look(&p).await.unwrap();
     assert!(seen.programs.len() == 3 && seen.programs[2] == h.root.join("bin/gh").display().to_string(), "{:?}", seen.programs);
     h.push(&PushParams { state: seen.state, ..p }).await.unwrap();
@@ -749,6 +752,100 @@ async fn what_the_users_settings_lead_to_is_not_the_projects() {
     h.sh("git config --global core.sshCommand '~/ssh -4'; git config --global credential.helper store");
     assert_eq!(h.look(&p).await.unwrap().programs[1], "\"~/ssh -4\"");
     h.take(&p).await;
+}
+
+/// A name without a folder is a program on the `PATH`, and the first one there can be a link (REV-12).
+#[tokio::test]
+async fn names_of_programs_do_not_lead_to_the_project() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    let p = h.params(&id);
+    let first = h.root.join("first");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(h.home(".ssh")).unwrap();
+    let mut cfg = EngineConfig::from_home();
+    (cfg.data_dir, cfg.scratch_dir, cfg.home, cfg.copies_dir) = (h.root.join("data"), h.root.join("scratch"), h.root.join("home"), h.root.join("copies"));
+    cfg.path = Some(std::env::join_paths(["first", "bin", "tools"].map(|d| h.root.join(d))).unwrap());
+    let engine = Engine::new(cfg).unwrap();
+    let look = || {
+        let (engine, client, p) = (engine.clone(), h.client.clone(), p.clone());
+        async move { tokio::task::spawn_blocking(move || engine.push_preview(&client, &p)).await.unwrap() }
+    };
+    script(&h.root.join("bin/corp"), "#!/bin/sh\n");
+    script(&h.root.join("bin/git-credential-corp"), "#!/bin/sh\n");
+    let ran = h.root.join("ran");
+    script(&h.ws.join("tool"), &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    let set = |key: &str, value: &str| h.sh(&format!("git config --global '{key}' '{}'", value.replace('\'', "'\\''")));
+    for (key, value, name) in [
+        ("credential.helper", "corp --x", "git-credential-corp"),
+        ("credential.https://x.invalid.helper", "corp", "git-credential-corp"),
+        ("credential.helper", "!f() { test -n \"$1\" && corp get; }; f", "corp"),
+        ("core.sshCommand", "ssh -i ~/key", "ssh"),
+        ("core.sshCommand", "ssh -o 'ProxyCommand=corp %h'", "corp"),
+        ("alias.credential-other", "!corp", "corp"),
+        ("ssh", "ProxyCommand corp %h", "corp"),
+        ("ssh", "Match host x exec=\"corp x\"", "corp"),
+        ("", "", "ssh"),
+        ("", "", "git"),
+    ] {
+        match key {
+            "" => {}
+            "ssh" => std::fs::write(h.home(".ssh/config"), value).unwrap(),
+            key => _ = set(key, value),
+        }
+        let seen = look().await.unwrap();
+        assert_eq!(seen.programs[1], h.root.join("bin/ssh").display().to_string());
+        // Also one that is not there yet.
+        for to in ["tool", "later"] {
+            std::os::unix::fs::symlink(h.ws.join(to), first.join(name)).unwrap();
+            let r = look().await;
+            std::fs::remove_file(first.join(name)).unwrap();
+            let e = r.expect_err(&format!("{key} {value} {to}"));
+            assert!(e.message.contains(&format!("the first {name} on the PATH")) && e.message.contains("an agent can write"), "{key} {value}: {e:?}");
+        }
+        match key {
+            "" => {}
+            "ssh" => std::fs::remove_file(h.home(".ssh/config")).unwrap(),
+            key => _ = h.sh(&format!("git config --global --unset '{key}'")),
+        }
+    }
+    assert!(!ran.exists());
+}
+
+/// Git's own folder of programs comes before the `PATH`.
+#[tokio::test]
+async fn gits_own_programs_are_not_the_projects() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    let git = h.sh("command -v git").trim().to_string();
+    let own = h.root.join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::remove_file(h.root.join("tools/git")).unwrap();
+    let says = |at: &std::path::Path| script(&h.root.join("tools/git"), &format!("#!/bin/sh\n[ \"$1\" = --exec-path ] && {{ echo '{}'; exit; }}\nexec '{git}' \"$@\"\n", at.display()));
+    says(&own);
+    h.look(&h.params(&id)).await.unwrap();
+    std::os::unix::fs::symlink(h.ws.join("x"), own.join("git-remote-https")).unwrap();
+    assert!(h.look(&h.params(&id)).await.unwrap_err().message.contains("the first git-remote-https on the PATH"));
+    says(&h.ws);
+    assert!(h.look(&h.params(&id)).await.unwrap_err().message.contains("Git's own programs are in"));
+}
+
+/// A socket that is there already could be one that an agent listens on (REV-12).
+#[tokio::test]
+async fn ssh_takes_no_connection_that_is_open() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    let id = h.create().await;
+    for own in ["", "ssh -S /tmp/x -o ControlPath=/tmp/y"] {
+        h.sh(&format!("git config --global core.sshCommand '{own}'; rm -f \"$HOME/ssh.log\""));
+        h.look(&h.params(&id)).await.unwrap();
+        // The arguments, without the environment after them.
+        let log = h.log("ssh.log").split("\nin ").next().unwrap().to_string();
+        let (none, last) = (log.find("\n-oControlPath=none\n").unwrap(), log.rfind("\n-Snone\n").unwrap());
+        assert!(log.find("/tmp/").is_none_or(|n| n < none && n < last), "{log}");
+    }
 }
 
 /// A commit that comes after very many others, each of which has to be on the server.

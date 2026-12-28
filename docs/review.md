@@ -150,10 +150,11 @@ Pushing needs your sign-in, so `git` and [`gh`](https://cli.github.com) run **ou
   and you are told which file it is and what opens its place. This holds for what Git reads, for `~/.ssh/config`, both with all they include, and for the settings of `gh`.
 - An agent can write in this project and in that of every other session, in scratchpads and copies, in Stewpot's own folder, and wherever your settings let it: `write` below
   `[sandbox]`, for a server, a hook or an external agent, and rules that allow to write. If you open your whole home folder like that, Stewpot does not push.
-- Nor may a program or file be there that these settings name by its path: a credential helper, `core.sshCommand`, and in ssh `ProxyCommand`, `Match exec` and others that start
+- Nor may a program or file be there that these settings name: a credential helper, `core.sshCommand`, and in ssh `ProxyCommand`, `Match exec` and others that start
   something. Stewpot reads the command line and no further. What a script does in its turn, or which file a variable names, it does not know.
 - Addresses are `https://` or ssh. Without encryption, with a password in it, or of another kind: refused.
-- `git`, `gh` and `ssh` come from the folders of your `PATH` where no agent can write, and you see the full path of those that run. Your own `core.sshCommand` is shown instead of `ssh`.
+- `git`, `gh` and `ssh` come from the folders of your `PATH` where no agent can write, and you see the full path of those that run. The first one there counts, as in a shell: if
+  it is a link to a place where an agent can write, there is no push. The same goes for every program that these settings name without a folder, such as a credential helper. Your own `core.sshCommand` is shown instead of `ssh`.
 - The commits, folders and new files that go are hashed again first, as for a commit. One that is not what its ID says is not pushed.
 - Neither may ask you something. Sign in before, in a terminal: push once, or `gh auth login`. Stewpot does not read, store or pass on a token. So a sign-in that is only in a
   variable such as `GH_TOKEN` does not work here.

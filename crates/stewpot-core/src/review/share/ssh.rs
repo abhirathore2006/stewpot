@@ -1,6 +1,7 @@
 //! What ssh reads and starts by the user's own settings (REV-12): the files with all they include, and the
 //! programs that these name. It reads them itself again, so none may be where an agent can write.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -19,8 +20,8 @@ const MAX_ENTRIES: usize = 10_000;
 const STARTS: &[&str] = &["proxycommand", "localcommand", "knownhostscommand", "match", "pkcs11provider", "securitykeyprovider", "xauthlocation", "smartcarddevice", "userknownhostsfile", "globalknownhostsfile"];
 
 /// What is wrong with the settings that ssh reads. `command` is the user's own command for it.
-pub(super) fn wrong(command: Option<&str>, home: &Path, theirs: &Theirs) -> Option<String> {
-    let mut r = Reader { home, theirs, files: 0, entries: 0 };
+pub(super) fn wrong(command: Option<&str>, home: &Path, theirs: &Theirs, path: &OsStr) -> Option<String> {
+    let mut r = Reader { home, theirs, path, files: 0, entries: 0 };
     let own = home.join(".ssh");
     let given = words(command.unwrap_or_default());
     // Such a file stands in for the usual ones.
@@ -35,6 +36,7 @@ pub(super) fn wrong(command: Option<&str>, home: &Path, theirs: &Theirs) -> Opti
 struct Reader<'a> {
     home: &'a Path,
     theirs: &'a Theirs,
+    path: &'a OsStr,
     files: usize,
     entries: usize,
 }
@@ -78,8 +80,8 @@ impl Reader<'_> {
                     self.follow(&p, base, deep + 1)?;
                 }
             } else if STARTS.contains(&key.as_str()) {
-                if let Some(at) = self.theirs.named(rest, self.home) {
-                    return Err(format!("{} in {} names {at}", file_shown(&key), file_shown(&file.display().to_string())));
+                if let Some(at) = self.theirs.named(rest, self.home).or_else(|| self.theirs.started(rest, self.path)) {
+                    return Err(format!("{} in {} leads to a program or file of an agent: {at}", file_shown(&key), file_shown(&file.display().to_string())));
                 }
             }
         }
