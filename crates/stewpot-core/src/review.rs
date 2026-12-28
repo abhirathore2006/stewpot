@@ -1,5 +1,5 @@
 //! Review: everything a session changed, and comments on it that go to the agent as one message
-//! (REV-1 to REV-5). `docs/review.md` has the rules in words.
+//! (REV-1 to REV-5), then a commit and a push of them. `docs/review.md` has the rules in words.
 //!
 //! - What a session changed comes from its own copy's difference, or from its checkpoints. What
 //!   neither can tell is said, and nothing is guessed.
@@ -8,6 +8,8 @@
 //! - A line number counts only for the file as it was shown. [`Masker::state`] names that.
 
 mod commit;
+mod share;
+mod theirs;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,6 +48,8 @@ const LOCK: &str = "review";
 
 pub(crate) use commit::{commit, preview};
 pub use commit::{CommitDone, CommitParams, CommitPreview};
+pub(crate) use share::{checks, preview as push_preview, push, send_checks, Pulls};
+pub use share::{Check, CheckState, ChecksSendParams, ChecksSent, PullRequest, PullState, PushCommit, PushDone, PushParams, PushPreview};
 
 /// A comment as it is kept.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

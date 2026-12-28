@@ -573,6 +573,11 @@ impl ExternalAgent {
         Ok(Some((var.clone(), key)))
     }
 
+    /// The folders outside the project it may change.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        self.reach().1
+    }
+
     /// Hosts, and the folders outside the project it may change.
     fn reach(&self) -> (Vec<String>, Vec<String>) {
         if let Some(r) = &self.remote {

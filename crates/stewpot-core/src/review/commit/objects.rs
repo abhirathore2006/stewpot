@@ -6,10 +6,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sha1::Digest;
 
+/// An ID as it is written. By hand, as looking through a history does this many million times.
+fn hex(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len() * 2);
+    for n in b.iter().flat_map(|b| [b >> 4, b & 15]) {
+        out.push(char::from(b"0123456789abcdef"[usize::from(n)]));
+    }
+    out
+}
+
 /// The ID of an object, as Git makes it.
-pub(super) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
+pub(in crate::review) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
     let head = format!("{kind} {}\0", bytes.len());
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect();
     match long {
         true => hex(&sha2::Sha256::new().chain_update(head).chain_update(bytes).finalize()),
         false => hex(&sha1::Sha1::new().chain_update(head).chain_update(bytes).finalize()),
@@ -18,7 +26,7 @@ pub(super) fn id(kind: &str, bytes: &[u8], long: bool) -> String {
 
 /// Something in a folder.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Item {
+pub(in crate::review) struct Item {
     /// As it is written there: old repositories have some that Git writes no more.
     pub mode: Vec<u8>,
     pub name: Vec<u8>,
@@ -36,7 +44,7 @@ impl Item {
 }
 
 /// What is in a folder. `None` when it cannot be understood.
-fn items(mut b: &[u8], long: bool) -> Option<Vec<Item>> {
+pub(in crate::review) fn items(mut b: &[u8], long: bool) -> Option<Vec<Item>> {
     let size = if long { 32 } else { 20 };
     let mut out = vec![];
     while !b.is_empty() {
@@ -47,7 +55,7 @@ fn items(mut b: &[u8], long: bool) -> Option<Vec<Item>> {
         if mode.is_empty() || !mode.iter().all(u8::is_ascii_digit) || name.is_empty() || name.contains(&b'/') {
             return None;
         }
-        out.push(Item { mode, name, id: id.iter().map(|b| format!("{b:02x}")).collect() });
+        out.push(Item { mode, name, id: hex(id) });
         b = &b[end + 1 + size..];
     }
     Some(out)
@@ -67,18 +75,18 @@ fn split(path: &str) -> (&str, &str) {
 }
 
 /// The folders above a path, from the top.
-pub(super) fn above(path: &str) -> impl Iterator<Item = &str> {
+pub(in crate::review) fn above(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(n, _)| &path[..n])
 }
 
 /// The last commit's folders on the way to some files.
-pub(super) struct Trees {
+pub(in crate::review) struct Trees {
     dirs: BTreeMap<String, Vec<Item>>,
     long: bool,
 }
 
 /// New folders by their ID, those further down first, and the ID of the topmost.
-pub(super) type Built = (Vec<(String, Vec<u8>)>, String);
+pub(in crate::review) type Built = (Vec<(String, Vec<u8>)>, String);
 
 impl Trees {
     /// `get` gives the content of folders by their ID, and has checked it.

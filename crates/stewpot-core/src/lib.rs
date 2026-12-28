@@ -99,6 +99,6 @@ mod timers;
 mod toolsearch;
 
 pub use engine::{ClientCtx, Engine, EngineConfig};
-pub use review::{CommitDone, CommitParams, CommitPreview};
+pub use review::{Check, CheckState, ChecksSendParams, ChecksSent, CommitDone, CommitParams, CommitPreview, PullRequest, PullState, PushCommit, PushDone, PushParams, PushPreview};
 pub use stewpot_policy as policy;
 pub use stewpot_protocol as protocol;

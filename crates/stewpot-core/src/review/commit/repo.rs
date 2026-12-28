@@ -15,6 +15,7 @@ use stewpot_protocol::RpcError;
 use super::objects;
 use crate::copies::git;
 use crate::review::failed;
+use crate::review::theirs::Theirs;
 use crate::runtime::Runtime;
 use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::tree::{Kind, Root};
@@ -25,12 +26,12 @@ const MAX_SAID: usize = 256 << 20;
 const LARGE: u64 = 512 << 20;
 
 /// Something of the user's repository that Stewpot does not go near.
-pub(super) fn odd(why: impl std::fmt::Display) -> RpcError {
+pub(in crate::review) fn odd(why: impl std::fmt::Display) -> RpcError {
     RpcError::conflict(format!("{why}; commit with Git instead"))
 }
 
 /// A folder of ours that goes when we do.
-pub(super) struct Temporary(pub PathBuf);
+pub(in crate::review) struct Temporary(pub PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {
@@ -39,7 +40,7 @@ impl Drop for Temporary {
 }
 
 /// A lock as Git takes it: a new file next to the one to change, which then takes its place.
-pub(super) struct Lock {
+pub(in crate::review) struct Lock {
     at: PathBuf,
     file: fs::File,
     ours: bool,
@@ -177,7 +178,7 @@ fn standing(own: &Root, common: &Root) -> Result<(String, Option<String>), RpcEr
 }
 
 /// The settings that count here: the user's, the computer's and the project's, as Git puts them together.
-pub(super) struct Settings(Vec<(String, Option<String>)>);
+pub(in crate::review) struct Settings(Vec<(String, Option<String>)>);
 
 impl Settings {
     fn parse(said: &[u8]) -> Settings {
@@ -222,9 +223,6 @@ impl Settings {
         if self.get("core.worktree").is_some() || !linked && self.on("core.bare", false)? {
             return Err(odd("the repository's files are kept in another folder than this"));
         }
-        if self.on("commit.gpgsign", false)? {
-            return Err(odd("Git is set to sign commits (commit.gpgsign), and Stewpot does not sign: it does not touch your keys"));
-        }
         let mut out = format!("[core]\n\trepositoryformatversion = {version}\n\tbare = false\n\tcommitgraph = false\n\tfsync = all\n");
         for k in ["filemode", "ignorecase", "precomposeunicode", "symlinks", "trustctime"] {
             if self.get(&format!("core.{k}")).is_some() {
@@ -242,6 +240,14 @@ impl Settings {
         Ok(out + format)
     }
 
+    /// Whether Git is set to sign commits.
+    fn signs(&self) -> Result<(), RpcError> {
+        match self.on("commit.gpgsign", false)? {
+            true => Err(odd("Git is set to sign commits (commit.gpgsign), and Stewpot does not sign: it does not touch your keys")),
+            false => Ok(()),
+        }
+    }
+
     fn person(&self, who: &str) -> Option<(String, String)> {
         let one = |k: &str| {
             let v = self.get(&format!("{who}.{k}")).or_else(|| self.get(&format!("user.{k}")))?.replace(|c: char| c.is_control() || "<>".contains(c), "");
@@ -252,11 +258,11 @@ impl Settings {
 }
 
 /// An entry of an index: how the file is there, and its object.
-pub(super) type Entry = (String, String);
+pub(in crate::review) type Entry = (String, String);
 
 /// A line that `git ls-files` says about an index.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Line {
+pub(in crate::review) struct Line {
     pub name: Vec<u8>,
     /// `H` for a plain one.
     pub flag: char,
@@ -264,7 +270,7 @@ pub(super) struct Line {
 }
 
 /// A repository to work with.
-pub(super) struct Repo<'r> {
+pub(in crate::review) struct Repo<'r> {
     rt: &'r Runtime,
     pub folder: PathBuf,
     /// The Git folder of this working tree, and the one all of them share.
@@ -272,6 +278,8 @@ pub(super) struct Repo<'r> {
     pub common: PathBuf,
     /// The one made for this commit.
     pub tmp: Temporary,
+    /// Where Git keeps and looks for objects.
+    pub store: PathBuf,
     git: PathBuf,
     rules: Vec<Rule>,
     /// `refs/heads/…`, and the commit it names, if there is one.
@@ -282,6 +290,41 @@ pub(super) struct Repo<'r> {
     pub committer: (String, String),
     /// Whether IDs are SHA-256.
     pub long: bool,
+}
+
+/// A setting, and whose it is.
+pub(in crate::review) struct Scoped {
+    /// `system`, `global`, `local` or `worktree`.
+    pub scope: String,
+    /// The file it is in.
+    pub file: PathBuf,
+    pub key: String,
+    /// A name without a value means yes.
+    pub value: Option<String>,
+}
+
+impl Scoped {
+    /// Whether it is one of the project's own settings.
+    pub fn is_projects(&self) -> bool {
+        self.scope != "system" && self.scope != "global"
+    }
+
+    fn parse(said: &[u8]) -> Option<Vec<Scoped>> {
+        let words: Vec<&[u8]> = said.strip_suffix(b"\0").unwrap_or(said).split(|b| *b == 0).collect();
+        if said.is_empty() {
+            return Some(vec![]);
+        }
+        let one = |w: &[&[u8]]| {
+            let [scope, file, entry] = w else { return None };
+            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            let (key, value) = match entry.iter().position(|b| *b == b'\n') {
+                Some(n) => (text(&entry[..n]), Some(text(&entry[n + 1..]))),
+                None => (text(entry), None),
+            };
+            Some(Scoped { scope: text(scope), file: text(file).trim_start_matches("file:").into(), key, value })
+        };
+        words.chunks(3).map(one).collect()
+    }
 }
 
 /// Git, found where the user's programs are and never in the project.
@@ -301,7 +344,8 @@ fn link(_: &Path, _: &Path) -> io::Result<()> {
 }
 
 impl<'r> Repo<'r> {
-    pub fn open(rt: &'r Runtime, folder: &Path, rules: Vec<Rule>) -> Result<Repo<'r>, RpcError> {
+    /// `commits`: to make a commit in it, which also needs to know who that is by.
+    pub fn open(rt: &'r Runtime, folder: &Path, rules: Vec<Rule>, commits: bool) -> Result<Repo<'r>, RpcError> {
         if cfg!(not(unix)) {
             return Err(odd("Stewpot cannot commit on this system yet"));
         }
@@ -318,8 +362,12 @@ impl<'r> Repo<'r> {
         for d in ["objects", "refs", "info", "blobs"] {
             fs::create_dir(tmp.0.join(d)).map_err(failed)?;
         }
-        let mut repo = Repo { rt, folder, own, common, tmp, git, rules, branch: String::new(), head: None, settings: Settings(vec![]), author: Default::default(), committer: Default::default(), long: false };
+        let store = common.join("objects");
+        let mut repo = Repo { rt, folder, own, common, tmp, store, git, rules, branch: String::new(), head: None, settings: Settings(vec![]), author: Default::default(), committer: Default::default(), long: false };
         repo.settings = repo.all_settings()?;
+        if commits {
+            repo.settings.signs()?;
+        }
         let mut config = repo.settings.plain(repo.own != repo.common)?;
         repo.long = config.contains("objectformat = sha256");
         let (g, c) = repo.roots()?;
@@ -339,6 +387,9 @@ impl<'r> Repo<'r> {
         }
         fs::write(repo.tmp.0.join("config"), config).map_err(failed)?;
         fs::write(repo.tmp.0.join("HEAD"), format!("ref: {}\n", repo.branch)).map_err(failed)?;
+        if !commits {
+            return Ok(repo);
+        }
         let (Some(author), Some(committer)) = (repo.settings.person("author"), repo.settings.person("committer")) else {
             return Err(RpcError::conflict("Git does not know who you are; set user.name and user.email with `git config --global` first"));
         };
@@ -367,7 +418,7 @@ impl<'r> Repo<'r> {
     }
 
     /// Where Git looks for the user's own settings.
-    fn home(&self) -> Vec<(&'static str, Option<String>)> {
+    pub fn home(&self) -> Vec<(&'static str, Option<String>)> {
         let home = &self.rt.cfg.home;
         let mut out = vec![("HOME", Some(home.display().to_string())), ("GIT_CONFIG_GLOBAL", None), ("GIT_CONFIG_NOSYSTEM", None)];
         // Said for this user, not for another home folder.
@@ -424,7 +475,8 @@ impl<'r> Repo<'r> {
         self.ask(args, stdin, write, more, &[0])
     }
 
-    fn ask(&self, args: &[&str], stdin: Option<Vec<u8>>, write: &[PathBuf], more: &[(&'static str, Option<String>)], fine: &[i32]) -> Result<Vec<u8>, RpcError> {
+    /// The same, where other answers than 0 are `fine`.
+    pub fn ask(&self, args: &[&str], stdin: Option<Vec<u8>>, write: &[PathBuf], more: &[(&'static str, Option<String>)], fine: &[i32]) -> Result<Vec<u8>, RpcError> {
         let tmp = &self.tmp.0;
         // Nothing of ours that Git listens to goes along.
         let mut env = allowlisted_env(&[]);
@@ -436,7 +488,7 @@ impl<'r> Repo<'r> {
             ("LC_ALL", "C".into()),
             ("GIT_DIR", shown(tmp)),
             ("GIT_WORK_TREE", shown(&self.folder)),
-            ("GIT_OBJECT_DIRECTORY", shown(&self.common.join("objects"))),
+            ("GIT_OBJECT_DIRECTORY", shown(&self.store)),
             ("GIT_INDEX_FILE", shown(&tmp.join("index"))),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
@@ -661,13 +713,12 @@ impl<'r> Repo<'r> {
         if self.settings.get("remote.origin.url").is_none() {
             return Share::default();
         }
-        let mut env = self.home();
-        env.extend([("GIT_DIR", Some(self.own.display().to_string())), ("GIT_INDEX_FILE", None), ("GIT_OBJECT_DIRECTORY", None)]);
-        let project = self.run(&["config", "--includes", "--list", "-z", "--show-scope"], None, &[], &env).ok().map(|said| {
-            let all: Vec<&[u8]> = said.split(|b| *b == 0).collect();
-            let theirs = all.chunks(2).filter(|c| c.len() == 2 && [&b"local"[..], b"worktree"].contains(&c[0]));
-            Settings(theirs.flat_map(|c| Settings::parse(c[1]).0).collect())
-        });
+        let all = self.scoped(&self.own).ok();
+        // Git at the terminal would read it too.
+        if let Some(why) = all.as_ref().and_then(|a| self.users_in_reach(a, &self.open_to_agents())) {
+            return Share { careful: Some(format!("Stewpot shows no command to push: {why}.")), ..Default::default() };
+        }
+        let project = all.map(projects);
         let mut share = by_hand(&self.settings, project.as_ref(), branch, self.default_branch().as_deref());
         if !share.commands.is_empty() && fs::symlink_metadata(self.common.join("hooks/pre-push")).is_ok() {
             share.careful = Some("Git runs the hook .git/hooks/pre-push when you push. An agent can have written it, so look at it first.".into());
@@ -675,8 +726,50 @@ impl<'r> Repo<'r> {
         share
     }
 
+    /// All settings as Git sees them from a repository, with whose they are. Runs nothing that they name.
+    pub fn scoped(&self, from: &Path) -> Result<Vec<Scoped>, RpcError> {
+        let mut env = self.home();
+        env.extend([("GIT_DIR", Some(from.display().to_string())), ("GIT_INDEX_FILE", None), ("GIT_OBJECT_DIRECTORY", None)]);
+        let said = self.run(&["config", "--includes", "--list", "-z", "--show-scope", "--show-origin"], None, &[], &env)?;
+        Scoped::parse(&said).ok_or_else(|| odd("Git does not tell which settings are those of the project"))
+    }
+
+    /// Where agents can write.
+    pub fn open_to_agents(&self) -> Theirs {
+        Theirs::of(self.rt, &self.folder, &[&self.folder, &self.own, &self.common])
+    }
+
+    /// A file of the user's or the computer's settings that an agent can write, whatever is in it now: it
+    /// can have more in it a moment later. `all` is what Git reads, with what it includes. A file that is
+    /// not there, or not included at the moment, counts as well.
+    pub fn users_in_reach(&self, all: &[Scoped], theirs: &Theirs) -> Option<String> {
+        let home = &self.rt.cfg.home;
+        let env: HashMap<_, _> = self.home().into_iter().filter_map(|(k, v)| Some((k, PathBuf::from(v.filter(|v| !v.is_empty())?)))).collect();
+        let config = env.get("XDG_CONFIG_HOME").cloned().unwrap_or_else(|| home.join(".config"));
+        let mut files = vec![home.join(".gitconfig"), config.join("git/config")];
+        files.extend(["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"].iter().filter_map(|k| env.get(k).cloned()));
+        // With nothing in it, the computer's own is not in `all`. Older versions of Git do not tell where it is.
+        if let Ok(said) = self.run(&["var", "GIT_CONFIG_SYSTEM"], None, &[], &self.home()) {
+            files.extend(String::from_utf8_lossy(&said).lines().map(PathBuf::from));
+        }
+        for s in all.iter().filter(|s| !s.is_projects()) {
+            files.push(s.file.clone());
+            if s.key == "include.path" || s.key.starts_with("includeif.") && s.key.ends_with(".path") {
+                let to = s.value.as_deref().unwrap_or_default();
+                files.push(to.strip_prefix("~/").map_or_else(|| s.file.parent().unwrap_or(home).join(to), |t| home.join(t)));
+            }
+        }
+        files.iter().find_map(|f| Some(format!("your own Git settings are, or can be, in {}", theirs.says(f, theirs.has(f)?))))
+    }
+
+    /// The address of the remote origin, unless the project's own settings bend what a push does.
+    pub fn origin(&self, all: Vec<Scoped>) -> Result<String, String> {
+        let project = projects(all);
+        origin(&self.settings, Some(&project)).map(String::from)
+    }
+
     /// The branch that others start from, as far as the repository knows.
-    fn default_branch(&self) -> Option<String> {
+    pub fn default_branch(&self) -> Option<String> {
         let t = read(&self.roots().ok()?.1, "refs/remotes/origin/HEAD").ok()??;
         Some(std::str::from_utf8(&t).ok()?.trim().strip_prefix("ref: refs/remotes/origin/")?.to_string())
     }
@@ -692,13 +785,13 @@ fn nul(files: &[&str]) -> Vec<u8> {
 }
 
 /// The Git folder of a working tree and the one it shares.
-pub(super) fn place(folder: &Path) -> Result<(PathBuf, PathBuf), RpcError> {
+pub(in crate::review) fn place(folder: &Path) -> Result<(PathBuf, PathBuf), RpcError> {
     git::place(folder).ok_or_else(|| RpcError::conflict("this folder is not the top of a Git repository that Stewpot can use"))
 }
 
 /// How the person can share the commit.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct Share {
+pub(in crate::review) struct Share {
     pub commands: Vec<String>,
     pub to: Option<String>,
     pub careful: Option<String>,
@@ -729,26 +822,51 @@ fn bends_a_push(key: &str, value: &str) -> bool {
         || ["credential.", "url.", "http.", "ssh.", "protocol.", "push.", "hook."].iter().any(|g| k.starts_with(g))
 }
 
+/// The project's own settings.
+fn projects(all: Vec<Scoped>) -> Settings {
+    Settings(all.into_iter().filter(Scoped::is_projects).map(|s| (s.key, s.value)).collect())
+}
+
+/// A branch with a name that means the same to a shell, to Git and to a reader.
+pub(in crate::review) fn plain_name(b: &str) -> bool {
+    b.starts_with(char::is_alphanumeric) && b.chars().all(|c| c.is_alphanumeric() || c.is_ascii_graphic()) && branch_of(&format!("ref: refs/heads/{b}")).is_some()
+}
+
+/// Branches that others start from, by their usual names.
+pub(in crate::review) fn is_usual(settings: &Settings, branch: &str) -> bool {
+    [settings.get("init.defaultbranch").unwrap_or("main"), "main", "master", "trunk"].contains(&branch)
+}
+
+/// The address of the remote origin, or why nobody should push there. `project` are its own settings.
+fn origin<'s>(settings: &'s Settings, project: Option<&Settings>) -> Result<&'s str, String> {
+    let url = settings.get("remote.origin.url").ok_or("there is no remote called origin")?;
+    let Some(project) = project else { return Err("Git does not tell which settings are those of the project".into()) };
+    if let Some((k, _)) = project.0.iter().find(|(k, v)| bends_a_push(k, v.as_deref().unwrap_or("true"))) {
+        return Err(format!("the project's own settings have {}, which can run a program or send it elsewhere", stewpot_protocol::file_shown(k)));
+    }
+    if project.0.iter().filter(|(k, _)| k == "remote.origin.url").count() > 1 {
+        return Err("the remote origin has more than one address".into());
+    }
+    Ok(url)
+}
+
 /// What the person can run to share the commit. Nothing for a branch that others start from, or for one
 /// with a name that could mean more to a shell, to Git or to a reader. `project` are its own settings,
 /// which an agent can have written: `None` when Git cannot tell them.
 fn by_hand(settings: &Settings, project: Option<&Settings>, branch: &str, default: Option<&str>) -> Share {
-    let usual = [settings.get("init.defaultbranch").unwrap_or("main"), "main", "master", "trunk"];
-    let fine = |b: &str| b.starts_with(char::is_alphanumeric) && b.chars().all(|c| c.is_alphanumeric() || c.is_ascii_graphic());
-    let Some(url) = settings.get("remote.origin.url").filter(|_| !usual.contains(&branch) && default != Some(branch) && fine(branch)) else { return Share::default() };
+    if settings.get("remote.origin.url").is_none() || is_usual(settings, branch) || default == Some(branch) || !plain_name(branch) {
+        return Share::default();
+    }
     let no = |why: String| Share { careful: Some(format!("Stewpot shows no command to push: {why}. Look at the settings with `git config --list --show-origin` first.")), ..Default::default() };
-    let Some(project) = project else { return no("Git does not tell which settings are those of the project".into()) };
-    if let Some((k, _)) = project.0.iter().find(|(k, v)| bends_a_push(k, v.as_deref().unwrap_or("true"))) {
-        return no(format!("the project's own settings have {}, which can run a program or send it elsewhere", stewpot_protocol::file_shown(k)));
-    }
-    if project.0.iter().filter(|(k, _)| k == "remote.origin.url").count() > 1 {
-        return no("the remote origin has more than one address".into());
-    }
+    let url = match origin(settings, project) {
+        Ok(u) => u,
+        Err(why) => return no(why),
+    };
     let Some(to) = leads_to(url) else { return no("the address of the remote origin is not a usual one".into()) };
     let mut out = vec![format!("git push -u origin {}", quoted(branch))];
     // `gh` knows no other kind of server.
     if to.to_ascii_lowercase().contains("github") {
-        let base = default.filter(|d| fine(d)).map(|d| format!(" --base {}", quoted(d))).unwrap_or_default();
+        let base = default.filter(|d| plain_name(d)).map(|d| format!(" --base {}", quoted(d))).unwrap_or_default();
         out.push(format!("gh pr create{base} --head {} --fill", quoted(branch)));
     }
     Share { commands: out, to: Some(to), careful: None }
@@ -763,7 +881,7 @@ fn quoted(w: &str) -> String {
 }
 
 /// Everything in an index, to look for what a new file would push out of it.
-pub(super) struct Names<'l> {
+pub(in crate::review) struct Names<'l> {
     all: std::collections::BTreeSet<&'l [u8]>,
     /// Folders and files in lower case, where the file system knows no other.
     folded: BTreeMap<String, String>,
@@ -872,9 +990,10 @@ mod tests {
     fn settings_that_are_not_understood_are_refused() {
         let s = |said: &str| Settings::parse(said.as_bytes()).plain(false);
         assert!(s("core.autocrlf\ninput\0core.filemode\0core.editor\n!evil\0").unwrap().ends_with("\tfilemode = true\n\tautocrlf = input\n"));
-        for bad in ["core.autocrlf\nmaybe\0", "core.filemode\n7\0", "extensions.refstorage\nreftable\0", "extensions.new\nx\0", "core.repositoryformatversion\n2\0", "core.bare\ntrue\0", "core.worktree\n/x\0", "commit.gpgsign\0", "commit.gpgsign\nOn\0", "core.sharedrepository\n0640\n[x]\0"] {
+        for bad in ["core.autocrlf\nmaybe\0", "core.filemode\n7\0", "extensions.refstorage\nreftable\0", "extensions.new\nx\0", "core.repositoryformatversion\n2\0", "core.bare\ntrue\0", "core.worktree\n/x\0", "core.sharedrepository\n0640\n[x]\0"] {
             assert!(s(bad).is_err(), "{bad:?}");
         }
         assert!(Settings::parse(b"core.bare\ntrue\0").plain(true).is_ok());
+        assert!(["commit.gpgsign\0", "commit.gpgsign\nOn\0"].iter().all(|s| Settings::parse(s.as_bytes()).signs().is_err()) && Settings(vec![]).signs().is_ok());
     }
 }

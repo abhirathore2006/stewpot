@@ -1195,8 +1195,16 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     copy.after(drive(c, prompt, running.map(|r| r.0), opts, files).await)
 }
 
-/// `stewpot review send`: give a session the comments that wait, and show the turn that reads them.
-pub async fn send_review(common: &Common, session: String, text: Option<String>, opts: TurnOpts) -> Result<ExitCode> {
+/// What a review gives the agent.
+pub enum Give {
+    /// The comments that wait, and something before them.
+    Comments(Option<String>),
+    /// The checks that failed, and what to do about them.
+    Checks(String),
+}
+
+/// `stewpot review send` and `checks --send`: give a session this, and show the turn that reads it.
+pub async fn send_review(common: &Common, session: String, give: Give, opts: TurnOpts) -> Result<ExitCode> {
     if !opts.files.is_empty() {
         bail!("files cannot go with a review; send them with a message, such as: stewpot resume {session} --file shot.png \"...\"");
     }
@@ -1208,9 +1216,21 @@ pub async fn send_review(common: &Common, session: String, text: Option<String>,
     let log = c.call("events/read", json!({"session_id": id})).await?;
     let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
     let running = c.backend.remote().and_then(|_| open_turn(&events));
-    let sent = c.call("review/send", json!({"session_id": id, "text": text})).await?;
+    let said = match give {
+        Give::Comments(text) => {
+            let sent = c.call("review/send", json!({"session_id": id, "text": text})).await?;
+            format!("sent {} comments", sent["sent"].as_array().map_or(0, Vec::len))
+        }
+        Give::Checks(text) => {
+            let Backend::Local(engine, client) = &c.backend else { bail!("{}", crate::review::NOT_HERE) };
+            let p = stewpot_core::ChecksSendParams { session_id: stewpot_protocol::SessionId(id.clone()), text };
+            let sent = engine.send_checks(client, p).await.map_err(|e| anyhow!("{}", e.message))?;
+            let more = if sent.more > 0 { format!(", and not {} more", sent.more) } else { String::new() };
+            format!("sent what these checks wrote: {}{more}", crate::tui::reveal(&sent.sent.join(", ")))
+        }
+    };
     if !opts.json {
-        eprintln!("sent {} comments", sent["sent"].as_array().map_or(0, Vec::len));
+        eprintln!("{said}");
     }
     if opts.full() {
         return Told::new(&info).after(full(common, (c.backend, c.rx), info, None, opts, true, files).await);

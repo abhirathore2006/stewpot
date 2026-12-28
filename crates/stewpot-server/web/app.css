@@ -296,6 +296,11 @@ kbd { font: 600 .8125rem/1.3 system-ui, sans-serif; border: 1px solid var(--line
 .changes-top { display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; align-items: center; padding: .75rem 1rem; }
 .changes button:disabled { opacity: .55; }
 .said-all { margin: 0 1rem .75rem; }
+.pull { display: grid; gap: .5rem; padding-top: .5rem; }
+.pull > * { margin: 0; }
+.check-state { display: inline-flex; gap: .3rem; align-items: center; white-space: nowrap; }
+.goes { max-height: 14rem; overflow: auto; }
+.goes > li { display: grid; padding: .5rem .75rem; }
 .changes-in { display: grid; grid-template-columns: minmax(0, 1fr); }
 .files-of { padding: 0 1rem .5rem; }
 .files-of > summary { font-weight: 600; font-size: .875rem; }

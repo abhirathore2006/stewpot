@@ -538,6 +538,10 @@ pub struct ConfigFile {
     /// New sessions work in an own copy of the project, unless they say otherwise (CLD-55).
     #[serde(default)]
     pub own_copy: bool,
+    /// Nobody pushes, opens pull requests or reads their checks from here (REV-13). Any layer may turn
+    /// this on, and none turns it off again.
+    #[serde(default)]
+    pub no_push: bool,
     /// Budgets.
     #[serde(default)]
     pub budgets: Option<Budgets>,
@@ -729,6 +733,8 @@ pub struct LoadedConfig {
     pub mode: Option<Mode>,
     /// New sessions work in an own copy.
     pub own_copy: bool,
+    /// Nothing is pushed from here.
+    pub no_push: bool,
     /// Budgets.
     pub budgets: Option<Budgets>,
     /// Flag settings with their sources.
@@ -1099,6 +1105,7 @@ impl Loader<'_> {
             out.skipped.push(item("lsp_server", &name, origin, Some(why)));
         }
         out.own_copy |= cfg.own_copy;
+        out.no_push |= cfg.no_push;
         match layer {
             policy::Layer::User => out.limits = cfg.limits,
             _ => out.limit_caps.tighten(&cfg.limits),

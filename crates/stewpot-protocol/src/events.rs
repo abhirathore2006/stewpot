@@ -815,6 +815,39 @@ pub enum EventKind {
         /// It held work that was not brought back.
         unmerged: bool,
     },
+    /// The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`.
+    #[serde(rename = "branch.pushed")]
+    BranchPushed {
+        /// The server.
+        server: String,
+        /// The repository there, such as `owner/name`.
+        repository: String,
+        /// The branch.
+        branch: String,
+        /// The commit it names now.
+        commit: String,
+        /// The one it named before, if it was there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+        /// How many commits went.
+        commits: u64,
+    },
+    /// The user opened a pull request from Stewpot (REV-11). The client is in `client_id`.
+    #[serde(rename = "pull_request.opened")]
+    PullRequestOpened {
+        /// The server.
+        server: String,
+        /// The repository there, such as `owner/name`.
+        repository: String,
+        /// Its number.
+        number: u64,
+        /// The branch with the changes.
+        branch: String,
+        /// The branch they are for.
+        base: String,
+        /// It is a draft.
+        draft: bool,
+    },
     /// A budget was reached (CTX-5).
     #[serde(rename = "budget.exceeded")]
     BudgetExceeded {
@@ -954,6 +987,8 @@ impl EventKind {
             EventKind::CopyCreated { .. } => "copy.created",
             EventKind::CopyApplied { .. } => "copy.applied",
             EventKind::CopyDiscarded { .. } => "copy.discarded",
+            EventKind::BranchPushed { .. } => "branch.pushed",
+            EventKind::PullRequestOpened { .. } => "pull_request.opened",
             EventKind::BudgetExceeded { .. } => "budget.exceeded",
             EventKind::ReplayFinished { .. } => "replay.finished",
             EventKind::TaskUpdated { .. } => "task.updated",
@@ -1038,6 +1073,8 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "copy.created",
     "copy.applied",
     "copy.discarded",
+    "branch.pushed",
+    "pull_request.opened",
     "budget.exceeded",
     "replay.finished",
     "task.updated",

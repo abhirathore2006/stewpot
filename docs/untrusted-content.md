@@ -87,6 +87,7 @@ give it a rule with `after_untrusted = true`.
 | Every result of an MCP server, also of one you trust | The names and descriptions of its tools |
 | A command that reached a host. With open network (`"*"`) or without a sandbox nobody can tell, so every command counts that is not known to stay on this computer | Commands without network |
 | Results of tools that the connected program runs, and of plugin tools that may use the network | Results of Stewpot's own tools, and of hooks |
+| Names and logs of the [checks of a pull request](review.md#its-checks) that you give to the agent | Your words with them |
 | Events that arrive by [webhook](webhooks.md) | What you told Stewpot to do with them |
 | A PDF that you [attach](attachments.md#is-it-trusted): it can hold text that you do not see | A picture that you attach, unless `untrusted = "all"` is set under `[attachments]` |
 | Runs of a [schedule](notifications.md) that an agent proposed after it had read untrusted content | Schedules you made yourself, and those of an agent that had read none |

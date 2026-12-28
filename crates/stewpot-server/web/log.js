@@ -37,6 +37,8 @@ function noteOf(info) {
     'checkpoint.restored': (e) => loud(`Went back. ${e.files.length ? `${plural(e.files.length, 'file')} put back to how they were` : 'No file was changed'}${e.conflicts?.length ? `, ${plural(e.conflicts.length, 'file')} left alone` : ''}.${e.undo ? ' You can undo that under Details, Go back.' : ''}`),
     'workspace.conflict': (e) => bad(`${e.path}: ${e.detail}`),
     'copy.created': (e) => loud(`Works in its own copy of ${short(e.source)}.${e.left_out?.length ? ` Not in it: ${leftOutText(e.left_out)}` : ''}`),
+    'branch.pushed': (e) => loud(`Pushed ${plural(e.commits, 'commit')} of ${e.branch} to ${e.repository} on ${e.server}, up to ${e.commit.slice(0, 10)}`),
+    'pull_request.opened': (e) => loud(`Opened pull request ${e.number} on ${e.repository} at ${e.server}, ${e.branch} into ${e.base}${e.draft ? ', as a draft' : ''}`),
     'copy.applied': (e) => loud(`${plural(e.files.length, 'file')} brought back into the project${e.conflicts?.length ? `, ${plural(e.conflicts.length, 'file')} left alone` : ''}`),
     'copy.discarded': (e) => loud(e.unmerged ? 'The copy was discarded, with work that was not brought back' : 'The copy was discarded'),
     'replay.finished': (e) => loud('The run is over', { report: e.report }),

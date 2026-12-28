@@ -65,6 +65,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("review_all", Kind::Always),
     ("after_untrusted", Kind::Always),
     ("own_copy", Kind::Always),
+    ("no_push", Kind::Always),
     ("deny", Kind::Always),
     ("limits", Kind::Always),
     ("masking", Kind::Always),

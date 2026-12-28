@@ -32,7 +32,7 @@ code and its tests on 27 December 2026.
 | [Project checks](#project-checks) | 8 | 0 | 0 | 0 |
 | [Setup of copies](#setup-of-copies) | 8 | 0 | 0 | 0 |
 | [Attempts](#attempts) | 8 | 0 | 0 | 0 |
-| [Review of changes](#review-of-changes) | 10 | 0 | 0 | 0 |
+| [Review of changes](#review-of-changes) | 14 | 0 | 0 | 0 |
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
 | [Usage and inbox](#usage-and-inbox) | 4 | 0 | 0 | 0 |
@@ -52,7 +52,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 495** | **364** | **16** | **84** | **31** |
+| **All 499** | **368** | **16** | **84** | **31** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -600,8 +600,8 @@ interface.
 
 ## Review of changes
 
-What each asks for: [requirements.md](requirements.md#review-of-changes). How it works: [review.md](review.md). It does
-not push or open pull requests.
+What each asks for: [requirements.md](requirements.md#review-of-changes). How it works: [review.md](review.md).
+Pushes and pull requests were only tried with stand-ins for the server and `gh`.
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
@@ -611,10 +611,14 @@ not push or open pull requests.
 | REV-4 | Built | `review::comments_wait_and_go_as_one_message` `review-words::words_of_the_project_are_never_the_users` `review::refused_words_take_the_quotes_with_them` `review::a_quoted_untrusted_file_marks_the_session` |
 | REV-5 | Built | `review::a_changed_file_never_gives_a_wrong_line` `review-words::a_line_of_a_changed_file_is_not_given_as_its_line` |
 | REV-6 | Built | `commit::only_the_picked_files_and_nothing_else_moves` `commit::what_changed_since_it_was_shown_is_refused` `commit::who_else_a_commit_names_is_shown` `tui::a_commit_shows_every_line_and_looks_at_the_message` `commit::first_commits_working_trees_and_copies`. Whole files only. The dialog of the web app has no test in a browser |
-| REV-7 | Built | `commit::only_a_person_for_all_sessions_can_commit` `web::only_a_page_of_the_app_reaches_a_commit` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit::a_key_needs_a_clear_yes` |
+| REV-7 | Built | `commit::only_a_person_for_all_sessions_can_commit` `web::only_a_page_of_the_app_reaches_a_commit_or_a_push` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit::a_key_needs_a_clear_yes` |
 | REV-8 | Built | `commit::nothing_that_the_repository_names_runs` `commit::names_are_never_options_or_patterns` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person` `commit-repo::a_branch_stays_in_its_folder`. Not on Windows, where there is no sandbox |
 | REV-9 | Built | `commit::an_object_that_is_not_what_its_id_says_is_refused` `commit::only_a_file_that_is_not_there_counts_as_empty` `commit::nothing_else_that_is_staged_is_lost` `commit::a_change_in_the_same_second_still_shows` `commit::states_of_a_repository_that_work` `commit::states_of_a_repository_that_are_refused` `commit::a_git_that_fails_leaves_all_as_it_was` `commit::killed_between_two_steps_nothing_is_lost` `commit::killed_after_a_step_nothing_is_lost` `commit-repo::a_lock_of_somebody_else_stays` `commit-objects::only_the_way_to_a_file_changes`. A full disk was tried by hand |
 | REV-10 | Built | `commit::the_users_own_git_settings_count` `commit::how_to_share_a_commit_is_shown_and_not_done` `commit-repo::commands_to_copy_are_words_and_nothing_more` `commit-repo::a_project_does_not_choose_what_a_push_runs` `commit-repo::settings_that_are_not_understood_are_refused` `cli::a_commit_is_made_in_the_sandbox_and_asks_a_person`. The dialog of the web app has no test in a browser |
+| REV-11 | Built | `push::what_was_shown_is_pushed_and_nothing_else_moves` `push::what_changed_since_it_was_shown_is_not_pushed` `push::nothing_is_pushed_by_force` `push::a_branch_that_was_reset_or_deleted_does_not_get_its_commits_back` `push::the_branch_others_start_from_is_never_pushed_to` `push::only_a_person_pushes_and_not_while_the_agent_works` `push::a_pull_request_has_what_the_person_wrote` `push::commits_of_others_are_not_shown_as_ours` `web::only_a_page_of_the_app_reaches_a_commit_or_a_push` `tui::a_push_is_shown_and_asks_a_person`. Pull requests at GitHub only. The dialog of the web app has no test in a browser |
+| REV-12 | Built | `push::a_project_does_not_choose_what_a_push_runs_or_where_it_goes` `push::programs_are_the_users_and_get_no_token` `push::the_users_settings_of_git_count` `push::unusual_names_and_states_are_refused` `push::commits_that_are_not_what_their_id_says_are_not_pushed` `push::a_key_in_any_commit_needs_a_clear_yes` `push::keys_in_names_and_headers_need_a_clear_yes` `push::what_an_earlier_commit_calls_a_submodule_is_looked_at` `push::settings_of_the_user_that_lie_in_the_project_stop_a_push` `push::what_is_too_much_to_look_through_is_refused` `push::a_commit_with_very_many_parents_is_no_endless_work` `push::what_the_users_settings_lead_to_is_not_the_projects` `push-lists::what_any_agent_can_write_chooses_nothing` `push-theirs::paths_are_found_in_command_lines` `push-theirs::a_pattern_opens_the_folder_before_it` `push-commits::looking_has_an_end` `push::without_a_sign_in_it_says_what_to_do` `push-lists::a_closed_server_is_refused_before_anything_starts` `push-address::only_plain_addresses_are_taken` `push-address::the_users_rewriting_counts_once` `push-programs::a_proxy_is_a_way_out_as_well`. Not on Windows |
+| REV-13 | Built | `push::it_can_be_turned_off` `push-lists::settings_that_cannot_be_read_are_no_permission` |
+| REV-14 | Built | `push::failing_checks_reach_the_agent_as_data` `push-words::words_of_a_check_are_never_the_users` `push-words::a_server_can_only_print_its_own_address` `push-hub::a_log_ends_with_its_error_and_is_limited` `push-hub::a_key_at_the_cut_is_hidden` `push-hub::names_are_one_line_of_plain_text` `push-address::a_link_leads_to_the_server_of_the_repository`. The part of the web app has no test in a browser |
 
 ## Files of a session
 
@@ -932,6 +936,14 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | commit | [crates/stewpot-core/tests/commit.rs](../crates/stewpot-core/tests/commit.rs) |
 | commit-repo | [crates/stewpot-core/src/review/commit/repo.rs](../crates/stewpot-core/src/review/commit/repo.rs) |
 | commit-objects | [crates/stewpot-core/src/review/commit/objects.rs](../crates/stewpot-core/src/review/commit/objects.rs) |
+| push | [crates/stewpot-core/tests/push.rs](../crates/stewpot-core/tests/push.rs) |
+| push-lists | [crates/stewpot-core/tests/push_lists.rs](../crates/stewpot-core/tests/push_lists.rs) |
+| push-words | [crates/stewpot-core/src/review/share.rs](../crates/stewpot-core/src/review/share.rs) |
+| push-commits | [crates/stewpot-core/src/review/share/commits.rs](../crates/stewpot-core/src/review/share/commits.rs) |
+| push-theirs | [crates/stewpot-core/src/review/theirs.rs](../crates/stewpot-core/src/review/theirs.rs) |
+| push-address | [crates/stewpot-core/src/review/share/address.rs](../crates/stewpot-core/src/review/share/address.rs) |
+| push-programs | [crates/stewpot-core/src/review/share/outside.rs](../crates/stewpot-core/src/review/share/outside.rs) |
+| push-hub | [crates/stewpot-core/src/review/share/hub.rs](../crates/stewpot-core/src/review/share/hub.rs) |
 | review-words | [crates/stewpot-core/src/review.rs](../crates/stewpot-core/src/review.rs) |
 | untrusted | [crates/stewpot-core/tests/untrusted.rs](../crates/stewpot-core/tests/untrusted.rs) |
 | rewind | [crates/stewpot-core/tests/rewind.rs](../crates/stewpot-core/tests/rewind.rs) |

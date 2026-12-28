@@ -102,6 +102,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
         ("after_untrusted", Value::try_from(loaded.after_untrusted).ok()),
         ("review_all", loaded.review_all.then_some(Value::Boolean(true))),
         ("own_copy", loaded.own_copy.then_some(Value::Boolean(true))),
+        ("no_push", loaded.no_push.then_some(Value::Boolean(true))),
     ] {
         let (value, from) = one(key, now);
         push(key, value, from);
@@ -184,7 +185,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             push(&key, Some(on.to_string()), from);
         }
     }
-    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "compact_at", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "limits", "budgets", "flags"].contains(&key) || key.starts_with("storage.");
+    let known = |key: &str| ADDED.contains(&key) || ["model", "reviewer_model", "reviewer_guidance", "compaction_model", "compact_at", "fallback_models", "mode", "after_untrusted", "review_all", "own_copy", "no_push", "limits", "budgets", "flags"].contains(&key) || key.starts_with("storage.");
     // The rest have one value from the user, or else from the administrator.
     for (key, _) in SETTINGS.iter().filter(|(k, _)| !known(k)) {
         let only_theirs = key.starts_with("approved.") || key.starts_with("telemetry.");

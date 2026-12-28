@@ -4120,6 +4120,98 @@
           "type": "object"
         },
         {
+          "description": "The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`.",
+          "properties": {
+            "before": {
+              "description": "The one it named before, if it was there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "branch": {
+              "description": "The branch.",
+              "type": "string"
+            },
+            "commit": {
+              "description": "The commit it names now.",
+              "type": "string"
+            },
+            "commits": {
+              "description": "How many commits went.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "repository": {
+              "description": "The repository there, such as `owner/name`.",
+              "type": "string"
+            },
+            "server": {
+              "description": "The server.",
+              "type": "string"
+            },
+            "type": {
+              "const": "branch.pushed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "repository",
+            "branch",
+            "commit",
+            "commits"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user opened a pull request from Stewpot (REV-11). The client is in `client_id`.",
+          "properties": {
+            "base": {
+              "description": "The branch they are for.",
+              "type": "string"
+            },
+            "branch": {
+              "description": "The branch with the changes.",
+              "type": "string"
+            },
+            "draft": {
+              "description": "It is a draft.",
+              "type": "boolean"
+            },
+            "number": {
+              "description": "Its number.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "repository": {
+              "description": "The repository there, such as `owner/name`.",
+              "type": "string"
+            },
+            "server": {
+              "description": "The server.",
+              "type": "string"
+            },
+            "type": {
+              "const": "pull_request.opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "repository",
+            "number",
+            "branch",
+            "base",
+            "draft"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A budget was reached (CTX-5).",
           "properties": {
             "budget": {
@@ -10669,6 +10761,11 @@
           "const": "attachment",
           "description": "A PDF, or with a setting a picture, that the user attached to a message.",
           "type": "string"
+        },
+        {
+          "const": "pull_request",
+          "description": "Names and logs of the checks of a pull request.",
+          "type": "string"
         }
       ]
     },
@@ -11027,6 +11124,8 @@
     "copy.created",
     "copy.applied",
     "copy.discarded",
+    "branch.pushed",
+    "pull_request.opened",
     "budget.exceeded",
     "replay.finished",
     "task.updated",
