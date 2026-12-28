@@ -193,7 +193,7 @@ async fn a_git_that_an_agent_can_have_put_there_is_not_used() {
 async fn a_required_plugin_without_a_setting_stops_sessions() {
     let t = tempfile::tempdir().unwrap();
     let h = with_admin(t.path(), "[approved]\nrequired_plugins = [\"kit\"]\n");
-    let parts = "printf '[settings.word]\\ntype = \"text\"\\nabout = \"What to refuse\"\\n[guardrails.names]\\nat = [\"request\"]\\nwords = [\"${settings.word}\"]\\n' >> stewpot-plugin.toml";
+    let parts = "printf '[settings.word]\\ntype = \"text\"\\nabout = \"What to refuse\"\\noptional = true\\n[guardrails.names]\\nat = [\"request\"]\\nwords = [\"${settings.word}\"]\\n' >> stewpot-plugin.toml";
     h.repo("acme/kit", &format!("{}; {parts}", plugin("kit", "1.0.0")));
     h.install(&git(None, None)).await.unwrap();
     let open = || h.call("session/create", json!({"workspace": h.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "plan", "config_sources": []}));
@@ -201,6 +201,11 @@ async fn a_required_plugin_without_a_setting_stops_sessions() {
     assert!(e.contains("requires the plugin kit") && e.contains("guardrail kit.names") && e.contains("word"), "{e}");
     h.engine.plugin_configure(None, "kit", "word", Some("secret".into())).unwrap();
     open().await.unwrap();
+    // Nor with a secret that is not there: what needs it fails at each call, and some of that is silent.
+    h.repo("acme/kit", "printf '[settings.key]\\ntype = \"secret\"\\nabout = \"For the server\"\\nhosts = [\"api.invalid\"]\\n' >> stewpot-plugin.toml");
+    h.install(&git(None, None)).await.unwrap();
+    let e = open().await.unwrap_err().message;
+    assert!(e.contains("setting key is not set"), "{e}");
 }
 
 /// Agents may be able to write to all scratchpads.

@@ -1000,7 +1000,7 @@ async fn how_to_share_a_commit_is_shown_and_not_done() {
 #[tokio::test]
 async fn who_else_a_commit_names_is_shown() {
     let t = tempfile::tempdir().unwrap();
-    let (mut h, id) = in_state(t.path(), "USUAL", "true").await;
+    let (h, id) = in_state(t.path(), "USUAL", "true").await;
     let seen = h.look(&id, &["a"]).await.unwrap();
     assert!(!seen.author.contains("committer"));
     h.git(&["config", "committer.name", "Somebody Else"]);
@@ -1014,6 +1014,10 @@ async fn who_else_a_commit_names_is_shown() {
 /// Somebody opened everything, or had a session in `/` once. Git itself is still nobody's but the system's.
 #[tokio::test]
 async fn a_folder_that_is_wide_open_does_not_stop_commits() {
+    // SAFETY: geteuid has no preconditions and cannot fail. For root nothing is out of an agent's reach then.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     let t = tempfile::tempdir().unwrap();
     let (mut h, id) = in_state(t.path(), "USUAL", "true").await;
     h.turn(&id, &["sh echo 5 > b"]).await;

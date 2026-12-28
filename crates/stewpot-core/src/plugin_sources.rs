@@ -487,7 +487,7 @@ impl crate::Engine {
         let below = dir.strip_prefix(top).unwrap_or(Path::new(""));
         let wrong = |f: &Path| match known.get(below.join(f).as_os_str().as_encoded_bytes()) {
             // A link counts as what it leads to, which is there under its own name.
-            _ if dir.join(f).is_symlink() => None,
+            Some(_) if dir.join(f).is_symlink() => None,
             Some(starts) if cfg!(unix) && *starts != crate::plugins::starts(&dir.join(f)) => Some(if *starts { "can be started in Git and not here" } else { "can be started here and not in Git" }),
             Some(_) => None,
             // Behind a link to a folder Git knows the link alone.

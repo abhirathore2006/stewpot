@@ -176,10 +176,15 @@ pub(crate) fn words(line: &str) -> Vec<String> {
     out
 }
 
-/// Whether only the system's administrator can change what is at a path, on the whole way to it.
+/// Whether only the system's administrator can change what is at a path, on the whole way to it. When Stewpot runs
+/// as that one, so do its agents, and nothing is.
 #[cfg(unix)]
 fn of_system(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return false;
+    }
     let (mut at, mut links) = (PathBuf::from("/"), 0);
     let mut rest: Vec<OsString> = path.components().rev().map(|c| c.as_os_str().into()).collect();
     while let Some(c) = rest.pop() {
@@ -265,7 +270,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn what_belongs_to_the_system_is_nobody_elses() {
-        assert!(of_system(Path::new("/bin/sh")));
+        // SAFETY: as above.
+        assert_eq!(of_system(Path::new("/bin/sh")), unsafe { libc::geteuid() } != 0);
         let t = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink("/bin/sh", t.path().join("sh")).unwrap();
         assert!(!of_system(&t.path().join("sh")) && !of_system(Path::new("/tmp")) && !of_system(Path::new("/bin/none")));

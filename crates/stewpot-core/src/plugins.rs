@@ -1285,6 +1285,10 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         crate::confine::make_private(data).map_err(|e| format!("{}: {e}", data.display()))?;
     }
     let filled = m.filled(&rec.settings);
+    // One without its key can fail at each call and say nothing.
+    if let Some(s) = filled.shown().into_iter().find(|s| required && s.needed) {
+        return Err(format!("its setting {} is not set; set it with: stewpot plugin set {} {0}", s.name, rec.name));
+    }
     let grant = |p: &crate::plugin_manifest::Permissions, ws: &str| {
         let g = filled.grant(p, ws)?;
         let wide = |f: &&String| !Path::new(f).starts_with(ws) && Path::new(f).is_absolute() && env.home.starts_with(crate::paths::normalize(Path::new(f)));
