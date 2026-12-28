@@ -863,32 +863,54 @@ impl Trust {
         self.load().iter().any(|t| policy::is_under(t, &d))
     }
 
+    /// Change the list, alone. Two commands at once could bring back trust that one of them took away.
+    fn change<T>(&self, change: impl FnOnce(&mut Vec<String>) -> T) -> std::io::Result<T> {
+        use std::io::{Error, ErrorKind::{InvalidData, NotFound}};
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let _alone = crate::store::wait_lock(&crate::store::FileStore::new(dir.join("auth")), "trusted")?;
+        // Who keeps it elsewhere has a link here.
+        let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let mut all: Vec<String> = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::new(InvalidData, format!("{} is damaged: {e}", path.display())))?,
+            Err(e) if e.kind() == NotFound => vec![],
+            Err(e) => return Err(e),
+        };
+        let before = all.clone();
+        let out = change(&mut all);
+        if all != before {
+            // Whoever reads meanwhile finds the old list or the new one.
+            let part = path.with_file_name(format!(".trusted.json.{}", uuid::Uuid::now_v7().simple()));
+            std::fs::write(&part, serde_json::to_string_pretty(&all)?).and_then(|_| std::fs::rename(&part, &path)).inspect_err(|_| _ = std::fs::remove_file(&part))?;
+        }
+        Ok(out)
+    }
+
     /// Trust a directory.
     pub fn trust(&self, dir: &Path) -> std::io::Result<()> {
         let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
-        let mut all = self.load();
-        if !all.contains(&d) {
-            all.push(d);
-        }
-        if let Some(p) = self.path.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        std::fs::write(&self.path, serde_json::to_string_pretty(&all).unwrap_or_default())
+        self.change(|all| {
+            if !all.contains(&d) {
+                all.push(d);
+            }
+        })
     }
 
-    /// Take the trust in a directory back, also in one that is gone. False if it was not on the list itself:
-    /// trust in a folder above it holds on.
-    pub fn distrust(&self, dir: &Path) -> std::io::Result<bool> {
-        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
-        let mut all = self.load();
-        let before = all.len();
-        // As the list shows it too: a folder that became a link since has another name now.
-        all.retain(|t| *t != d && Path::new(t) != dir);
-        if all.len() == before {
-            return Ok(false);
+    /// Take the trust in a directory back, also in one that is gone. Says what was on the list for it, which
+    /// is nothing if only a folder above it is trusted.
+    pub fn distrust(&self, dir: &Path) -> std::io::Result<Vec<String>> {
+        use crate::paths::{normalize, to_policy_path};
+        let full = std::path::absolute(dir)?;
+        let mut names = vec![dir.display().to_string(), to_policy_path(&normalize(dir)), to_policy_path(&full)];
+        // A folder that became a link since is on the list with its own name, not with where it leads.
+        if let (Some(above), Some(name)) = (full.parent(), full.file_name()) {
+            names.push(to_policy_path(&normalize(above).join(name)));
         }
-        std::fs::write(&self.path, serde_json::to_string_pretty(&all).unwrap_or_default())?;
-        Ok(true)
+        self.change(|all| {
+            let (gone, rest) = std::mem::take(all).into_iter().partition(|t| names.contains(t));
+            *all = rest;
+            gone
+        })
     }
 }
 

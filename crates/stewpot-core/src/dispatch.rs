@@ -1182,6 +1182,15 @@ pub(crate) async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &S
             return Err(RpcError::conflict("the session is working; stop it first"));
         }
     }
+    // Another process may have one of them open. Asked before anything goes, and not only when its turn comes.
+    {
+        let _g = rt.open_lock.lock().await;
+        for i in found.iter().filter(|i| rt.live(i).is_none() && rt.meta(i).is_some()) {
+            if matches!(rt.store.open_log(i), Ok(None)) {
+                return Err(RpcError::conflict("the session, or a subagent of it, is in use, perhaps by another Stewpot process; try again when it is not"));
+            }
+        }
+    }
     // Subagents first, so that an interrupted delete can be asked for again.
     for i in found.iter().rev() {
         let Some(meta) = rt.meta(i) else { continue };

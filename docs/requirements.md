@@ -304,6 +304,21 @@ The core exposes twelve interfaces; hooks, plugins and skills are the three pack
 |PLG-3 |Four tiers MUST be supported: declarative, out-of-process, WASM and in-process Rust. |
 |PLG-4 |Plugins MUST be enabled or disabled per user, project and session. |
 |PLG-5 |The plugin API MUST be versioned. An incompatible plugin is refused with a clear error. |
+|PLG-6 |Every part a plugin brings MUST be data, a program in the sandbox, or a page in a frame of its own. Code of a plugin MUST NOT run inside Stewpot. |
+|PLG-7 |A plugin MUST NOT allow a call, answer an approval, change a mode, widen a sandbox or replace the reviewer, whatever it declares. |
+|PLG-8 |Installing a model provider, external agent, theme or memory MUST change nothing until the user or the administrator chooses it. |
+|PLG-9 |The locks and lists of the administrator MUST hold for every kind of part. The administrator MUST be able to allow, require and forbid plugins, and to turn them off. |
+|PLG-10 |An approval MUST cover the exact content. It MUST be compared when a plugin is loaded and when a program of it starts. An update that wants more MUST ask again, and the old version stays if it is refused. |
+|PLG-11 |A part that is not there any more MUST NOT be replaced silently. A session whose model came from it stops with an error. |
+|PLG-12 |A plugin MUST be able to bring themes, as colours and not as CSS, for the web app, the desktop app and the terminal. One that cannot be read is refused. |
+|PLG-13 |A plugin, the user and a trusted project MUST be able to bring commands, which work in every client. |
+|PLG-14 |A plugin MUST be able to bring model providers, external agents, guardrails, checks and language servers. |
+|PLG-15 |A plugin MUST be able to bring a program that starts with Stewpot or when it is first used, is watched and started again, and speaks the client protocol. What it may ask for is a list of its own, enforced for each call. |
+|PLG-16 |Such a program MUST be able to serve commands, notification channels, tools, hooks, model providers, speech to text, telemetry, memory and views. |
+|PLG-17 |A plugin MUST be able to declare settings. A secret MUST go only to its declared hosts, and not to the program. |
+|PLG-18 |A plugin MUST be able to bring panels: as data that every client draws, and as pages in a sandboxed frame from another address. Approvals MUST be drawn by Stewpot alone. |
+|PLG-19 |Plugins MUST be installable from a folder, a git repository and a catalogue, with the commit and hash kept. A signature, if there is one, MUST be checked. Updates MUST NOT install by themselves. |
+|PLG-20 |All of it MUST be there in the command line, the web app, the desktop app and the three SDKs, and a plugin MUST be possible to make, check and try with Stewpot's own commands. |
 
 ### Skills
 |ID |Requirement |

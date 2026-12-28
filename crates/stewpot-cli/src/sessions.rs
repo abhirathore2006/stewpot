@@ -9,7 +9,7 @@ use clap::Subcommand;
 use serde_json::{json, Value};
 use stewpot_protocol::EventNotification;
 
-use crate::tui::clean;
+use crate::team::one_line;
 use crate::{setup, Common};
 
 #[derive(Subcommand)]
@@ -45,13 +45,14 @@ pub async fn delete(common: &Common, named: Vec<String>, yes: bool) -> Result<Ex
             go.push(id(s).to_string());
         }
         if within.is_some() {
-            println!("{}  {}  {}", id(s), clean(&label(deep, s)), clean(s["workspace"].as_str().unwrap_or_default()));
+            let name = if s["name"].is_null() && s["title"].is_null() && deep == 0 { String::new() } else { "  ".repeat(deep) + &one_line(&label(deep, s)) + "  " };
+            println!("{}  {name}{}", id(s), one_line(s["workspace"].as_str().unwrap_or_default()));
         }
     }
     // What the list does not have is for the engine to judge.
     let known: HashSet<&str> = all.iter().map(id).collect();
     for i in ids.iter().filter(|i| !known.contains(i.as_str())) {
-        println!("{}", clean(i));
+        println!("{}", one_line(i));
         go.push(i.clone());
     }
     if !crate::copies::go_ahead(yes)? {
@@ -60,7 +61,7 @@ pub async fn delete(common: &Common, named: Vec<String>, yes: bool) -> Result<Ex
     let mut failed = 0;
     for i in &go {
         if let Err(e) = backend.call("session/delete", json!({"session_id": i})).await {
-            eprintln!("not deleted: {}: {}", clean(i), clean(&e.message));
+            eprintln!("not deleted: {}: {}", one_line(i), one_line(&e.message));
             failed += 1;
         }
     }

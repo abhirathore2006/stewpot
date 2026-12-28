@@ -4,7 +4,8 @@ use stewpot_protocol::{Activity, AgentState, TeamListResult, TeamMember, TeamSub
 
 use crate::tui::clean;
 
-fn one_line(s: &str) -> String {
+/// Safe to print, and without line breaks that would pass for more lines.
+pub fn one_line(s: &str) -> String {
     clean(s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -2713,6 +2713,13 @@ async fn deleting_a_session_takes_its_subagents_and_nothing_else() {
     let refused = second.call("session/delete", json!({"session_id": other})).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorCode::Conflict, "{refused}");
     assert_eq!(count(second.call("session/list", json!({})).await.unwrap()), 4);
+    // Its subagent is not open there any more, and does not go alone.
+    let all = h.call("session/list", json!({})).await.unwrap();
+    let sub = all["sessions"].as_array().unwrap().iter().find(|s| s["parent"]["session_id"] == id.as_str()).unwrap()["session_id"].clone();
+    h.call("session/close", json!({"session_id": sub})).await.unwrap();
+    let refused = second.call("session/delete", json!({"session_id": id})).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorCode::Conflict, "{refused}");
+    assert_eq!(count(second.call("session/list", json!({})).await.unwrap()), 4, "nothing went");
 
     h.call("session/delete", json!({"session_id": id})).await.unwrap();
     assert_eq!(count(h.call("session/list", json!({})).await.unwrap()), 2, "the session and its subagent are gone");

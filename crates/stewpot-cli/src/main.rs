@@ -143,6 +143,7 @@ enum Cmd {
         workspace: Option<PathBuf>,
     },
     /// List sessions, or delete some.
+    #[command(args_conflicts_with_subcommands = true)]
     Sessions {
         #[command(subcommand)]
         cmd: Option<sessions::SessionsCmd>,
@@ -840,8 +841,14 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                     None => std::env::current_dir()?,
                 };
                 if remove {
-                    let (p, gone) = (stewpot_core::paths::normalize(&p), trust.distrust(&p)?);
-                    println!("{} {}", if gone { "no longer trusted:" } else { "was not on the list:" }, p.display());
+                    let removed = trust.distrust(&p)?;
+                    let (p, gone) = (stewpot_core::paths::normalize(&p), !removed.is_empty());
+                    for r in removed {
+                        println!("no longer trusted: {r}");
+                    }
+                    if !gone {
+                        println!("was not on the list: {}", p.display());
+                    }
                     let shown = stewpot_core::paths::to_policy_path(&p);
                     for t in trust.list() {
                         if stewpot_core::policy::is_under(&t, &shown) {
@@ -887,7 +894,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                         s["state"].as_str().unwrap_or(""),
                         s["mode"].as_str().unwrap_or(""),
                         s["created_at"].as_str().unwrap_or(""),
-                        tui::clean(&(name.map(|n| format!("{n}  ")).unwrap_or_default() + s["workspace"].as_str().unwrap_or("")))
+                        team::one_line(&name.map(|n| format!("{n}  ")).unwrap_or_default()) + "  " + &team::one_line(s["workspace"].as_str().unwrap_or(""))
                     );
                 }
             }

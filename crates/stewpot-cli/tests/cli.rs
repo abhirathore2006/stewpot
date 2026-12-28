@@ -228,7 +228,7 @@ fn sessions_are_deleted_with_their_subagents_after_asking() {
     };
     let (ok, said) = go(&["run", "--approve-all", "--name", "lead", "go"]);
     assert!(ok, "{said}");
-    let (ok, said) = go(&["run", "--name", "kept", "hello"]);
+    let (ok, said) = go(&["run", "--name", "kept\nas a line", "hello"]);
     assert!(ok, "{said}");
     let list = || go(&["sessions"]).1;
     let before = list();
@@ -241,13 +241,18 @@ fn sessions_are_deleted_with_their_subagents_after_asking() {
     assert!(!ok && said.contains("no session named nobody"), "{said}");
     assert_eq!(list(), before, "nothing went");
 
+    // Options of the list are not taken and forgotten: `last` would be another session.
+    let (ok, said) = go(&["sessions", "--workspace", "/", "delete", "last", "--yes"]);
+    assert!(!ok && said.contains("cannot be used with"), "{said}");
+    assert_eq!(list(), before, "nothing went");
+
     // The subagent is named too, and goes with its lead: that is one deletion, and no error.
     let (ok, said) = go(&["sessions", "delete", &sub, "lead", "--yes"]);
     assert!(ok && said.contains("deleted 1 of 1"), "{said}");
     let after = list();
     assert!(after.lines().count() == 1 && after.contains("kept"), "{after}");
-    let (ok, said) = go(&["sessions", "delete", &sub, "kept", "--yes"]);
-    assert!(!ok && said.contains(&format!("not deleted: {sub}")) && said.contains("deleted 1 of 2"), "{said}");
+    let (ok, said) = go(&["sessions", "delete", &sub, "last", "--yes"]);
+    assert!(!ok && said.contains("  kept as a line  ") && said.contains(&format!("not deleted: {sub}")) && said.contains("deleted 1 of 2"), "{said}");
     assert!(list().contains("no sessions"));
 }
 
@@ -283,8 +288,31 @@ fn trust_is_taken_back() {
     // Its name leads elsewhere now, and is still the one on the list.
     #[cfg(unix)]
     std::os::unix::fs::symlink(f.dir.path().join("data"), &below).unwrap();
-    let (ok, said) = go(&[rm, shown.as_ref()]);
-    assert!(ok && go(&[list]).1.is_empty(), "{said}");
+    // Named by a way that has a link in it.
+    #[cfg(unix)]
+    let shown_as = {
+        std::os::unix::fs::symlink(&ws, f.dir.path().join("way")).unwrap();
+        "../way/part"
+    };
+    #[cfg(not(unix))]
+    let shown_as = shown.as_str();
+    let (ok, said) = go(&[rm, shown_as.as_ref()]);
+    assert!(ok && said.contains(&shown) && go(&[list]).1.is_empty(), "{said}");
+
+    // At once, none is lost. A damaged list is not taken for an empty one.
+    let go = &go;
+    std::thread::scope(|s| {
+        for n in 0..8 {
+            let dir = ws.join(format!("p{n}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            s.spawn(move || assert!(go(&[dir.as_os_str()]).0));
+        }
+    });
+    assert_eq!(go(&[list]).1.lines().count(), 8);
+    let file = f.dir.path().join("data/trusted.json");
+    std::fs::write(&file, "[\"/half").unwrap();
+    let (ok, said) = go(&[rm]);
+    assert!(!ok && said.contains("damaged") && !go(&[]).0 && std::fs::read_to_string(&file).unwrap() == "[\"/half", "{said}");
 }
 
 /// Unattended work with a lead agent must wait for the lead instead of refusing at once.
