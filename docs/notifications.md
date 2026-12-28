@@ -28,13 +28,14 @@ stewpot notifications off                          # forget the address and the 
 | A run of a schedule or an [incoming webhook](webhooks.md) could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | Work you asked for is over, done or not, and took more than a minute. Only if you turn it on | `agent_completed` | `notification.agent_completed` | Claude Code |
+| The program of a [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) has something to tell you | `plugin_message` | `notification.plugin_message` | Stewpot |
 | You ran `stewpot notifications test` | `test` | `notification.test` | Stewpot |
 
-Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own.
+Claude Code and Codex have no name for a failed scheduled run or a reached limit, so those two are Stewpot's own, as is that of a plugin.
 `idle_prompt` is not sent; `agent_completed` says the same once.
 
-`stewpot notifications kind` turns each kind on or off for the web app and the webhook: `permission`, `question`, `failed-run`, `limit`
-and `finished`. All but `finished` are on. Browsers with Web Push have their own choice.
+`stewpot notifications kind` turns each kind on or off for the web app and the webhook: `permission`, `question`, `failed-run`, `limit`,
+`plugin` and `finished`. All but `finished` are on. Browsers with Web Push have their own choice.
 
 A session has one open `permission_prompt` and one open `agent_needs_input` notification at a time. A notification does not say what the
 question is, nor which server asks. The same schedule or agent sends the same kind at most once an hour,
@@ -85,6 +86,20 @@ webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
   A certificate must come from a public authority.
 
 The body is not what Slack, Discord or ntfy expect in their own webhooks. Those need a small program in between.
+
+### Channels of plugins
+
+A [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) can bring a way to be told, such as a pager. It is off until you turn it on:
+
+```sh
+stewpot notifications show                       # lists the channels
+stewpot notifications channel acme.pager on      # or off
+stewpot notifications test
+```
+
+It then gets each notification, with the names of sessions and agents. What it cannot take is tried again, as with a webhook.
+
+A plugin can also have something to say itself (`plugin_message`), 6 times in an hour at most.
 
 ### In the web app
 

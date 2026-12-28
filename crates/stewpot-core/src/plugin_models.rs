@@ -82,15 +82,23 @@ impl PluginModels {
     fn open(&self, name: &str, model: &str) -> Result<Arc<dyn ModelProvider>, String> {
         let (rec, m) = self.plugin(name)?;
         let p = m.providers.values().find(|p| p.models.iter().any(|x| x == model)).ok_or_else(|| format!("the plugin {name} has no model {model}"))?;
+        let id = format!("{PLUGIN_PREFIX}{name}");
+        let Some((api, url)) = p.at() else {
+            if m.program.is_none() {
+                return Err(format!("the plugin {name} has no program"));
+            }
+            let (part, _) = m.providers.iter().find(|(_, x)| *x == p).ok_or("it is gone")?;
+            return Ok(Arc::new(OfProgram { id, plugin: name.into(), part: part.clone(), takes: Takes { pictures: p.pictures, pdfs: p.pdfs } }));
+        };
         let filled = m.filled(&rec.settings);
-        let (base_url, internal) = filled.address(&p.base_url)?;
+        let (base_url, internal) = filled.address(url)?;
         let (mut key, mut hide) = (None, vec![]);
         if let Some(setting) = p.setting() {
-            let rule = filled.key(setting, &format!("{base_url}{}", p.api.path()))?;
+            let rule = filled.key(setting, &format!("{base_url}{}", api.path()))?;
             let v = self.credentials.as_ref().and_then(|c| c.value(&rule.id)).ok_or_else(|| format!("the key {setting} is not stored any more; run: stewpot plugin set {name} {setting}"))?;
             (key, hide) = (Some((rule.header, v.header)), v.hide);
         }
-        let inner = self.apis.open(ModelAddress { id: format!("{PLUGIN_PREFIX}{name}"), api: p.api, base_url, internal, key, hide: hide.clone() });
+        let inner = self.apis.open(ModelAddress { id, api, base_url, internal, key, hide: hide.clone() });
         Ok(Arc::new(OfPlugin { inner, hide }))
     }
 }
@@ -138,6 +146,53 @@ impl ModelProvider for OfPlugin {
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         self.inner.complete(req, deltas).await.map_err(|e| ProviderError { message: crate::secrets::redact(&e.message, &self.hide), ..e })
     }
+}
+
+/// Models that the program of a plugin answers for (PLG-16). It is started for whoever owns the session that asks.
+struct OfProgram {
+    id: String,
+    plugin: String,
+    part: String,
+    takes: Takes,
+}
+
+/// Longest that a program has for one answer.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(900);
+
+#[async_trait]
+impl ModelProvider for OfProgram {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn takes(&self, _: &str) -> Takes {
+        self.takes
+    }
+
+    async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        let other = |why: String| ProviderError::new(ProviderErrorKind::Other, why);
+        let at = crate::extras::current().ok_or_else(|| other(format!("the models of the plugin {} work only in a session", self.plugin)))?;
+        let owner = lock(&at.session.meta).owner.clone();
+        let tools: Vec<_> = req.tools.iter().map(|t| serde_json::json!({"name": t.name, "description": t.description, "input_schema": t.input_schema})).collect();
+        let input = serde_json::json!({"model": req.model, "system": req.system, "messages": req.messages, "tools": tools, "max_tokens": req.max_tokens, "temperature": req.temperature, "thinking_budget": req.thinking_budget});
+        let part = (stewpot_protocol::ProgramPart::Provider, self.part.as_str(), input);
+        let said = crate::programs::ask_in_pieces(&at.rt, (&owner, None), &self.plugin, part, ANSWER, Some(deltas.clone())).await;
+        let said = said.map_err(|f| ProviderError::new(if f.retry { ProviderErrorKind::Transient } else { ProviderErrorKind::Other }, f.why))?;
+        let r: Reply = serde_json::from_value(said).map_err(|e| other(format!("the plugin {} did not give the answer of a model: {e}", self.plugin)))?;
+        if r.message.role != stewpot_protocol::Role::Assistant {
+            return Err(other(format!("the plugin {} gave a message that is not the assistant's", self.plugin)));
+        }
+        Ok(ModelResponse { message: r.message, stop_reason: r.stop_reason, usage: r.usage, model: req.model.clone() })
+    }
+}
+
+/// What a program answers for a model.
+#[derive(serde::Deserialize)]
+struct Reply {
+    message: stewpot_protocol::Message,
+    stop_reason: stewpot_protocol::StopReason,
+    #[serde(default)]
+    usage: stewpot_protocol::Usage,
 }
 
 /// Stands for a model whose plugin does not answer for it, so that the turn ends with the reason (PLG-11).

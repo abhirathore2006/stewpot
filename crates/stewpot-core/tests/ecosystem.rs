@@ -259,12 +259,12 @@ async fn memory_round_trips_with_labels_and_redaction() {
     assert!(r.2.contains("nextest"), "{}", r.2);
 
     // The store is plain files that users can list and delete (MEM-1, MEM-3).
-    let store = h.engine.memory_store("tester", &h.ws);
+    let store = h.engine.memory_store("tester", &h.ws).unwrap();
     let entries = store.list("project").await.unwrap();
     assert_eq!(entries.len(), 1);
     assert!(store.delete("project", &entries[0].id).await.unwrap());
     // Another owner sees nothing.
-    assert!(h.engine.memory_store("someone-else", &h.ws).list("project").await.unwrap().is_empty());
+    assert!(h.engine.memory_store("someone-else", &h.ws).unwrap().list("project").await.unwrap().is_empty());
 }
 
 #[cfg(unix)]

@@ -670,6 +670,14 @@ enum PluginCmd {
         /// Plugin name.
         name: String,
     },
+    /// Show the log of a plugin's program: what it wrote for people, when it started and why it ended.
+    Logs {
+        /// Plugin name.
+        name: String,
+        /// How many lines from the end.
+        #[arg(long, short = 'n', default_value_t = 100)]
+        lines: usize,
+    },
     /// Change a setting of a plugin. A secret is asked for, or read from a pipe.
     Set {
         /// Plugin name.
@@ -1209,6 +1217,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         eprintln!("WARNING: commands of agents run with everything your user may do.\n{why}");
     }
     let engine = setup::engine_ext(common, true, Some(a.approval_wait))?;
+    engine.start_programs(&stewpot_server::current_user());
     let cfg = setup::engine_config(common)?;
     std::fs::create_dir_all(&cfg.data_dir)?;
     let issuer = std::sync::Arc::new(stewpot_auth::TokenIssuer::open(&cfg.data_dir)?);
@@ -1482,6 +1491,17 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
                 println!("It does not load: {}", one_line(why));
             }
             print_needed(p);
+        }
+        PluginCmd::Logs { name, lines } => {
+            // Only a name that is installed is part of a path.
+            anyhow::ensure!(engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?.iter().any(|p| p.name == name), "no plugin named {} is installed", one_line(&name));
+            match engine.plugin_log(&name)? {
+                None => println!("Its program has not run yet, or it has none."),
+                Some(t) => {
+                    let all: Vec<&str> = t.lines().collect();
+                    all[all.len().saturating_sub(lines)..].iter().for_each(|l| println!("{}", one_line(l)));
+                }
+            }
         }
         PluginCmd::Set { name, setting, value, clear } => {
             let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;

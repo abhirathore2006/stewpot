@@ -11,7 +11,7 @@ const onApple = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(nav
 const KINDS = [
   ['permission_prompt', 'An agent needs your permission'], ['agent_needs_input', 'An agent asks you something'],
   ['scheduled_run_failed', 'A scheduled run failed'], ['budget_exceeded', 'An agent reached a limit'],
-  ['agent_completed', 'Work you asked for is over, after more than a minute'],
+  ['agent_completed', 'Work you asked for is over, after more than a minute'], ['plugin_message', 'A plugin has something to tell you'],
 ];
 // The only script address the page's policy lets through, and it is this one.
 const workerUrl = window.trustedTypes ? window.trustedTypes.createPolicy('stewpot-worker', { createScriptURL: () => '/worker.js' }).createScriptURL('') : '/worker.js';
@@ -101,6 +101,17 @@ const notifications = {
       d.web && 'Notification' in window && [desktop() ? button('Stop showing them outside this page', turn(false), '', 'outside') : button('Also show them outside this page', turn(true), 'main', 'outside'), el('br')],
       el('br'),
       pushPart(d.here),
+      d.channels?.length && [
+        el('h2', null, 'Channels of plugins'),
+        el('p', { class: 'quiet' }, 'They get what is chosen for this app, with the names of sessions and agents.'),
+        el('ul', { class: 'list' }, d.channels.map((c) => el('li', null,
+          el('h3', null, c.name), c.about && el('p', null, c.about),
+          el('p', { class: 'small quiet' }, c.on ? (c.problem ? `On, but the latest did not get there: ${c.problem}` : 'On') : 'Off'),
+        ))),
+        el('p', { class: 'quiet' }, 'To turn one on or off, run this on the computer that runs Stewpot:'),
+        el('pre', null, `stewpot notifications channel ${d.channels[0].name} ${d.channels[0].on ? 'off' : 'on'}`),
+        el('br'),
+      ],
       d.notifications.length ? el('ul', { class: 'list' }, d.notifications.map((n) => el('li', null, el('a', { class: 'open', href: notificationLink(n) },
         el('h3', null, n.message), el('p', { class: 'small quiet' }, [ago(n.created_at), sent(n)].filter(Boolean).join('. ')))))) : el('p', { class: 'quiet' }, 'Nothing yet.'),
     ];

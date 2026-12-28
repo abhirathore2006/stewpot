@@ -46,7 +46,7 @@ fn safe_component(s: &str) -> String {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
@@ -86,21 +86,42 @@ impl FileMemoryStore {
         Ok((dir.join(format!("{id}.md")), dir.join(".old").join(format!("{id}.md"))))
     }
 
-    /// Directory of a scope.
-    pub fn scope_dir(&self, scope: &str) -> anyhow::Result<PathBuf> {
+    /// What tells the entries of a scope from all others of the owner: a path below the owner's folder. It has the
+    /// name of the project's folder and a hash of where that is, but not the path.
+    pub(crate) fn space(&self, scope: &str) -> anyhow::Result<String> {
         match scope {
-            "user" => Ok(self.owner_root.join("user")),
-            "project" => Ok(self.owner_root.join("project").join(&self.project_key)),
+            "user" => Ok("user".into()),
+            "project" => Ok(format!("project/{}", self.project_key)),
             "agent" => match &self.agent {
-                Some(a) => Ok(self.owner_root.join("agent").join(safe_component(a))),
+                Some(a) => Ok(format!("agent/{}", safe_component(a))),
                 None => anyhow::bail!("only a named agent has agent memory; use user or project"),
             },
             "session" => match &self.session {
-                Some(s) => Ok(self.owner_root.join("session").join(safe_component(s))),
+                Some(s) => Ok(format!("session/{}", safe_component(s))),
                 None => anyhow::bail!("no session scope outside a session"),
             },
             other => anyhow::bail!("unknown memory scope {other:?}; use user, project, agent or session"),
         }
+    }
+
+    /// Directory of a scope.
+    pub fn scope_dir(&self, scope: &str) -> anyhow::Result<PathBuf> {
+        Ok(self.owner_root.join(self.space(scope)?))
+    }
+
+    /// Everything of an owner but what belongs to one session, with the space of each.
+    pub(crate) fn everything(root: &Path, owner: &str) -> std::io::Result<Vec<(String, MemoryEntry)>> {
+        let base = root.join(safe_component(owner));
+        let mut spaces = vec!["user".to_string()];
+        for of in ["project", "agent"] {
+            match std::fs::read_dir(base.join(of)) {
+                Ok(d) => spaces.extend(d.flatten().map(|e| format!("{of}/{}", e.file_name().to_string_lossy()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let files = |space: &String| std::fs::read_dir(base.join(space)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect::<Vec<_>>();
+        Ok(spaces.iter().flat_map(|s| files(s).into_iter().filter_map(|p| Some((s.clone(), Self::read_entry(&p, s.split('/').next()?)?))).collect::<Vec<_>>()).collect())
     }
 
     fn read_entry(path: &Path, scope: &str) -> Option<MemoryEntry> {
@@ -329,7 +350,11 @@ pub(crate) struct Narrowed {
 impl Narrowed {
     async fn may_change(&self, scope: &str, id: &str) -> anyhow::Result<()> {
         anyhow::ensure!(scope != "user", "an external agent cannot change what is in memory for all projects; use the scope project");
-        let old = self.store.list(scope).await?.into_iter().find(|e| e.id == id);
+        let all = self.store.list(scope).await?;
+        let full = all.len() >= MAX_ENTRIES_PER_SCOPE;
+        let old = all.into_iter().find(|e| e.id == id);
+        // There can be more than a list holds, and this could be one of them.
+        anyhow::ensure!(old.is_some() || !full, "the {scope} memory scope is full ({MAX_ENTRIES_PER_SCOPE} entries); delete some first");
         anyhow::ensure!(old.is_none_or(|e| saved_by(&e.origin) == Some(&self.by.by)), "an external agent can only change entries that it saved; add one of your own");
         Ok(())
     }
@@ -337,6 +362,10 @@ impl Narrowed {
 
 #[async_trait]
 impl MemoryStore for Narrowed {
+    fn kept_by(&self) -> Option<(String, Option<String>)> {
+        self.store.kept_by()
+    }
+
     async fn write(&self, entry: MemoryEntry) -> anyhow::Result<()> {
         self.may_change(&entry.scope, &entry.id).await?;
         self.store.write(entry).await
@@ -379,6 +408,10 @@ pub async fn entries_for_prompt(store: &dyn MemoryStore) -> Vec<MemoryEntry> {
     };
     for scope in SCOPES {
         let mut v = store.list(scope).await.unwrap_or_default();
+        // One that does not answer is not waited for again.
+        if store.kept_by().is_some_and(|k| k.1.is_some()) {
+            return vec![];
+        }
         v.retain(|e| !of_external(&e.origin));
         newest_first(&mut v);
         rest.extend(take(v, MAX_INJECT_BYTES / SCOPES.len(), &mut out));

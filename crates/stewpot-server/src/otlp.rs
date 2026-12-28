@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::{json, Map, Value};
+use stewpot_core::programs::Asker;
 use stewpot_core::interfaces::{CallPurpose, ModelCall, TelemetrySink};
 use stewpot_core::secrets::{redact, SecretsBroker};
 use stewpot_core::admin::{Admin, Place};
@@ -63,6 +64,8 @@ const COUNTS: &[f64] = &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
 pub struct OtlpSettings {
     /// Base address of the collector; `/v1/traces` and `/v1/metrics` are added.
     pub endpoint: String,
+    /// The plugin whose program gets it instead, as `PLUGIN.NAME`.
+    pub plugin: Option<String>,
     /// The address may be on this computer or a private network.
     pub allow_internal: bool,
     /// Also send prompts, answers, and tool input and output.
@@ -96,7 +99,11 @@ impl OtlpSettings {
     fn of(t: Telemetry, managed: bool) -> Option<Self> {
         let s = t.set;
         Some(OtlpSettings {
-            endpoint: s.endpoint?,
+            endpoint: match &s.plugin {
+                Some(_) => String::new(),
+                None => s.endpoint?,
+            },
+            plugin: s.plugin,
             allow_internal: s.allow_internal,
             include_content: s.include_content,
             headers: t.values,
@@ -123,7 +130,7 @@ impl OtlpSettings {
 
     /// Keep it in the user's config.
     pub fn save(&self, data_dir: &Path, admin: &Admin) -> std::io::Result<()> {
-        let set = TelemetryToml { endpoint: Some(self.endpoint.clone()), allow_internal: self.allow_internal, include_content: self.include_content, signals: (self.signals != USUAL).then(|| self.signals.clone()), encoding: (self.encoding != Encoding::Json).then_some(self.encoding), ..Default::default() };
+        let set = TelemetryToml { endpoint: self.plugin.is_none().then(|| self.endpoint.clone()), plugin: self.plugin.clone(), allow_internal: self.allow_internal, include_content: self.include_content, signals: (self.signals != USUAL).then(|| self.signals.clone()), encoding: (self.encoding != Encoding::Json).then_some(self.encoding), ..Default::default() };
         Telemetry { set, values: self.headers.clone() }.save(data_dir, admin)
     }
 
@@ -134,15 +141,18 @@ impl OtlpSettings {
 
     /// The host, for showing. The rest of the address can hold a password.
     pub fn host(&self) -> String {
+        if let Some(p) = &self.plugin {
+            return format!("the plugin {p}");
+        }
         reqwest::Url::parse(&self.endpoint).ok().and_then(|u| Some(format!("{}{}", u.host_str()?, u.port().map(|p| format!(":{p}")).unwrap_or_default()))).unwrap_or_default()
     }
 
-    /// Send an empty request, to see whether the collector takes it.
-    pub async fn check(&self) -> Result<(), String> {
+    /// Send an empty request, to see whether the collector takes it. `programs`: for a plugin.
+    pub async fn check(&self, programs: Option<&Asker>) -> Result<(), String> {
         for (name, value) in &self.headers {
             header(name, value)?;
         }
-        post(self, *self.signals.first().unwrap_or(&Signal::Traces), None).await.map_err(|e| e.why)
+        post(self, programs, *self.signals.first().unwrap_or(&Signal::Traces), None).await.map_err(|e| e.why)
     }
 }
 
@@ -164,16 +174,22 @@ struct Refusal {
 }
 
 /// `body`: the resource, and the list of what is sent. Without it, an empty request.
-async fn post(to: &OtlpSettings, signal: Signal, body: Option<(&Value, Vec<Value>)>) -> Result<(), Refusal> {
+async fn post(to: &OtlpSettings, programs: Option<&Asker>, signal: Signal, body: Option<(&Value, Vec<Value>)>) -> Result<(), Refusal> {
     let (path, outer, inner, items) = match signal {
         Signal::Traces => ("traces", "resourceSpans", "scopeSpans", "spans"),
         Signal::Metrics => ("metrics", "resourceMetrics", "scopeMetrics", "metrics"),
         Signal::Logs => ("logs", "resourceLogs", "scopeLogs", "logRecords"),
     };
+    let real = body.is_some().then_some((signal, to.include_content));
     let body = match body {
         Some((resource, list)) => json!({outer: [{"resource": resource, inner: [{"scope": {"name": "stewpot", "version": env!("CARGO_PKG_VERSION")}, items: list}]}]}),
         None => json!({outer: []}),
     };
+    if let Some(p) = &to.plugin {
+        let programs = programs.ok_or_else(|| Refusal { why: "Stewpot is not ready yet".into(), retry: true, after: None })?;
+        let input = json!({"signal": path, "body": body});
+        return programs.telemetry(&crate::current_user(), p, input, TIMEOUT, real).await.map_err(|(why, retry)| Refusal { why, retry, after: None });
+    }
     let (kind, body) = match to.encoding {
         Encoding::Json => ("application/json", body.to_string().into_bytes()),
         Encoding::Protobuf => ("application/x-protobuf", crate::protobuf::request(&body)),
@@ -409,6 +425,8 @@ fn outcome_name(o: ToolOutcome) -> &'static str {
 
 /// Sends spans and metrics to the user's collector.
 pub struct Otlp {
+    /// For a plugin. Set once the engine is there.
+    programs: std::sync::OnceLock<Asker>,
     to: OtlpSettings,
     secrets: Arc<dyn SecretsBroker>,
     /// More to take out of content: keys that no tool may ask the broker for.
@@ -434,7 +452,7 @@ impl Otlp {
         }));
         about.extend(to.labels.iter().map(|(k, v)| (k.clone(), json!(v))));
         let resource = json!({"attributes": attributes(&about)});
-        Otlp { to, secrets, hidden, state: Mutex::default(), wake: Notify::new(), sending: Default::default(), resource, since: nanos(SystemTime::now()) }
+        Otlp { to, secrets, hidden, state: Mutex::default(), wake: Notify::new(), sending: Default::default(), resource, since: nanos(SystemTime::now()), programs: Default::default() }
     }
 
     /// Start sending. Content loses the secrets the broker knows, those in `hidden` and the
@@ -527,7 +545,7 @@ impl Otlp {
                 return Ok(());
             }
             let n = batch.len();
-            post(&self.to, signal, Some((&self.resource, batch))).await?;
+            post(&self.to, self.programs.get(), signal, Some((&self.resource, batch))).await?;
             // New ones are added at the end, so these are still the first.
             lock(&self.state).queue(signal).drain(..n);
         }
@@ -578,7 +596,7 @@ impl Otlp {
         if list.is_empty() {
             return Ok(());
         }
-        post(&self.to, Signal::Metrics, Some((&self.resource, list))).await
+        post(&self.to, self.programs.get(), Signal::Metrics, Some((&self.resource, list))).await
     }
 
     /// What the audit trail has of an event: who did what, by which rule. Reasons, names of files,
@@ -714,7 +732,7 @@ impl Otlp {
 /// program. Nothing is sent. It holds what is sent without `include_content`: no prompts, answers or
 /// what tools read and write.
 pub fn trace(events: &[Event]) -> Value {
-    let to = OtlpSettings { endpoint: String::new(), allow_internal: false, include_content: false, headers: BTreeMap::new(), labels: BTreeMap::new(), signals: vec![Signal::Traces], encoding: Encoding::Json, managed: false };
+    let to = OtlpSettings { endpoint: String::new(), plugin: None, allow_internal: false, include_content: false, headers: BTreeMap::new(), labels: BTreeMap::new(), signals: vec![Signal::Traces], encoding: Encoding::Json, managed: false };
     // Nobody has to be asked for secrets, because nothing that could hold one is in it.
     let o = Otlp::new(to, Arc::new(stewpot_core::secrets::EnvSecrets::new()), vec![]);
     let mut spans = vec![];
@@ -751,6 +769,10 @@ fn clean(v: Value, secrets: &[String]) -> Value {
 
 #[async_trait]
 impl TelemetrySink for Otlp {
+    fn started(&self, programs: Asker) {
+        let _ = self.programs.set(programs);
+    }
+
     fn record(&self, e: &Event) {
         let at = event_time(e);
         let sid = &e.session_id;
@@ -1082,7 +1104,7 @@ mod tests {
                 });
             }
         });
-        (OtlpSettings { endpoint, allow_internal: true, include_content: false, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]), labels: BTreeMap::new(), signals: USUAL.into(), encoding: Encoding::Json, managed: false }, got)
+        (OtlpSettings { endpoint, plugin: None, allow_internal: true, include_content: false, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]), labels: BTreeMap::new(), signals: USUAL.into(), encoding: Encoding::Json, managed: false }, got)
     }
 
     fn event(session: &str, turn: &str, call: Option<&str>, ms: u32, kind: Value) -> Event {
@@ -1127,7 +1149,7 @@ mod tests {
     /// People see which computer gets telemetry. The rest of the address and the headers can be a key.
     #[test]
     fn where_it_goes_is_told_without_a_key() {
-        let to = OtlpSettings { endpoint: "https://user:hunter2@collector.example.com:4318/key/abc?token=xyz".into(), allow_internal: false, include_content: true, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]), labels: BTreeMap::new(), signals: vec![Signal::Traces, Signal::Logs], encoding: Encoding::Json, managed: true };
+        let to = OtlpSettings { endpoint: "https://user:hunter2@collector.example.com:4318/key/abc?token=xyz".into(), plugin: None, allow_internal: false, include_content: true, headers: BTreeMap::from([("authorization".into(), "Bearer plum-pudding".into())]), labels: BTreeMap::new(), signals: vec![Signal::Traces, Signal::Logs], encoding: Encoding::Json, managed: true };
         let t = Otlp::new(to, Arc::new(EnvSecrets::new()), vec![]).target().unwrap();
         assert_eq!(json!(t), json!({"host": "collector.example.com:4318", "managed": true, "content": true, "signals": ["traces", "logs"]}));
     }
@@ -1366,18 +1388,18 @@ mod tests {
     async fn only_some_answers_are_worth_another_try() {
         for (reply, again) in [("503 Service Unavailable\r\nretry-after: 7", true), ("429 Too Many Requests", true), ("400 Bad Request", false), ("500 Internal Server Error", false), ("307 Temporary Redirect\r\nlocation: http://127.0.0.1:1/", false)] {
             let (to, got) = collector(Some(reply)).await;
-            let e = post(&to, Signal::Traces, None).await.err().unwrap();
+            let e = post(&to, None, Signal::Traces, None).await.err().unwrap();
             assert_eq!((e.retry, e.after.map(|d| d.as_secs())), (again, reply.contains("503").then_some(7)), "{reply}");
             assert_eq!(lock(&got).len(), 1);
         }
         // Not on this computer unless the user says so, and never where cloud machines keep credentials.
         let (mut to, got) = collector(Some("200 OK")).await;
         to.allow_internal = false;
-        assert!(to.check().await.is_err());
+        assert!(to.check(None).await.is_err());
         (to.allow_internal, to.endpoint) = (true, "http://169.254.169.254".into());
-        assert!(to.check().await.is_err());
+        assert!(to.check(None).await.is_err());
         assert!(lock(&got).is_empty());
         to.headers = BTreeMap::from([("host".into(), "x".into())]);
-        assert!(to.check().await.unwrap_err().contains("host"));
+        assert!(to.check(None).await.unwrap_err().contains("host"));
     }
 }

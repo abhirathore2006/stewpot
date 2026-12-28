@@ -31,6 +31,8 @@ pub struct Runtime {
     /// Cancelled when the engine starts to stop: no new turns, and running ones end at their
     /// next step boundary.
     pub stopping: CancellationToken,
+    /// All sessions are done and the last telemetry is sent: the programs of plugins end.
+    pub(crate) over: CancellationToken,
     /// Live sessions.
     pub sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     /// Subscriptions per client: (subscription id, forwarding task).
@@ -55,6 +57,8 @@ pub struct Runtime {
     pub(crate) dictations: tokio::sync::Semaphore,
     /// The models of the providers, as they listed them last.
     pub(crate) models: crate::models::Listed,
+    /// Programs of plugins (PLG-15).
+    pub(crate) programs: crate::programs::Programs,
     /// Pull requests and their checks, as they were seen last.
     pub(crate) pulls: crate::review::Pulls,
 }
@@ -109,6 +113,7 @@ impl Runtime {
             cfg,
             store,
             stopping: CancellationToken::new(),
+            over: CancellationToken::new(),
             sessions: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             open_lock: tokio::sync::Mutex::new(()),
@@ -117,8 +122,12 @@ impl Runtime {
             mask_key,
             dictations: tokio::sync::Semaphore::new(crate::dictation::AT_ONCE),
             models: Default::default(),
+            programs: Default::default(),
             pulls: Default::default(),
         });
+        for t in &rt.cfg.telemetry {
+            t.started(crate::programs::Asker::new(&rt));
+        }
         // Before anything connects. If it cannot be used, nothing does, and a session says why.
         if let Err(e) = rt.admin() {
             tracing::error!("nothing outside this computer can be reached, and no session starts: {e}");
@@ -244,6 +253,13 @@ impl Runtime {
         lock(&self.subs).entry(client_id.to_string()).or_default().push((sub, task));
     }
 
+    /// End one subscription of a client.
+    pub(crate) fn drop_sub(&self, client_id: &str, sub: &str) {
+        if let Some(subs) = lock(&self.subs).get_mut(client_id) {
+            subs.extract_if(.., |(s, _)| s == sub).for_each(|(_, t)| t.abort());
+        }
+    }
+
     /// Drop a client's subscriptions.
     pub fn drop_client(&self, client_id: &str) {
         crate::notifications::watching(self, client_id, None);
@@ -290,6 +306,7 @@ impl Runtime {
         for t in &self.cfg.telemetry {
             t.flush().await;
         }
+        crate::programs::close(self).await;
         if self.store.name() == "memory" {
             let _ = std::fs::remove_dir_all(&self.snapshots);
         }

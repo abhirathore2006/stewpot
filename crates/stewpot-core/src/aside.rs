@@ -124,7 +124,7 @@ async fn tell(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, question: &
     s.mask.request(&mut req);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let clock = CallClock::start();
-    let resp = chain.complete(&req, &tx, cancel).await;
+    let resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
     let took = clock.at.elapsed();
     clock.report(s, meta, ModelCallPurpose::SideQuestion, chain.asked(), took, None, &resp, cancel.is_cancelled());
     let mut resp = resp.map_err(|e| if cancel.is_cancelled() { "interrupted".to_string() } else { format!("the model call failed: {}", e.message) })?;

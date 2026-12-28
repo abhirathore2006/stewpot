@@ -644,7 +644,7 @@ pub async fn run_turn(
             show(cleaner.finish(), last);
             first
         });
-        let resp = chain.complete(&req, &dtx, &cancel).await;
+        let resp = crate::extras::scoped(&rt, &s, &tmeta, chain.complete(&req, &dtx, &cancel)).await;
         drop(dtx);
         let took = clock.at.elapsed();
         let first = fwd.await.ok().flatten();
@@ -1229,7 +1229,7 @@ async fn compact(
     s.mask.request(&mut req);
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut clock = CallClock::start();
-    let mut resp = chain.complete(&req, &tx, cancel).await;
+    let mut resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
     let mut took = clock.at.elapsed();
     clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
     // What does not fit is left out, more each time. Otherwise the session could never go on.
@@ -1239,7 +1239,7 @@ async fn compact(
         size = size * 6 / 10;
         req.messages = vec![stewpot_protocol::Message::user_text(format!("{}\n\n{ask}", crate::context::shortened(&whole, size)))];
         clock = CallClock::start();
-        resp = chain.complete(&req, &tx, cancel).await;
+        resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
         took = clock.at.elapsed();
         clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
     }
@@ -1325,7 +1325,7 @@ fn recorded_as(s: &Session, tool: &str, input: &Value) -> String {
 /// Whether what a call gives to the tool leaves this computer, or may. A request for permission goes
 /// nowhere: what it is about must be judged, and refused or not, as the agent would do it.
 pub(crate) fn goes_outside(spec: &ToolSpec) -> bool {
-    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || ![crate::external_agents::PERMISSION, "core.shell"].contains(&spec.name.as_str()) && !spec.capabilities.network.is_empty()
+    matches!(spec.kind, ToolKind::Mcp | ToolKind::Client | ToolKind::Program) || ![crate::external_agents::PERMISSION, "core.shell"].contains(&spec.name.as_str()) && !spec.capabilities.network.is_empty()
 }
 
 /// Hide in the input what may not go out (MSK-5), or say why the call cannot be made. This is before
@@ -1575,7 +1575,7 @@ async fn handle_call(
                             };
                             let clock = CallClock::start();
                             let review = tokio::select! {
-                                v = r.review(&req) => v,
+                                v = crate::extras::scoped(rt, s, &meta, r.review(&req)) => v,
                                 _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()).into(),
                             };
                             // The reviewer's tokens count toward the session's budgets like any other call.

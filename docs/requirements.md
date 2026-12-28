@@ -732,6 +732,23 @@ What a new copy of a project (SUB-5) needs before an agent can work in it, such 
 |USE-3 |What fills a session's context SHOULD be shown by size, without its contents. |
 |USE-4 |What waits for the user, what failed and what is finished MUST be in one list. What the user has looked at MUST leave it on every device, and an open request MUST stay. |
 
+## Work board
+
+|ID |Requirement |
+|---|---|
+|WBD-1 |Tasks of a project MUST be seen in columns: ideas, queue, working, needs you, review and done. It MUST be the list that named agents share, and no second one. |
+|WBD-2 |The state of a task that was started MUST come from its session. Neither an agent nor a person can set it to something that did not happen. |
+|WBD-3 |Only a person puts a task in the queue or accepts it as done. Agents, plugins, webhooks and other programs MUST only add ideas. |
+|WBD-4 |When picking up is on, the next task that can start MUST start by itself once there is room, in the order the person gave. No model decides that. It MUST be off for a project until a person turns it on. |
+|WBD-5 |The number that works at once and the number that waits for review MUST be limited. When either is reached, nothing new starts. |
+|WBD-6 |A task MUST NOT start before those it comes after are done, nor while a running one is about the same files. |
+|WBD-7 |Each started task MUST have a copy of the project of its own and a budget, and the board one for a day. What is used up MUST stop new starts. |
+|WBD-8 |A queued task MUST NOT get more than a session of the person would: the same rules, approvals and limits of the administrator hold. Dangerous mode MUST NOT be the mode of a board. |
+|WBD-9 |A fault such as a lost connection MUST be tried again once at most, and a wrong result not at all. After three failures in a row the queue MUST pause and say so. |
+|WBD-10 |Each waiting task MUST say why it waits. A person MUST be told when one needs them, and that the queue paused. |
+|WBD-11 |Text that is untrusted MUST stay marked as such when it becomes a task, also after a person put it in the queue. It MUST be limited, masked and shown as text. |
+|WBD-12 |After a restart no task MUST be lost, started twice or left as working when nothing works on it. |
+
 ## The terminal interface
 
 |ID |Requirement |

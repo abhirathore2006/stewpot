@@ -74,7 +74,47 @@ pub(crate) struct SettingToml {
     pub env: Option<String>,
 }
 
-/// `[themes.NAME]` and `[commands.NAME]`: what they are is in a file of the plugin.
+/// `[program]`: one that runs beside Stewpot and serves parts of the plugin (PLG-15).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramV2 {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub start: crate::programs::Start,
+    /// What it may ask Stewpot for.
+    #[serde(default)]
+    pub api: Vec<crate::programs::Api>,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+/// `[channels.NAME]`, a way to be notified, `[speech.NAME]`, which turns speech into text, `[memory.NAME]`, which keeps
+/// memory, and `[telemetry.NAME]`, which takes telemetry. The program serves them, and gets nothing until the user
+/// chooses them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChosenV2 {
+    pub about: String,
+}
+
+/// `[commands.NAME]`: a prompt in a file of the plugin, or one that its program writes each time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CommandV2 {
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub served: bool,
+    /// For one that the program serves. A file says it itself.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub hint: String,
+}
+
+/// `[themes.NAME]`: what it is is in a file of the plugin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InFile {
@@ -86,7 +126,11 @@ pub(crate) struct InFile {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolV2 {
     pub description: String,
+    #[serde(default)]
     pub command: Vec<String>,
+    /// The program of the plugin does it.
+    #[serde(default)]
+    pub served: bool,
     #[serde(default)]
     pub input_schema: Option<Value>,
     #[serde(default)]
@@ -113,7 +157,10 @@ pub(crate) struct ToolV2 {
 pub(crate) struct HookV2 {
     pub name: String,
     pub event: String,
+    #[serde(default)]
     pub command: String,
+    #[serde(default)]
+    pub served: bool,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -167,6 +214,8 @@ pub(crate) struct GuardV2 {
     pub args: Vec<String>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub served: bool,
     #[serde(default)]
     pub then: GuardAction,
     #[serde(default)]
@@ -242,7 +291,17 @@ pub(crate) struct ManifestV2 {
     #[serde(default)]
     pub themes: BTreeMap<String, InFile>,
     #[serde(default)]
-    pub commands: BTreeMap<String, InFile>,
+    pub commands: BTreeMap<String, CommandV2>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, ChosenV2>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub speech: BTreeMap<String, ChosenV2>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub memory: BTreeMap<String, ChosenV2>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub telemetry: BTreeMap<String, ChosenV2>,
+    #[serde(default)]
+    pub program: Option<ProgramV2>,
     #[serde(default)]
     pub guardrails: BTreeMap<String, GuardV2>,
     #[serde(default)]
@@ -277,12 +336,23 @@ impl Api {
     }
 }
 
-/// `[providers.NAME]`: models at an address, `plugin.PLUGIN/MODEL` in a session.
+/// `[providers.NAME]`: models at an address or of the plugin's program, `plugin.PLUGIN/MODEL` in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderV2 {
-    pub api: Api,
-    pub base_url: String,
+    /// The API at the address. Both are there, or it is served.
+    #[serde(default)]
+    pub api: Option<Api>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Its program answers for them.
+    #[serde(default)]
+    pub served: bool,
+    /// Its models take pictures, or PDFs as they are. For those that are served.
+    #[serde(default)]
+    pub pictures: bool,
+    #[serde(default)]
+    pub pdfs: bool,
     /// `settings.NAME`, a secret.
     #[serde(default)]
     pub key: Option<String>,
@@ -324,6 +394,11 @@ impl ExternalV2 {
 }
 
 impl ProviderV2 {
+    /// The API and the address, if they are not served.
+    pub fn at(&self) -> Option<(Api, &String)> {
+        self.api.zip(self.base_url.as_ref())
+    }
+
     /// The secret that is its key.
     pub fn setting(&self) -> Option<&str> {
         self.key.as_deref().and_then(|k| k.strip_prefix("settings."))
@@ -464,6 +539,14 @@ impl ManifestV2 {
             if t.effect == Some(Effect::ReadOnly) && !t.permissions.write.is_empty() {
                 return Err(at("effect is read_only, and its permissions have write".into()));
             }
+            if t.served {
+                self.served(t.command.is_empty() && t.paths.is_empty() && !t.allow_dash_values, &t.permissions).map_err(at)?;
+                if t.effect == Some(Effect::ReadOnly) && self.program.as_ref().is_some_and(|p| !p.permissions.write.is_empty()) {
+                    return Err(at("effect is read_only, and the permissions of the program have write".into()));
+                }
+                crate::programs::check_tool(key, t).map_err(at)?;
+                continue;
+            }
             self.program(t.command.first()).map_err(at)?;
             t.command.iter().try_for_each(|a| self.fits(a, false)).map_err(at)?;
             // As it will be with values. No value has braces of its own that count.
@@ -480,6 +563,10 @@ impl ManifestV2 {
                 return Err(at(format!("there is no event {}", h.event)));
             }
             self.permissions(&h.permissions).map_err(at)?;
+            if h.served {
+                self.served(h.command.is_empty() && h.args.is_empty(), &h.permissions).map_err(at)?;
+                continue;
+            }
             self.program(Some(&h.command)).map_err(at)?;
             h.args.iter().try_for_each(|a| self.fits(a, false)).map_err(at)?;
         }
@@ -515,6 +602,7 @@ impl ManifestV2 {
             own_name(name).map_err(at)?;
             g.words.iter().chain(&g.ask).try_for_each(|t| self.fits(t, false)).map_err(at)?;
             match &g.command {
+                c if g.served => self.served(c.is_none() && g.args.is_empty(), &g.permissions).map_err(at)?,
                 Some(c) => self.run((c, &g.args), &g.permissions).map_err(at)?,
                 None if g.permissions != Permissions::default() || !g.args.is_empty() => return Err(at("args and permissions are for a program, and it has none".into())),
                 None => {}
@@ -542,7 +630,12 @@ impl ManifestV2 {
         for (name, p) in &self.providers {
             let at = |e: &str| (format!("model provider {name}"), e.to_string());
             own_name(name).map_err(|e| at(&e))?;
-            self.where_to(&p.base_url).map_err(|e| at(&format!("base_url: {e}")))?;
+            match p.at() {
+                Some(_) if p.served || p.pictures || p.pdfs => return Err(at("it has a base_url, so served, pictures and pdfs are not for it")),
+                Some((_, u)) => _ = self.where_to(u).map_err(|e| at(&format!("base_url: {e}")))?,
+                None if !p.served || p.api.is_some() || p.base_url.is_some() => return Err(at("it has either api and base_url, or served = true")),
+                None => self.served(p.key.is_none(), &Permissions::default()).map_err(|_| at("served needs a [program], and no key: its program has none"))?,
+            }
             if p.models.is_empty() || p.models.len() > MAX_MODELS {
                 return Err(at(&format!("models must name 1 to {MAX_MODELS}")));
             }
@@ -593,12 +686,44 @@ impl ManifestV2 {
         for (name, a) in &self.agents {
             crate::plugins::check_agent(name, a).map_err(|e| (format!("subagent {name}"), e))?;
         }
-        for (what, name, f) in self.themes.iter().map(|(n, f)| ("theme", n, f)).chain(self.commands.iter().map(|(n, f)| ("command", n, f))) {
+        if let Some(p) = &self.program {
+            let at = |e: String| ("program".to_string(), e);
+            self.run((&p.command, &p.args), &p.permissions).map_err(at)?;
+            if p.permissions.read.iter().chain(&p.permissions.write).any(|f| f == "workspace" || f.starts_with("workspace/")) {
+                return Err(at("it runs for all projects, so its permissions cannot have workspace".into()));
+            }
+        }
+        for (name, c) in &self.commands {
+            let at = |e: String| (format!("command {name}"), e);
+            match (&c.file, c.served) {
+                (Some(_), false) if c.description.is_empty() && c.hint.is_empty() => {}
+                (Some(_), false) => return Err(at("description and hint are in its file".into())),
+                (None, true) if self.program.is_none() => return Err(at("served needs a [program]".into())),
+                (None, true) => crate::commands::check_line(&c.description, "description").and_then(|()| crate::commands::check_line(&c.hint, "hint")).and_then(|()| if c.description.trim().is_empty() { Err("it has no description".into()) } else { Ok(()) }).map_err(at)?,
+                _ => return Err(at("it has either a file or served = true".into())),
+            }
+        }
+        for (what, n) in [("commands", self.commands.len()), ("channels", self.channels.len()), ("speech", self.speech.len()), ("memory", self.memory.len()), ("telemetry", self.telemetry.len())] {
+            if n > MAX_SETTINGS {
+                return Err((what.into(), format!("there can be {MAX_SETTINGS}")));
+            }
+        }
+        for (what, name, c) in self.chosen() {
+            let at = |e: String| (format!("{what} {name}"), e);
+            crate::commands::check_line(&c.about, "about").map_err(at)?;
+            match () {
+                _ if self.program.is_none() => return Err(at("it needs a [program], which serves it".into())),
+                _ if c.about.trim().is_empty() => return Err(at("about does not say what it does".into())),
+                _ => {}
+            }
+        }
+        let files = self.themes.iter().map(|(n, f)| ("theme", n, Some(&f.file))).chain(self.commands.iter().map(|(n, c)| ("command", n, c.file.as_ref()))).chain(self.chosen().map(|(what, n, _)| (what, n, None)));
+        for (what, name, file) in files {
             let at = |e: &str| (format!("{what} {name}"), e.to_string());
             if !crate::commands::is_name(name) {
                 return Err(at("its name must be of small letters, digits and -, at most 40"));
             }
-            if f.file.is_empty() || !Path::new(&f.file).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            if file.is_some_and(|f| f.is_empty() || !Path::new(f).components().all(|c| matches!(c, std::path::Component::Normal(_)))) {
                 return Err(at("file must name a file inside the plugin"));
             }
         }
@@ -619,8 +744,12 @@ impl ManifestV2 {
             let t = crate::themes::load(&root.join(&f.file), &of).map_err(|e| err(format!("plugin {}: theme {name}: {e}", self.name)))?;
             out.push(format!("theme {}.{name}: {}", self.name, t.info.name));
         }
-        for (name, f) in &self.commands {
-            let (c, unused) = self.command(name, &root.join(&f.file)).map_err(|e| err(format!("plugin {}: command {name}: {e}", self.name)))?;
+        for (name, c) in &self.commands {
+            let Some(file) = &c.file else {
+                out.push(format!("command /{}.{name}, whose text its program writes each time: {}", self.name, c.description));
+                continue;
+            };
+            let (c, unused) = self.command(name, &root.join(file)).map_err(|e| err(format!("plugin {}: command {name}: {e}", self.name)))?;
             if !unused.is_empty() {
                 return Err(err(format!("plugin {}: command {name}: there is no {}", self.name, unused.join(", "))));
             }
@@ -670,20 +799,37 @@ impl ManifestV2 {
     /// What each of its programs may use.
     pub fn all_permissions(&self) -> impl Iterator<Item = &Permissions> {
         let (tools, hooks, servers) = (self.tools.values().map(|t| &t.permissions), self.hooks.iter().map(|h| &h.permissions), self.mcp_servers.values().map(|s| &s.permissions));
-        let more = self.guardrails.values().map(|g| &g.permissions).chain(self.checks.values().map(|c| &c.permissions)).chain(self.lsp_servers.values().map(|l| &l.permissions)).chain(self.external_agents.values().map(|a| &a.permissions));
+        let more = self.guardrails.values().map(|g| &g.permissions).chain(self.program.iter().map(|p| &p.permissions)).chain(self.checks.values().map(|c| &c.permissions)).chain(self.lsp_servers.values().map(|l| &l.permissions)).chain(self.external_agents.values().map(|a| &a.permissions));
         tools.chain(hooks).chain(servers).chain(more)
+    }
+
+    /// What its program does once the user chooses it.
+    fn chosen<'a>(&'a self) -> impl Iterator<Item = (&'static str, &'a String, &'a ChosenV2)> {
+        let of = |what: &'static str, all: &'a BTreeMap<String, ChosenV2>| all.iter().map(move |(n, c)| (what, n, c));
+        of("channel", &self.channels).chain(of("speech", &self.speech)).chain(of("memory", &self.memory)).chain(of("telemetry", &self.telemetry))
+    }
+
+    /// Whether a part can be served by the program. `plain`: it says nothing that is for one of its own.
+    fn served(&self, plain: bool, p: &Permissions) -> Result<(), String> {
+        match () {
+            _ if self.program.is_none() => Err("served needs a [program]".into()),
+            _ if !plain || *p != Permissions::default() => Err("it is served by the program, so it has no command, arguments, paths or permissions of its own".into()),
+            _ => Ok(()),
+        }
     }
 
     /// All programs that it starts.
     pub fn programs(&self) -> impl Iterator<Item = &String> {
-        let more = self.guardrails.values().filter_map(|g| g.command.as_ref()).chain(self.checks.values().map(|c| &c.command)).chain(self.lsp_servers.values().map(|l| &l.command)).chain(self.external_agents.values().filter_map(|a| a.command.as_ref()));
-        self.tools.values().filter_map(|t| t.command.first()).chain(self.hooks.iter().map(|h| &h.command)).chain(self.mcp_servers.values().filter_map(|s| s.command.as_ref())).chain(more)
+        let more = self.guardrails.values().filter_map(|g| g.command.as_ref()).chain(self.program.iter().map(|p| &p.command)).chain(self.checks.values().map(|c| &c.command)).chain(self.lsp_servers.values().map(|l| &l.command)).chain(self.external_agents.values().filter_map(|a| a.command.as_ref()));
+        self.tools.values().filter_map(|t| t.command.first()).chain(self.hooks.iter().filter(|h| !h.served).map(|h| &h.command)).chain(self.mcp_servers.values().filter_map(|s| s.command.as_ref())).chain(more)
     }
 
     /// Whether a program of it gets to see conversations. Models and external agents see those that the user gives
     /// them, which the install says of each.
     pub fn sees(&self) -> bool {
-        !self.hooks.is_empty() || self.guardrails.values().any(|g| g.command.is_some())
+        use crate::programs::Api;
+        let asks = |p: &ProgramV2| p.api.iter().any(|a| matches!(a, Api::SessionsRead | Api::FilesRead | Api::Memory));
+        !self.hooks.is_empty() || self.guardrails.values().any(|g| g.command.is_some() || g.served) || self.program.as_ref().is_some_and(asks) || !self.memory.is_empty() || !self.telemetry.is_empty() || !self.speech.is_empty()
     }
 
     /// The program itself is what the user approves, so nothing is filled into it.
@@ -741,6 +887,9 @@ impl ManifestV2 {
     }
 }
 
+/// What the install says of a part without a program of its own.
+const SERVED: &str = "its program does that";
+
 /// The name of a part that is known by the plugin's name, a period and its own.
 fn own_name(name: &str) -> Result<(), String> {
     if valid_name(name) && name.len() <= 40 { Ok(()) } else { Err("its name must use lowercase letters, digits, - and _, at most 40".into()) }
@@ -759,7 +908,8 @@ impl GuardV2 {
             sensitive: self.sensitive.clone(),
             longer_than: self.longer_than,
             ask: self.ask.as_deref().map(fill).transpose()?,
-            run: self.command.clone(),
+            // Of one that is served it says for people what looks.
+            run: if self.served { Some(format!("the program of the plugin {plugin}")) } else { self.command.clone() },
             timeout_ms: self.timeout_ms,
             then: self.then,
         })
@@ -780,6 +930,7 @@ impl GuardV2 {
             GuardAction::Report => "writes that to the log",
         };
         let what = match self {
+            GuardV2 { served: true, .. } => "asks its program, which gets the text".into(),
             GuardV2 { ask: Some(q), .. } => format!("asks a model \"{q}\""),
             GuardV2 { command: Some(c), args, .. } => format!("runs {}", [std::slice::from_ref(c), args].concat().join(" ")),
             GuardV2 { longer_than: Some(n), .. } => format!("looks for more than {n} characters"),
@@ -1002,8 +1153,8 @@ impl Filled<'_> {
             Effect::Mutating => ", can change things",
             Effect::Destructive => ", can delete or publish things",
         };
-        out.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}: runs {}; {}", m.name, effect(t.effect), t.command.join(" "), self.reach(&t.permissions))));
-        out.extend(m.hooks.iter().map(|h| format!("hook {} on {}: runs {}; {}", h.name, h.event, [std::slice::from_ref(&h.command), &h.args].concat().join(" "), self.reach(&h.permissions))));
+        out.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}: {}", m.name, effect(t.effect), if t.served { SERVED.into() } else { format!("runs {}; {}", t.command.join(" "), self.reach(&t.permissions)) })));
+        out.extend(m.hooks.iter().map(|h| format!("hook {} on {}: {}", h.name, h.event, if h.served { SERVED.into() } else { format!("runs {}; {}", [std::slice::from_ref(&h.command), &h.args].concat().join(" "), self.reach(&h.permissions)) })));
         out.extend(m.mcp_servers.iter().map(|(n, s)| {
             let what = match &s.url {
                 Some(u) => format!("is at {}", self.or_named(u)),
@@ -1012,7 +1163,16 @@ impl Filled<'_> {
             format!("MCP server {}: {what}", crate::plugins::server_name(&m.name, n))
         }));
         out.extend(m.guardrails.iter().map(|(n, g)| format!("guardrail {}.{n} {}{}", m.name, g.about(), g.command.as_ref().map(|_| format!("; {}", self.reach(&g.permissions))).unwrap_or_default())));
+        out.extend(m.channels.iter().map(|(n, c)| format!("channel {}.{n}: {}. Your notifications, which name sessions and agents, go to its program once you turn it on: stewpot notifications channel {0}.{n} on", m.name, c.about.trim_end_matches('.'))));
+        out.extend(m.speech.iter().map(|(n, c)| format!("speech {}.{n}: {}. What you say in dictation goes to its program once your config.toml has plugin = \"{0}.{n}\" under [dictation]", m.name, c.about.trim_end_matches('.'))));
+        out.extend(m.memory.iter().map(|(n, c)| format!("memory {}.{n}: {}. What is remembered of you and your projects goes to its program, and what it gives back into your sessions, once you choose it: stewpot memory store {0}.{n}", m.name, c.about.trim_end_matches('.'))));
+        out.extend(m.telemetry.iter().map(|(n, c)| format!("telemetry {}.{n}: {}. Your telemetry goes to its program once you choose it: stewpot telemetry plugin {0}.{n}", m.name, c.about.trim_end_matches('.'))));
         let line = |c: &String, args: &[String]| [std::slice::from_ref(c), args].concat().join(" ");
+        out.extend(m.program.iter().map(|p| {
+            let when = if p.start == crate::programs::Start::Startup { "with Stewpot's service, or else with the first session," } else { "when a part of it is used" };
+            let api = p.api.iter().map(|a| format!("; it {}", a.about())).collect::<String>();
+            format!("a program that starts {when} and goes on running: runs {}; {}{api}", line(&p.command, &p.args), self.reach(&p.permissions))
+        }));
         out.extend(m.checks.iter().map(|(n, c)| {
             let when = if c.when == crate::checks::When::Edit { "after changes and when the agent is done" } else { "when the agent is done" };
             format!("check {}.{n}, {when}: runs {}; {}", m.name, line(&c.command, &c.args), self.reach(&c.permissions))
@@ -1020,7 +1180,8 @@ impl Filled<'_> {
         out.extend(m.lsp_servers.iter().map(|(n, l)| format!("language server {}.{n} for {}: runs {}; {}", m.name, l.extensions.join(", "), line(&l.command, &l.args), self.reach(&l.permissions))));
         out.extend(m.providers.values().map(|p| {
             let all = p.models.iter().map(|x| format!("plugin.{}/{x}", m.name)).collect::<Vec<_>>().join(", ");
-            format!("models {all} at {}: they read all of a conversation. Used only where you choose one", self.or_named(&p.base_url))
+            let at = p.at().map_or("of its program".into(), |(_, u)| format!("at {}", self.or_named(u)));
+            format!("models {all} {at}: they read all of a conversation. Used only where you choose one")
         }));
         out.extend(m.external_agents.iter().map(|(n, a)| {
             let what = match &a.url {

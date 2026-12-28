@@ -2,7 +2,7 @@
 // `node examples/dist/groups.js wss://pot.example.com:7341 /work/shop` runs it against your own service, with a
 // token in STEWPOT_TOKEN. It makes a session, an agent and a schedule, and removes them.
 import { readFileSync } from "node:fs";
-import { Stewpot, attachment, foldActivity, type EventQuestionRequested } from "@stewpot/sdk";
+import { Extension, Stewpot, attachment, foldActivity, type EventQuestionRequested } from "@stewpot/sdk";
 
 /** `ask` puts a yes-or-no question to a person. */
 export async function groups(client: Stewpot, workspace: string, ask: (what: string) => Promise<boolean>): Promise<void> {
@@ -181,6 +181,22 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // --
   await session.interrupt();
   await session.delete();
+}
+
+/** The program of a plugin. Stewpot starts it, so it is not run from here. */
+export async function program(): Promise<void> {
+  // -- the program of a plugin
+  const pot = new Extension();
+  pot.command("status", async ({ text }) => `Look at the release ${text} and say what is missing.`);
+  await pot.run();
+  // --
+}
+
+export async function tell(pot: Extension): Promise<void> {
+  // -- programs
+  // For the program of a plugin alone, inside of what it serves. `Extension` answers and streams by itself.
+  await pot.call("program/notify", { message: "Version 1.4 is out" });
+  // --
 }
 
 const pdf = Buffer.from(

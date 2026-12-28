@@ -7,6 +7,9 @@ use clap::Subcommand;
 use stewpot_core::config::{Encoding, Signal};
 use stewpot_server::OtlpSettings;
 
+use stewpot_core::admin::Admin;
+use stewpot_core::Engine;
+
 use crate::tui::clean;
 use crate::{setup, Common};
 
@@ -36,6 +39,18 @@ pub enum TelemetryCmd {
         #[arg(long)]
         protobuf: bool,
     },
+    /// Give traces and metrics to the program of a plugin instead. It is tried first.
+    Plugin {
+        /// Which one, as PLUGIN.NAME. Without it, shows those there are.
+        name: Option<String>,
+        /// Also your prompts, the answers, and the input and output of tools. Secrets that Stewpot knows are
+        /// taken out; others are not.
+        #[arg(long)]
+        include_content: bool,
+        /// Also the audit log: decisions, approvals, changes of mode and what was loaded.
+        #[arg(long)]
+        audit_log: bool,
+    },
     /// Send nothing any more, and forget the address and headers.
     Off,
 }
@@ -64,6 +79,38 @@ fn value_of(name: &str) -> Result<String> {
     };
     let v = v.trim().to_string();
     if v.is_empty() { bail!("no value given; nothing was changed") } else { Ok(v) }
+}
+
+async fn to_plugin(engine: &Engine, admin: &Admin, name: Option<String>, include_content: bool, audit_log: bool) -> Result<()> {
+    let there = engine.telemetry_plugins().map_err(anyhow::Error::msg)?;
+    let Some(name) = name else {
+        if there.is_empty() {
+            println!("No plugin that is on takes telemetry.");
+        }
+        there.iter().for_each(|(n, about)| println!("{}  {}", clean(n), clean(about)));
+        return Ok(());
+    };
+    admin.check_telemetry("").map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
+    if include_content && admin.cfg.telemetry.forbid_content {
+        bail!("the administrator of this computer does not allow sending content; nothing was changed");
+    }
+    let s = OtlpSettings {
+        endpoint: String::new(),
+        plugin: Some(name),
+        allow_internal: false,
+        include_content,
+        headers: Default::default(),
+        labels: Default::default(),
+        signals: if audit_log { vec![Signal::Traces, Signal::Metrics, Signal::Logs] } else { stewpot_server::USUAL_SIGNALS.into() },
+        encoding: Encoding::Json,
+        managed: false,
+    };
+    s.check(Some(&engine.programs())).await.map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
+    let dir = &engine.config().data_dir;
+    s.save(dir, admin)?;
+    println!("{}", describe(&OtlpSettings::load(dir, admin)?.unwrap_or(s)));
+    println!("A running service starts with this after a restart.");
+    Ok(())
 }
 
 pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
@@ -96,6 +143,7 @@ pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
             let headers = with_header.into_iter().map(|n| value_of(&n).map(|v| (n, v))).collect::<Result<_>>()?;
             let s = OtlpSettings {
                 endpoint: endpoint.trim().into(),
+                plugin: None,
                 allow_internal,
                 include_content,
                 headers,
@@ -104,10 +152,16 @@ pub async fn main(common: &Common, cmd: TelemetryCmd) -> Result<()> {
                 encoding: if protobuf { Encoding::Protobuf } else { Encoding::Json },
                 managed: false,
             };
-            s.check().await.map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
+            s.check(None).await.map_err(|e| anyhow!("{}; nothing was changed", clean(&e)))?;
             s.save(&dir, &admin)?;
             println!("{}", describe(&OtlpSettings::load(&dir, &admin)?.unwrap_or(s)));
             println!("A running service starts with this after a restart.");
+        }
+        TelemetryCmd::Plugin { name, include_content, audit_log } => {
+            let engine = setup::engine(common)?;
+            let done = to_plugin(&engine, &admin, name, include_content, audit_log).await;
+            engine.shutdown().await;
+            done?;
         }
         TelemetryCmd::Off => {
             let had = OtlpSettings::forget(&dir, &admin)?;

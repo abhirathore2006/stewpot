@@ -69,7 +69,7 @@ fn out_of_reach(data_dir: &Path, admin: &Admin) -> Vec<String> {
     if let Some(e) = &admin.cfg.telemetry.endpoint {
         used.push(("The administrator's telemetry", host(e)));
     }
-    if let Ok(Some(t)) = stewpot_server::OtlpSettings::load(data_dir, admin) {
+    if let Some(t) = stewpot_server::OtlpSettings::load(data_dir, admin).ok().flatten().filter(|t| t.plugin.is_none()) {
         used.push(("Telemetry", host(&t.endpoint)));
     }
     if let Ok(s) = stewpot_core::config::StorageToml::load(data_dir, admin) {

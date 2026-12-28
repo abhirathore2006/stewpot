@@ -33,6 +33,7 @@ import type {
   InboxListResult,
   MaskingTryResult,
   McpListResult,
+  MemoryItem,
   MemoryListResult,
   MessageSendResult,
   MethodName,
@@ -680,6 +681,14 @@ export class Memory {
   constructor(protected readonly client: Caller) {}
 
   /**
+   * Remember something, as the user's own words.
+   * `memory/add`, needs the `manage_config` scope.
+   */
+  async add(params: Methods["memory/add"]["params"]): Promise<MemoryItem> {
+    return this.client.request("memory/add", params);
+  }
+
+  /**
    * Delete an entry and every older version of it.
    * `memory/erase`, needs the `manage_config` scope.
    */
@@ -822,6 +831,35 @@ export class SessionPolicy {
    */
   async get(): Promise<PolicyGetResult> {
     return this.client.request("policy/get", { session_id: this.id });
+  }
+}
+
+/** `client.programs` */
+export class Programs {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Answer what the program of a plugin was asked with `program.asked`. Only such a program can.
+   * `program/answer`, needs the `administer` scope.
+   */
+  async answer(params: Methods["program/answer"]["params"] | string): Promise<void> {
+    await this.client.request("program/answer", (typeof params === "string" ? { id: params } : params) as Methods["program/answer"]["params"]);
+  }
+
+  /**
+   * Tell the user something. Only the program of a plugin can, a few times in an hour.
+   * `program/notify`, needs the `administer` scope.
+   */
+  async notify(params: Methods["program/notify"]["params"] | string): Promise<void> {
+    await this.client.request("program/notify", (typeof params === "string" ? { message: params } : params) as Methods["program/notify"]["params"]);
+  }
+
+  /**
+   * Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.
+   * `program/stream`, needs the `administer` scope.
+   */
+  async stream(params: Methods["program/stream"]["params"] | string): Promise<void> {
+    await this.client.request("program/stream", (typeof params === "string" ? { id: params } : params) as Methods["program/stream"]["params"]);
   }
 }
 
@@ -1441,6 +1479,7 @@ export abstract class ClientApi implements Caller {
   readonly notifications: Notifications = new Notifications(this);
   readonly plugins: Plugins = new Plugins(this);
   readonly policy: Policy = new Policy(this);
+  readonly programs: Programs = new Programs(this);
   readonly questions: Questions = new Questions(this);
   readonly review: Review = new Review(this);
   readonly schedules: Schedules = new Schedules(this);
@@ -1592,6 +1631,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "inbox/seen": { client: "inbox.seen" },
   "masking/try": { client: "masking.check" },
   "mcp/list": { client: "mcp.list" },
+  "memory/add": { client: "memory.add" },
   "memory/erase": { client: "memory.erase" },
   "memory/list": { client: "memory.list" },
   "memory/undo": { client: "memory.undo" },
@@ -1604,6 +1644,9 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "plugin/list": { client: "plugins.list" },
   "policy/explain": { client: "policy.explain", session: "policy.explain" },
   "policy/get": { client: "policy.get", session: "policy.get" },
+  "program/answer": { client: "programs.answer" },
+  "program/notify": { client: "programs.notify" },
+  "program/stream": { client: "programs.stream" },
   "question/respond": { client: "questions.respond", session: "questions.respond" },
   "review/comment": { client: "review.comment", session: "review.comment" },
   "review/get": { client: "review.get", session: "review.get" },

@@ -145,6 +145,39 @@ What to know:
   [external agent](external-agents.md) runs its own tools, which hooks do not see.
 - The hooks of the user and the project, which run programs, are [another thing](hooks-and-plugins.md). Theirs are asked first.
 
+## The program of a plugin
+
+A plugin can have [a program that goes on running](hooks-and-plugins.md#a-program-that-goes-on-running). `Extension` is what it is made with. Stewpot starts it
+and speaks to it over its input and output, so there is no address or token.
+
+```ts
+const pot = new Extension();
+pot.command("status", async ({ text }) => `Look at the release ${text} and say what is missing.`);
+await pot.run();
+```
+
+```python
+pot = Extension()
+
+@pot.command("status")
+async def status(call):
+    return f"Look at the release {call.text} and say what is missing."
+
+asyncio.run(pot.run())
+```
+
+```rust,ignore
+let pot = Extension::new();
+pot.command("status", |_, call| async move { Ok(format!("Look at the release {} and say what is missing.", call.text)) });
+pot.run().await
+```
+
+There is one function for each part of the manifest: `command`, `tool`, `hook`, `guardrail`, `provider`, `channel`, `speech`, `memory` and `telemetry`. An error that is
+thrown is the reason that people see. For a model or telemetry, `RetryLater` (in Rust `retry: true`) says that trying again may help. `call` asks Stewpot for
+what the `api` in the manifest allows, and `onEvent` (`on_event`) gets the events of sessions that `events/subscribe` was called for.
+
+What it prints goes to its log. In Rust use `eprintln!`: the output belongs to Stewpot.
+
 ## What a session did
 
 The apps show turns, calls with their time, model calls with tokens and cost, and what waits for a person. `ActivityFolder` works

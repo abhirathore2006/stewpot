@@ -24,6 +24,7 @@ on X only as search results.
 | 12 | Instructions in subfolders, and a choice of folders by the system's convention (XDG) | [131](https://github.com/openai/codex/issues/12115) and [467 votes](https://github.com/anthropics/claude-code/issues/1455) | [Built](settings.md#instructions-of-a-project), and [the folders](settings.md#where-the-folders-are) |
 | 13 | A side question that does not become part of the work | Wished for on X | Built: `/btw` in the terminal and the web app, `stewpot btw`, and `session/ask` for clients |
 | 14 | Speaking instead of typing | [248 votes](https://github.com/openai/codex/issues/3000) | [Built](dictation.md), in the terminal, the web and desktop app and the SDKs: a program or server that you name turns it into text. Stewpot installs none. Not tried with a real microphone |
+| 15 | A queue of tasks: the next starts when there is room, and a board shows what works, what needs you and what is ready | Asked for by the maintainer. People who run many agents report that [more than a few at once is too much to follow](https://dev.to/battyterm/how-to-supervise-ai-coding-agents-without-losing-your-mind-53m4/comments) | [Designed](work-board.md), with a limit on what waits for review. Built after the [plugin system](extensions.md) and before the first release |
 
 ## What Stewpot has to keep
 

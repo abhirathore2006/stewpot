@@ -137,6 +137,9 @@ pub fn engine_for_changes(mut cfg: EngineConfig) -> Result<Engine> {
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
     for to in stewpot_server::OtlpSettings::all(&cfg.data_dir, &admin, &cfg.admin).context("telemetry")? {
         if to.signals.contains(&stewpot_core::config::Signal::Logs) {
+            if to.plugin.is_some() {
+                cfg.sandbox = stewpot_sandbox::detect();
+            }
             cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
         }
     }
@@ -145,9 +148,7 @@ pub fn engine_for_changes(mut cfg: EngineConfig) -> Result<Engine> {
 
 /// Send what the collectors have not got, before the process ends.
 pub async fn send_changes(engine: &Engine) {
-    for t in &engine.config().telemetry {
-        t.flush().await;
-    }
+    engine.shutdown().await;
 }
 
 /// A fully wired engine. Each session chooses its own reviewer model for auto mode.

@@ -18,7 +18,7 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 17 | 2 | 8 | 6 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 18 | 2 | 9 | 4 |
 | [MCP](#mcp) | 18 | 0 | 5 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
@@ -37,6 +37,7 @@ code and its tests on 27 December 2026.
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
 | [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
 | [Usage and inbox](#usage-and-inbox) | 4 | 0 | 0 | 0 |
+| [Work board](#work-board) | 0 | 0 | 0 | 12 |
 | [The terminal interface](#the-terminal-interface) | 3 | 0 | 0 | 0 |
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
@@ -53,7 +54,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 524** | **392** | **16** | **80** | **36** |
+| **All 536** | **393** | **16** | **81** | **46** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -303,8 +304,8 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-12 | Built | From a file in the user's own folder, for the web app, the desktop app and the terminal. Colours only: `themes::what_is_no_theme_is_refused_and_says_why`, `web-theme::only colours are set, whatever is kept`. One that cannot be read is refused: `themes::a_theme_that_cannot_be_read_is_refused`, `themes::colors_have_to_work_in_a_terminal_too`. Contrast and colour vision stay above it: `themes::color_vision_stays_above_a_theme`, `web-theme::what a person needs to see counts more than a theme`. Clients: `theme-methods::clients_get_the_users_themes_and_hear_what_is_wrong`, `web-theme::a theme of the user's own is there at once and before the next page is`, `tui::a_theme_of_the_user_is_shown_and_missed`, `cli-themes::own_themes_are_listed_chosen_and_checked`. From a plugin that is on: `ecosystem::a_theme_of_a_plugin_is_there_while_the_plugin_is_on`. The desktop app's own list of places has the built-in theme below it |
 | PLG-13 | Built | From the user, a trusted project and a plugin, with whose words they are: `ecosystem::commands_come_from_three_places_and_say_whose_words_they_are`. In the terminal: `tui-words::a_command_made_of_a_prompt_is_listed_and_started`, in the web app `web-logic::a command made of a prompt starts only with its whole name, and never takes one of the app`, in editors `acp::an_editor_sees_the_commands_and_starts_one`, in the SDKs and scripts `cli-commands::a_script_starts_a_command` |
 | PLG-14 | Built | Guardrails, checks and language servers, each in a sandbox of its own: `cli-plugins::guardrails_checks_and_language_servers_of_a_plugin`. The administrator's locks hold for them: `config::of_locked_lists_only_the_administrators_part_stays`. Model providers: `cli-plugin-models::a_model_of_a_plugin_answers_with_the_key_of_the_user`. External agents, on this computer and elsewhere: `external-agents::one_of_a_plugin_works_only_when_the_user_turns_it_on`, `external-agents::the_sandbox_gives_one_of_a_plugin_what_it_declares`, `a2a-client::one_of_a_plugin_gets_its_own_key` |
-| PLG-15 | Missing | Designed in [extensions.md](extensions.md) |
-| PLG-16 | Missing | Designed in [extensions.md](extensions.md) |
+| PLG-15 | Built | One program for all sessions, in a sandbox of its own: `cli-plugin-programs::a_program_writes_the_text_of_a_command`, `cli-plugin-programs::a_program_reads_only_what_it_may`. It starts with the service and is kept running: `cli-plugin-programs::a_program_starts_with_the_service_and_is_kept_running`; one that ends is started again, five times: `cli-plugin-programs::a_program_that_fails_is_told_and_started_again`, `cli-plugin-programs::a_program_that_ends_five_times_stays_off`. What it may ask for: `cli-plugin-programs::a_program_sees_the_sessions_that_have_its_plugin`, `cli-plugin-programs::a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions`, `cli-plugin-programs::a_program_tells_the_user_something_a_few_times_in_an_hour` |
+| PLG-16 | Partial | Tools, hooks and guardrails: `cli-plugin-programs::a_program_does_the_work_of_a_tool`, `cli-plugin-programs::a_program_that_serves_a_hook_can_refuse_and_nothing_goes_on_without_it`, `cli-plugin-programs::a_program_that_serves_a_guardrail_can_refuse_and_nothing_goes_on_without_it`. Models: `cli-plugin-programs::a_program_answers_for_its_models`. Channels, speech, memory and telemetry, once the user chose them: `cli-plugin-programs::a_program_passes_notifications_on_once_the_user_turned_its_channel_on`, `cli-plugin-programs::a_program_turns_speech_into_text_once_the_user_chose_it`, `cli-plugin-programs::a_program_keeps_memory_once_the_user_chose_it`, `cli-plugin-programs::a_program_takes_telemetry_once_the_user_chose_it`. The administrator is above it: `admin-file::a_plugin_is_no_way_around_where_memory_and_telemetry_may_go`. Not yet: views |
 | PLG-17 | Built | `cli-plugins::a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said` |
 | PLG-18 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-19 | Missing | Designed in [extensions.md](extensions.md) |
@@ -691,6 +692,23 @@ What each asks for: [requirements.md](requirements.md#usage-and-inbox). How it i
 | USE-2 | Built | `openai-provider::only_openrouter_is_believed_about_the_cost`, `cli-usage::a_cost_says_what_is_missing`, `web-logic::use is added up, and days without any are there` |
 | USE-3 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content` |
 | USE-4 | Built | `longrun::the_inbox_has_what_waits_what_failed_and_what_is_done` |
+
+## Work board
+
+| ID | State | Evidence, and what is missing |
+| --- | --- | --- |
+| WBD-1 | Missing | Designed in [work-board.md](work-board.md) |
+| WBD-2 | Missing | As above |
+| WBD-3 | Missing | As above |
+| WBD-4 | Missing | As above |
+| WBD-5 | Missing | As above |
+| WBD-6 | Missing | As above |
+| WBD-7 | Missing | As above |
+| WBD-8 | Missing | As above |
+| WBD-9 | Missing | As above |
+| WBD-10 | Missing | As above |
+| WBD-11 | Missing | As above |
+| WBD-12 | Missing | As above |
 
 ## The terminal interface
 
@@ -1113,6 +1131,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | themes | [crates/stewpot-core/src/themes/tests.rs](../crates/stewpot-core/src/themes/tests.rs) |
 | theme-methods | [crates/stewpot-core/tests/themes.rs](../crates/stewpot-core/tests/themes.rs) |
 | cli-plugin-models | [crates/stewpot-cli/tests/plugin_models.rs](../crates/stewpot-cli/tests/plugin_models.rs) |
+| cli-plugin-programs | [crates/stewpot-cli/tests/plugin_programs.rs](../crates/stewpot-cli/tests/plugin_programs.rs) |
 | cli-plugins | [crates/stewpot-cli/tests/plugins.rs](../crates/stewpot-cli/tests/plugins.rs) |
 | cli-commands | [crates/stewpot-cli/tests/commands.rs](../crates/stewpot-cli/tests/commands.rs) |
 | cli-themes | [crates/stewpot-cli/tests/themes.rs](../crates/stewpot-cli/tests/themes.rs) |

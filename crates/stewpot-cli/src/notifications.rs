@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Result};
 use clap::{Subcommand, ValueEnum};
 use serde_json::{json, Value};
-use stewpot_protocol::{DeliveryState, NotificationListResult, NotificationSetResult, NotificationType, Scope, WebhookInfo};
+use stewpot_protocol::{DeliveryState, NotificationChannel, NotificationListResult, NotificationSetResult, NotificationType, Scope, WebhookInfo};
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -41,6 +41,14 @@ pub enum NotificationsCmd {
         #[arg(value_enum)]
         state: Switch,
     },
+    /// Let a plugin pass notifications on, for example to a pager. `show` lists the channels there are.
+    Channel {
+        /// Its name, PLUGIN.NAME.
+        name: String,
+        /// On or off.
+        #[arg(value_enum)]
+        state: Switch,
+    },
     /// List the browsers that get notifications while the web app is closed (Web Push). To add one, open
     /// Notifications in the web app there.
     Browsers,
@@ -53,9 +61,9 @@ pub enum NotificationsCmd {
         #[arg(long, conflicts_with = "id")]
         all: bool,
     },
-    /// Turn all notifications off, and forget the address and the browsers.
+    /// Turn all notifications off, and forget the address, the channels and the browsers.
     Off,
-    /// Send a test notification to the address and the browsers now.
+    /// Send a test notification to the address, the channels and the browsers now.
     Test,
 }
 
@@ -71,6 +79,8 @@ pub enum Kind {
     Limit,
     /// Work you asked for is over, after more than a minute. Off unless you turn it on.
     Finished,
+    /// A plugin has something to tell you.
+    Plugin,
 }
 
 impl Kind {
@@ -81,6 +91,7 @@ impl Kind {
             Kind::FailedRun => NotificationType::ScheduledRunFailed,
             Kind::Limit => NotificationType::BudgetExceeded,
             Kind::Finished => NotificationType::AgentCompleted,
+            Kind::Plugin => NotificationType::PluginMessage,
         }
     }
 }
@@ -98,7 +109,7 @@ pub enum Switch {
     Off,
 }
 
-fn place(web: bool, hook: Option<&WebhookInfo>) -> String {
+fn place(web: bool, hook: Option<&WebhookInfo>, channels: &[NotificationChannel]) -> String {
     let mut to = vec![];
     if let Some(h) = hook {
         let note = match (h.disabled, h.allow_internal) {
@@ -108,10 +119,15 @@ fn place(web: bool, hook: Option<&WebhookInfo>) -> String {
         };
         to.push(format!("{}{note}", clean(&h.host)));
     }
+    to.extend(channels.iter().filter(|c| c.on).map(|c| format!("the channel {}", clean(&c.name))));
     if web {
         to.push("the web app while it is open".into());
     }
-    if to.is_empty() { "Notifications are off.".into() } else { format!("Notifications go to {}.", to.join(" and ")) }
+    match to.split_last() {
+        None => "Notifications are off.".into(),
+        Some((one, [])) => format!("Notifications go to {one}."),
+        Some((last, more)) => format!("Notifications go to {} and {last}.", more.join(", ")),
+    }
 }
 
 pub async fn main(common: &Common, cmd: NotificationsCmd) -> Result<()> {
@@ -130,9 +146,16 @@ pub async fn main(common: &Common, cmd: NotificationsCmd) -> Result<()> {
         NotificationsCmd::Show { json: true } => println!("{}", serde_json::to_string_pretty(&call("notification/list", json!({})).await?)?),
         NotificationsCmd::Show { json: false } => {
             let l: NotificationListResult = serde_json::from_value(call("notification/list", json!({})).await?)?;
-            println!("{}", place(l.web, l.webhook.as_ref()));
-            if l.web || l.webhook.is_some() {
+            println!("{}", place(l.web, l.webhook.as_ref(), &l.channels));
+            if l.web || l.webhook.is_some() || l.channels.iter().any(|c| c.on) {
                 println!("They are about: {}.", names(&l.kinds));
+            }
+            for c in &l.channels {
+                let how = if c.on { "on" } else { "off" };
+                println!("channel {} ({how}){}{}", clean(&c.name), if c.about.is_empty() { "" } else { ": " }, clean(&c.about));
+                if let Some(p) = &c.problem {
+                    println!("    the latest did not get there: {}", clean(p));
+                }
             }
             match l.push.len() {
                 0 => {}
@@ -166,14 +189,14 @@ pub async fn main(common: &Common, cmd: NotificationsCmd) -> Result<()> {
                 }
             };
             let r = set(json!({"webhook": {"url": url.trim(), "allow_internal": allow_internal}})).await?;
-            println!("{}", place(r.web, r.webhook.as_ref()));
+            println!("{}", place(r.web, r.webhook.as_ref(), &r.channels));
             let Some(secret) = r.secret else { bail!("no secret came back") };
             println!("Secret to check the signatures with, shown only now:\n{secret}");
             println!("Try it with: stewpot notifications test. Notifications are sent by `stewpot service`.");
         }
         NotificationsCmd::App { state } => {
             let r = set(json!({"web": state == Switch::On})).await?;
-            println!("{}", place(r.web, r.webhook.as_ref()));
+            println!("{}", place(r.web, r.webhook.as_ref(), &r.channels));
         }
         NotificationsCmd::Kind { kind, state } => {
             let mut kinds = serde_json::from_value::<NotificationListResult>(call("notification/list", json!({})).await?)?.kinds;
@@ -182,7 +205,16 @@ pub async fn main(common: &Common, cmd: NotificationsCmd) -> Result<()> {
                 kinds.push(kind.of());
             }
             let r = set(json!({"kinds": kinds})).await?;
-            println!("{}\nThey are about: {}.", place(r.web, r.webhook.as_ref()), names(&r.kinds));
+            println!("{}\nThey are about: {}.", place(r.web, r.webhook.as_ref(), &r.channels), names(&r.kinds));
+        }
+        NotificationsCmd::Channel { name, state } => {
+            let l: NotificationListResult = serde_json::from_value(call("notification/list", json!({})).await?)?;
+            let mut on: Vec<String> = l.channels.into_iter().filter(|c| c.on && c.name != name).map(|c| c.name).collect();
+            if state == Switch::On {
+                on.push(name);
+            }
+            let r = set(json!({"channels": on})).await?;
+            println!("{}", place(r.web, r.webhook.as_ref(), &r.channels));
         }
         NotificationsCmd::Browsers => {
             let l: NotificationListResult = serde_json::from_value(call("notification/list", json!({})).await?)?;
@@ -209,8 +241,8 @@ pub async fn main(common: &Common, cmd: NotificationsCmd) -> Result<()> {
             }
         }
         NotificationsCmd::Off => {
-            let r = set(json!({"web": false, "webhook_off": true, "push_off": browsers().await?})).await?;
-            println!("{}", place(r.web, r.webhook.as_ref()));
+            let r = set(json!({"web": false, "webhook_off": true, "channels": [], "push_off": browsers().await?})).await?;
+            println!("{}", place(r.web, r.webhook.as_ref(), &r.channels));
         }
         NotificationsCmd::Test => {
             call("notification/test", json!({})).await?;

@@ -1,7 +1,7 @@
 # Extending Stewpot: the design
 
-This page says how plugins will be able to extend every part of Stewpot, what holds them, and in which order that is built.
-**Most of it is not built yet.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
+This page says how plugins extend every part of Stewpot, what holds them, and in which order that is built.
+**Steps 1 to 3 of [the work](#order-of-the-work) are built; panels, sharing and the tools to write one are not.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
 in [themes.md](themes.md), and
 [capabilities.md](capabilities.md#hooks-plugins-and-skills) says for each requirement (PLG-6 to PLG-20) whether it is there.
 
@@ -64,7 +64,7 @@ file = "themes/dusk.toml"
 file = "commands/release.md"
 
 [providers.models]                  # plugin.acme/acme-large
-api = "openai"                      # or anthropic; or program = "main" for one of its own
+api = "openai"                      # or anthropic; or served = true, and its program answers
 base_url = "https://${settings.server}/v1"
 key = "settings.key"
 models = ["acme-large"]
@@ -74,14 +74,19 @@ command = "${PLUGIN_ROOT}/bin/coder-acp"
 [external_agents.coder.permissions]
 network = ["${settings.server}"]
 
-[programs.main]
+[program]                           # one that goes on running
 command = "${PLUGIN_ROOT}/bin/main"
-start = "startup"                   # or "used", which is the default
-runs = "once"                       # or "project": one for each, which can then have its files
-serves = ["command:deploy", "channel:pager", "view:board"]
-[programs.main.permissions]         # each part has its own, so none gets what only another needs
-network = ["${settings.server}"]
+start = "startup"                   # or "first_use", which is the default
 api = ["sessions.read", "notify"]   # what it may ask of Stewpot
+[program.permissions]               # each part has its own, so none gets what only another needs
+network = ["${settings.server}"]
+
+[commands.status]                   # this program writes the text of it
+description = "Shows the state of a release"
+served = true
+
+[channels.pager]
+about = "Calls whoever is on duty"
 
 [panels.board]
 title = "Release board"
@@ -91,15 +96,15 @@ page = "ui/board.html"              # instead of it, in the web and desktop apps
 network = []
 ```
 
-`permissions` has `network`, `read`, `write` and, for programs, `api`. Nothing is allowed that is not there. `serves` names what a program
-takes over, as `kind:name`: `command`, `channel`, `tool`, `hook`, `provider`, `speech`, `telemetry`, `memory` or `view`. The types of settings are
-`text`, `number`, `switch`, `choice`, `host` and `secret`; `oauth` is reserved.
+`permissions` has `network`, `read` and `write`. Nothing is allowed that is not there. A command, tool, hook, guardrail or provider with
+`served = true` is done by the `[program]` instead of one of its own. The types of settings are `text`, `number`, `switch`, `choice`, `host` and
+`secret`; `oauth` is reserved.
 
 Names get the plugin in front (`acme.release`, `plugin.acme.coder`), so nothing a plugin brings can take the place of a built-in part or
 one of yours.
 
-**What a permission can hold, and what it cannot.** The sandbox holds files and hosts for as long as a process runs. A program that runs once for all
-projects therefore gets the files of none: it asks Stewpot for a file, naming the session, or it runs once per project. Which programs
+**What a permission can hold, and what it cannot.** The sandbox holds files and hosts for as long as a process runs. The `[program]` runs once for all
+projects, so it gets the files of none: it asks Stewpot for a file, naming the session. Which programs
 it starts can be told at the install but not held, as the sandbox does not limit that. They stay in the same sandbox.
 
 **Who a plugin is.** Its name together with where it comes from: a folder, a repository, a catalogue, or a publisher's key. Another plugin of the
@@ -146,54 +151,23 @@ servers run code, so they are programs with the plugin's permissions.
 
 ### Programs that start with Stewpot
 
-A program in any language. It starts with the service or the app (`startup`), or when a part of it is first used. There is one per user, and it
-outlives sessions. It speaks the [protocol](../schema/stewpot.schema.json) that every client speaks, over its input and output, so the
-TypeScript, Python and Rust SDKs are its library:
+A program in any language, one for a plugin. It starts with the service (`startup`), or when a part of it is first used. There is one per user in each
+Stewpot that runs, and it outlives sessions. It speaks the [protocol](../schema/stewpot.schema.json) that every client speaks, over its input and
+output, and the three SDKs have a class for it. [How to use it](hooks-and-plugins.md#a-program-that-goes-on-running) has the manifest, the code and
+the limits.
 
-```ts
-import { extension } from '@stewpot/sdk/extension';
-
-const pot = await extension();                         // connected, as the plugin
-pot.command('release', async ({ args, session }) => `Released ${args}`);
-pot.channel('pager', async (n) => page(n.message));    // a way to be notified
-pot.on('turn.finished', (e) => count(e));              // needs sessions.read
-pot.view('board', () => ({ table: rows }));            // a panel, in every client
-```
-
-It can register commands, notification channels, tools, hooks, model providers, speech to text, telemetry receivers, memory and views.
+It can serve commands, tools, hooks, guardrails, model providers, notification channels, speech to text, memory and telemetry; views come with step 4.
 Each has to be in the manifest, so the install shows all of them.
 
-**What it may ask for** is a list of its own, finer than the scopes of tokens:
+**What it may ask for** is a list of its own, finer than the scopes of tokens: `sessions.read`, `sessions.send`, `sessions.start`, `files.read`, `memory`
+and `notify`. Each holds only for open sessions that have the plugin, and for their folders.
 
-| `api` | Allows |
-| --- | --- |
-| `sessions.read` | Read sessions and their events, masked. Only those of projects where the plugin is on |
-| `sessions.start` | Start sessions of its own in projects where the plugin is on, marked as such and with a budget. Never looser than `manual`, and with the files and hosts of the program's own permissions at most |
-| `sessions.send` | Write to sessions that it did not start. Its words are marked as the plugin's, and calls of that turn that are not read-only ask you |
-| `files.read` | Read a file of a session it may read, where the rules let the agent read it |
-| `artifacts` | Make and change its own artifacts |
-| `schedules` | Propose a schedule. You confirm it |
-| `memory` | Read and add memory of projects where it is on |
-| `notify` | Send you a notification, a few in an hour |
+Two that were planned are left out:
+
+- **`artifacts`:** what a plugin has to show belongs in its panel (step 4), where its name is on the frame.
+- **`schedules`:** a program that goes on running has a clock of its own and can start sessions with `sessions.start`, within the limits of that.
 
 **Never**, whatever is declared: answering approvals or questions, tokens, keys, settings, other plugins, and the mode of a session.
-
-**In the manifest** there is one program for a plugin, and each part that it serves says so instead of naming a command of its own:
-
-```toml
-[program]
-command = "${PLUGIN_ROOT}/bin/acme"
-start = "first_use"                  # or "startup"
-api = ["sessions.read", "notify"]
-permissions = { network = ["${settings.server}"] }
-
-[commands.status]
-description = "Shows the state of a release"
-served = true
-
-[channels.pager]
-about = "Calls whoever is on duty"
-```
 
 **How it speaks:** it is a client on its input and output, with an identity of its own: the plugin. It has none of the scopes of tokens. Each call is looked up
 in one table that says which `api` it needs, and what is not in the table is refused, so a method that is added later is closed to plugins until

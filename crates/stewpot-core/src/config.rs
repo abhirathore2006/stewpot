@@ -391,6 +391,9 @@ pub struct TelemetryToml {
     /// Address of the collector, without `/v1/traces`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// A plugin whose program gets it instead, as `PLUGIN.NAME`. In the user's file only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
     /// The address may be on this computer or a private network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_internal: bool,
@@ -464,6 +467,9 @@ impl TelemetryToml {
                 return Err(format!("[telemetry] labels cannot have {k:?}"));
             }
         }
+        if self.plugin.is_some() && (self.endpoint.is_some() || self.allow_internal || !self.headers.is_empty() || self.encoding.is_some()) {
+            return Err("[telemetry] plugin has no endpoint, allow_internal, headers or encoding beside it; name a plugin or an address".into());
+        }
         if self.signals.as_ref().is_some_and(Vec::is_empty) {
             return Err("[telemetry] signals names nothing; leave it out for traces and metrics".into());
         }
@@ -482,6 +488,9 @@ pub struct NotificationsToml {
     /// What they are about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<stewpot_protocol::NotificationType>>,
+    /// Channels of plugins that get them, as `PLUGIN.NAME`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
 }
 
 /// One config file.
@@ -596,6 +605,9 @@ pub struct ConfigFile {
     /// Who turns speech into text. Not in a project's file.
     #[serde(default)]
     pub dictation: crate::dictation::DictationToml,
+    /// Who keeps memory. Not in a project's file.
+    #[serde(default)]
+    pub memory: crate::plugin_memory::MemoryToml,
     /// Which hosts may be reached, by anything. Not in a project's file.
     #[serde(default)]
     pub network: crate::reach::NetworkToml,
@@ -674,7 +686,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
-    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| cfg.dictation.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| cfg.dictation.check()).and_then(|_| cfg.memory.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -789,6 +801,12 @@ pub struct LoadedConfig {
     pub command_dirs: Vec<(String, PathBuf)>,
     /// Commands of plugins: the plugin, the name and the file.
     pub command_files: Vec<(String, String, PathBuf)>,
+    /// Tools that the program of a plugin serves.
+    pub served_tools: Vec<crate::programs::Served>,
+    /// Commands whose text the program of a plugin writes: the plugin, the name, a description and a hint.
+    pub served_commands: Vec<(String, String, String, String)>,
+    /// Programs of plugins that serve parts, by plugin (PLG-15).
+    pub programs: BTreeMap<String, std::sync::Arc<crate::programs::OfPlugin>>,
     /// Commands found for the session.
     pub commands: Vec<crate::commands::Command>,
     /// Skill names disabled by any layer.
@@ -1095,7 +1113,7 @@ impl Loader<'_> {
         if weak && cfg.storage != StorageToml::default() {
             out.skipped.push(item("storage", "storage", origin, Some("project config cannot choose where state is kept".into())));
         }
-        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notifications != NotificationsToml::default(), "notifications"), (cfg.dictation != Default::default(), "dictation"), (cfg.network != Default::default(), "network")] {
+        for (there, key) in [(cfg.telemetry != TelemetryToml::default(), "telemetry"), (cfg.notifications != NotificationsToml::default(), "notifications"), (cfg.dictation != Default::default(), "dictation"), (cfg.memory != Default::default(), "memory"), (cfg.network != Default::default(), "network")] {
             if weak && there {
                 out.skipped.push(item(key, key, origin, Some(format!("project config cannot set {key}"))));
             }
@@ -1747,7 +1765,9 @@ mod tests {
             (out.mcp_servers[i].part, out.hooks[j].extra.part, out.command_tools[k].part) = (Some(part("server")), Some(part("hook")), Some(part("tool")));
             let own = |what| crate::confine::Program { part: part(what), args: vec![], seal: std::sync::Arc::new(crate::plugins::Seal::new(Path::new("/r"), "h")) };
             let rule = stewpot_protocol::GuardrailRule { name: "q.g".into(), at: vec![stewpot_protocol::GuardMoment::Call], run: Some("true".into()), ..Default::default() };
-            out.guardrails.add_of("q", rule, Some(own("guardrail"))).unwrap();
+            out.guardrails.add_of("q", rule, Some(own("guardrail")), None).unwrap();
+            let program = crate::programs::OfPlugin { program: own("program"), api: vec![], start: Default::default() };
+            out.programs.insert("q.program".into(), std::sync::Arc::new(program));
             let check = crate::checks::Check { name: "q.c".into(), def: toml::from_str("run = 'true'").unwrap(), origin: "plugin:q".into(), program: Some(own("check")) };
             assert!(!out.checks.add_of(check));
             let on = toml::from_str("['plugin.q.a']\nenabled = true").unwrap();
@@ -1758,7 +1778,7 @@ mod tests {
             admin.hold_loaded(&mut out);
             let held = locked.contains("sandbox");
             assert_eq!(out.skipped.iter().any(|i| i.kind == "sandbox" && i.name == "plugin.q.a"), held, "{locked}");
-            assert_eq!(out.skipped.iter().filter(|i| i.kind == "sandbox" && (i.name == "q.g" || i.name == "q.c")).count(), if held { 2 } else { 0 }, "{locked}");
+            assert_eq!(out.skipped.iter().filter(|i| i.kind == "sandbox" && ["q.g", "q.c", "q.program"].contains(&i.name.as_str())).count(), if held { 3 } else { 0 }, "{locked}");
             assert_eq!(out.checks.all().any(|c| c.name == "q.c"), !locked.contains("\"checks\""), "{locked}");
             // One that is elsewhere keeps its host and so its key: Stewpot asks it, not a program in a sandbox.
             let url = McpServerSpec { command: None, url: Some("https://a.test/mcp".into()), ..out.mcp_servers[0].spec.clone() };

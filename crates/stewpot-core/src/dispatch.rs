@@ -230,6 +230,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let tools = lock(&s.live).tools.values().map(|t| t.spec()).collect();
             ok(ToolListResult { tools })
         }
+        "program/answer" | "program/stream" | "program/notify" => Err(crate::programs::not_for_clients()),
         "tool/result" => {
             let r: ToolResultParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
@@ -447,28 +448,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::artifacts::delete(rt, &client.owner, &params::<ArtifactRef>(p)?.id)?;
             ok(Empty {})
         }
-        "memory/list" | "memory/erase" | "memory/undo" if client.sessions.is_some() => {
-            Err(RpcError::forbidden("this client is limited to some sessions"))
-        }
-        "memory/list" => {
-            let r: MemoryListParams = params(p)?;
-            let store = crate::plugins::store_for(&rt.cfg, &client.owner, std::path::Path::new(&r.workspace), r.agent.as_deref());
-            let failed = |e: anyhow::Error| RpcError::internal(e.to_string());
-            let mut found = vec![];
-            match &r.query {
-                Some(q) => found = store.search(q, 200).await.map_err(failed)?,
-                None => {
-                    for scope in ["user", "project"].into_iter().chain(r.agent.as_ref().map(|_| "agent")) {
-                        found.extend(store.list(scope).await.map_err(failed)?);
-                    }
-                }
-            }
-            let item = |e: crate::interfaces::MemoryEntry| MemoryItem { id: e.id, scope: e.scope, text: e.text, origin: e.origin, created_at: e.created_at };
-            ok(MemoryListResult { entries: found.into_iter().map(item).collect() })
-        }
+        m if m.starts_with("memory/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "memory/list" => ok(memory_list(rt, &client.owner, params(p)?).await?),
+        "memory/add" => ok(memory_add(rt, &client.owner, params(p)?, "user").await?),
         "memory/erase" | "memory/undo" => {
             let r: MemoryRef = params(p)?;
-            let store = crate::plugins::store_for(&rt.cfg, &client.owner, std::path::Path::new(&r.workspace), r.agent.as_deref());
+            let store = crate::plugins::store_for(rt, &client.owner, std::path::Path::new(&r.workspace), r.agent.as_deref()).map_err(RpcError::internal)?;
             let done = if method == "memory/undo" { store.undo(&r.scope, &r.id).await } else { store.erase(&r.scope, &r.id).await };
             match done {
                 Ok(true) => ok(Empty {}),
@@ -661,6 +646,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     let copy = (p.own_copy == Some(true)).then(|| rt.copies.place(&workspace, None));
     let id = new_session_id();
     let mut meta = SessionMeta {
+        by_plugin: None,
         session_id: id.clone(),
         owner: client.owner.clone(),
         name: p.name.clone(),
@@ -782,6 +768,8 @@ async fn fork_from(
     let id = new_session_id();
     let mut meta = parent.clone();
     meta.session_id = id.clone();
+    // Whoever forks it goes on by themselves.
+    meta.by_plugin = None;
     meta.name = None;
     meta.client_hooks = crate::client_hooks::for_fork(rt, parent)?;
     meta.params.idempotency_key = None;
@@ -889,6 +877,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
     let id = new_session_id();
     let upto = events.last().map_or(0, |e| e.seq);
     let mut meta = SessionMeta {
+        by_plugin: None,
         session_id: id.clone(),
         owner: of.owner.clone(),
         name: None,
@@ -1235,6 +1224,38 @@ pub(crate) async fn session_delete(rt: &Arc<Runtime>, client: &ClientCtx, id: &S
     Ok(())
 }
 
+fn remembered(e: crate::interfaces::MemoryEntry) -> MemoryItem {
+    MemoryItem { id: e.id, scope: e.scope, text: e.text, origin: e.origin, created_at: e.created_at }
+}
+
+pub(crate) async fn memory_list(rt: &Arc<Runtime>, owner: &str, r: MemoryListParams) -> Result<MemoryListResult, RpcError> {
+    let store = crate::plugins::store_for(rt, owner, std::path::Path::new(&r.workspace), r.agent.as_deref()).map_err(RpcError::internal)?;
+    let failed = |e: anyhow::Error| RpcError::internal(e.to_string());
+    let mut found = vec![];
+    match &r.query {
+        Some(q) => found = store.search(q, 200).await.map_err(failed)?,
+        None => {
+            for scope in ["user", "project"].into_iter().chain(r.agent.as_ref().map(|_| "agent")) {
+                found.extend(store.list(scope).await.map_err(failed)?);
+            }
+        }
+    }
+    Ok(MemoryListResult { entries: found.into_iter().map(remembered).collect(), plugin: store.kept_by().map(|k| k.0) })
+}
+
+/// `origin`: who says it.
+pub(crate) async fn memory_add(rt: &Arc<Runtime>, owner: &str, r: MemoryAddParams, origin: &str) -> Result<MemoryItem, RpcError> {
+    let store = crate::plugins::store_for(rt, owner, std::path::Path::new(&r.workspace), r.agent.as_deref()).map_err(RpcError::internal)?;
+    let scope = r.scope.unwrap_or_else(|| "project".into());
+    if scope == "session" {
+        return Err(RpcError::invalid_params("only an agent saves what belongs to its session"));
+    }
+    let text = crate::memory::scrub_secrets(&r.text, &rt.cfg.secrets.known_values()).0;
+    let e = crate::interfaces::MemoryEntry { id: new_id("mem"), scope, text, origin: origin.into(), created_at: now() };
+    store.write(e.clone()).await.map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    Ok(remembered(e))
+}
+
 async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> Result<TurnSendResult, RpcError> {
     start_turn(rt, client, p, None).await
 }
@@ -1260,7 +1281,21 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, mut p: Tur
         Some(name) => Some(s.cfg.commands.iter().find(|c| c.info.name == *name).cloned().ok_or_else(|| RpcError::not_found("this session has no such command"))?),
         None => None,
     };
-    let said = command.as_ref().map(|c| c.text(p.text.trim()));
+    let mut written = None;
+    if let Some((c, key, plugin)) = command.as_ref().and_then(|c| Some((c, c.served.as_ref()?, c.info.plugin.as_ref()?))) {
+        // Nobody is asked for a turn that is not going to start. Both are looked at again below.
+        if let Some(turn) = p.idempotency_key.as_ref().and_then(|k| lock(&s.idempotency).get(k).cloned()) {
+            return Ok(TurnSendResult { turn_id: turn });
+        }
+        if s.at_work().await {
+            return Err(RpcError::conflict("a turn is already running; use turn/steer or turn/interrupt"));
+        }
+        let input = serde_json::json!({"text": p.text.trim()});
+        let got = crate::programs::ask(rt, &s, plugin, stewpot_protocol::ProgramPart::Command, key, input, crate::commands::WAIT).await;
+        let text = got.and_then(|v| crate::commands::written(&v)).map_err(|e| RpcError::new(ErrorCode::Unavailable, format!("/{}: {e}", c.info.name)))?;
+        written = Some(s.mask.at(stewpot_protocol::MaskPlace::Stored).text(&text).into_owned());
+    }
+    let said = command.as_ref().map(|c| c.text(p.text.trim(), written));
     if let Some(c) = &command {
         p.text = c.message(p.text.trim());
     }

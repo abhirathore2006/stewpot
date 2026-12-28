@@ -1425,6 +1425,7 @@ DictationBy = Literal[
     "nobody",  # Nobody: it is not set up, or the administrator forbids it.
     "program",  # A program on the computer that runs Stewpot.
     "server",  # A server that the user named.
+    "plugin",  # The program of a plugin (PLG-16).
 ]
 
 
@@ -3987,6 +3988,24 @@ class McpServerSpec(_McpServerSpecOptional):
     name: str
 
 
+class _MemoryAddParamsOptional(TypedDict, total=False):
+    #: Agent whose `agent` memory is meant.
+    agent: Optional[str]
+
+    #: `user`, `project` or `agent`. Without it, `project`.
+    scope: Optional[str]
+
+
+class MemoryAddParams(_MemoryAddParamsOptional):
+    """`memory/add` parameters."""
+
+    #: Workspace whose `project` memory is meant.
+    workspace: str
+
+    #: What is to be remembered. Secrets are taken out.
+    text: str
+
+
 class MemoryItem(TypedDict):
     """Something the agents remember across sessions."""
 
@@ -4021,7 +4040,12 @@ class MemoryListParams(_MemoryListParamsOptional):
     workspace: str
 
 
-class MemoryListResult(TypedDict):
+class _MemoryListResultOptional(TypedDict, total=False):
+    #: The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files.
+    plugin: Optional[str]
+
+
+class MemoryListResult(_MemoryListResultOptional):
     """`memory/list` result."""
 
     #: Entries.
@@ -4163,6 +4187,24 @@ class ModelListResult(_ModelListResultOptional):
     models: List[ModelInfo]
 
 
+class _NotificationChannelOptional(TypedDict, total=False):
+    #: What the plugin says about it.
+    about: str
+
+    #: Why the latest did not get there, or why none can.
+    problem: Optional[str]
+
+
+class NotificationChannel(_NotificationChannelOptional):
+    """A way to be notified that a plugin brings (PLG-16)."""
+
+    #: `PLUGIN.NAME`.
+    name: str
+
+    #: It gets notifications.
+    on: bool
+
+
 class _NotificationDeliveryOptional(TypedDict, total=False):
     #: What went wrong last.
     error: Optional[str]
@@ -4206,6 +4248,9 @@ class NotificationInfo(_NotificationInfoOptional):
 
 
 class _NotificationListResultOptional(TypedDict, total=False):
+    #: Channels of plugins, on or not.
+    channels: List[NotificationChannel]
+
     #: Kinds the web app shows and the webhook gets.
     kinds: List[NotificationType]
 
@@ -4229,6 +4274,9 @@ class NotificationListResult(_NotificationListResultOptional):
 class NotificationSetParams(TypedDict, total=False):
     """`notification/set` parameters. What is absent stays as it is."""
 
+    #: All channels of plugins that are to get them, as `PLUGIN.NAME`. The others get none.
+    channels: Optional[List[str]]
+
     #: Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
     kinds: Optional[List[NotificationType]]
 
@@ -4246,6 +4294,9 @@ class NotificationSetParams(TypedDict, total=False):
 
 
 class _NotificationSetResultOptional(TypedDict, total=False):
+    #: Channels of plugins, on or not.
+    channels: List[NotificationChannel]
+
     #: Kinds the web app shows and the webhook gets.
     kinds: List[NotificationType]
 
@@ -4271,6 +4322,7 @@ NotificationType = Literal[
     "scheduled_run_failed",  # A scheduled run could not start or did not end well.
     "budget_exceeded",  # A budget or daily limit stopped an agent.
     "agent_completed",  # Work the user asked for is over, done or not, and it took a while.
+    "plugin_message",  # The program of a plugin has something to say.
     "test",  # Sent by `notification/test`.
 ]
 
@@ -4614,6 +4666,93 @@ class PolicyGetResult(_PolicyGetResultOptional):
 
     #: Active sandbox backend.
     sandbox: str
+
+
+class _ProgramAnswerParamsOptional(TypedDict, total=False):
+    #: Why there is none, for people.
+    error: Optional[str]
+
+    #: The answer.
+    output: Any
+
+    #: Trying again may help. Counts for a model.
+    retry: bool
+
+
+class ProgramAnswerParams(_ProgramAnswerParamsOptional):
+    """`program/answer` parameters. Each question takes one answer."""
+
+    #: ID of the question.
+    id: str
+
+
+class _ProgramAskedOptional(TypedDict, total=False):
+    #: The session it is for.
+    session_id: Optional[SessionId]
+
+
+class ProgramAsked(_ProgramAskedOptional):
+    """Parameters of the notification `program.asked`, which goes to the program that serves the part and to nobody else."""
+
+    #: For the answer.
+    id: str
+
+    #: The kind of part.
+    part: ProgramPart
+
+    #: Its name in the manifest.
+    name: str
+
+    #: What it is asked.
+    input: Any
+
+
+class ProgramDropped(TypedDict):
+    """Parameters of the notification `program.dropped`: nobody waits for an answer any more, so the work can end."""
+
+    #: ID of the question.
+    id: str
+
+
+class _ProgramNotifyParamsOptional(TypedDict, total=False):
+    #: A session it is about, which the program may read.
+    session_id: Optional[SessionId]
+
+
+class ProgramNotifyParams(_ProgramNotifyParamsOptional):
+    """`program/notify` parameters: something the user should know."""
+
+    #: One line. The name of the plugin is put before it.
+    message: str
+
+
+# A kind of part that a program serves.
+ProgramPart = Literal[
+    "command",  # A command. The input has the `text` typed after it, and so has the output, with what the agent is to read.
+    "tool",  # A tool. The input has the `call_id` and, as `input`, what fits its schema. The output has the `text` for the
+    "hook",  # A hook. The input is that of a hook, and the output what a hook prints as JSON.
+    "guardrail",  # A guardrail. The input has the `text`, when it is looked `at`, and the `tool` and its `input` for a call. The
+    "channel",  # A way to be notified. The input is the notification, with the `url` of its page in the web app, and the output
+    "speech",  # Speech to text. The input has the recording as `data` in base64, its `media_type`, and the `language` if it is
+    "provider",  # A model. The input is the request: `model`, `system`, `messages`, `tools`, `max_tokens`, `temperature` and
+    "memory",  # Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
+    "telemetry",  # Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
+]
+
+
+class _ProgramStreamParamsOptional(TypedDict, total=False):
+    #: Text of the answer.
+    text: Optional[str]
+
+    #: Text of its reasoning.
+    thinking: Optional[str]
+
+
+class ProgramStreamParams(_ProgramStreamParamsOptional):
+    """`program/stream` parameters: a piece of a model's answer, before all of it is there."""
+
+    #: ID of the question.
+    id: str
 
 
 # Where a piece of content came from (SEC-4). Only `user` and `system` carry authority.
@@ -6278,6 +6417,7 @@ ToolKind = Literal[
     "client",  # Implemented by a client and called back over the protocol (SDK-4).
     "command",  # A declarative command template run in a sandboxed subprocess.
     "mcp",  # Provided by an MCP server.
+    "program",  # Served by the program of a plugin, which runs beside Stewpot (PLG-15).
     "wasm",  # A WASM component.
 ]
 
@@ -6793,6 +6933,7 @@ METHODS: Dict[str, MethodSpec] = {
     "initialize": MethodSpec("InitializeParams", "InitializeResult", None),
     "masking/try": MethodSpec("MaskingTryParams", "MaskingTryResult", "read_events"),
     "mcp/list": MethodSpec("Empty", "McpListResult", "read_events"),
+    "memory/add": MethodSpec("MemoryAddParams", "MemoryItem", "manage_config"),
     "memory/erase": MethodSpec("MemoryRef", "Empty", "manage_config"),
     "memory/list": MethodSpec("MemoryListParams", "MemoryListResult", "read_events"),
     "memory/undo": MethodSpec("MemoryRef", "Empty", "manage_config"),
@@ -6806,6 +6947,9 @@ METHODS: Dict[str, MethodSpec] = {
     "plugin/list": MethodSpec("Empty", "PluginListResult", "manage_config"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
+    "program/answer": MethodSpec("ProgramAnswerParams", "Empty", "administer"),
+    "program/notify": MethodSpec("ProgramNotifyParams", "Empty", "administer"),
+    "program/stream": MethodSpec("ProgramStreamParams", "Empty", "administer"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
     "review/comment": MethodSpec("ReviewCommentParams", "ReviewComment", "send_turns"),
     "review/get": MethodSpec("ReviewParams", "ReviewResult", "read_events"),
@@ -6860,6 +7004,8 @@ METHODS: Dict[str, MethodSpec] = {
 #: Parameter type of every notification the core sends.
 NOTIFICATIONS: Dict[str, str] = {
     "event": "EventNotification",
+    "program.asked": "ProgramAsked",
+    "program.dropped": "ProgramDropped",
 }
 
 
@@ -7126,6 +7272,11 @@ class TypedRequests:
 
     @overload
     async def request(
+        self, method: Literal["memory/add"], params: MemoryAddParams
+    ) -> MemoryItem: ...
+
+    @overload
+    async def request(
         self, method: Literal["memory/erase"], params: MemoryRef
     ) -> Empty: ...
 
@@ -7188,6 +7339,21 @@ class TypedRequests:
     async def request(
         self, method: Literal["policy/get"], params: SessionRef
     ) -> PolicyGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["program/answer"], params: ProgramAnswerParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["program/notify"], params: ProgramNotifyParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["program/stream"], params: ProgramStreamParams
+    ) -> Empty: ...
 
     @overload
     async def request(

@@ -103,6 +103,8 @@ pub enum ToolKind {
     Command,
     /// Provided by an MCP server.
     Mcp,
+    /// Served by the program of a plugin, which runs beside Stewpot (PLG-15).
+    Program,
     /// A WASM component.
     Wasm,
 }

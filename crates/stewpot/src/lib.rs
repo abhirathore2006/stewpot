@@ -36,6 +36,7 @@ mod activity;
 pub mod api;
 mod client;
 mod error;
+mod extension;
 mod fold;
 mod link;
 mod session;
@@ -44,6 +45,7 @@ pub use activity::{fold_activity, Activity, ActivityFolder, CallState, Decided, 
 pub use api::args;
 pub use client::{Client, EventStream, SpawnOptions};
 pub use error::Error;
+pub use extension::{ChannelNotification, CommandCall, Extension, GuardrailLook, KeptEntry, MemoryKeeper, ProgramError, ModelReply, ModelStream, ProgramModelRequest, ProgramToolCall, SpeechCall};
 pub use fold::DeltaFolder;
 pub use link::{LinkHandler, LinkState, WsOptions};
 pub use session::{attachment, ApprovalAnswer, ClientHook, ClientTool, HookAnswer, HookCall, Session, ToolHandler, TurnOutcome};

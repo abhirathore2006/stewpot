@@ -215,7 +215,7 @@ pub(crate) fn install_id(data_dir: &Path, name: &str) -> Option<String> {
     load_registry(data_dir).remove(name).map(|r| r.id).filter(|id| valid_name(id))
 }
 
-fn registry_path(data_dir: &Path) -> PathBuf {
+pub(crate) fn registry_path(data_dir: &Path) -> PathBuf {
     plugins_dir(data_dir).join("registry.json")
 }
 
@@ -528,7 +528,7 @@ impl Plugin {
             Plugin::V2(m) => (m.sees(), m.filled(given).sends_to()),
         };
         let to: std::collections::BTreeSet<_> = to.into_iter().collect();
-        (sees && !to.is_empty()).then(|| format!("Its hooks see what is said and done in your sessions, and it can send data to {}.", to.into_iter().collect::<Vec<_>>().join(", ")))
+        (sees && !to.is_empty()).then(|| format!("It sees what is said or done in your sessions, or what belongs to them, and it can send data to {}.", to.into_iter().collect::<Vec<_>>().join(", ")))
     }
 }
 
@@ -824,6 +824,13 @@ fn granted(data_dir: &Path, name: &str) -> Vec<String> {
         let more = t.sandbox.as_ref().map_or(String::new(), |s| format!(", with sandbox = {}", serde_json::to_string(s).unwrap_or_default()));
         out.push(format!("your config.toml already turns on the external agent {n}{more}"));
     }
+    let channels = cfg.notifications.channels.iter().flatten().filter(|c| c.strip_prefix(name).is_some_and(|r| r.starts_with('.')));
+    out.extend(channels.map(|c| format!("your config.toml already sends your notifications to the channel {c}")));
+    let speech = cfg.dictation.plugin.iter().filter(|c| c.strip_prefix(name).is_some_and(|r| r.starts_with('.')));
+    out.extend(speech.map(|c| format!("your config.toml already gives what you say in dictation to {c}")));
+    let of = |c: &&String| c.strip_prefix(name).is_some_and(|r| r.starts_with('.'));
+    out.extend(cfg.memory.plugin.iter().filter(of).map(|c| format!("your config.toml already has memory kept by {c}")));
+    out.extend(cfg.telemetry.plugin.iter().filter(of).map(|c| format!("your config.toml already sends telemetry to {c}")));
     let chosen = [&cfg.model, &cfg.reviewer_model, &cfg.compaction_model, &cfg.guardrails.model].into_iter().flatten().chain(&cfg.fallback_models);
     let chosen = chosen.chain(cfg.agents.values().filter_map(|a| a.model.as_ref()));
     out.extend(chosen.filter(|m| m.strip_prefix(&own).is_some_and(|r| r.starts_with('/'))).map(|m| format!("your config.toml already chooses the model {m}")));
@@ -1112,7 +1119,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         root: root.into(),
         data: data.into(),
     };
-    for (key, t) in &m.tools {
+    for (key, t) in m.tools.iter().filter(|(_, t)| !t.served) {
         let name = format!("plugin.{}.{key}", rec.name);
         // Braces in the names of the folders are no placeholders.
         let plain = |v: &str| v.replace('{', "{{").replace('}', "}}");
@@ -1130,6 +1137,12 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         }
     }
     for h in &m.hooks {
+        if h.served {
+            // Nobody else decides in its place, so one that fails refuses wherever a hook can.
+            let extra = crate::hooks::HookExtra { origin: origin.clone(), from: Whose::Plugin(rec.name.clone()), served: true, block_on_failure: true, ..Default::default() };
+            out.add_hook(HookDef { name: h.name.clone(), event: h.event.clone(), matcher: h.matcher.clone(), timeout_ms: h.timeout_ms, extra, ..Default::default() }, &origin);
+            continue;
+        }
         let made = h.args.iter().map(|a| filled.text(&own(a))).collect::<Result<Vec<_>, _>>().and_then(|args| Ok((args, grant(&h.permissions, &ws)?)));
         let (args, grant) = match made {
             Ok(m) => m,
@@ -1191,8 +1204,8 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
     for (key, g) in &m.guardrails {
         let made = g.rule(&rec.name, key, &|s| filled.text(s)).and_then(|mut rule| {
             let program = g.command.as_ref().map(|c| program("guardrail", key, (c, &g.args), &g.permissions)).transpose()?;
-            rule.run = program.as_ref().map(Program::shown);
-            out.guardrails.add_of(&rec.name, rule, program)
+            rule.run = program.as_ref().map(Program::shown).or(rule.run);
+            out.guardrails.add_of(&rec.name, rule, program, g.served.then(|| key.clone()))
         });
         let name = format!("{}.{key}", rec.name);
         match made {
@@ -1246,7 +1259,24 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             Err(why) => out.skipped.push(item("external_agent", &name, &origin, Some(why))),
         }
     }
-    out.command_files.extend(m.commands.iter().map(|(name, f)| (rec.name.clone(), name.clone(), root.join(&f.file))));
+    out.command_files.extend(m.commands.iter().filter_map(|(name, c)| Some((rec.name.clone(), name.clone(), root.join(c.file.as_ref()?)))));
+    if let Some(p) = &m.program {
+        match program("program", "main", (&p.command, &p.args), &p.permissions) {
+            Ok(program) => {
+                out.items.push(item("program", &rec.name, &origin, None));
+                // The user let it do more than it said, so nothing it does counts as only reading.
+                let more = out.sandbox_allow.iter().any(|a| a.from == origin && a.program.is_some());
+                for (key, t) in m.tools.iter().filter(|(_, t)| t.served) {
+                    let t = crate::programs::Served::new(&rec.name, key, t, &program.part.grant.network, more);
+                    out.items.push(item("tool", &t.spec.name, &origin, Some("served by the program".into())));
+                    out.served_tools.push(t);
+                }
+                out.programs.insert(rec.name.clone(), Arc::new(crate::programs::OfPlugin { program, api: p.api.clone(), start: p.start }));
+                out.served_commands.extend(m.commands.iter().filter(|(_, c)| c.served).map(|(n, c)| (rec.name.clone(), n.clone(), c.description.clone(), c.hint.clone())));
+            }
+            Err(why) => out.skipped.push(item("program", &rec.name, &origin, Some(why))),
+        }
+    }
     let skills = skill_dirs(&m.skills, root);
     load_words(out, &rec.name, (m.agents, &m.deny, skills), root, env);
     Ok(())
@@ -1268,6 +1298,43 @@ pub(crate) fn offered_agents(data_dir: &Path, admin: &crate::admin::Admin) -> Ve
         m.external_agents.into_iter().map(move |(n, a)| (format!("{}{plugin}.{n}", crate::provider::PLUGIN_PREFIX), a.description))
     });
     all.collect()
+}
+
+/// Parts of plugins that are on, are what was approved and may be used: the plugin, the name and what it says.
+type Offered = Vec<(String, String, String)>;
+
+fn offered(data_dir: &Path, admin: &crate::admin::Admin, of: fn(ManifestV2) -> BTreeMap<String, crate::plugin_manifest::ChosenV2>) -> Offered {
+    let all = in_use(data_dir, admin).unwrap_or_default().into_iter().filter_map(|r| approved_v2(data_dir, &r).ok().flatten());
+    all.flat_map(|(_, m)| {
+        let plugin = m.name.clone();
+        of(m).into_iter().map(move |(n, c)| (plugin.clone(), n, c.about))
+    }).collect()
+}
+
+/// Their channels.
+pub(crate) fn offered_channels(data_dir: &Path, admin: &crate::admin::Admin) -> Offered {
+    offered(data_dir, admin, |m| m.channels)
+}
+
+/// What of them turns speech into text.
+pub(crate) fn offered_speech(data_dir: &Path, admin: &crate::admin::Admin) -> Offered {
+    offered(data_dir, admin, |m| m.speech)
+}
+
+/// What of them keeps memory.
+pub(crate) fn offered_memory(data_dir: &Path, admin: &crate::admin::Admin) -> Offered {
+    offered(data_dir, admin, |m| m.memory)
+}
+
+/// What of them takes telemetry.
+pub(crate) fn offered_telemetry(data_dir: &Path, admin: &crate::admin::Admin) -> Offered {
+    offered(data_dir, admin, |m| m.telemetry)
+}
+
+/// Those whose program starts with Stewpot.
+pub(crate) fn starting(data_dir: &Path, admin: &crate::admin::Admin) -> Vec<String> {
+    let all = in_use(data_dir, admin).unwrap_or_default().into_iter().filter_map(|r| approved_v2(data_dir, &r).ok().flatten());
+    all.filter(|(_, m)| m.program.as_ref().is_some_and(|p| p.start == crate::programs::Start::Startup)).map(|(_, m)| m.name).collect()
 }
 
 /// The themes of plugins that are on, are what was approved and may be used. No session is asked: a theme is
@@ -1341,7 +1408,7 @@ pub struct SessionEcosystem {
 /// `memory` and `import.cross_harness` flags. `closed` says what no deny rule lets the agent read.
 pub async fn session_ecosystem(
     memory_root: &Path,
-    custom_store: Option<Arc<dyn MemoryStore>>,
+    store_of: impl FnOnce(FileMemoryStore) -> Arc<dyn MemoryStore>,
     meta: &crate::session::SessionMeta,
     flags: &[FlagState],
     outside: Option<crate::memory::Outside>,
@@ -1385,13 +1452,19 @@ pub async fn session_ecosystem(
         let subagent = meta.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent);
         let agent = meta.agent.as_deref().filter(|_| !subagent);
         let store: Arc<dyn MemoryStore> =
-            custom_store.unwrap_or_else(|| Arc::new(FileMemoryStore::new(memory_root, &meta.owner, &crate::paths::normalize(Path::new(&meta.workspace)), Some(&meta.session_id)).with_agent(agent)));
+            store_of(FileMemoryStore::new(memory_root, &meta.owner, &crate::paths::normalize(Path::new(&meta.workspace)), Some(&meta.session_id)).with_agent(agent));
         let by = outside.as_ref().map(|o| o.by.clone());
         let store: Arc<dyn MemoryStore> = match outside {
             Some(o) => Arc::new(crate::memory::Narrowed { store, by: o }),
             None => store,
         };
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
+        if let Some((name, problem)) = store.kept_by() {
+            match problem {
+                Some(why) => cfg.skipped.push(item("memory", &name, "memory", Some(format!("nothing is remembered: {why}")))),
+                None => cfg.items.push(item("memory", &name, "memory", Some("the program of the plugin keeps memory".into()))),
+            }
+        }
         if !cfg.memory.is_empty() {
             cfg.items.push(item("memory", "entries", "memory", Some(format!("{} entries in context", cfg.memory.len()))));
         }
@@ -1409,6 +1482,7 @@ pub async fn session_ecosystem(
             Err(e) => cfg.skipped.push(item("tool", &d.name, &d.origin, Some(e))),
         }
     }
+    custom.extend(cfg.served_tools.iter().map(|t| Arc::new(t.clone()) as Arc<dyn Tool>));
     SessionEcosystem { builtins, custom, link }
 }
 
@@ -1526,6 +1600,7 @@ impl crate::Engine {
             let was = load_registry(dir).remove(name);
             let left = uninstall(dir, name)?;
             // Not worth an error: without the plugin nothing can use them.
+            crate::programs::forget_log(&self.config().data_dir, name);
             let secrets = was.iter().flat_map(|r| &r.settings).filter(|(_, v)| v.get("id").is_some());
             secrets.for_each(|(k, _)| drop(self.config().credentials.as_ref().map(|c| c.remove(&secret_name(name, k)))));
             Ok((left, was.iter().map(|r| change(ChangeAction::Removed, r)).collect()))
@@ -1544,17 +1619,21 @@ impl crate::Engine {
 
     /// The memory store for an owner and workspace, for listing, editing and
     /// deleting memory (MEM-3). Uses the configured store when there is one.
-    pub fn memory_store(&self, owner: &str, workspace: &Path) -> Arc<dyn MemoryStore> {
-        store_for(self.config(), owner, workspace, None)
+    pub fn memory_store(&self, owner: &str, workspace: &Path) -> anyhow::Result<Arc<dyn MemoryStore>> {
+        store_for(&self.inner, owner, workspace, None).map_err(anyhow::Error::msg)
     }
 }
 
 /// The memory of an owner outside a session: for a workspace and, if given, a named agent.
-pub(crate) fn store_for(cfg: &crate::EngineConfig, owner: &str, workspace: &Path, agent: Option<&str>) -> Arc<dyn MemoryStore> {
-    match &cfg.memory {
-        Some(m) => m.clone(),
-        None => Arc::new(FileMemoryStore::new(&cfg.memory_root(), owner, &crate::paths::normalize(workspace), None).with_agent(agent)),
+pub(crate) fn store_for(rt: &Arc<crate::runtime::Runtime>, owner: &str, workspace: &Path, agent: Option<&str>) -> Result<Arc<dyn MemoryStore>, String> {
+    if let Some(m) = &rt.cfg.memory {
+        return Ok(m.clone());
     }
+    let files = FileMemoryStore::new(&rt.cfg.memory_root(), owner, &crate::paths::normalize(workspace), None).with_agent(agent);
+    Ok(match crate::plugin_memory::chosen(rt)? {
+        Some(plugin) => Arc::new(crate::plugin_memory::OfProgram::new(rt, owner, &plugin, files)),
+        None => Arc::new(files),
+    })
 }
 
 #[cfg(test)]

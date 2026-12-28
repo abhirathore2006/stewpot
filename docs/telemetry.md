@@ -20,6 +20,15 @@ because they are often set for other programs.
 
 `[telemetry]` can also have `labels`, such as `labels = { team = "kitchen" }`, which go with everything that is sent.
 
+## To a plugin
+
+```sh
+stewpot telemetry plugin acme.tap        # with --include-content or --audit-log for more
+```
+
+A [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) with a `[telemetry]` part gets it instead of an address, in the same form as JSON. The
+administrator's own telemetry is sent besides, and `forbid`, `only` or a lock on `telemetry` closes this way too.
+
 ## For everybody on a computer
 
 In the [administrator's file](settings.md#the-administrators-file):

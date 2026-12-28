@@ -11,7 +11,7 @@ import os
 import sys
 from typing import Awaitable, Callable
 
-from stewpot import Stewpot, StewpotError, attachment, fold_activity, tool
+from stewpot import Extension, Stewpot, StewpotError, attachment, fold_activity, tool
 
 PDF = (b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
        b"3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n"
@@ -222,6 +222,26 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # --
     await session.interrupt()
     await session.delete()
+
+
+def program() -> None:
+    """The program of a plugin. Stewpot starts it, so it is not run from here."""
+    # -- the program of a plugin
+    pot = Extension()
+
+    @pot.command("status")
+    async def status(call):
+        return f"Look at the release {call.text} and say what is missing."
+
+    asyncio.run(pot.run())
+    # --
+
+
+async def tell(pot: Extension) -> None:
+    # -- programs
+    # For the program of a plugin alone, inside of what it serves. `Extension` answers and streams by itself.
+    await pot.call("program/notify", {"message": "Version 1.4 is out"})
+    # --
 
 
 async def main() -> None:

@@ -16,6 +16,8 @@ pub fn document() -> serde_json::Value {
     let methods = method_schemas(&mut gen);
     let event = gen.subschema_for::<Event>();
     let notification = gen.subschema_for::<EventNotification>();
+    let asked = gen.subschema_for::<crate::ProgramAsked>();
+    let dropped = gen.subschema_for::<crate::ProgramDropped>();
     let request = gen.subschema_for::<Request>();
     let response = gen.subschema_for::<Response>();
     let error_code = gen.subschema_for::<ErrorCode>();
@@ -30,7 +32,7 @@ pub fn document() -> serde_json::Value {
         "title": "Stewpot client protocol",
         "protocolVersion": PROTOCOL_VERSION,
         "methods": methods,
-        "notifications": { "event": { "params": notification } },
+        "notifications": { "event": { "params": notification }, "program.asked": { "params": asked }, "program.dropped": { "params": dropped } },
         "event": event,
         "eventTypes": KNOWN_EVENT_TYPES,
         "jsonrpc": { "request": request, "response": response },

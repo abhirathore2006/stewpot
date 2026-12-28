@@ -444,7 +444,7 @@ pub(crate) async fn before(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
     let builtin = spec.kind == ToolKind::Builtin;
     let waits = builtin && matches!(spec.name.as_str(), "core.agent" | "core.team" | "core.answer");
     // Servers and clients say themselves whether a tool only reads.
-    let open = waits || matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) || effect != Effect::ReadOnly && (spec.capabilities.exec.allowed || !builtin);
+    let open = waits || matches!(spec.kind, ToolKind::Mcp | ToolKind::Client | ToolKind::Program) || effect != Effect::ReadOnly && (spec.capabilities.exec.allowed || !builtin);
     let reads = builtin && spec.name == "core.read";
     if plan.writes.is_empty() && !open && !reads {
         return Ok(Guard::default());

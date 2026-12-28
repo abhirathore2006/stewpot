@@ -687,6 +687,7 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
             .into())
     });
     let meta = SessionMeta {
+        by_plugin: None,
         session_id: new_session_id(),
         owner: pmeta.owner.clone(),
         name: None,

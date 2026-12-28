@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_protocol::{
-    DeliveryState, ErrorCode, Event, EventKind, NotificationInfo, NotificationDelivery, NotificationListResult, NotificationSetParams, NotificationSetResult, NotificationType, ParentKind,
+    DeliveryState, ErrorCode, Event, EventKind, NotificationInfo, NotificationChannel, NotificationDelivery, NotificationListResult, NotificationSetParams, NotificationSetResult, NotificationType, ParentKind,
     Provenance, PushDevice, RpcError, SessionId, TaskKind, TaskState, WebhookInfo,
 };
 use time::OffsetDateTime;
@@ -66,6 +66,9 @@ const WATCHED: Duration = Duration::from_secs(45);
 /// Tries of a Web Push message after the first. The service of the browser's maker keeps it for a
 /// phone that is off, so only that service has to be reached.
 const PUSH_RETRIES: u32 = 3;
+/// How long the program of a plugin has to pass one on.
+const CHANNEL_WAIT: Duration = Duration::from_secs(30);
+const NO_CHANNEL: &str = "no plugin that is on has this channel";
 /// Notifications kept.
 const KEPT: usize = 100;
 /// In the `auth` folder. Its old name is read as that of the record with the queue is.
@@ -84,6 +87,9 @@ struct Settings {
     /// Kinds for the two above. `None`: the usual ones. Kept in `config.toml` as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kinds: Option<Vec<NotificationType>>,
+    /// Channels of plugins that get them. Kept in `config.toml`.
+    #[serde(skip)]
+    channels: Vec<String>,
 }
 
 impl Settings {
@@ -124,11 +130,21 @@ struct Queued {
     /// Browsers it goes to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     push: Vec<PushTry>,
+    /// Channels of plugins it goes to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    channels: Vec<PushTry>,
 }
 
-/// How far a notification is on its way to one browser.
+impl Queued {
+    fn waits(&self) -> bool {
+        self.next_try.is_some() || self.push.iter().chain(&self.channels).any(|p| p.next_try.is_some())
+    }
+}
+
+/// How far a notification is on its way to one browser or channel.
 #[derive(Clone, Serialize, Deserialize)]
 struct PushTry {
+    /// ID of the browser, or name of the channel.
     device: String,
     #[serde(default)]
     tries: u32,
@@ -173,6 +189,7 @@ fn settings(rt: &Runtime) -> Settings {
         Ok((user, admin)) => {
             s.web = user.web.or(admin.web).unwrap_or(s.web);
             s.kinds = user.kinds.or(admin.kinds).or(s.kinds);
+            s.channels = user.channels.or(admin.channels).unwrap_or_default();
         }
         Err(e) => tracing::warn!("notifications go as before, because the settings cannot be read: {e}"),
     }
@@ -204,7 +221,7 @@ fn move_settings(data_dir: &Path) -> std::io::Result<()> {
 
 fn save_settings(rt: &Runtime, s: &Settings) -> Result<(), RpcError> {
     // Only the owner, the address and its secret are kept here.
-    let own = Settings { web: false, kinds: None, ..s.clone() };
+    let own = Settings { web: false, kinds: None, channels: vec![], ..s.clone() };
     store::put_json(&auth_store(&rt.cfg.data_dir), SETTINGS, &own).map_err(|e| RpcError::internal(format!("could not save the notification settings: {e}")))
 }
 
@@ -252,6 +269,7 @@ fn message(kind: NotificationType, agent: Option<&str>) -> String {
         NotificationType::ScheduledRunFailed => format!("{who} failed"),
         NotificationType::BudgetExceeded => format!("{who} reached a limit and stopped"),
         NotificationType::AgentCompleted => format!("{who} finished"),
+        NotificationType::PluginMessage => "A plugin has something to tell you".into(),
         NotificationType::Test => "This is a test notification from Stewpot".into(),
     }
 }
@@ -283,7 +301,8 @@ fn raise(rt: &Runtime, r: Raised<'_>, skip: impl Fn(&[Queued]) -> bool) {
         .filter(|d| d.kinds.contains(&r.kind))
         .map(|d| PushTry { device: d.id, tries: 0, next_try: Some(now()), error: None })
         .collect();
-    if !(send || wanted && set.web) && push.is_empty() {
+    let channels: Vec<PushTry> = set.channels.into_iter().filter(|_| wanted).map(|c| PushTry { device: c, tries: 0, next_try: Some(now()), error: None }).collect();
+    if !(send || wanted && set.web) && push.is_empty() && channels.is_empty() {
         return;
     }
     let agent = r.agent.as_deref().map(plain);
@@ -305,7 +324,7 @@ fn raise(rt: &Runtime, r: Raised<'_>, skip: impl Fn(&[Queued]) -> bool) {
             created_at: now(),
             delivery: send.then_some(NotificationDelivery { state: DeliveryState::Pending, tries: 0, error: None }),
         };
-        q.insert(0, Queued { owner: r.owner.into(), key: r.key, notification, url, next_try: send.then(now), bare, push });
+        q.insert(0, Queued { owner: r.owner.into(), key: r.key, notification, url, next_try: send.then(now), bare, push, channels });
     });
     rt.longrun.notifications.pending.store(true, Ordering::SeqCst);
 }
@@ -389,6 +408,20 @@ pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, da
     let s = s.clone();
     let rt = rt.clone();
     tokio::spawn(async move { hooks(&rt, &s, NotificationType::BudgetExceeded, agent.as_deref()).await });
+}
+
+/// The program of a plugin has something to say.
+pub(crate) fn plugin_says(rt: &Runtime, owner: &str, plugin: &str, text: &str, session: Option<SessionId>) -> Result<(), String> {
+    if !crate::schedule::is_service(rt) {
+        return Err("only the Stewpot that runs as a service sends notifications".into());
+    }
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(300).collect();
+    if line.is_empty() {
+        return Err("the message is empty".into());
+    }
+    let text = Some((format!("The plugin {plugin} says: {line}"), message(NotificationType::PluginMessage, None)));
+    raise(rt, Raised { kind: NotificationType::PluginMessage, owner, agent: None, session, key: new_id("plugin"), text }, |_| false);
+    Ok(())
 }
 
 /// A run nobody started by hand could not start or did not end well. `agent` is `schedule:` or
@@ -561,17 +594,25 @@ pub fn retry_wait(tries: u32, retry_after: Option<Duration>) -> Option<Duration>
     RETRIES.get(tries as usize).map(|d| jitter(*d).max(retry_after.unwrap_or_default().min(MAX_RETRY_AFTER)))
 }
 
-/// Send what is due: webhooks and Web Push side by side, so that neither waits for the other.
-async fn send_due(weak: &Weak<Runtime>) {
+/// Channels that are being asked. One can take long, and nothing else waits for it.
+type Busy = std::collections::HashMap<String, tokio::task::JoinHandle<()>>;
+
+/// Send what is due: webhooks and Web Push side by side, and each channel by itself.
+async fn send_due(weak: &Weak<Runtime>, busy: &mut Busy) {
     let Some(rt) = weak.upgrade() else { return };
     rt.longrun.notifications.pending.store(false, Ordering::SeqCst);
-    let waiting: Vec<Queued> = queue(&rt).into_iter().filter(|n| n.next_try.is_some() || n.push.iter().any(|p| p.next_try.is_some())).rev().collect();
+    // Before the queue is read: what one of them did last is then in it.
+    busy.retain(|_, t| !t.is_finished());
+    let waiting: Vec<Queued> = queue(&rt).into_iter().filter(Queued::waits).rev().collect();
     if waiting.is_empty() {
         return;
     }
     rt.longrun.notifications.pending.store(true, Ordering::SeqCst);
     let stopping = rt.stopping.clone();
     drop(rt);
+    for name in waiting.iter().flat_map(|n| &n.channels).filter(|c| is_due(c.next_try.as_deref())).map(|c| c.device.clone()).collect::<std::collections::BTreeSet<_>>() {
+        busy.entry(name.clone()).or_insert_with(|| tokio::spawn(send_channel(weak.clone(), name, waiting.clone(), stopping.clone())));
+    }
     tokio::join!(send_webhooks(weak, &waiting, &stopping), send_pushes(weak, &waiting, &stopping));
 }
 
@@ -614,18 +655,70 @@ async fn send_pushes(weak: &Weak<Runtime>, waiting: &[Queued], stopping: &Cancel
         let Some(rt) = weak.upgrade() else { return };
         settle(&rt, &n.notification.id, |q| {
             for (p, sent) in sent {
-                let Some(at) = q.push.iter_mut().find(|x| x.device == p.device) else { continue };
                 if let Err(e) = &sent {
                     tracing::warn!(notification = %n.notification.id, device = %p.device, "could not reach a browser: {e}");
                 }
-                let wait = match &sent {
-                    Err(WebhookError::Failed { retry_after, .. }) if p.tries < PUSH_RETRIES => retry_wait(p.tries, *retry_after),
-                    _ => None,
-                };
-                *at = PushTry { device: p.device, tries: p.tries + 1, next_try: wait.map(|d| fmt_time(OffsetDateTime::now_utc() + d)), error: sent.err().map(|e| e.to_string()) };
+                tried(&mut q.push, p, sent);
             }
         });
     }
+}
+
+fn tried(all: &mut [PushTry], p: PushTry, sent: Result<(), WebhookError>) {
+    let Some(at) = all.iter_mut().find(|x| x.device == p.device) else { return };
+    let wait = match &sent {
+        Err(WebhookError::Failed { retry_after, .. }) if p.tries < PUSH_RETRIES => retry_wait(p.tries, *retry_after),
+        _ => None,
+    };
+    *at = PushTry { device: p.device, tries: p.tries + 1, next_try: wait.map(|d| fmt_time(OffsetDateTime::now_utc() + d)), error: sent.err().map(|e| e.to_string()) };
+}
+
+/// Give notifications to one channel, one after the other.
+async fn send_channel(weak: Weak<Runtime>, channel: String, waiting: Vec<Queued>, stopping: CancellationToken) {
+    for n in waiting {
+        let Some(p) = n.channels.iter().find(|p| p.device == channel && is_due(p.next_try.as_deref())).cloned() else { continue };
+        let Some(rt) = weak.upgrade() else { return };
+        // One that was turned off since, and what was answered, is not sent any more.
+        let on = !is_answered(&rt, &n) && settings(&rt).channels.contains(&channel);
+        let sent = async { if on { to_channel(&rt, &n.owner, &channel, &n.notification, n.url.as_deref()).await } else { Ok(()) } };
+        let sent = tokio::select! {
+            r = sent => r,
+            _ = stopping.cancelled() => return,
+        };
+        if let Err(e) = &sent {
+            tracing::warn!(notification = %n.notification.id, %channel, "a channel did not take a notification: {e}");
+        }
+        let sent = sent.map_err(|reason| WebhookError::Failed { reason, retry_after: None });
+        settle(&rt, &n.notification.id, |q| tried(&mut q.channels, p, sent));
+    }
+}
+
+/// Give one notification to a channel, `PLUGIN.NAME`.
+async fn to_channel(rt: &Arc<Runtime>, owner: &str, channel: &str, n: &NotificationInfo, url: Option<&str>) -> Result<(), String> {
+    // Looked up each time: the plugin can be off by now, or another version without it.
+    let all = rt.admin().map(|a| crate::plugins::offered_channels(&rt.cfg.data_dir, &a))?;
+    let (plugin, name, _) = all.into_iter().find(|(p, c, _)| channel == format!("{p}.{c}")).ok_or(NO_CHANNEL)?;
+    let mut input = serde_json::to_value(NotificationInfo { delivery: None, ..n.clone() }).map_err(|e| e.to_string())?;
+    if let Some(u) = url {
+        input["url"] = u.into();
+    }
+    crate::programs::ask_for(rt, (owner, None), &plugin, stewpot_protocol::ProgramPart::Channel, &name, input, CHANNEL_WAIT).await.map(|_| ())
+}
+
+/// The channels there are, and those that are on and are not there.
+fn channels(rt: &Runtime, on: &[String], mine: &[Queued]) -> Vec<NotificationChannel> {
+    let there = rt.admin().map(|a| crate::plugins::offered_channels(&rt.cfg.data_dir, &a)).unwrap_or_default();
+    let mut all: Vec<_> = there.into_iter().map(|(p, c, about)| NotificationChannel { on: false, name: format!("{p}.{c}"), about, problem: None }).collect();
+    for name in on {
+        match all.iter_mut().find(|c| c.name == *name) {
+            Some(c) => {
+                c.on = true;
+                c.problem = mine.iter().find_map(|n| n.channels.iter().find(|p| p.device == *name)).and_then(|p| p.error.clone());
+            }
+            None => all.push(NotificationChannel { name: name.clone(), about: String::new(), on: true, problem: Some(NO_CHANNEL.into()) }),
+        }
+    }
+    all
 }
 
 fn push_message(n: &Queued, named: bool) -> PushMessage {
@@ -700,13 +793,14 @@ pub(crate) async fn run(weak: Weak<Runtime>) {
     if let Some(rt) = weak.upgrade() {
         rt.longrun.notifications.pending.store(true, Ordering::SeqCst);
     }
+    let mut busy = Busy::new();
     loop {
         match weak.upgrade() {
             Some(rt) if rt.stopping.is_cancelled() => return,
             Some(rt) if !rt.longrun.notifications.pending.load(Ordering::SeqCst) => {}
             Some(rt) => {
                 drop(rt);
-                send_due(&weak).await;
+                send_due(&weak, &mut busy).await;
             }
             None => return,
         }
@@ -735,7 +829,8 @@ pub(crate) fn list(rt: &Runtime, owner: &str) -> NotificationListResult {
     for d in &mut push {
         d.problem = mine.iter().find_map(|n| n.push.iter().find(|p| p.device == d.id)).and_then(|p| p.error.clone());
     }
-    NotificationListResult { web, kinds, push, webhook, notifications: mine.into_iter().map(|n| n.notification).collect() }
+    let channels = channels(rt, if set.owner == owner { &set.channels } else { &[] }, &mine);
+    NotificationListResult { web, kinds, push, webhook, channels, notifications: mine.into_iter().map(|n| n.notification).collect() }
 }
 
 /// Change where notifications go.
@@ -753,7 +848,8 @@ pub(crate) async fn set(rt: &Runtime, owner: &str, p: NotificationSetParams) -> 
     // Each browser with Web Push belongs to its own user, whoever set the rest.
     if p == (NotificationSetParams { push_off: p.push_off.clone(), ..Default::default() }) {
         let (web, webhook) = if set.owner == owner { describe(&set) } else { (false, None) };
-        return Ok(NotificationSetResult { web, kinds: set.kinds(), webhook, secret: None });
+        let channels = channels(rt, if set.owner == owner { &set.channels } else { &[] }, &[]);
+        return Ok(NotificationSetResult { web, kinds: set.kinds(), webhook, channels, secret: None });
     }
     if !set.owner.is_empty() && set.owner != owner {
         return Err(RpcError::conflict("another user of this Stewpot has set where notifications go"));
@@ -767,6 +863,14 @@ pub(crate) async fn set(rt: &Runtime, owner: &str, p: NotificationSetParams) -> 
     if let Some(k) = p.kinds {
         set.kinds = Some(NotificationType::CHOICES.into_iter().filter(|c| k.contains(c)).collect());
         own.kinds.clone_from(&set.kinds);
+    }
+    if let Some(c) = p.channels {
+        let there = channels(rt, &set.channels, &[]);
+        if let Some(c) = c.iter().find(|c| !there.iter().any(|t| t.name == **c)) {
+            return Err(RpcError::not_found(format!("{NO_CHANNEL}: {}", plain(c))));
+        }
+        set.channels = there.into_iter().map(|t| t.name).filter(|t| c.contains(t)).collect();
+        own.channels = Some(set.channels.clone());
     }
     let mut secret = None;
     if p.webhook_off {
@@ -785,16 +889,17 @@ pub(crate) async fn set(rt: &Runtime, owner: &str, p: NotificationSetParams) -> 
     })?;
     save_settings(rt, &set)?;
     let (web, webhook) = describe(&set);
-    Ok(NotificationSetResult { web, kinds: set.kinds(), webhook, secret })
+    Ok(NotificationSetResult { web, kinds: set.kinds(), webhook, channels: channels(rt, &set.channels, &[]), secret })
 }
 
 /// Send one test notification now to everywhere outside the web app, and say how it went.
-pub(crate) async fn test(rt: &Runtime, owner: &str) -> Result<(), RpcError> {
+pub(crate) async fn test(rt: &Arc<Runtime>, owner: &str) -> Result<(), RpcError> {
     let set = settings(rt);
     let to = set.webhook.filter(|_| set.owner == owner);
+    let on = if set.owner == owner { set.channels } else { vec![] };
     let browsers = pushes(rt, owner);
-    if to.is_none() && browsers.is_empty() {
-        return Err(RpcError::conflict("no webhook address is set, and no browser gets notifications while the web app is closed"));
+    if to.is_none() && browsers.is_empty() && on.is_empty() {
+        return Err(RpcError::conflict("no webhook address is set, no channel of a plugin is on, and no browser gets notifications while the web app is closed"));
     }
     let kind = NotificationType::Test;
     let n = NotificationInfo { id: new_id("msg"), notification_type: kind, message: message(kind, None), agent: None, session_id: None, created_at: now(), delivery: None };
@@ -804,10 +909,13 @@ pub(crate) async fn test(rt: &Runtime, owner: &str) -> Result<(), RpcError> {
         sender.send(&webhook(&to, &n, None)).await.map_err(|e| failed(e.to_string()))?;
     }
     if let Some(sender) = &rt.cfg.push {
-        let m = PushMessage { id: n.id, text: n.message, page: "#/notifications".into(), urgent: false };
+        let m = PushMessage { id: n.id.clone(), text: n.message.clone(), page: "#/notifications".into(), urgent: false };
         for d in browsers {
             sender.send(owner, &d.id, &m).await.map_err(|e| failed(format!("{}: {e}", d.label)))?;
         }
+    }
+    for c in on {
+        to_channel(rt, owner, &c, &n, None).await.map_err(|e| failed(format!("{c}: {e}")))?;
     }
     Ok(())
 }

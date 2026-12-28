@@ -365,9 +365,9 @@ fn no_other_way_gets_around_a_lock() {
     ];
     // Only files set these, or a client can only add to them, as to `review_all`: see `of_locked_lists_only_the_administrators_part_stays` for what plugins add.
     let files = [
-        "attachments", "dictation", "compaction_model", "compact_at", "review_all", "no_push", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
+        "attachments", "dictation", "memory.plugin", "compaction_model", "compact_at", "review_all", "no_push", "setup", "fallback_models", "hooks", "agents", "external_agents", "tools", "lsp_servers", "limits", "skills.disabled", "plugins.disabled", "sandbox.network", "sandbox.write", "storage.sessions",
         "storage.memory", "storage.scratch_retention_days", "storage.scratch_max", "storage.scratch_max_files", "storage.scratch_total_max", "storage.state", "storage.large",
-        "storage.postgres", "storage.s3", "notifications.kinds", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "approved.plugins", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
+        "storage.postgres", "storage.s3", "notifications.kinds", "notifications.channels", "network.only", "network.block", "approved.providers", "approved.models", "approved.mcp_servers", "approved.plugins", "telemetry.forbid", "telemetry.only", "telemetry.forbid_content",
     ];
     for (name, _) in stewpot_core::admin::SETTINGS {
         let there = usize::from(created.iter().any(|c| c.0 == *name)) + usize::from(commands.iter().any(|c| c.0 == *name)) + usize::from(files.contains(name));

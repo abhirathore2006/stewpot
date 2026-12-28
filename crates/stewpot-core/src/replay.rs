@@ -324,6 +324,9 @@ pub(crate) fn contain(cfg: &mut LoadedConfig) {
     cfg.lsp_servers.clear();
     cfg.mcp_servers.clear();
     cfg.command_tools.clear();
+    cfg.served_tools.clear();
+    cfg.served_commands.clear();
+    cfg.programs.clear();
     cfg.sandbox_allow.clear();
     cfg.network.clear();
     cfg.write_roots.clear();

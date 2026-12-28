@@ -47,6 +47,7 @@ const LOCK: &str = "lock";
 /// What the settings lack, for the user.
 const UNSET: &str = "dictation is not set up; name a program or a server for it under [dictation] in config.toml on the computer that runs Stewpot, `stewpot dictation` shows how";
 const NO_SERVERS: &str = "this Stewpot cannot reach servers for dictation";
+const NO_PLUGIN: &str = "no plugin that is on turns speech into text under this name";
 const FORBIDDEN: &str = "the administrator of this computer does not allow dictation";
 
 /// `[dictation]` in the user's or the administrator's file: who turns speech into text.
@@ -74,6 +75,9 @@ pub struct DictationToml {
     /// The environment variable that holds its key. Otherwise the stored one counts.
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// A plugin whose program does it, as `PLUGIN.NAME`.
+    #[serde(default)]
+    pub plugin: Option<String>,
     /// The language that is spoken, such as `en`.
     #[serde(default)]
     pub language: Option<String>,
@@ -101,11 +105,14 @@ impl DictationToml {
     pub(crate) fn check(&self) -> Result<(), String> {
         let no = |why: &str| Err(format!("[dictation] {why}"));
         let blank = |s: &Option<String>| s.as_ref().is_some_and(|s| s.trim().is_empty());
-        if blank(&self.command) || blank(&self.base_url) || blank(&self.model) || blank(&self.api_key_env) {
+        if blank(&self.command) || blank(&self.base_url) || blank(&self.model) || blank(&self.api_key_env) || blank(&self.plugin) {
             return no("has a value that is empty");
         }
         if self.command.is_some() && self.base_url.is_some() {
             return no("has command and base_url; name a program or a server, not both");
+        }
+        if self.plugin.is_some() && self.names_own() {
+            return no("has plugin and also command or base_url; name one of them");
         }
         if self.command.is_none() && (!self.args.is_empty() || !self.env.is_empty() || self.sandbox.is_some()) {
             return no("has args, env or sandbox, which belong to a command");
@@ -141,8 +148,12 @@ impl DictationToml {
         Ok(())
     }
 
-    fn names_one(&self) -> bool {
+    fn names_own(&self) -> bool {
         self.command.is_some() || self.base_url.is_some()
+    }
+
+    fn names_one(&self) -> bool {
+        self.names_own() || self.plugin.is_some()
     }
 }
 
@@ -187,11 +198,14 @@ impl Dictation {
         if let Some(c) = &self.set.command {
             return Some(Path::new(c).file_name().map_or_else(|| c.clone(), |n| n.to_string_lossy().into_owned()));
         }
+        if let Some(p) = &self.set.plugin {
+            return Some(format!("the plugin {p}"));
+        }
         let u = url::Url::parse(self.set.base_url.as_deref()?.trim()).ok()?;
         Some(format!("{}{}", u.host_str()?, u.port().map(|p| format!(":{p}")).unwrap_or_default()))
     }
 
-    /// Whether the sound stays on this computer.
+    /// Whether the sound stays on this computer. That of a plugin may not: what its program is allowed can change.
     pub fn local(&self) -> bool {
         let here = |u: url::Url| match u.host() {
             Some(url::Host::Domain(d)) => d == "localhost",
@@ -208,15 +222,22 @@ impl Dictation {
             let held = cfg.refuse_without_sandbox.clone().filter(|_| !cfg.sandbox.is_enforcing());
             return held.or_else(|| installed(c, self.set.env.get("PATH"), &cfg.home, theirs).err());
         }
+        if let Some(p) = &self.set.plugin {
+            return match cfg.admin.read() {
+                Ok(a) => crate::plugins::offered_speech(&cfg.data_dir, &a).iter().all(|(plugin, n, _)| *p != format!("{plugin}.{n}")).then(|| NO_PLUGIN.into()),
+                Err(e) => Some(e),
+            };
+        }
         let (url, Some(speech)) = (self.set.base_url.as_ref()?, &cfg.speech) else { return Some(NO_SERVERS.into()) };
         speech.key(url, self.set.api_key_env.as_deref()).err()
     }
 
     /// Who does it, or why nobody does.
     pub fn told(&self) -> DictationGetResult {
-        let by = match (&self.set.command, &self.set.base_url) {
-            (Some(_), _) => DictationBy::Program,
-            (_, Some(_)) => DictationBy::Server,
+        let by = match &self.set {
+            DictationToml { command: Some(_), .. } => DictationBy::Program,
+            DictationToml { base_url: Some(_), .. } => DictationBy::Server,
+            DictationToml { plugin: Some(_), .. } => DictationBy::Plugin,
             _ => DictationBy::Nobody,
         };
         let why = (by == DictationBy::Nobody).then(|| if self.forbidden { FORBIDDEN } else { UNSET }.to_string());
@@ -244,7 +265,7 @@ pub(crate) fn get(rt: &Runtime) -> DictationGetResult {
 }
 
 /// Folders where an agent could have put a program.
-fn theirs(rt: &Runtime) -> Vec<PathBuf> {
+pub(crate) fn theirs(rt: &Runtime) -> Vec<PathBuf> {
     let mut all = vec![rt.cfg.scratch_dir.clone(), rt.cfg.copies_dir.clone()];
     // Not under the lock of all sessions: others take that while they hold one of these.
     let open: Vec<_> = lock(&rt.sessions).values().cloned().collect();
@@ -296,17 +317,26 @@ pub(crate) async fn transcribe(rt: &Arc<Runtime>, client: &ClientCtx, p: Dictati
         return Err(RpcError::new(ErrorCode::RateLimited, "other recordings are being turned into text; try again in a moment"));
     };
     let wait = Duration::from_secs(d.set.timeout.unwrap_or(TIMEOUT));
-    let said = match &d.set.base_url {
-        Some(url) => tokio::select! {
+    let said = match (&d.set.base_url, &d.set.plugin) {
+        (_, Some(p)) => plugin(rt, client, p, &sound, language.as_deref(), wait).await,
+        (Some(url), _) => tokio::select! {
             r = tokio::time::timeout(wait, server(rt, &d, url, &sound, language.as_deref(), wait)) => r.unwrap_or_else(|_| Err(format!("{to} did not answer within {} seconds", wait.as_secs()))),
             () = rt.stopping.cancelled() => Err("Stewpot is stopping".into()),
         },
-        None => program(rt, client, &d, &sound, language.as_deref(), wait).await,
+        _ => program(rt, client, &d, &sound, language.as_deref(), wait).await,
     };
     // What it says about itself can hold a key.
     let clean = |e: String| crate::secrets::redact(&crate::questions::tidy(&e.replace('\n', " "), 600), &rt.cfg.secrets.known_values());
     let text = said.and_then(|t| words(&t)).map_err(|e| unavailable(clean(e)))?;
     Ok(DictationTranscribeResult { text })
+}
+
+/// Give the recording to the program of a plugin. It gets nothing else, and no session is named.
+async fn plugin(rt: &Arc<Runtime>, client: &ClientCtx, name: &str, sound: &Sound, language: Option<&str>, wait: Duration) -> Result<String, String> {
+    let (plugin, part) = name.split_once('.').ok_or(NO_PLUGIN)?;
+    let input = serde_json::json!({"data": B64.encode(&sound.bytes), "media_type": sound.kind.media_type(), "language": language});
+    let said = crate::programs::ask_for(rt, (&client.owner, None), plugin, stewpot_protocol::ProgramPart::Speech, part, input, wait).await?;
+    said["text"].as_str().map(String::from).ok_or_else(|| format!("the plugin {plugin} did not give a text"))
 }
 
 async fn server(rt: &Runtime, d: &Dictation, base_url: &str, sound: &Sound, language: Option<&str>, timeout: Duration) -> Result<String, String> {

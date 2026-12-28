@@ -762,6 +762,16 @@ for m in client.memory().list(query).await?.entries {
 }
 ```
 
+**`client.memory.add`**: Remember something, as the user's own words. Needs `manage_config`.
+
+- `workspace`, text: Workspace whose `project` memory is meant.
+- `text`, text: What is to be remembered. Secrets are taken out.
+- `agent`, text, may be left out: Agent whose `agent` memory is meant.
+- `scope`, text, may be left out: `user`, `project` or `agent`. Without it, `project`.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `MemoryItem`: `id`, `scope`, `text`, `origin`, `created_at`.
+
 **`client.memory.erase`**: Delete an entry and every older version of it. Needs `manage_config`.
 
 - `workspace`, text: Workspace whose `project` memory is meant.
@@ -778,7 +788,7 @@ Returns nothing.
 - `agent`, text, may be left out: Agent whose `agent` memory is meant.
 - `query`, text, may be left out: Only entries with these words, best first.
 
-Returns `MemoryListResult`: `entries`.
+Returns `MemoryListResult`: `entries`, `plugin`.
 
 **`client.memory.undo`**: Take back the last change of an entry. Needs `manage_config`.
 
@@ -855,17 +865,18 @@ for n in client.notifications().list().await?.notifications {
 
 **`client.notifications.list`**: The last notifications, and where they go. Needs `read_events`.
 
-Returns `NotificationListResult`: `web`, `notifications`, `kinds`, `push`, `webhook`.
+Returns `NotificationListResult`: `web`, `notifications`, `channels`, `kinds`, `push`, `webhook`.
 
 **`client.notifications.set`**: Choose which notifications there are and where they go. Needs `administer`.
 
+- `channels`, list of text, may be left out: All channels of plugins that are to get them, as `PLUGIN.NAME`. The others get none.
 - `kinds`, list of `NotificationType`, may be left out: Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
 - `push_off`, list of text, may be left out: Stop Web Push to the devices with these IDs.
 - `web`, boolean, may be left out: Show notifications in the web app.
 - `webhook`, `WebhookSpec`, may be left out: Send them to this address too, signed with a new secret.
 - `webhook_off`, boolean, may be left out: Forget the address.
 
-Returns `NotificationSetResult`: `web`, `kinds`, `secret`, `webhook`.
+Returns `NotificationSetResult`: `web`, `channels`, `kinds`, `secret`, `webhook`.
 
 **`client.notifications.test`**: Send one now. Needs `administer`.
 
@@ -928,6 +939,47 @@ Returns `PolicyExplainResult`: `decision`, `source`, `reason`, `effect`, `rule`.
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
 Returns `PolicyGetResult`: `mode`, `deny`, `allow`, `sandbox`, `after_untrusted`.
+
+## programs
+
+```ts
+// For the program of a plugin alone, inside of what it serves. `Extension` answers and streams by itself.
+await pot.call("program/notify", { message: "Version 1.4 is out" });
+```
+
+```python
+# For the program of a plugin alone, inside of what it serves. `Extension` answers and streams by itself.
+await pot.call("program/notify", {"message": "Version 1.4 is out"})
+```
+
+```rust,ignore
+// For the program of a plugin alone, inside of what it serves. `Extension` answers and streams by itself.
+pot.call::<ProgramNotify>(ProgramNotifyParams { message: "Version 1.4 is out".into(), session_id: None }).await?;
+```
+
+**`client.programs.answer`**: Answer what the program of a plugin was asked with `program.asked`. Only such a program can. Needs `administer`.
+
+- `id`, text: ID of the question.
+- `error`, text, may be left out: Why there is none, for people.
+- `output`, any JSON, may be left out: The answer.
+- `retry`, boolean, may be left out: Trying again may help. Counts for a model.
+
+Returns nothing.
+
+**`client.programs.notify`**: Tell the user something. Only the program of a plugin can, a few times in an hour. Needs `administer`.
+
+- `message`, text: One line. The name of the plugin is put before it.
+- `session_id`, `SessionId`, may be left out: A session it is about, which the program may read.
+
+Returns nothing.
+
+**`client.programs.stream`**: Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can. Needs `administer`.
+
+- `id`, text: ID of the question.
+- `text`, text, may be left out: Text of the answer.
+- `thinking`, text, may be left out: Text of its reasoning.
+
+Returns nothing.
 
 ## questions
 

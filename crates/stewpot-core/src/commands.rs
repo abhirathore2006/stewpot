@@ -28,6 +28,8 @@ pub struct Command {
     pub info: CommandInfo,
     prompt: String,
     file: PathBuf,
+    /// The name of one whose text the program of its plugin writes.
+    pub(crate) served: Option<String>,
 }
 
 /// The name of a command: also that of its file.
@@ -50,9 +52,7 @@ pub(crate) fn load(file: &Path, info: (String, CommandFrom, Option<String>)) -> 
     let (head, prompt) = crate::skills::parse_frontmatter(&text).ok_or("it must start with a line ---, a description and another line ---")?;
     let line = |key: &str| -> Result<String, String> {
         let v = head.get(key).unwrap_or_default().trim().to_string();
-        if v.chars().count() > MAX_LINE || v.chars().any(|c| c.is_control() || crate::questions::hidden(c)) {
-            return Err(format!("{key} must be one line of at most {MAX_LINE} characters"));
-        }
+        check_line(&v, key)?;
         Ok(v)
     };
     let (description, hint) = (line("description")?, line("argument-hint")?);
@@ -64,7 +64,15 @@ pub(crate) fn load(file: &Path, info: (String, CommandFrom, Option<String>)) -> 
     }
     let unused = head.fields.iter().map(|(k, _)| k.clone()).filter(|k| !["description", "argument-hint"].contains(&k.as_str())).collect();
     let (name, from, plugin) = info;
-    Ok((Command { info: CommandInfo { name, description, hint, from, plugin }, prompt: prompt.trim().into(), file: file.into() }, unused))
+    Ok((Command { info: CommandInfo { name, description, hint, from, plugin }, prompt: prompt.trim().into(), file: file.into(), served: None }, unused))
+}
+
+/// Whether text is one line that can be shown.
+pub(crate) fn check_line(v: &str, key: &str) -> Result<(), String> {
+    if v.chars().count() > MAX_LINE || v.chars().any(|c| c.is_control() || crate::questions::hidden(c)) {
+        return Err(format!("{key} must be one line of at most {MAX_LINE} characters"));
+    }
+    Ok(())
 }
 
 /// The commands, then those used and those left out: a name, where it is from, and a note.
@@ -117,7 +125,25 @@ pub(crate) fn discover(cfg: &LoadedConfig, refused: &dyn Fn(&Path, &Path, &Path)
             Err(why) => skipped.push((name, origin, why)),
         }
     }
+    for (plugin, key, description, hint) in &cfg.served_commands {
+        let name = format!("{plugin}.{key}");
+        used.push((name.clone(), format!("plugin:{plugin}"), None));
+        let info = CommandInfo { name: name.clone(), description: description.clone(), hint: hint.clone(), from: CommandFrom::Plugin, plugin: Some(plugin.clone()) };
+        found.insert(name, Command { info, prompt: String::new(), file: PathBuf::new(), served: Some(key.clone()) });
+    }
     (found.into_values().collect(), used, skipped)
+}
+
+/// How long the program of a plugin may take to write the text of a command.
+pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The text that it answered.
+pub(crate) fn written(v: &serde_json::Value) -> Result<String, String> {
+    match v.get("text").and_then(|t| t.as_str()).map(str::trim) {
+        Some(t) if t.len() as u64 > MAX_BYTES => Err(format!("its text is larger than {} KB", MAX_BYTES >> 10)),
+        Some(t) if !t.is_empty() => Ok(t.into()),
+        _ => Err("the program of its plugin gave no text".into()),
+    }
 }
 
 /// Words of a line, where quotes keep some together.
@@ -174,8 +200,9 @@ impl Command {
     }
 
     /// What the agent reads after that message, and whose words it is.
-    pub(crate) fn text(&self, typed: &str) -> (String, Provenance) {
-        let text = filled(&self.prompt, typed);
+    /// `written`: what the program of its plugin wrote for it.
+    pub(crate) fn text(&self, typed: &str, written: Option<String>) -> (String, Provenance) {
+        let text = written.unwrap_or_else(|| filled(&self.prompt, typed));
         let whose = match (self.info.from, &self.info.plugin) {
             (CommandFrom::User, _) => return (format!("[The user's own text for /{}]\n{text}", self.info.name), Provenance::User),
             (CommandFrom::Plugin, Some(p)) => format!("the plugin {p}"),

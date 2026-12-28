@@ -210,7 +210,7 @@ impl Telemetry {
         }
         let auth = FileStore::new(data_dir.join("auth"));
         let set = user_file(data_dir, admin).map_err(bad)?.telemetry;
-        if set.endpoint.is_none() {
+        if set.endpoint.is_none() && set.plugin.is_none() {
             let old: Option<OldTelemetry> = auth.get(OLD_TELEMETRY)?.map(|b| serde_json::from_slice(&b)).transpose()?;
             return Ok(old.filter(|o| admin.check_telemetry(&o.endpoint).is_ok()).map(|o| Telemetry {
                 set: TelemetryToml { endpoint: Some(o.endpoint), allow_internal: o.allow_internal, include_content: o.include_content && !admin.cfg.telemetry.forbid_content, headers: o.headers.keys().cloned().collect(), ..Default::default() },
@@ -228,13 +228,16 @@ impl Telemetry {
 
     /// Put it into `config.toml`, and the values of headers into the `auth` folder.
     pub fn save(mut self, data_dir: &Path, admin: &Admin) -> io::Result<()> {
-        let address = self.set.endpoint.take().ok_or_else(|| bad("no address"))?;
+        let (address, plugin) = (self.set.endpoint.take(), self.set.plugin.clone());
+        if address.is_some() == plugin.is_some() {
+            return Err(bad("name an address or a plugin"));
+        }
         let no = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, why);
-        admin.check_telemetry(&address).map_err(|e| no(&e))?;
+        admin.check_telemetry(address.as_deref().unwrap_or_default()).map_err(|e| no(&e))?;
         if self.set.include_content && admin.cfg.telemetry.forbid_content {
             return Err(no("the administrator of this computer does not allow sending content"));
         }
-        self.set.endpoint = Some(without_keys(&address, &mut self.values).map_err(bad)?);
+        self.set.endpoint = address.map(|a| without_keys(&a, &mut self.values)).transpose().map_err(bad)?;
         self.set.headers = self.values.keys().cloned().collect();
         let auth = FileStore::new(data_dir.join("auth"));
         // First, so that config.toml never names a header without a value.
@@ -246,6 +249,7 @@ impl Telemetry {
         edit(data_dir, |doc| {
             let t = table(doc, "telemetry")?;
             put(t, "endpoint", set.endpoint.as_deref().map(value));
+            put(t, "plugin", set.plugin.as_deref().map(value));
             put(t, "allow_internal", set.allow_internal.then(|| value(true)));
             put(t, "include_content", set.include_content.then(|| value(true)));
             put(t, "headers", (!set.headers.is_empty()).then(|| list(set.headers.iter().map(String::as_str))));
@@ -266,11 +270,12 @@ impl Telemetry {
     pub fn forget(data_dir: &Path, admin: &Admin) -> io::Result<bool> {
         may_change(admin, "telemetry")?;
         let auth = FileStore::new(data_dir.join("auth"));
-        let had = user_file(data_dir, admin).map_err(bad)?.telemetry.endpoint.is_some();
+        let had = user_file(data_dir, admin).map_err(bad)?.telemetry;
+        let had = had.endpoint.is_some() || had.plugin.is_some();
         if had {
             edit(data_dir, |doc| {
                 let t = table(doc, "telemetry")?;
-                for k in ["endpoint", "allow_internal", "include_content", "headers", "signals", "encoding"] {
+                for k in ["endpoint", "plugin", "allow_internal", "include_content", "headers", "signals", "encoding"] {
                     t.remove(k);
                 }
                 if t.is_empty() {
@@ -292,8 +297,8 @@ fn take_over_telemetry(data_dir: &Path) -> io::Result<()> {
     // Nobody's lock counts here: this only moves what the user has.
     let nobody = Admin::default();
     let there = user_file(data_dir, &nobody).map_err(bad)?.telemetry;
-    if there.endpoint.is_some() {
-        return Err(bad("config.toml already has an address, which is used; remove telemetry.json from the auth folder if you no longer need it"));
+    if there.endpoint.is_some() || there.plugin.is_some() {
+        return Err(bad("config.toml already says where it goes, which is used; remove telemetry.json from the auth folder if you no longer need it"));
     }
     let mut values = old.headers;
     let endpoint = without_keys(&old.endpoint, &mut values).map_err(bad)?;
@@ -325,7 +330,7 @@ pub(crate) fn save_notifications(data_dir: &Path, admin: &Admin, n: &Notificatio
     if now == *n {
         return Ok(());
     }
-    for (key, changed) in [("notifications.web", now.web != n.web), ("notifications.kinds", now.kinds != n.kinds)] {
+    for (key, changed) in [("notifications.web", now.web != n.web), ("notifications.kinds", now.kinds != n.kinds), ("notifications.channels", now.channels != n.channels)] {
         if changed {
             may_change(admin, key)?;
         }
@@ -335,6 +340,22 @@ pub(crate) fn save_notifications(data_dir: &Path, admin: &Admin, n: &Notificatio
         put(t, "web", n.web.map(value));
         let names = n.kinds.iter().flatten().map(|k| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
         put(t, "kinds", n.kinds.is_some().then(|| value(names.collect::<Array>())));
+        put(t, "channels", n.channels.as_ref().map(|c| value(c.iter().collect::<Array>())));
+        Ok(())
+    })
+}
+
+/// Write who keeps memory: a plugin, as `PLUGIN.NAME`, or files.
+pub fn save_memory(data_dir: &Path, admin: &Admin, plugin: Option<&str>) -> io::Result<()> {
+    may_change(admin, "memory.plugin")?;
+    may_change(admin, "storage.memory")?;
+    crate::plugin_memory::MemoryToml { plugin: plugin.map(String::from) }.check().map_err(bad)?;
+    edit(data_dir, |doc| {
+        let t = table(doc, "memory")?;
+        put(t, "plugin", plugin.map(value));
+        if t.is_empty() {
+            doc.remove("memory");
+        }
         Ok(())
     })
 }

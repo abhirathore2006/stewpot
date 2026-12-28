@@ -44,6 +44,10 @@ pub trait MemoryStore: Send + Sync {
     async fn erase(&self, scope: &str, id: &str) -> anyhow::Result<bool> {
         self.delete(scope, id).await
     }
+    /// The plugin whose program keeps it, as `PLUGIN.NAME`, and why it did not answer the last time.
+    fn kept_by(&self) -> Option<(String, Option<String>)> {
+        None
+    }
 }
 
 /// Compaction and retrieval (CTX-2).
@@ -64,6 +68,8 @@ pub trait TelemetrySink: Send + Sync {
     /// Record an event of the log. Sinks derive spans and metrics from the log (P-4). Streamed
     /// fragments are not given.
     fn record(&self, event: &Event);
+    /// The engine is there, and with it the programs of plugins. Called once, before anything is recorded.
+    fn started(&self, _programs: crate::programs::Asker) {}
     /// A plugin or hook was changed, outside of any session (TEL-5).
     fn change(&self, _change: &stewpot_protocol::Change) {}
     /// A model call ended. The log has its answer, but not when it started or who was asked.

@@ -150,6 +150,8 @@ struct Guard {
     check: Check,
     /// For one of a plugin that runs a program: which, instead of the line for a shell.
     program: Option<crate::confine::Program>,
+    /// For one that the program of a plugin serves: its name there.
+    served: Option<String>,
 }
 
 /// The guardrails of a session.
@@ -209,7 +211,7 @@ fn compile(rule: GuardrailRule, from: &Source) -> Result<Guard, String> {
         return bad("a client cannot name a program to run; put it into a configuration file");
     }
     let check = checks.remove(0);
-    Ok(Guard { rule, from: from.clone(), check, program: None })
+    Ok(Guard { rule, from: from.clone(), check, program: None, served: None })
 }
 
 /// Whether one of a plugin can be used.
@@ -248,9 +250,9 @@ impl Guards {
     }
 
     /// Add one of a plugin.
-    pub(crate) fn add_of(&mut self, plugin: &str, rule: GuardrailRule, program: Option<crate::confine::Program>) -> Result<(), String> {
+    pub(crate) fn add_of(&mut self, plugin: &str, rule: GuardrailRule, program: Option<crate::confine::Program>, served: Option<String>) -> Result<(), String> {
         let g = compile(rule, &Source::Plugin(plugin.into()))?;
-        self.all.push(Arc::new(Guard { program, ..g }));
+        self.all.push(Arc::new(Guard { program, served, ..g }));
         Ok(())
     }
 
@@ -636,7 +638,7 @@ impl Live<'_> {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let clock = CallClock::start();
             let time = g.rule.timeout_ms.map_or(QUESTION_TIME, Duration::from_millis);
-            let answered = tokio::time::timeout(time, chain.complete(&req, &tx, self.cancel)).await.map_err(|_| format!("the model gave no answer within {} s", time.as_secs_f32()))?;
+            let answered = tokio::time::timeout(time, crate::extras::scoped(self.rt, s, self.meta, chain.complete(&req, &tx, self.cancel))).await.map_err(|_| format!("the model gave no answer within {} s", time.as_secs_f32()))?;
             let took = clock.at.elapsed();
             let resp = answered.map_err(|e| format!("the model could not be asked: {}", e.message))?;
             let (provider, model) = chain.asked();
@@ -669,6 +671,16 @@ impl Live<'_> {
         }
         if let What::Input(i) = what {
             payload["input"] = i.clone();
+        }
+        if let (Source::Plugin(p), Some(name)) = (&g.from, &g.served) {
+            let wait = Duration::from_millis(g.rule.timeout_ms.unwrap_or(10_000));
+            let ask = crate::programs::ask(self.rt, self.s, p, stewpot_protocol::ProgramPart::Guardrail, name, payload, wait);
+            let v = tokio::select! {
+                v = ask => v?,
+                _ = self.cancel.cancelled() => return Err("cancelled".into()),
+            };
+            let found = v["found"].as_bool().ok_or("the program did not say whether it found something")?;
+            return Ok((found, v["why"].as_str().map(|w| w.trim().chars().take(300).collect::<String>()).filter(|w| !w.is_empty())));
         }
         let from = match &g.from {
             Source::Project(p) => crate::confine::Whose::Folder(p.clone()),

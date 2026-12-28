@@ -35,6 +35,13 @@ base_url = "https://api.openai.com/v1"
 model = "whisper-1"
 ```
 
+**A plugin** that brings [a part for speech](hooks-and-plugins.md#a-program-that-goes-on-running). The sound goes to its program:
+
+```toml
+[dictation]
+plugin = "acme.scribe"
+```
+
 ```sh
 stewpot login dictation         # store its key, if it needs one
 stewpot dictation test note.wav # turn a file into text, to see whether it works

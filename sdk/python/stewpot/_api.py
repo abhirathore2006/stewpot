@@ -47,6 +47,7 @@ from ._generated import (
     MaskingSpec,
     MaskingTryResult,
     McpListResult,
+    MemoryItem,
     MemoryListResult,
     MessageSendResult,
     Mode,
@@ -701,6 +702,20 @@ class Memory:
     def __init__(self, client: Caller) -> None:
         self._client = client
 
+    async def add(
+        self,
+        *,
+        workspace: str,
+        text: str,
+        agent: Optional[str] = None,
+        scope: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> MemoryItem:
+        """Remember something, as the user's own words.
+        `memory/add`, needs the `manage_config` scope.
+        """
+        return cast(MemoryItem, await self._client.request("memory/add", {"workspace": workspace, "text": text, **_given({"agent": agent, "scope": scope, "idempotency_key": idempotency_key})}))
+
     async def erase(
         self,
         *,
@@ -785,6 +800,7 @@ class Notifications:
     async def set(
         self,
         *,
+        channels: Optional[List[str]] = None,
         kinds: Optional[List[NotificationType]] = None,
         push_off: Optional[List[str]] = None,
         web: Optional[bool] = None,
@@ -794,7 +810,7 @@ class Notifications:
         """Choose which notifications there are and where they go.
         `notification/set`, needs the `administer` scope.
         """
-        return cast(NotificationSetResult, await self._client.request("notification/set", _given({"kinds": kinds, "push_off": push_off, "web": web, "webhook": webhook, "webhook_off": webhook_off})))
+        return cast(NotificationSetResult, await self._client.request("notification/set", _given({"channels": channels, "kinds": kinds, "push_off": push_off, "web": web, "webhook": webhook, "webhook_off": webhook_off})))
 
     async def test(self) -> None:
         """Send one now.
@@ -859,6 +875,31 @@ class SessionPolicy:
         `policy/get`, needs the `read_events` scope.
         """
         return cast(PolicyGetResult, await self._client.request("policy/get", {"session_id": self._id}))
+
+
+class Programs:
+    """``client.programs``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def answer(self, id: str, *, error: Optional[str] = None, output: Any = None, retry: Optional[bool] = None) -> None:
+        """Answer what the program of a plugin was asked with `program.asked`. Only such a program can.
+        `program/answer`, needs the `administer` scope.
+        """
+        await self._client.request("program/answer", {"id": id, **_given({"error": error, "output": output, "retry": retry})})
+
+    async def notify(self, message: str, *, session_id: Optional[SessionId] = None) -> None:
+        """Tell the user something. Only the program of a plugin can, a few times in an hour.
+        `program/notify`, needs the `administer` scope.
+        """
+        await self._client.request("program/notify", {"message": message, **_given({"session_id": session_id})})
+
+    async def stream(self, id: str, *, text: Optional[str] = None, thinking: Optional[str] = None) -> None:
+        """Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.
+        `program/stream`, needs the `administer` scope.
+        """
+        await self._client.request("program/stream", {"id": id, **_given({"text": text, "thinking": thinking})})
 
 
 class Questions:
@@ -1532,6 +1573,7 @@ class ClientApi:
         self.notifications = Notifications(client)
         self.plugins = Plugins(client)
         self.policy = Policy(client)
+        self.programs = Programs(client)
         self.questions = Questions(client)
         self.review = Review(client)
         self.schedules = Schedules(client)
@@ -1674,6 +1716,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "inbox/seen": ("inbox.seen", None),
     "masking/try": ("masking.check", None),
     "mcp/list": ("mcp.list", None),
+    "memory/add": ("memory.add", None),
     "memory/erase": ("memory.erase", None),
     "memory/list": ("memory.list", None),
     "memory/undo": ("memory.undo", None),
@@ -1686,6 +1729,9 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "plugin/list": ("plugins.list", None),
     "policy/explain": ("policy.explain", "policy.explain"),
     "policy/get": ("policy.get", "policy.get"),
+    "program/answer": ("programs.answer", None),
+    "program/notify": ("programs.notify", None),
+    "program/stream": ("programs.stream", None),
     "question/respond": ("questions.respond", "questions.respond"),
     "review/comment": ("review.comment", "review.comment"),
     "review/get": ("review.get", "review.get"),

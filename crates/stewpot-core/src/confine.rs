@@ -49,6 +49,9 @@ pub struct AllowToml {
     /// A language server of a plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lsp_server: Option<String>,
+    /// The program of a plugin (PLG-15). There is one, called `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
     /// Hosts.
     #[serde(default)]
     pub network: Vec<String>,
@@ -66,10 +69,10 @@ pub struct AllowToml {
 impl AllowToml {
     /// What is wrong with it, if anything.
     pub(crate) fn problem(&self) -> Option<&'static str> {
-        let plugins = [&self.tool, &self.guardrail, &self.check, &self.lsp_server];
+        let plugins = [&self.tool, &self.guardrail, &self.check, &self.lsp_server, &self.program];
         let named = plugins.iter().chain(&[&self.server, &self.hook, &self.setup]).filter(|n| n.is_some()).count();
         match () {
-            _ if named != 1 => Some("it must name one of a server, a hook, a setup command, a tool, a guardrail, a check and an lsp_server"),
+            _ if named != 1 => Some("it must name one of a server, a hook, a setup command, a tool, a guardrail, a check, an lsp_server and a program"),
             _ if plugins.iter().any(|n| n.is_some()) && !self.from.starts_with("plugin:") => Some("it must say which plugin this is from"),
             _ if self.setup.is_some() && self.from.is_empty() => Some("it must say which project the setup command is from"),
             _ if self.setup.is_some() && self.off => Some("a setup command cannot be let out of the sandbox"),
@@ -86,6 +89,7 @@ impl AllowToml {
             "guardrail" => self.guardrail.as_deref(),
             "check" => self.check.as_deref(),
             "lsp_server" => self.lsp_server.as_deref(),
+            "program" => self.program.as_deref(),
             // What the user gives one stands with it, in `[external_agents]`.
             "external_agent" => None,
             _ => self.tool.as_deref(),

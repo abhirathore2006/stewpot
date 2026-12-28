@@ -105,6 +105,8 @@ pub struct HookExtra {
     pub part: Option<crate::confine::Part>,
     /// The files of the plugin it is from, as approved.
     pub seal: Option<std::sync::Arc<crate::plugins::Seal>>,
+    /// The program of its plugin answers it (PLG-15).
+    pub served: bool,
 }
 
 /// The result of running one hook.
@@ -276,6 +278,8 @@ struct How {
     sandbox: Option<(Confined, PathBuf)>,
     /// Why it cannot run here.
     refused: Option<String>,
+    /// Who to ask for one that the program of a plugin serves.
+    served: Option<(Arc<Runtime>, Arc<Session>)>,
 }
 
 fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
@@ -286,8 +290,8 @@ fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
     let command = s.profile_for(&crate::tools::ShellTool.spec());
     let tmp = s.env.scratch.join("tmp");
     match crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command, rt.cfg.credentials.as_ref()) {
-        Ok(c) => How { limits, sandbox: c.map(|c| (c, tmp)), refused: None },
-        Err(why) => How { limits, sandbox: None, refused: Some(why) },
+        Ok(c) => How { limits, sandbox: c.map(|c| (c, tmp)), refused: None, served: None },
+        Err(why) => How { limits, sandbox: None, refused: Some(why), served: None },
     }
 }
 
@@ -373,7 +377,7 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How
             *why = format!("{}\n{}", cut(why, 1000), sandbox.help(why));
         }
     }
-    if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && matches!(event, "UserPromptSubmit" | "PermissionRequest" | "PreCompact" | "PostToolUse") {
+    if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && matches!(event, "user_prompt" | "pre_compact" | "UserPromptSubmit" | "PermissionRequest" | "PreCompact" | "PostToolUse") {
         run.verdict = HookOutcome::Reject(format!("the hook failed, and it is set to block then: {}", run.message.take().unwrap_or_default()));
     }
     run.name = name;
@@ -383,6 +387,21 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How
 }
 
 async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How, cancel: &CancellationToken) -> Result<Printed, String> {
+    if hook.extra.served {
+        let (Some((rt, s)), Whose::Plugin(plugin)) = (&how.served, &hook.extra.from) else { return Err("only a session can ask the program of a plugin".into()) };
+        let ask = crate::programs::ask(rt, s, plugin, stewpot_protocol::ProgramPart::Hook, &hook.name, payload.clone(), time_limit(hook, event));
+        let v = tokio::select! {
+            v = ask => v?,
+            _ = cancel.cancelled() => return Err("cancelled".into()),
+        };
+        // As if it had printed that. Nothing is no answer, and something else is no hook's.
+        let stdout = match v {
+            Value::Null => String::new(),
+            Value::Object(_) => v.to_string(),
+            _ => return Err("its answer is no object".into()),
+        };
+        return Ok(Printed { status: Some(0), both: stdout.clone(), stdout, stderr: String::new() });
+    }
     for (file, hash) in &hook.extra.pinned {
         if std::fs::read(file).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash) {
             return Err(format!("{} changed since you approved this hook; run `stewpot hooks` to look at it again", file.display()));
@@ -757,9 +776,15 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
             });
             continue;
         }
-        let around = crate::checkpoint::around(rt, s, meta, format!("hook {}", h.name)).await;
-        let run = run(h, event, &payload, &s.env.workspace, &how(rt, s, h), cancel).await;
-        crate::checkpoint::over(rt, s, around).await;
+        let run = if h.extra.served {
+            // Its program has no files of the project, so there is nothing to keep of them.
+            run(h, event, &payload, &s.env.workspace, &How { served: Some((rt.clone(), s.clone())), ..Default::default() }, cancel).await
+        } else {
+            let around = crate::checkpoint::around(rt, s, meta, format!("hook {}", h.name)).await;
+            let run = run(h, event, &payload, &s.env.workspace, &how(rt, s, h), cancel).await;
+            crate::checkpoint::over(rt, s, around).await;
+            run
+        };
         s.emit(run.event(event), meta.clone());
         runs.push(run);
     }

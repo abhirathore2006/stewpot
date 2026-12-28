@@ -371,10 +371,10 @@ const memory = (() => {
       const p = await places();
       const workspace = at.workspace || p.workspaces[0] || '';
       if (!workspace) return { ...p, entries: [] };
-      const { entries } = await call('memory/list', { workspace, agent: at.agent || undefined, query: at.query || undefined });
-      return { ...p, entries, workspace };
+      const { entries, plugin } = await call('memory/list', { workspace, agent: at.agent || undefined, query: at.query || undefined });
+      return { ...p, entries, plugin, workspace };
     },
-    draw: ({ workspaces, agents, entries, workspace }) => {
+    draw: ({ workspaces, agents, entries, plugin, workspace }) => {
       if (!workspace) return [head('Memory'), el('div', { class: 'empty' }, el('h2', null, 'Nothing remembered yet'), el('p', null, 'What agents learn about you and your folders is listed here after the first session.'))];
       const set = (k) => (e) => { at = { ...at, [k]: e.target.value }; refresh(true); };
       const change = (m, method, said) => async () => {
@@ -394,10 +394,11 @@ const memory = (() => {
           pick('Folder', 'workspace', workspaces.map((w) => [w, short(w)])),
           pick('Agent', 'agent', [['', 'Shared memory'], ...agents.map((a) => [a.spec.name, `Shared and ${a.spec.name}`])]),
           el('label', null, 'Search', el('input', { type: 'search', value: at.query, 'data-key': 'query', on: { change: set('query') } }))),
+        plugin && el('p', { class: 'small quiet' }, `The plugin ${plugin} keeps this memory.`),
         scopes.length
           ? scopes.map((s) => el('section', { class: 'group' }, el('h2', null, names[s] || s), el('ul', { class: 'list' }, entries.filter((m) => m.scope === s).map((m) => el('li', { class: 'stack' },
             el('p', { class: 'text' }, m.text),
-            el('p', { class: 'small quiet' }, `${m.id}, from ${m.origin}, ${ago(m.created_at)}`),
+            el('p', { class: 'small quiet' }, [m.id, `from ${m.origin}`, m.created_at && ago(m.created_at)].filter(Boolean).join(', ')),
             may('manage_config') && el('div', { class: 'row' }, button('Undo last change', change(m, 'memory/undo', 'Took back the last change'), '', `u${s}${m.id}`), button('Forget', forget(m), 'danger', `f${s}${m.id}`)))))))
           : el('div', { class: 'empty' }, el('h2', null, at.query ? 'No match' : 'Nothing remembered here'), el('p', null, at.query ? 'Try fewer or other words.' : 'Agents save what is worth keeping about you and this folder.')),
       ];

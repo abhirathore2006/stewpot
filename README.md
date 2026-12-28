@@ -433,6 +433,7 @@ ChatGPT sign-in are left out of a backup unless you ask for them.
 
 ```sh
 stewpot memory list                     # or: list <words>, list --agent builder
+stewpot memory add "Deploys go out on Tuesdays"
 stewpot memory undo project/mem_…       # take back the last change or deletion
 stewpot memory forget user/mem_…        # erase it for good
 ```
@@ -628,6 +629,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/attachments.md` | Pictures and PDFs in a request: how to add them, limits, what a model gets, where they are kept |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
 | `docs/attempts.md` | One task for several models or agents at once, compared side by side |
+| `docs/work-board.md` | The design of a queue of tasks and a view of where each stands; not built yet |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |
 | `docs/evaluation.md` | Tasks with checks, how results are compared, and what an agent can and cannot fake |
 | `docs/storage.md` | Keeping state in Postgres and S3-compatible services, and moving it |

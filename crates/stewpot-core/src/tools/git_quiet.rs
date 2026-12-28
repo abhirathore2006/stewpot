@@ -233,7 +233,8 @@ mod tests {
 
     fn fresh() -> (tempfile::TempDir, PathBuf) {
         let t = tempfile::tempdir().unwrap();
-        let ws = t.path().canonicalize().unwrap().join("ws");
+        // Git cannot do anything with what Windows puts before a whole path.
+        let ws = real(t.path().into()).unwrap().join("ws");
         std::fs::create_dir_all(ws.join("src")).unwrap();
         git(&ws, &["init", "-q"]);
         std::fs::write(ws.join("a"), "a").unwrap();
@@ -321,7 +322,7 @@ mod tests {
     fn worktrees_and_submodules_are_looked_into() {
         let (t, ws) = fresh();
         git(&ws, &["worktree", "add", "-q", "../other"]);
-        let other = t.path().canonicalize().unwrap().join("other");
+        let other = real(t.path().into()).unwrap().join("other");
         assert!(is_quiet(&other));
         let (_l, lib) = fresh();
         git(&ws, &["submodule", "--quiet", "add", lib.to_str().unwrap(), "deep/lib"]);

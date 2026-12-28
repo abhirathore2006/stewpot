@@ -2767,6 +2767,11 @@
           "const": "server",
           "description": "A server that the user named.",
           "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "The program of a plugin (PLG-16).",
+          "type": "string"
         }
       ]
     },
@@ -7663,6 +7668,38 @@
       ],
       "type": "object"
     },
+    "MemoryAddParams": {
+      "description": "`memory/add` parameters.",
+      "properties": {
+        "agent": {
+          "description": "Agent whose `agent` memory is meant.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "`user`, `project` or `agent`. Without it, `project`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "What is to be remembered. Secrets are taken out.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace whose `project` memory is meant.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "text"
+      ],
+      "type": "object"
+    },
     "MemoryItem": {
       "description": "Something the agents remember across sessions.",
       "properties": {
@@ -7732,6 +7769,13 @@
             "$ref": "#/$defs/MemoryItem"
           },
           "type": "array"
+        },
+        "plugin": {
+          "description": "The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8006,6 +8050,36 @@
       ],
       "type": "object"
     },
+    "NotificationChannel": {
+      "description": "A way to be notified that a plugin brings (PLG-16).",
+      "properties": {
+        "about": {
+          "default": "",
+          "description": "What the plugin says about it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "`PLUGIN.NAME`.",
+          "type": "string"
+        },
+        "on": {
+          "description": "It gets notifications.",
+          "type": "boolean"
+        },
+        "problem": {
+          "description": "Why the latest did not get there, or why none can.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "on"
+      ],
+      "type": "object"
+    },
     "NotificationDelivery": {
       "description": "The delivery of one notification.",
       "properties": {
@@ -8093,6 +8167,13 @@
     "NotificationListResult": {
       "description": "`notification/list` result.",
       "properties": {
+        "channels": {
+          "description": "Channels of plugins, on or not.",
+          "items": {
+            "$ref": "#/$defs/NotificationChannel"
+          },
+          "type": "array"
+        },
         "kinds": {
           "default": [],
           "description": "Kinds the web app shows and the webhook gets.",
@@ -8140,6 +8221,16 @@
     "NotificationSetParams": {
       "description": "`notification/set` parameters. What is absent stays as it is.",
       "properties": {
+        "channels": {
+          "description": "All channels of plugins that are to get them, as `PLUGIN.NAME`. The others get none.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "kinds": {
           "description": "Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.",
           "items": {
@@ -8186,6 +8277,13 @@
     "NotificationSetResult": {
       "description": "`notification/set` result.",
       "properties": {
+        "channels": {
+          "description": "Channels of plugins, on or not.",
+          "items": {
+            "$ref": "#/$defs/NotificationChannel"
+          },
+          "type": "array"
+        },
         "kinds": {
           "default": [],
           "description": "Kinds the web app shows and the webhook gets.",
@@ -8248,6 +8346,11 @@
         {
           "const": "agent_completed",
           "description": "Work the user asked for is over, done or not, and it took a while.",
+          "type": "string"
+        },
+        {
+          "const": "plugin_message",
+          "description": "The program of a plugin has something to say.",
           "type": "string"
         },
         {
@@ -8911,6 +9014,187 @@
         "deny",
         "allow",
         "sandbox"
+      ],
+      "type": "object"
+    },
+    "ProgramAnswerParams": {
+      "description": "`program/answer` parameters. Each question takes one answer.",
+      "properties": {
+        "error": {
+          "description": "Why there is none, for people.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "ID of the question.",
+          "type": "string"
+        },
+        "output": {
+          "default": null,
+          "description": "The answer."
+        },
+        "retry": {
+          "default": false,
+          "description": "Trying again may help. Counts for a model.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ProgramAsked": {
+      "description": "Parameters of the notification `program.asked`, which goes to the program that serves the part and to nobody else.",
+      "properties": {
+        "id": {
+          "description": "For the answer.",
+          "type": "string"
+        },
+        "input": {
+          "description": "What it is asked."
+        },
+        "name": {
+          "description": "Its name in the manifest.",
+          "type": "string"
+        },
+        "part": {
+          "$ref": "#/$defs/ProgramPart",
+          "description": "The kind of part."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session it is for."
+        }
+      },
+      "required": [
+        "id",
+        "part",
+        "name",
+        "input"
+      ],
+      "type": "object"
+    },
+    "ProgramDropped": {
+      "description": "Parameters of the notification `program.dropped`: nobody waits for an answer any more, so the work can end.",
+      "properties": {
+        "id": {
+          "description": "ID of the question.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ProgramNotifyParams": {
+      "description": "`program/notify` parameters: something the user should know.",
+      "properties": {
+        "message": {
+          "description": "One line. The name of the plugin is put before it.",
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A session it is about, which the program may read."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
+    "ProgramPart": {
+      "description": "A kind of part that a program serves.",
+      "oneOf": [
+        {
+          "const": "command",
+          "description": "A command. The input has the `text` typed after it, and so has the output, with what the agent is to read.",
+          "type": "string"
+        },
+        {
+          "const": "tool",
+          "description": "A tool. The input has the `call_id` and, as `input`, what fits its schema. The output has the `text` for the\nmodel, and `is_error` if it did not work.",
+          "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "A hook. The input is that of a hook, and the output what a hook prints as JSON.",
+          "type": "string"
+        },
+        {
+          "const": "guardrail",
+          "description": "A guardrail. The input has the `text`, when it is looked `at`, and the `tool` and its `input` for a call. The\noutput says with `found` whether there is something, and `why`.",
+          "type": "string"
+        },
+        {
+          "const": "channel",
+          "description": "A way to be notified. The input is the notification, with the `url` of its page in the web app, and the output\ndoes not matter: any answer without an error says that it got there.",
+          "type": "string"
+        },
+        {
+          "const": "speech",
+          "description": "Speech to text. The input has the recording as `data` in base64, its `media_type`, and the `language` if it is\nknown. The output has the `text`.",
+          "type": "string"
+        },
+        {
+          "const": "provider",
+          "description": "A model. The input is the request: `model`, `system`, `messages`, `tools`, `max_tokens`, `temperature` and\n`thinking_budget`. What comes piece by piece goes to `program/stream`. The output has the whole `message`, its\n`stop_reason` and the `usage`.",
+          "type": "string"
+        },
+        {
+          "const": "memory",
+          "description": "Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,\nand `delete`, `undo` and `erase` say with `done` whether the one with the `id` in the `space` was there. An\nentry has `space`, `id`, `text`, `origin` and `created_at`.",
+          "type": "string"
+        },
+        {
+          "const": "telemetry",
+          "description": "Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON\nform. Any answer without an error says that it got there; one with `retry` has it sent again.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProgramStreamParams": {
+      "description": "`program/stream` parameters: a piece of a model's answer, before all of it is there.",
+      "properties": {
+        "id": {
+          "description": "ID of the question.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Text of the answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinking": {
+          "description": "Text of its reasoning.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },
@@ -12205,6 +12489,11 @@
           "type": "string"
         },
         {
+          "const": "program",
+          "description": "Served by the program of a plugin, which runs beside Stewpot (PLG-15).",
+          "type": "string"
+        },
+        {
           "const": "wasm",
           "description": "A WASM component.",
           "type": "string"
@@ -13720,6 +14009,17 @@
       },
       "scope": "read_events"
     },
+    "memory/add": {
+      "about": "Remember something, as the user's own words.",
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/MemoryAddParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MemoryItem"
+      },
+      "scope": "manage_config"
+    },
     "memory/erase": {
       "about": "Delete an entry and every older version of it.",
       "keyed": true,
@@ -13862,6 +14162,39 @@
         "$ref": "#/$defs/PolicyGetResult"
       },
       "scope": "read_events"
+    },
+    "program/answer": {
+      "about": "Answer what the program of a plugin was asked with `program.asked`. Only such a program can.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ProgramAnswerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "administer"
+    },
+    "program/notify": {
+      "about": "Tell the user something. Only the program of a plugin can, a few times in an hour.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ProgramNotifyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "administer"
+    },
+    "program/stream": {
+      "about": "Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ProgramStreamParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "administer"
     },
     "question/respond": {
       "about": "Answer a question of an MCP server or an agent.",
@@ -14407,6 +14740,16 @@
     "event": {
       "params": {
         "$ref": "#/$defs/EventNotification"
+      }
+    },
+    "program.asked": {
+      "params": {
+        "$ref": "#/$defs/ProgramAsked"
+      }
+    },
+    "program.dropped": {
+      "params": {
+        "$ref": "#/$defs/ProgramDropped"
       }
     }
   },

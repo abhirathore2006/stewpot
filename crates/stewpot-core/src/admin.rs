@@ -109,8 +109,10 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("telemetry.only", Kind::Always),
     ("telemetry.forbid_content", Kind::Always),
     ("dictation", Kind::Plain),
+    ("memory.plugin", Kind::Plain),
     ("notifications.web", Kind::Plain),
     ("notifications.kinds", Kind::Plain),
+    ("notifications.channels", Kind::Plain),
 ];
 
 /// Whether `key` is `name` or below it.
@@ -175,6 +177,7 @@ impl Admin {
             Some(e) => crate::user_config::no_keys(e).err(),
             None => None,
         };
+        let wrong = wrong.or_else(|| t.plugin.is_some().then(|| "plugin is for users, who install plugins; name an endpoint".into()));
         if let Some(why) = wrong.or_else(|| (!t.headers.is_empty()).then(|| "headers is for users; name a headers_file".into())) {
             return Err(format!("{at}: [telemetry] {why}"));
         }
@@ -251,6 +254,10 @@ impl Admin {
             }
         }
         self.hold_telemetry(&mut cfg.telemetry, &mut out);
+        // Another one that keeps memory would keep it elsewhere.
+        if self.locked("storage.memory") && cfg.memory.plugin.take().is_some() {
+            out.push(("memory.plugin".into(), "the administrator locked where memory is kept".into()));
+        }
         Ok((cfg, out))
     }
 
@@ -276,7 +283,8 @@ impl Admin {
         if theirs != (false, false, false, false) {
             out.push(("telemetry".into(), "headers_file, forbid, only and forbid_content count in the administrator's file only".into()));
         }
-        if let Some(why) = t.endpoint.as_ref().and_then(|e| self.check_telemetry(e).err()) {
+        // The program of a plugin is no host on a list, whatever it can reach.
+        if let Some(why) = t.endpoint.as_deref().or(t.plugin.as_ref().map(|_| "")).and_then(|e| self.check_telemetry(e).err()) {
             *t = Default::default();
             out.push(("telemetry".into(), why));
         }
@@ -321,6 +329,7 @@ impl Admin {
             let key = t.name.strip_prefix("cmd.").unwrap_or(&t.name);
             !lock(&format!("tools.{key}")) || t.name.starts_with("cmd.") && self.cfg.tools.get(key) == Some(&t.def) || { gone.push(("tool", t.name.clone(), t.origin.clone())); false }
         });
+        out.served_tools.retain(|t| !lock(&format!("tools.{}", t.spec.name)) || { gone.push(("tool", t.spec.name.clone(), format!("plugin:{}", t.plugin))); false });
         // Those of files were left out there. What is still here and not the administrator's is a plugin's.
         out.agents.retain(|name, _| !lock(&format!("agents.{name}")) || self.cfg.agents.contains_key(name) || { gone.push(("subagent", name.clone(), "other".into())); false });
         out.checks.of_plugins(|name, _| !lock(&format!("checks.{name}")) || { gone.push(("check", name.into(), "other".into())); false });
@@ -347,6 +356,11 @@ impl Admin {
             };
             out.checks.of_plugins(&mut held);
             out.lsp_servers.of_plugins(&mut held);
+            for (name, p) in &mut out.programs {
+                if std::sync::Arc::make_mut(p).program.part.hold() {
+                    gone.push(("sandbox", name.clone(), format!("plugin:{name}")));
+                }
+            }
             gone.extend(out.guardrails.hold().into_iter().map(|(name, origin)| ("sandbox", name, origin)));
             gone.extend(out.external_agents.hold().into_iter().map(|(name, origin)| ("sandbox", name, origin)));
             for s in out.mcp_servers.iter_mut().filter(|s| s.spec.sandbox.is_some()) {
@@ -920,6 +934,28 @@ mod tests {
                 a.hold_session(&mut m, false).unwrap();
                 assert_eq!(m.params.budgets.max_tokens, Some(most), "{locked}, {kind:?}");
             }
+        }
+    }
+
+    /// Memory and telemetry of a plugin are elsewhere than the administrator said, whatever its program can reach.
+    #[test]
+    fn a_plugin_is_no_way_around_where_memory_and_telemetry_may_go() {
+        let user = "[memory]\nplugin = \"a.b\"\n[telemetry]\nplugin = \"a.b\"\ninclude_content = true\n";
+        let held = |text: &str| {
+            let c = admin(text).hold_file(user, "config.toml").unwrap().0;
+            (c.memory.plugin.is_some(), c.telemetry.plugin.is_some(), c.telemetry.include_content)
+        };
+        assert_eq!(held(""), (true, true, true));
+        for locked in ["memory", "memory.plugin", "storage", "storage.memory"] {
+            assert_eq!(held(&format!("[admin]\nlocked = [\"{locked}\"]\n")), (false, true, true), "{locked}");
+        }
+        for t in ["[telemetry]\nforbid = true\n", "[telemetry]\nonly = [\"otel.example\"]\n", "[telemetry]\nonly = []\n", "[admin]\nlocked = [\"telemetry\"]\n"] {
+            assert_eq!(held(t), (true, false, false), "{t}");
+        }
+        assert_eq!(held("[telemetry]\nforbid_content = true\n"), (true, true, false));
+        assert!(Admin::from_text("[telemetry]\nplugin = \"a.b\"\n", Path::new("system.toml")).unwrap_err().contains("for users"));
+        for bad in ["[memory]\nplugin = \"a\"", "[memory]\nplugin = \"a. \"", "[telemetry]\nplugin = \"a.b\"\nendpoint = \"https://x.example\"", "[telemetry]\nplugin = \"a.b\"\nencoding = \"json\""] {
+            assert!(crate::config::parse_config(bad, "x").is_err(), "{bad}");
         }
     }
 

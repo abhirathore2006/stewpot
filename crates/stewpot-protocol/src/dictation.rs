@@ -19,6 +19,8 @@ pub enum DictationBy {
     Program,
     /// A server that the user named.
     Server,
+    /// The program of a plugin (PLG-16).
+    Plugin,
 }
 
 /// `dictation/get` result.

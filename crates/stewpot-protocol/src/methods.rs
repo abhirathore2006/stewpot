@@ -13,6 +13,7 @@ use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, At
 use crate::changes::{ChangeListParams, ChangeListResult};
 use crate::commands::{CommandListParams, CommandListResult};
 use crate::plugins::PluginListResult;
+use crate::programs::{ProgramAnswerParams, ProgramNotifyParams, ProgramStreamParams};
 use crate::content::Usage;
 use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
@@ -92,7 +93,7 @@ macro_rules! methods {
 pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
-    "artifact/publish", "artifact/delete", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove",
+    "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove",
     "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send", "attempt/start",
 ];
 
@@ -1794,14 +1795,16 @@ pub enum NotificationType {
     BudgetExceeded,
     /// Work the user asked for is over, done or not, and it took a while.
     AgentCompleted,
+    /// The program of a plugin has something to say.
+    PluginMessage,
     /// Sent by `notification/test`.
     Test,
 }
 
 impl NotificationType {
     /// Every kind the user can choose.
-    pub const CHOICES: [NotificationType; 5] =
-        [NotificationType::PermissionPrompt, NotificationType::AgentNeedsInput, NotificationType::ScheduledRunFailed, NotificationType::BudgetExceeded, NotificationType::AgentCompleted];
+    pub const CHOICES: [NotificationType; 6] =
+        [NotificationType::PermissionPrompt, NotificationType::AgentNeedsInput, NotificationType::ScheduledRunFailed, NotificationType::BudgetExceeded, NotificationType::AgentCompleted, NotificationType::PluginMessage];
 
     /// The kinds sent unless the user chose others: all but finished work.
     pub fn usual() -> Vec<NotificationType> {
@@ -1816,6 +1819,7 @@ impl NotificationType {
             NotificationType::ScheduledRunFailed => "scheduled_run_failed",
             NotificationType::BudgetExceeded => "budget_exceeded",
             NotificationType::AgentCompleted => "agent_completed",
+            NotificationType::PluginMessage => "plugin_message",
             NotificationType::Test => "test",
         }
     }
@@ -1828,6 +1832,7 @@ impl NotificationType {
             NotificationType::ScheduledRunFailed => "notification.scheduled_run_failed",
             NotificationType::BudgetExceeded => "notification.budget_exceeded",
             NotificationType::AgentCompleted => "notification.agent_completed",
+            NotificationType::PluginMessage => "notification.plugin_message",
             NotificationType::Test => "notification.test",
         }
     }
@@ -1932,8 +1937,26 @@ pub struct NotificationListResult {
     /// Where webhooks go, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookInfo>,
+    /// Channels of plugins, on or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<NotificationChannel>,
     /// The latest notifications, newest first.
     pub notifications: Vec<NotificationInfo>,
+}
+
+/// A way to be notified that a plugin brings (PLG-16).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotificationChannel {
+    /// `PLUGIN.NAME`.
+    pub name: String,
+    /// What the plugin says about it.
+    #[serde(default)]
+    pub about: String,
+    /// It gets notifications.
+    pub on: bool,
+    /// Why the latest did not get there, or why none can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// A webhook address to set.
@@ -1961,6 +1984,9 @@ pub struct NotificationSetParams {
     /// Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<NotificationType>>,
+    /// All channels of plugins that are to get them, as `PLUGIN.NAME`. The others get none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
     /// Stop Web Push to the devices with these IDs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub push_off: Vec<String>,
@@ -1977,6 +2003,9 @@ pub struct NotificationSetResult {
     /// Where webhooks go, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookInfo>,
+    /// Channels of plugins, on or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<NotificationChannel>,
     /// The new signing secret (`whsec_…`), shown only now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
@@ -2487,6 +2516,24 @@ pub struct MemoryListParams {
 pub struct MemoryListResult {
     /// Entries.
     pub entries: Vec<MemoryItem>,
+    /// The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+}
+
+/// `memory/add` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryAddParams {
+    /// Workspace whose `project` memory is meant.
+    pub workspace: String,
+    /// Agent whose `agent` memory is meant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// `user`, `project` or `agent`. Without it, `project`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// What is to be remembered. Secrets are taken out.
+    pub text: String,
 }
 
 /// Parameters naming one memory entry.
@@ -2874,6 +2921,7 @@ methods! {
     ArtifactUnpublish = "artifact/unpublish", Some(Scope::ManageConfig), ArtifactRef => ArtifactInfo;
     ArtifactDelete = "artifact/delete", Some(Scope::ManageConfig), ArtifactRef => Empty;
     MemoryList = "memory/list", Some(Scope::ReadEvents), MemoryListParams => MemoryListResult;
+    MemoryAdd = "memory/add", Some(Scope::ManageConfig), MemoryAddParams => MemoryItem;
     MemoryErase = "memory/erase", Some(Scope::ManageConfig), MemoryRef => Empty;
     MemoryUndo = "memory/undo", Some(Scope::ManageConfig), MemoryRef => Empty;
     UntrustedList = "untrusted/list", Some(Scope::ReadEvents), UntrustedListParams => UntrustedListResult;
@@ -2896,6 +2944,9 @@ methods! {
     ContextGet = "context/get", Some(Scope::ReadEvents), SessionRef => ContextGetResult;
     InboxList = "inbox/list", Some(Scope::ReadEvents), Empty => InboxListResult;
     InboxSeen = "inbox/seen", Some(Scope::SendTurns), InboxSeenParams => Empty;
+    ProgramAnswer = "program/answer", Some(Scope::Administer), ProgramAnswerParams => Empty;
+    ProgramStream = "program/stream", Some(Scope::Administer), ProgramStreamParams => Empty;
+    ProgramNotify = "program/notify", Some(Scope::Administer), ProgramNotifyParams => Empty;
 }
 
 #[cfg(test)]

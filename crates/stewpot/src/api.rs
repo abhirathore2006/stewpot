@@ -567,6 +567,12 @@ pub struct Memory<'a> {
 }
 
 impl Memory<'_> {
+    /// Remember something, as the user's own words.
+    /// `memory/add`, needs the `manage_config` scope.
+    pub async fn add(&self, params: p::MemoryAddParams) -> Result<p::MemoryItem, Error> {
+        self.client.ask("memory/add", serde_json::to_value(params)?).await
+    }
+
     /// Delete an entry and every older version of it.
     /// `memory/erase`, needs the `manage_config` scope.
     pub async fn erase(&self, params: p::MemoryRef) -> Result<(), Error> {
@@ -698,6 +704,32 @@ impl SessionPolicy<'_> {
     /// `policy/get`, needs the `read_events` scope.
     pub async fn get(&self) -> Result<p::PolicyGetResult, Error> {
         self.client.ask("policy/get", json!({"session_id": self.id})).await
+    }
+}
+
+/// `client.programs()`
+#[derive(Clone, Copy, Debug)]
+pub struct Programs<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Programs<'_> {
+    /// Answer what the program of a plugin was asked with `program.asked`. Only such a program can.
+    /// `program/answer`, needs the `administer` scope.
+    pub async fn answer(&self, params: p::ProgramAnswerParams) -> Result<(), Error> {
+        self.client.ask("program/answer", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
+    }
+
+    /// Tell the user something. Only the program of a plugin can, a few times in an hour.
+    /// `program/notify`, needs the `administer` scope.
+    pub async fn notify(&self, params: p::ProgramNotifyParams) -> Result<(), Error> {
+        self.client.ask("program/notify", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
+    }
+
+    /// Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.
+    /// `program/stream`, needs the `administer` scope.
+    pub async fn stream(&self, params: p::ProgramStreamParams) -> Result<(), Error> {
+        self.client.ask("program/stream", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
     }
 }
 
@@ -1342,6 +1374,11 @@ impl Client {
         Policy { client: self }
     }
 
+    /// The functions about programs.
+    pub fn programs(&self) -> Programs<'_> {
+        Programs { client: self }
+    }
+
     /// The functions about questions.
     pub fn questions(&self) -> Questions<'_> {
         Questions { client: self }
@@ -1739,6 +1776,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("inbox/seen", "inbox.seen", None),
     ("masking/try", "masking.check", None),
     ("mcp/list", "mcp.list", None),
+    ("memory/add", "memory.add", None),
     ("memory/erase", "memory.erase", None),
     ("memory/list", "memory.list", None),
     ("memory/undo", "memory.undo", None),
@@ -1751,6 +1789,9 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("plugin/list", "plugins.list", None),
     ("policy/explain", "policy.explain", Some("policy.explain")),
     ("policy/get", "policy.get", Some("policy.get")),
+    ("program/answer", "programs.answer", None),
+    ("program/notify", "programs.notify", None),
+    ("program/stream", "programs.stream", None),
     ("question/respond", "questions.respond", Some("questions.respond")),
     ("review/comment", "review.comment", Some("review.comment")),
     ("review/get", "review.get", Some("review.get")),

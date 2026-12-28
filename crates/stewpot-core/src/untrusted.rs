@@ -44,7 +44,7 @@ pub(crate) const FILES: &str = "untrusted.json";
 const APPROVED: &str = "after_untrusted:";
 /// What memory's origin says when the entry was written with untrusted content in the context, and when
 /// it was not although another untrusted kind was.
-const IN_MEMORY: &str = "untrusted content";
+pub(crate) const IN_MEMORY: &str = "untrusted content";
 const NOT_IN_MEMORY: &str = "no untrusted content";
 /// The same two in entries that earlier versions wrote.
 const OLD_IN_MEMORY: &str = "outside text";
@@ -447,7 +447,7 @@ fn shown(s: &Session, files: &Files, output: &str) -> Option<String> {
 
 /// Whether a tool runs programs in the sandbox.
 fn runs(spec: &ToolSpec) -> bool {
-    spec.kind == ToolKind::Command || spec.kind != ToolKind::Mcp && spec.kind != ToolKind::Client && spec.capabilities.exec.allowed
+    spec.kind == ToolKind::Command || !matches!(spec.kind, ToolKind::Mcp | ToolKind::Client | ToolKind::Program) && spec.capabilities.exec.allowed
 }
 
 /// Programs that say names of files, not what is in them.
@@ -529,6 +529,7 @@ pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, inpu
     match spec.kind {
         ToolKind::Mcp => s.mark(UntrustedKind::McpServer, action.mcp.as_ref().map_or(&spec.name, |m| &m.server)),
         ToolKind::Client => s.mark(UntrustedKind::ClientTool, &spec.name),
+        ToolKind::Program => s.mark(UntrustedKind::Plugin, crate::programs::plugin_of(&spec.name)),
         _ => {}
     }
     if let Some(t) = taken(s, spec, action, input) {
@@ -551,7 +552,7 @@ fn strings(v: &Value, out: &mut String) {
 /// After a call ran, before its result or the files it changed are written down anywhere.
 pub(crate) fn after(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::Action, reached: Option<&Reached>, network: &NetworkAccess, result: &Result<ToolResult, ToolError>) {
     // Those were marked before.
-    if matches!(spec.kind, ToolKind::Mcp | ToolKind::Client) {
+    if matches!(spec.kind, ToolKind::Mcp | ToolKind::Client | ToolKind::Program) {
         return;
     }
     // Sending words brings none back: what the agent answers is marked where it comes in.
@@ -648,6 +649,12 @@ pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::
             return Some(format!("it can send data out through the MCP server {server}"));
         }
         ToolKind::Client if reads && spec.capabilities.network.is_empty() => return None,
+        // It goes on after the call, and what it does then nobody looks at.
+        ToolKind::Program if reads && spec.capabilities.network.is_empty() => return None,
+        ToolKind::Program => {
+            let to = if spec.capabilities.network.is_empty() { String::new() } else { format!(", which can send data to {}", spec.capabilities.network.join(", ")) };
+            return Some(format!("it goes to the program of the plugin {}{to}", crate::programs::plugin_of(&spec.name)));
+        }
         ToolKind::Client => return Some("it runs in the connected program, where no sandbox holds it".into()),
         _ => {}
     }

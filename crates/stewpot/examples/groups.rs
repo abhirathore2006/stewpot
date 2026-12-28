@@ -4,8 +4,9 @@
 //! with a token in `STEWPOT_TOKEN`. It makes a session, an agent and a schedule, and removes them.
 
 use serde_json::json;
+use stewpot::protocol::methods::ProgramNotify;
 use stewpot::protocol::*;
-use stewpot::{args, attachment, fold_activity, ApprovalAnswer, Client, ClientHook, ClientTool, Error, HookAnswer};
+use stewpot::{args, attachment, fold_activity, ApprovalAnswer, Client, ClientHook, ClientTool, Error, Extension, HookAnswer};
 
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n4 0 obj\n<< /Length 25 >>\nstream\nBT /F1 9 Tf (plums) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF";
 
@@ -255,6 +256,25 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     session.interrupt().await?;
     session.delete().await?;
     Ok(said)
+}
+
+/// The program of a plugin. Stewpot starts it, so it is not run from here.
+#[allow(dead_code)]
+pub async fn program() -> Result<(), Error> {
+    // -- the program of a plugin
+    let pot = Extension::new();
+    pot.command("status", |_, call| async move { Ok(format!("Look at the release {} and say what is missing.", call.text)) });
+    pot.run().await
+    // --
+}
+
+#[allow(dead_code)]
+pub async fn tell(pot: &Extension) -> Result<(), Error> {
+    // -- programs
+    // For the program of a plugin alone, inside of what it serves. `Extension` answers and streams by itself.
+    pot.call::<ProgramNotify>(ProgramNotifyParams { message: "Version 1.4 is out".into(), session_id: None }).await?;
+    // --
+    Ok(())
 }
 
 #[allow(dead_code)] // The tests call `groups` themselves.

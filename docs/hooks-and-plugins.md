@@ -246,7 +246,7 @@ permissions = { write = ["workspace/notes"] }
   ```toml
   [[sandbox.allow]]
   from = "plugin:acme"
-  tool = "tickets"                   # or hook, server, guardrail, check or lsp_server, with its name
+  tool = "tickets"                   # or hook, server, guardrail, check or lsp_server, with its name, or program = "main"
   read = ["~/tickets"]
   ```
 - The install says so when hooks of a plugin see your conversations and it can also send something out.
@@ -319,6 +319,8 @@ context = 200000
 - If the plugin is gone, turned off or changed, a session with its model stops with an error. It goes on with another model only if you
   named one as a fallback.
 - Stewpot speaks to the address itself; no code of the plugin runs. It goes there directly, not through a [proxy](network.md) of your company.
+- With `served = true` instead of `api`, `base_url` and `key`, the plugin's [program](#a-program-that-goes-on-running) answers. It gets the conversation
+  and sends the answer piece by piece.
 
 ### External agents of a plugin
 
@@ -345,6 +347,77 @@ key = "settings.agent_key"           # a secret without paths and methods
   it is and how it starts is up to the plugin, and changes only with an update that you approve.
 - It works in the project of its session, in a sandbox with that, what it declares and what you add in `sandbox`. The hosts you opened for the
   agent's commands, and your build tools, are not among it.
+
+### A program that goes on running
+
+The parts above start a program for each call. A plugin can also have one that stays, in any language, and does the work of several parts:
+
+```toml
+[program]
+command = "${PLUGIN_ROOT}/bin/acme"
+start = "startup"                    # with the service, or else the first session; "first_use" is the default
+api = ["sessions.read", "notify"]    # what it may ask Stewpot for
+permissions = { network = ["${settings.server}"] }
+
+[commands.status]
+description = "Shows the state of a release"
+served = true                        # the program does it; also for tools, hooks, guardrails and providers
+
+[channels.pager]                     # these four are always done by the program
+about = "Calls whoever is on duty"
+
+[speech.scribe]
+about = "Writes down what you say"
+
+[memory.graph]
+about = "Keeps what is remembered as a graph"
+
+[telemetry.tap]
+about = "Draws what sessions cost"
+```
+
+```ts
+import { Extension } from '@stewpot/sdk';
+
+const pot = new Extension();
+pot.command('status', async ({ text }) => `Look at the release ${text} and say what is missing.`);
+pot.channel('pager', async (n) => page(n.message));
+await pot.run();
+```
+
+[Python and Rust](sdks.md#the-program-of-a-plugin) have the same.
+
+**You choose these four.** They get what is yours, so installing the plugin does not turn them on:
+
+| Part | It gets | You choose it with |
+| --- | --- | --- |
+| `channels` | Your [notifications](notifications.md#channels-of-plugins) | `stewpot notifications channel acme.pager on` |
+| `speech` | What you say in [dictation](dictation.md#choose-who-does-it) | `plugin = "acme.scribe"` under `[dictation]` |
+| `memory` | What is remembered of you and your projects | `stewpot memory store acme.graph`; `--copy` takes along what is there, `files` goes back |
+| `telemetry` | Your [telemetry](telemetry.md#to-a-plugin) | `stewpot telemetry plugin acme.tap` |
+
+**What it may ask for**, with `api`. All of it is about open sessions that have the plugin, and their folders. Others are not there for it.
+
+| `api` | Allows |
+| --- | --- |
+| `sessions.read` | Read these sessions and their events |
+| `sessions.send` | Write to them, 60 times in an hour. The words are marked as the plugin's and as [untrusted content](untrusted-content.md). Not to a session in dangerous mode |
+| `sessions.start` | Start sessions, 20 in an hour and 4 open at once, and close them. They are in the mode `manual` or `plan`, have your model, your limits and none of your allow rules, and stop at 5 dollars, a million tokens or an hour at the latest |
+| `files.read` | List, find and read files that the agent may read |
+| `memory` | Read what is remembered of a project, and add to it, 60 times in an hour. Not what is remembered of you |
+| `notify` | Send you a notification, 6 in an hour, which starts with the plugin's name. Only from the service |
+
+It can never answer an approval or a question, change a mode or a setting, or see tokens and keys.
+
+- **It has the sandbox of a plugin's part:** its own two folders, the hosts it declares, none of your files or keys.
+- **If it ends, it is started again,** one second later at first, then later each time. After five times it stays off until you turn the plugin off and on.
+  A part whose program does not answer fails and says so. A hook or guardrail then refuses the call.
+- **Its log** is what it writes to its error output, and when and why it ended: `stewpot plugin logs acme`. Two files of about 1 MB at most, which no agent reads
+  and which go with the plugin.
+- **More than one can run.** The service has one for each user, and so has each `stewpot run`, editor or command that needs a part. They share the plugin's data
+  folder, so a program has to be ready for that. The spaces of memory say whose an entry is.
+- **It has to read.** One that takes nothing for 10 seconds is ended. It gets one subscription for each session, with up to 20,000 events from before.
+- **A plugin's memory is with the plugin.** `stewpot backup` does not have it, and uninstalling the plugin deletes it.
 
 ### Settings of a plugin
 

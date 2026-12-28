@@ -201,7 +201,7 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     assert_eq!(scopes, json!(["read_events", "send_turns", "answer_approvals", "change_mode", "manage_config", "manage_schedules"]), "only the scopes the app needs");
     assert_eq!(call(&mut ws, "schedule/list", json!({})).await["result"]["schedules"], json!([]));
     // The app shows notifications, but where they go is set on the computer itself.
-    assert_eq!(call(&mut ws, "notification/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded"], "notifications": []}));
+    assert_eq!(call(&mut ws, "notification/list", json!({})).await["result"], json!({"web": false, "kinds": ["permission_prompt", "agent_needs_input", "scheduled_run_failed", "budget_exceeded", "plugin_message"], "notifications": []}));
     let set = call(&mut ws, "notification/set", json!({"webhook": {"url": "https://example.com/"}})).await;
     assert_eq!(common::err_code(&set).as_deref(), Some("forbidden"), "{set}");
 }

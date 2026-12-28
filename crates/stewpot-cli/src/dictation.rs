@@ -16,7 +16,7 @@ use stewpot_core::dictation::{clear, installed, Dictation, Folder, RecorderToml}
 use stewpot_core::interfaces::{Speech, SpeechToText};
 use stewpot_core::EngineConfig;
 use stewpot_protocol::dictation::{MAX_BYTES, MAX_SECONDS};
-use stewpot_protocol::{DictationGetResult, DictationTranscribeResult};
+use stewpot_protocol::{DictationBy, DictationGetResult, DictationTranscribeResult};
 use tokio::io::AsyncReadExt;
 
 use crate::tui::clean;
@@ -453,6 +453,7 @@ pub async fn main(common: &Common, cmd: Option<DictationCmd>) -> Result<ExitCode
             let t: DictationGetResult = serde_json::from_value(r.map_err(|e| anyhow!("{}", clean(&e.message)))?)?;
             println!("{}", clean(&match (t.to, t.local) {
                 (Some(to), _) if t.why.is_some() => format!("The settings there name {to}. It does not work now: {}.", t.why.unwrap_or_default()),
+                (Some(to), _) if t.by == DictationBy::Plugin => format!("Speech goes there to {to}.{}", whose(t.language)),
                 (Some(to), true) => format!("Speech becomes text there with {to}.{}", whose(t.language)),
                 (Some(to), false) => format!("Speech goes from there to {to}, to the model {}.{}", t.model.unwrap_or_default(), whose(t.language)),
                 (None, _) => t.why.unwrap_or_default(),
@@ -467,6 +468,7 @@ pub async fn main(common: &Common, cmd: Option<DictationCmd>) -> Result<ExitCode
         let problem = d.to().and_then(|_| d.problem(&cfg, vec![std::env::current_dir().unwrap_or_default(), cfg.scratch_dir.clone(), cfg.copies_dir.clone()]));
         match (d.to(), d.told()) {
             (Some(to), t) if d.set.command.is_some() => println!("Speech becomes text with {}, on this computer.{}", clean(&to), whose(t.language)),
+            (Some(to), t) if t.by == DictationBy::Plugin => println!("Speech goes to {}.{}", clean(&to), whose(t.language)),
             (Some(to), t) => println!("Speech goes to {}, to the model {}.{}", clean(&to), clean(&t.model.unwrap_or_default()), whose(t.language)),
             (None, t) if t.forbidden => println!("{}", t.why.unwrap_or_default()),
             _ => println!("{HOW}"),

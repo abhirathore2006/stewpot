@@ -93,6 +93,9 @@ pub struct SessionMeta {
     /// Where untrusted content in its context came from, for lists of sessions. The log decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untrusted: Vec<stewpot_protocol::UntrustedSource>,
+    /// The plugin whose program started it. That one may close it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_plugin: Option<String>,
     /// The external agent that works in it.
     #[serde(default, alias = "outside", skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<stewpot_protocol::ExternalAgentRef>,
@@ -1061,7 +1064,19 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             }
         }
     }
-    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), rt.cfg.memory.clone(), &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &closed, &mut cfg).await;
+    let keeper = if rt.cfg.memory.is_none() { crate::plugin_memory::chosen_for(rt, &meta.params.config_sources).map_err(RpcError::internal)? } else { None };
+    // One that loads the user's plugins can have it turned off. The others load none, which says nothing of it.
+    let theirs = meta.params.config_sources.contains(&stewpot_protocol::ConfigSource::User);
+    let off = keeper.as_ref().filter(|k| theirs && !cfg.programs.contains_key(k.split('.').next().unwrap_or_default())).map(|k| format!("the plugin of {k} is off in this session"));
+    let (own, whose) = (rt.cfg.memory.clone(), meta.owner.clone());
+    let store_of = |files: crate::memory::FileMemoryStore| -> Arc<dyn crate::interfaces::MemoryStore> {
+        match (own, keeper) {
+            (Some(own), _) => own,
+            (None, Some(by)) => Arc::new(crate::plugin_memory::OfProgram::new(rt, &whose, &by, files).off(off)),
+            (None, None) => Arc::new(files),
+        }
+    };
+    let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), store_of, &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &closed, &mut cfg).await;
     custom.extend(eco.custom);
     let mut builtins = crate::tools::builtins();
     builtins.extend(crate::agent::harness_tools(&flags));
@@ -1231,6 +1246,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if resumed {
         crate::servers::opened(&session);
     }
+    crate::programs::opened(rt, &session);
     if let OpenKind::Resume { confirm_dangerous: false } = kind {
         if lock(&session.meta).params.mode == Some(Mode::Dangerous) && mode == Mode::Manual {
             session.emit(

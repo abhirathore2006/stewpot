@@ -1052,7 +1052,8 @@ export type DeliveryState =
 export type DictationBy =
   | "nobody" // Nobody: it is not set up, or the administrator forbids it.
   | "program" // A program on the computer that runs Stewpot.
-  | "server"; // A server that the user named.
+  | "server" // A server that the user named.
+  | "plugin"; // The program of a plugin (PLG-16).
 
 /** `dictation/get` result. */
 export interface DictationGetResult {
@@ -2956,6 +2957,18 @@ export interface McpServerSpec {
   url?: string | null;
 }
 
+/** `memory/add` parameters. */
+export interface MemoryAddParams {
+  /** Workspace whose `project` memory is meant. */
+  workspace: string;
+  /** What is to be remembered. Secrets are taken out. */
+  text: string;
+  /** Agent whose `agent` memory is meant. */
+  agent?: string | null;
+  /** `user`, `project` or `agent`. Without it, `project`. */
+  scope?: string | null;
+}
+
 /** Something the agents remember across sessions. */
 export interface MemoryItem {
   /** ID. */
@@ -2984,6 +2997,8 @@ export interface MemoryListParams {
 export interface MemoryListResult {
   /** Entries. */
   entries: MemoryItem[];
+  /** The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files. */
+  plugin?: string | null;
 }
 
 /** Parameters naming one memory entry. */
@@ -3081,6 +3096,18 @@ export interface ModelListResult {
   unlisted?: UnlistedProvider[];
 }
 
+/** A way to be notified that a plugin brings (PLG-16). */
+export interface NotificationChannel {
+  /** `PLUGIN.NAME`. */
+  name: string;
+  /** It gets notifications. */
+  on: boolean;
+  /** What the plugin says about it. */
+  about?: string;
+  /** Why the latest did not get there, or why none can. */
+  problem?: string | null;
+}
+
 /** The delivery of one notification. */
 export interface NotificationDelivery {
   /** State. */
@@ -3115,6 +3142,8 @@ export interface NotificationListResult {
   web: boolean;
   /** The latest notifications, newest first. */
   notifications: NotificationInfo[];
+  /** Channels of plugins, on or not. */
+  channels?: NotificationChannel[];
   /** Kinds the web app shows and the webhook gets. */
   kinds?: NotificationType[];
   /** Browsers that get notifications while the web app is closed. */
@@ -3125,6 +3154,8 @@ export interface NotificationListResult {
 
 /** `notification/set` parameters. What is absent stays as it is. */
 export interface NotificationSetParams {
+  /** All channels of plugins that are to get them, as `PLUGIN.NAME`. The others get none. */
+  channels?: string[] | null;
   /** Kinds the web app shows and the webhook gets. Each browser with Web Push has its own choice. */
   kinds?: NotificationType[] | null;
   /** Stop Web Push to the devices with these IDs. */
@@ -3141,6 +3172,8 @@ export interface NotificationSetParams {
 export interface NotificationSetResult {
   /** The web app shows notifications. */
   web: boolean;
+  /** Channels of plugins, on or not. */
+  channels?: NotificationChannel[];
   /** Kinds the web app shows and the webhook gets. */
   kinds?: NotificationType[];
   /** The new signing secret (`whsec_…`), shown only now. */
@@ -3159,6 +3192,7 @@ export type NotificationType =
   | "scheduled_run_failed" // A scheduled run could not start or did not end well.
   | "budget_exceeded" // A budget or daily limit stopped an agent.
   | "agent_completed" // Work the user asked for is over, done or not, and it took a while.
+  | "plugin_message" // The program of a plugin has something to say.
   | "test"; // Sent by `notification/test`.
 
 /** `notification/watching` parameters: what the user has before them now. */
@@ -3413,6 +3447,68 @@ export interface PolicyGetResult {
   sandbox: string;
   /** What happens to risky calls after untrusted content was read. */
   after_untrusted?: AfterUntrusted;
+}
+
+/** `program/answer` parameters. Each question takes one answer. */
+export interface ProgramAnswerParams {
+  /** ID of the question. */
+  id: string;
+  /** Why there is none, for people. */
+  error?: string | null;
+  /** The answer. */
+  output?: unknown;
+  /** Trying again may help. Counts for a model. */
+  retry?: boolean;
+}
+
+/** Parameters of the notification `program.asked`, which goes to the program that serves the part and to nobody else. */
+export interface ProgramAsked {
+  /** For the answer. */
+  id: string;
+  /** The kind of part. */
+  part: ProgramPart;
+  /** Its name in the manifest. */
+  name: string;
+  /** What it is asked. */
+  input: unknown;
+  /** The session it is for. */
+  session_id?: SessionId | null;
+}
+
+/** Parameters of the notification `program.dropped`: nobody waits for an answer any more, so the work can end. */
+export interface ProgramDropped {
+  /** ID of the question. */
+  id: string;
+}
+
+/** `program/notify` parameters: something the user should know. */
+export interface ProgramNotifyParams {
+  /** One line. The name of the plugin is put before it. */
+  message: string;
+  /** A session it is about, which the program may read. */
+  session_id?: SessionId | null;
+}
+
+/** A kind of part that a program serves. */
+export type ProgramPart =
+  | "command" // A command. The input has the `text` typed after it, and so has the output, with what the agent is to read.
+  | "tool" // A tool. The input has the `call_id` and, as `input`, what fits its schema. The output has the `text` for the
+  | "hook" // A hook. The input is that of a hook, and the output what a hook prints as JSON.
+  | "guardrail" // A guardrail. The input has the `text`, when it is looked `at`, and the `tool` and its `input` for a call. The
+  | "channel" // A way to be notified. The input is the notification, with the `url` of its page in the web app, and the output
+  | "speech" // Speech to text. The input has the recording as `data` in base64, its `media_type`, and the `language` if it is
+  | "provider" // A model. The input is the request: `model`, `system`, `messages`, `tools`, `max_tokens`, `temperature` and
+  | "memory" // Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
+  | "telemetry"; // Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
+
+/** `program/stream` parameters: a piece of a model's answer, before all of it is there. */
+export interface ProgramStreamParams {
+  /** ID of the question. */
+  id: string;
+  /** Text of the answer. */
+  text?: string | null;
+  /** Text of its reasoning. */
+  thinking?: string | null;
 }
 
 /** Where a piece of content came from (SEC-4). Only `user` and `system` carry authority. */
@@ -4673,6 +4769,7 @@ export type ToolKind =
   | "client" // Implemented by a client and called back over the protocol (SDK-4).
   | "command" // A declarative command template run in a sandboxed subprocess.
   | "mcp" // Provided by an MCP server.
+  | "program" // Served by the program of a plugin, which runs beside Stewpot (PLG-15).
   | "wasm"; // A WASM component.
 
 /** `tool/list` result. */
@@ -5046,6 +5143,7 @@ export interface Methods {
   "initialize": { params: InitializeParams; result: InitializeResult };
   "masking/try": { params: MaskingTryParams; result: MaskingTryResult };
   "mcp/list": { params: Empty; result: McpListResult };
+  "memory/add": { params: MemoryAddParams & IdempotencyKey; result: MemoryItem };
   "memory/erase": { params: MemoryRef & IdempotencyKey; result: Empty };
   "memory/list": { params: MemoryListParams; result: MemoryListResult };
   "memory/undo": { params: MemoryRef & IdempotencyKey; result: Empty };
@@ -5059,6 +5157,9 @@ export interface Methods {
   "plugin/list": { params: Empty; result: PluginListResult };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
+  "program/answer": { params: ProgramAnswerParams; result: Empty };
+  "program/notify": { params: ProgramNotifyParams; result: Empty };
+  "program/stream": { params: ProgramStreamParams; result: Empty };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
   "review/comment": { params: ReviewCommentParams & IdempotencyKey; result: ReviewComment };
   "review/get": { params: ReviewParams; result: ReviewResult };
@@ -5166,6 +5267,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "initialize": null,
   "masking/try": "read_events",
   "mcp/list": "read_events",
+  "memory/add": "manage_config",
   "memory/erase": "manage_config",
   "memory/list": "read_events",
   "memory/undo": "manage_config",
@@ -5179,6 +5281,9 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "plugin/list": "manage_config",
   "policy/explain": "read_events",
   "policy/get": "read_events",
+  "program/answer": "administer",
+  "program/notify": "administer",
+  "program/stream": "administer",
   "question/respond": "answer_approvals",
   "review/comment": "send_turns",
   "review/get": "read_events",
@@ -5233,4 +5338,6 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
 /** Parameter types of every notification the core sends. */
 export interface Notifications {
   "event": EventNotification;
+  "program.asked": ProgramAsked;
+  "program.dropped": ProgramDropped;
 }
