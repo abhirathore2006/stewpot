@@ -80,7 +80,7 @@ let view = null;
 
 function sessionScreen(id) {
   const l = logOf(id);
-  let info = sessionOf(id) || null, busy = info?.state === 'running' || info?.state === 'waiting', loading = true, list = null;
+  let info = sessionOf(id) || null, busy = info?.state === 'running' || info?.state === 'waiting', loading = true, list = null, prompts = [];
   const pending = new Map();
   const title = el('h1', { class: 'target' }, 'Session'), status = el('p', { class: 'sub' }), marks = el('span', { class: 'marks' });
   const parts = el('div', { class: 'parts', role: 'group', 'aria-label': 'Parts of the session' }, Object.entries(TABS).map(([k, t]) => el('a', { class: 'part', href: sessionLink(id, k), title: t, 'data-part': k }, icon(k), el('span', null, t))));
@@ -99,8 +99,10 @@ function sessionScreen(id) {
     send, commands,
   });
 
+  /** The commands made of a prompt that this session has. An older service has none. */
+  async function learn() { prompts = info?.state !== 'closed' && knows('command/list') ? await call('command/list', { session_id: id }).then((r) => r.commands, () => []) : []; }
   async function send(text, attachments) {
-    if (info?.state === 'closed') info = await call('session/resume', { session_id: id });
+    if (info?.state === 'closed') { info = await call('session/resume', { session_id: id }); await learn(); }
     await listen(id);
     const aside = text.match(/^\/btw\s+([^]+)$/);
     if (aside) {
@@ -108,6 +110,13 @@ function sessionScreen(id) {
       // Nobody waits for it: the answer comes with the events.
       call('session/ask', { session_id: id, question: aside[1] }).catch((e) => toast(e.message));
       toast('Asked on the side');
+      return;
+    }
+    const started = Logic.commandOf(text, prompts, commands().filter((c) => !c.prompt).map((c) => c.name));
+    if (started) {
+      if (busy) throw new Error('A command starts when the agent is done with what it does now');
+      await call('turn/send', { session_id: id, attachments, ...started });
+      talk.toEnd();
       return;
     }
     try {
@@ -133,6 +142,7 @@ function sessionScreen(id) {
       { name: 'fork', label: 'Go on in a second session', icon: 'agents', on: () => fork(info) },
       { name: 'rerun', label: 'Run it again with another model', icon: 'play', on: () => runAgain(info) },
       { name: 'keys', label: 'Keys of this app', icon: 'keys', on: showKeys },
+      ...prompts.map((c) => ({ name: c.name, label: Logic.commandAbout(c), icon: 'play', prompt: true, on: () => { write.box.value = `/${c.name} `; write.box.dispatchEvent(new Event('input')); write.box.focus(); } })),
     ];
   }
 
@@ -202,6 +212,7 @@ function sessionScreen(id) {
     drawAll();
     talk.toEnd();
     models().then((m) => { list = m; drawAll(); }).catch(() => {});
+    learn();
     if (busy && may('read_events')) await listen(id);
   }
   async function poll() {

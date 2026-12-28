@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
+use stewpot_core::admin::Place;
 use stewpot_core::themes;
 use stewpot_protocol::{ThemeBase, ThemeFrom, ThemeInfo, ThemeVision};
 
@@ -135,7 +136,7 @@ impl Look {
         let (light, high, own, notice) = match &self.theme {
             Chosen::Named(ThemeName::Auto) => (light, false, None, None),
             Chosen::Named(t) => (matches!(t, ThemeName::Light | ThemeName::LightHighContrast), matches!(t, ThemeName::LightHighContrast | ThemeName::DarkHighContrast), None, None),
-            Chosen::Own(id) => match themes::get(&themes::folder(data_dir), id) {
+            Chosen::Own(id) => match themes::get(data_dir, &Place::default(), id) {
                 // Colours for who sees fewer of them are made with care, so all of them stay.
                 Ok(t) => (t.info.base == ThemeBase::Light, t.info.high_contrast, (self.color_vision == ColorVision::Default).then(|| t.terminal()), None),
                 Err(e) if e.gone() => (light, false, None, Some(format!("Your theme {id} is not there any more, so the usual colors are shown. Choose another one with /theme or `stewpot theme`."))),
@@ -219,19 +220,18 @@ pub fn about(t: &ThemeInfo) -> String {
 
 /// The one that was typed, if it can be used.
 pub fn find(typed: &str, data_dir: &Path) -> Result<Chosen> {
-    let folder = themes::folder(data_dir);
     if let Ok(n) = ThemeName::from_str(typed, true) {
         return Ok(Chosen::Named(n));
     }
-    themes::get(&folder, typed).map(|t| Chosen::Own(t.info.id)).map_err(|e| {
+    themes::get(data_dir, &Place::default(), typed).map(|t| Chosen::Own(t.info.id)).map_err(|e| {
         let all: Vec<String> = ThemeName::value_variants().iter().map(|v| name(*v)).chain(own(data_dir).0.into_iter().map(|t| t.id)).collect();
         if e.gone() { anyhow::anyhow!("{e}. There are {}.", all.join(", ")) } else { anyhow::anyhow!("{} cannot be used: {e}", crate::tui::clean(typed)) }
     })
 }
 
-/// The user's own themes, and what is wrong with the others in the folder.
+/// The themes of the user and of plugins, and what is wrong with others.
 pub fn own(data_dir: &Path) -> (Vec<ThemeInfo>, Vec<String>) {
-    let l = themes::list(&themes::folder(data_dir));
+    let l = themes::list(data_dir, &Place::default());
     (l.themes.into_iter().filter(|t| t.from != ThemeFrom::BuiltIn).collect(), l.refused.into_iter().map(|r| format!("{}: {}", r.file, r.why)).collect())
 }
 

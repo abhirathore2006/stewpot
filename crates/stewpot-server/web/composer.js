@@ -105,7 +105,7 @@ function composer(of) {
     if (Dictation.done() && !stops) return;
     if (!box.value.trim() && !files.count) { if (of.busy()) try { await of.stop(); } catch (err) { toast(err.message); } return; }
     let text = box.value.trim();
-    const command = text.match(/^\/([\w-]+)$/) && of.commands().find((c) => c.name === text.slice(1));
+    const command = text.match(/^\/([\w-]+)$/) && of.commands().find((c) => c.name === text.slice(1) && !c.prompt);
     if (command) { clear(); Promise.resolve(command.on()).catch((err) => toast(err.message)); return; }
     sending = true;
     go.disabled = true;

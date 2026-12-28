@@ -430,6 +430,10 @@ enum Cmd {
         /// Another model to offer in the editor's model menu; repeat for more.
         #[arg(long, value_name = "MODEL")]
         offer_model: Vec<String>,
+        /// Load your config and that of a trusted project, as `stewpot run` does: plugins, commands, skills,
+        /// hooks and rules. Without it only your limits count, such as deny rules.
+        #[arg(long)]
+        config: bool,
         /// Let the editor delete sessions for good, with their history.
         #[arg(long)]
         allow_delete: bool,
@@ -951,7 +955,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             changes::main(&common, limit, json).await?;
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Cmd::Acp { mode, model, offer_model, allow_delete, acknowledge_no_sandbox } => {
+        Cmd::Acp { mode, model, offer_model, config, allow_delete, acknowledge_no_sandbox } => {
             let engine = setup::engine(&common)?;
             let mut scopes = stewpot_auth::presets::interactive();
             if allow_delete {
@@ -961,7 +965,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                 operator_enabled: true,
                 scopes,
                 models: offer_model,
-                session: stewpot_adapters::SessionDefaults { mode, model, acknowledge_no_sandbox, ..Default::default() },
+                session: stewpot_adapters::SessionDefaults { mode, model, acknowledge_no_sandbox, config, ..Default::default() },
                 ..Default::default()
             };
             stewpot_adapters::serve_acp_stdio(engine.clone(), cfg).await;

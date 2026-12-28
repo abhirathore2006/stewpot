@@ -516,6 +516,118 @@ async fn what_is_done_to_plugins_is_recorded() {
     assert!(h.engine.plugin_list().is_empty());
 }
 
+/// Commands made of a prompt come from the user, a trusted project and plugins. The message is what the user
+/// typed, and the text of the command goes with it as the words of whoever wrote it (PLG-13).
+#[tokio::test]
+async fn commands_come_from_three_places_and_say_whose_words_they_are() {
+    let model = Scripted::new(vec![]);
+    let mut h = harness(model.clone());
+    let put = |at: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    let one = |what: &str| format!("---\ndescription: {what}\nargument-hint: VERSION\n---\n{what} says $1 of $ARGUMENTS\n");
+    for (at, what) in [("mine", "mine"), ("both", "mine-too")] {
+        put(h.data.join(format!("commands/{at}.md")), &one(what));
+    }
+    put(h.data.join("commands/Bad Name.md"), &one("x"));
+    put(h.data.join("commands/empty.md"), "nothing");
+    for (at, what) in [("ours", "ours"), ("both", "hidden")] {
+        put(h.ws.join(format!(".stewpot/commands/{at}.md")), &one(what));
+    }
+    let secret = h.home.join("secret.md");
+    put(secret.clone(), &one("private"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, h.ws.join(".stewpot/commands/out.md")).unwrap();
+    let kit = h.home.join("kit");
+    put(kit.join("prompts/ship.md"), &one("theirs"));
+    let manifest = "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[commands.ship]\nfile = \"prompts/ship.md\"\n";
+    // A file that is no command is told before the install.
+    for (more, why) in [("[commands.no]\nfile = \"stewpot-plugin.toml\"\n", "must start"), ("[commands.no]\nfile = \"../x.md\"\n", "inside the plugin"), ("[commands.a_b]\nfile = \"prompts/ship.md\"\n", "small letters"), ("[commands.no]\nfile = \"prompts/none.md\"\n", "cannot be read")] {
+        put(kit.join("stewpot-plugin.toml"), &format!("{manifest}{more}"));
+        let e = h.engine.plugin_install(&kit, None).unwrap_err().to_string();
+        assert!(e.contains(why), "{more}: {e}");
+    }
+    put(kit.join("stewpot-plugin.toml"), manifest);
+    let seen = h.engine.plugin_preview(&kit).unwrap();
+    assert!(seen.does.contains(&"command /acme.ship: theirs".to_string()), "{:?}", seen.does);
+    h.engine.plugin_install(&kit, None).unwrap();
+
+    let sources = json!({"config_sources": [{"kind": "user"}, {"kind": "project"}]});
+    let names = |l: &Value| l["commands"].as_array().unwrap().iter().map(|c| format!("{} {} {}", c["name"].as_str().unwrap(), c["from"].as_str().unwrap(), c["description"].as_str().unwrap())).collect::<Vec<_>>();
+    // A project that is not trusted brings none.
+    let id = h.create(sources.clone()).await;
+    let l = h.call("command/list", json!({"session_id": id})).await.unwrap();
+    assert_eq!(names(&l), ["acme.ship plugin theirs", "both user mine-too", "mine user mine"]);
+    Trust::new(&h.data).trust(&h.ws).unwrap();
+    let id = h.create(sources).await;
+    let l = h.call("command/list", json!({"session_id": id})).await.unwrap();
+    assert_eq!(names(&l), ["acme.ship plugin theirs", "both user mine-too", "mine user mine", "ours project ours"], "a project does not change what the user's own name means");
+
+    let e = h.call("turn/send", json!({"session_id": id, "command": "none", "text": ""})).await.unwrap_err();
+    assert!(e.message.contains("no such command"), "{e:?}");
+    // Typed as text, it stays text: only a client that knows the command starts it.
+    for (name, whose, from) in [("mine", "The user's own text for /mine", Provenance::User), ("ours", "written by somebody of this project, not by the user", Provenance::Command), ("acme.ship", "written by the plugin acme, not by the user", Provenance::Command)] {
+        let before = model.seen.lock().unwrap().len();
+        h.call("turn/send", json!({"session_id": id, "command": name, "text": " 1.4 $1 "})).await.unwrap();
+        let mut events: Vec<Event> = vec![];
+        while !events.iter().any(|e| matches!(e.kind, EventKind::TurnFinished { .. }) && e.turn_id.is_some()) {
+            let n = tokio::time::timeout(Duration::from_secs(20), h.rx.recv()).await.unwrap().unwrap();
+            let e = serde_json::from_value::<EventNotification>(n.params).unwrap().event;
+            if e.session_id.0 == id {
+                events.push(e);
+            }
+        }
+        if name == "mine" {
+            let (_, skipped) = config_loaded(&events);
+            for why in ["Bad Name.md", "empty.md", "you have a command with this name already"] {
+                assert!(skipped.iter().any(|s| s.contains(why)), "{why}: {skipped:?}");
+            }
+            #[cfg(unix)]
+            assert!(skipped.iter().any(|s| s.contains("out.md")), "{skipped:?}");
+        }
+        let typed = events.iter().find_map(|e| match &e.kind { EventKind::TurnStarted { text, .. } => Some((text.clone(), e.provenance)), _ => None }).unwrap();
+        assert_eq!(typed, (format!("/{name} 1.4 $1"), Provenance::User));
+        let text = events.iter().find_map(|e| match &e.kind { EventKind::InputAdded { text, .. } => Some((text.clone(), e.provenance)), _ => None }).unwrap();
+        let what = if name == "acme.ship" { "theirs" } else { name };
+        assert!(text.0.contains(whose) && text.0.ends_with(&format!("{what} says 1.4 of 1.4 $1")) && text.1 == from, "{text:?}");
+        let sent = serde_json::to_string(&model.seen.lock().unwrap()[before].messages).unwrap();
+        assert!(sent.contains(&format!("{what} says 1.4 of 1.4 $1")) && sent.contains(whose), "{sent}");
+        let marked = events.iter().any(|e| matches!(&e.kind, EventKind::ContextUntrusted { source, .. } if source.kind == UntrustedKind::Plugin && source.name == "acme"));
+        assert_eq!(marked, name == "acme.ship", "text of a plugin counts as untrusted");
+    }
+}
+
+/// Themes of a plugin that is on stand among the others, under its name (PLG-12).
+#[tokio::test]
+async fn a_theme_of_a_plugin_is_there_while_the_plugin_is_on() {
+    let h = harness(Scripted::new(vec![]));
+    let kit = h.home.join("kit");
+    std::fs::create_dir_all(&kit).unwrap();
+    std::fs::write(kit.join("dusk.toml"), "name = \"Dusk\"\nbase = \"dark\"\n[colors]\nground = \"#1e1a2b\"\n").unwrap();
+    std::fs::write(kit.join("stewpot-plugin.toml"), "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[themes.dusk]\nfile = \"dusk.toml\"\n").unwrap();
+    assert!(h.engine.plugin_preview(&kit).unwrap().does.iter().any(|d| d == "theme acme.dusk: Dusk"));
+    h.engine.plugin_install(&kit, None).unwrap();
+    let there = || async {
+        let l = h.call("theme/list", json!({})).await.unwrap();
+        let listed = l["themes"].as_array().unwrap().iter().any(|t| t["id"] == "acme.dusk" && t["from"] == "plugin");
+        let got = h.call("theme/get", json!({"id": "acme.dusk"})).await;
+        assert_eq!(listed, got.is_ok(), "{l} {got:?}");
+        listed
+    };
+    assert!(there().await);
+    h.engine.plugin_set_enabled("acme", false).unwrap();
+    assert!(!there().await);
+    h.engine.plugin_set_enabled("acme", true).unwrap();
+    h.user_config("[plugins]\ndisabled = [\"acme\"]\n");
+    assert!(!there().await, "the user's file turns it off too");
+    h.user_config("");
+    assert!(there().await);
+    // Not what was installed.
+    std::fs::write(h.data.join("plugins/acme/more"), "x").unwrap();
+    assert!(!there().await);
+}
+
 /// Hooks under the names Claude Code and Codex share, as scripts written for those would be.
 #[cfg(unix)]
 mod shared_hooks {

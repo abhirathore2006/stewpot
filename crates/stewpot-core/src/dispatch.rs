@@ -306,14 +306,15 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "telemetry/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
         "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
+        "command/list" => ok(command_list(rt, client, params(p)?).await?),
         "theme/list" | "theme/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "theme/list" => {
-            let dir = crate::themes::folder(&rt.cfg.data_dir);
-            ok(tokio::task::spawn_blocking(move || crate::themes::list(&dir)).await.map_err(|e| RpcError::internal(e.to_string()))?)
+            let rt = rt.clone();
+            ok(tokio::task::spawn_blocking(move || crate::themes::list(&rt.cfg.data_dir, &rt.cfg.admin)).await.map_err(|e| RpcError::internal(e.to_string()))?)
         }
         "theme/get" => {
-            let (id, dir) = (params::<ThemeGetParams>(p)?.id, crate::themes::folder(&rt.cfg.data_dir));
-            let found = tokio::task::spawn_blocking(move || crate::themes::get(&dir, &id)).await.map_err(|e| RpcError::internal(e.to_string()))?;
+            let (id, rt) = (params::<ThemeGetParams>(p)?.id, rt.clone());
+            let found = tokio::task::spawn_blocking(move || crate::themes::get(&rt.cfg.data_dir, &rt.cfg.admin, &id)).await.map_err(|e| RpcError::internal(e.to_string()))?;
             ok(found.map_err(|e| if e.gone() { RpcError::not_found(e.to_string()) } else { RpcError::conflict(e.to_string()) })?.result())
         }
         "task/list" => {
@@ -1238,8 +1239,14 @@ async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> 
     start_turn(rt, client, p, None).await
 }
 
+async fn command_list(rt: &Arc<Runtime>, client: &ClientCtx, p: CommandListParams) -> Result<CommandListResult, RpcError> {
+    check_visible(rt, client, &p.session_id)?;
+    let s = live_session(rt, client, &p.session_id).await?;
+    Ok(CommandListResult { commands: s.cfg.commands.iter().map(|c| c.info.clone()).collect() })
+}
+
 /// Start a turn. An `event` is put before it, so that this turn and no other reads it.
-pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams, event: Option<crate::extras::Event>) -> Result<TurnSendResult, RpcError> {
+pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, mut p: TurnSendParams, event: Option<crate::extras::Event>) -> Result<TurnSendResult, RpcError> {
     if rt.stopping.is_cancelled() {
         return Err(RpcError::new(ErrorCode::Unavailable, "the server is stopping; try again when it is back"));
     }
@@ -1249,6 +1256,14 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
     }
     let s = live_session(rt, client, &p.session_id).await?;
     crate::subagent::may_start(rt, &s).map_err(RpcError::conflict)?;
+    let command = match &p.command {
+        Some(name) => Some(s.cfg.commands.iter().find(|c| c.info.name == *name).cloned().ok_or_else(|| RpcError::not_found("this session has no such command"))?),
+        None => None,
+    };
+    let said = command.as_ref().map(|c| c.text(p.text.trim()));
+    if let Some(c) = &command {
+        p.text = c.message(p.text.trim());
+    }
     if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
         return Err(RpcError::invalid_params("the idempotency key is too long"));
     }
@@ -1285,6 +1300,10 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSen
         }
         if let Some(e) = &event {
             crate::extras::deliver_event(&s, e);
+        }
+        if let (Some(c), Some((text, whose))) = (&command, said) {
+            c.mark(&s);
+            s.queue_event(text, whose);
         }
     }
     tokio::spawn(run_turn(rt.clone(), s, turn_id.clone(), p.text, p.output_schema, TurnOrigin::client(client, p.idempotency_key, files), cancel));

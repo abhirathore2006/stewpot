@@ -648,7 +648,7 @@ async fn start(rt: &Arc<Runtime>, h: &Hook, d: &WebhookDelivery) -> Result<(Sess
         h.instruction.trim(),
         h.name
     );
-    let p = TurnSendParams { session_id: session.clone(), text, output_schema: None, idempotency_key: Some(key.clone()), attachments: vec![] };
+    let p = TurnSendParams { session_id: session.clone(), text, output_schema: None, idempotency_key: Some(key.clone()), attachments: vec![], command: None };
     let event = crate::extras::Event { id: key, from, text: shown(d, &body) };
     let turn = crate::dispatch::start_turn(rt, &client, p, Some(event)).await?;
     Ok((session, turn.turn_id))

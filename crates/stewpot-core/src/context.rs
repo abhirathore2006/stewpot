@@ -116,7 +116,8 @@ pub fn assemble(events: &[Event]) -> Assembled {
             }
             EventKind::InputAdded { text, attachments } => {
                 close_open(&mut msgs, &mut open_calls);
-                let t = if e.provenance.is_untrusted() {
+                // That of a command says itself whose it is, and is there to be followed.
+                let t = if e.provenance.is_untrusted() && e.provenance != Provenance::Command {
                     label_untrusted(&format!("{:?}", e.provenance).to_lowercase(), text)
                 } else {
                     text.clone()

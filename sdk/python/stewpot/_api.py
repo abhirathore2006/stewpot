@@ -24,6 +24,7 @@ from ._generated import (
     AttemptsInfo,
     Budgets,
     ChangeListResult,
+    CommandListResult,
     ConfigExplainResult,
     ConfigGetResult,
     ContextGetResult,
@@ -390,6 +391,33 @@ class Changes:
         `change/list`, needs the `manage_config` scope.
         """
         return cast(ChangeListResult, await self._client.request("change/list", _given({"limit": limit})))
+
+
+class Commands:
+    """``client.commands``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def list(self, session_id: SessionId) -> CommandListResult:
+        """The commands made of a prompt that a session has. `turn/send` starts one.
+        `command/list`, needs the `read_events` scope.
+        """
+        return cast(CommandListResult, await self._client.request("command/list", {"session_id": session_id}))
+
+
+class SessionCommands:
+    """``session.commands``"""
+
+    def __init__(self, client: Caller, session_id: str) -> None:
+        self._client = client
+        self._id = session_id
+
+    async def list(self) -> CommandListResult:
+        """The commands made of a prompt that a session has. `turn/send` starts one.
+        `command/list`, needs the `read_events` scope.
+        """
+        return cast(CommandListResult, await self._client.request("command/list", {"session_id": self._id}))
 
 
 class Config:
@@ -1205,13 +1233,14 @@ class SessionsBase:
         session_id: SessionId,
         text: str,
         attachments: Optional[List[AttachmentInput]] = None,
+        command: Optional[str] = None,
         output_schema: Any = None,
         idempotency_key: Optional[str] = None,
     ) -> TurnSendResult:
         """Send a message, which starts a turn.
         `turn/send`, needs the `send_turns` scope.
         """
-        return cast(TurnSendResult, await self._client.request("turn/send", {"session_id": session_id, "text": text, **_given({"attachments": attachments, "output_schema": output_schema, "idempotency_key": idempotency_key})}))
+        return cast(TurnSendResult, await self._client.request("turn/send", {"session_id": session_id, "text": text, **_given({"attachments": attachments, "command": command, "output_schema": output_schema, "idempotency_key": idempotency_key})}))
 
     async def steer(
         self,
@@ -1485,6 +1514,7 @@ class ClientApi:
         self.attachments = Attachments(client)
         self.attempts = Attempts(client)
         self.changes = Changes(client)
+        self.commands = Commands(client)
         self.config = Config(client)
         self.context = Context(client)
         self.copies = Copies(client)
@@ -1527,6 +1557,7 @@ class SessionApi:
         self.approvals = SessionApprovals(client, session_id)
         self.attachments = SessionAttachments(client, session_id)
         self.attempts = SessionAttempts(client, session_id)
+        self.commands = SessionCommands(client, session_id)
         self.config = SessionConfig(client, session_id)
         self.context = SessionContext(client, session_id)
         self.files = SessionFiles(client, session_id)
@@ -1623,6 +1654,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "attempt/list": ("attempts.list", None),
     "attempt/start": ("attempts.start", None),
     "change/list": ("changes.list", None),
+    "command/list": ("commands.list", "commands.list"),
     "config/explain": ("config.explain", "config.explain"),
     "config/get": ("config.get", "config.get"),
     "context/get": ("context.get", "context.get"),

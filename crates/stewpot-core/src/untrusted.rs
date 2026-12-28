@@ -161,6 +161,11 @@ pub(crate) fn was_marked(rt: &Runtime, m: &SessionMeta) -> bool {
     }
 }
 
+/// Whether a session with untrusted content changed this file.
+pub(crate) fn changed_file(s: &Session, file: &Path) -> bool {
+    Files::load(&*s.store).cover(file)
+}
+
 /// What a new session has in its context from the start.
 pub(crate) fn at_start(s: &Session) {
     let meta = lock(&s.meta).clone();

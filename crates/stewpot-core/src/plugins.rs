@@ -660,6 +660,9 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
     p.record.hash = tree_hash(&staged.dir)?;
     p.unused.extend(left_out.iter().map(|p| format!("{}: {}", p.name, p.why)));
     let plugin = read(&staged.dir, data_dir)?;
+    if let Plugin::V2(m) = &plugin {
+        m.in_files(&staged.dir)?;
+    }
     let (name, version, description) = match &plugin {
         Plugin::Portable(p) => (&p.name, &p.version, &p.description),
         Plugin::Native(m) => (&m.name, &m.version, &m.description),
@@ -703,6 +706,7 @@ fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
         Plugin::V2(m) => {
             let filled = m.filled(&record.settings);
             does.extend(filled.does());
+            does.extend(m.in_files(root).unwrap_or_default());
             does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
             *settings = filled.shown();
             skill_dirs(&m.skills, root)
@@ -1077,9 +1081,29 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             Err(why) => out.skipped.push(item("mcp_server", &name, &origin, Some(why))),
         }
     }
+    out.command_files.extend(m.commands.iter().map(|(name, f)| (rec.name.clone(), name.clone(), root.join(&f.file))));
     let skills = skill_dirs(&m.skills, root);
     load_words(out, &rec.name, (m.agents, &m.deny, skills), root, env);
     Ok(())
+}
+
+/// The themes of plugins that are on, are what was approved and may be used. No session is asked: a theme is
+/// chosen for all of them.
+pub(crate) fn theme_files(data_dir: &Path, admin: &crate::admin::Place) -> Vec<(crate::themes::Origin, PathBuf)> {
+    let Ok(admin) = admin.read() else { return vec![] };
+    let Ok(user) = crate::config::user_file(data_dir, &admin) else { return vec![] };
+    let off = user.plugins.disabled;
+    let mut out = vec![];
+    for rec in list(data_dir).into_iter().filter(|r| r.enabled && !off.contains(&r.name) && admin.check_plugin(&r.name, &r.source, &r.hash).is_ok()) {
+        let root = crate::paths::normalize(&plugins_dir(data_dir).join(&rec.name));
+        // Most have no theme, so their files need no reading.
+        let Ok(Plugin::V2(m)) = read(&root, data_dir) else { continue };
+        if m.themes.is_empty() || verified(data_dir, &root, &rec).is_err() {
+            continue;
+        }
+        out.extend(m.themes.iter().map(|(name, f)| (crate::themes::Origin::Plugin { plugin: rec.name.clone(), name: name.clone(), root: root.clone() }, root.join(&f.file))));
+    }
+    out
 }
 
 /// Finish loading a session's config: the harness's own skill folders, enabled
@@ -1169,6 +1193,11 @@ pub async fn session_ecosystem(
             cfg.skills = found;
         }
     }
+
+    let (commands, used, skipped) = crate::commands::discover(cfg, &|dir, file, canon| crate::skills::refused_command(cfg, closed, dir, file, canon));
+    cfg.items.extend(used.into_iter().map(|(name, origin, note)| item("command", &name, &origin, note)));
+    cfg.skipped.extend(skipped.into_iter().map(|(name, origin, why)| item("command", &name, &origin, Some(why))));
+    cfg.commands = commands;
 
     if on("memory") {
         // A subagent is not a named agent, though it can have the same name as one.

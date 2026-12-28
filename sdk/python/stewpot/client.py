@@ -275,11 +275,12 @@ class Session(SessionApi):
 
     async def send(
         self, text: str, *, output_schema: Any = None, idempotency_key: Optional[str] = None,
-        attachments: Optional[Sequence[AttachmentInput]] = None,
+        attachments: Optional[Sequence[AttachmentInput]] = None, command: Optional[str] = None,
     ) -> TurnSendResult:
         """Start a turn; follow it with :meth:`events`. ``output_schema`` is checked by the core (SDK-7).
 
-        ``attachments`` are pictures and PDFs, made with :func:`attachment` (ATT-1).
+        ``attachments`` are pictures and PDFs, made with :func:`attachment` (ATT-1). ``command`` is the name of a
+        command of the session; ``text`` is then what goes after it (PLG-13).
         """
         params: Dict[str, Any] = {"session_id": self.id, "text": text}
         if output_schema is not None:
@@ -288,6 +289,8 @@ class Session(SessionApi):
             params["idempotency_key"] = idempotency_key
         if attachments:
             params["attachments"] = list(attachments)
+        if command:
+            params["command"] = command
         return cast(TurnSendResult, await self._client.request("turn/send", params))
 
     def events(self, from_seq: Optional[int] = None) -> EventStream:

@@ -200,34 +200,34 @@ fn a_light_side_works_with_every_setting() {
 fn the_folder_is_read_with_limits() {
     let t = themes();
     let dir = t.path().join("themes");
-    assert_eq!(list(&t.path().join("none")).themes.len(), 4);
-    assert!(list(&t.path().join("none")).refused.is_empty());
+    assert_eq!(own(&t.path().join("none")).themes.len(), 4);
+    assert!(own(&t.path().join("none")).refused.is_empty());
     put(&t, "dusk.toml", DUSK);
     put(&t, "notes.txt", "not looked at");
     put(&t, "dark.toml", DUSK);
     put(&t, "import.toml", DUSK);
     put(&t, "My Theme.toml", DUSK);
     put(&t, "huge.toml", &format!("{DUSK}#{}", "x".repeat(MAX_BYTES as usize)));
-    let l = list(&dir);
+    let l = own(&dir);
     assert_eq!(l.themes.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["light", "dark", "light-high-contrast", "dark-high-contrast", "dusk"]);
     let why = |f: &str| l.refused.iter().find(|r| r.file == f).unwrap().why.clone();
     assert_eq!(l.refused.len(), 4);
     assert!(why("dark.toml").contains("taken") && why("import.toml").contains("taken") && why("My Theme.toml").contains("small letters") && why("huge.toml").contains("larger than 16 KB"));
     assert_eq!((l.themes[4].from, l.themes[0].from), (ThemeFrom::User, ThemeFrom::BuiltIn));
-    assert_eq!(get(&dir, "dusk").unwrap().info.name, "Dusk");
-    assert_eq!(get(&dir, "dark").unwrap().info.from, ThemeFrom::BuiltIn, "a file does not take the place of a built-in one");
+    assert_eq!(get_own(&dir, "dusk").unwrap().info.name, "Dusk");
+    assert_eq!(get(t.path(), &crate::admin::Place::for_tests(&t.path().join("none"), t.path()), "dark").unwrap().info.from, ThemeFrom::BuiltIn, "a file does not take the place of a built-in one");
     // Gone and broken are two things.
-    assert!(get(&dir, "dawn").unwrap_err().gone() && !get(&dir, "huge").unwrap_err().gone());
+    assert!(get_own(&dir, "dawn").unwrap_err().gone() && !get_own(&dir, "huge").unwrap_err().gone());
     std::fs::write(t.path().join("outside.toml"), DUSK).unwrap();
     for path in ["../outside", "/etc/passwd", "a/b", "", "..", "Dusk"] {
-        assert!(get(&dir, path).unwrap_err().gone(), "{path}");
+        assert!(get_own(&dir, path).unwrap_err().gone(), "{path}");
     }
     for i in 0..MAX_FILES {
         put(&t, &format!("t{i}.toml"), DUSK);
     }
-    let l = list(&dir);
+    let l = own(&dir);
     assert_eq!((l.themes.len(), l.refused.len()), (4, 1));
-    assert!(l.refused[0].why.contains("more than 100") && get(&dir, "dusk").unwrap_err().to_string().contains("more than 100"));
+    assert!(l.refused[0].why.contains("more than 100") && get_own(&dir, "dusk").unwrap_err().to_string().contains("more than 100"));
 }
 
 #[cfg(unix)]
@@ -239,12 +239,12 @@ fn a_link_leads_out_of_no_folder() {
     put(&t, "dusk.toml", DUSK);
     std::os::unix::fs::symlink(&out, dir.join("out.toml")).unwrap();
     std::os::unix::fs::symlink("dusk.toml", dir.join("same.toml")).unwrap();
-    let e = get(&dir, "out").unwrap_err().to_string();
+    let e = get_own(&dir, "out").unwrap_err().to_string();
     assert!(e.contains("link out of its folder") && !e.contains("plum"), "{e}");
-    assert_eq!(get(&dir, "same").unwrap().info.id, "same");
+    assert_eq!(get_own(&dir, "same").unwrap().info.id, "same");
     // A pipe would hold whoever reads it.
     assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe.toml")).status().unwrap().success());
-    assert!(get(&dir, "pipe").unwrap_err().to_string().contains("not a file"));
+    assert!(get_own(&dir, "pipe").unwrap_err().to_string().contains("not a file"));
     // The folder of a plugin is the limit for it.
     let of = |root: &Path| Origin::Plugin { plugin: "acme".into(), name: "dusk".into(), root: root.into() };
     let theme = load(&dir.join("dusk.toml"), &of(&dir)).unwrap();

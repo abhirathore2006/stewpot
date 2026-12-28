@@ -38,6 +38,9 @@ pub struct SessionDefaults {
     pub system_prompt: Option<String>,
     /// Acknowledge that no sandbox backend is available (SBX-7).
     pub acknowledge_no_sandbox: bool,
+    /// Load the user's config and that of a trusted project, as `stewpot run` does: plugins, commands, skills,
+    /// hooks and rules. Otherwise only the user's limits count. Not together with `untrusted_input`.
+    pub config: bool,
     /// The turns come from somebody other than the user, so risky calls are strict from the start
     /// (SEC-5). The A2A adapter always sets this.
     pub untrusted_input: bool,
@@ -128,7 +131,7 @@ pub(crate) async fn create_session(engine: &Engine, ctx: &ClientCtx, spec: OpenS
         "workspace": spec.workspace,
         "acknowledge_no_sandbox": spec.defaults.acknowledge_no_sandbox,
         "mcp_servers": spec.mcp_servers,
-        "config_sources": [{"kind": "user_limits"}],
+        "config_sources": if spec.defaults.config && !spec.defaults.untrusted_input { json!([{"kind": "user"}, {"kind": "project"}]) } else { json!([{"kind": "user_limits"}]) },
         "untrusted_input": spec.defaults.untrusted_input,
         "depth": spec.depth,
     });

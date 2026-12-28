@@ -122,7 +122,7 @@ async fn begin(rt: &Arc<Runtime>, client: &ClientCtx, p: AttemptStartParams) -> 
     }
     let mut failed: Vec<RpcError> = vec![];
     for (i, s) in made.iter().enumerate() {
-        let turn = TurnSendParams { session_id: s.clone(), text: p.text.clone(), output_schema: None, idempotency_key: None, attachments: p.attachments.clone() };
+        let turn = TurnSendParams { session_id: s.clone(), text: p.text.clone(), output_schema: None, idempotency_key: None, attachments: p.attachments.clone(), command: None };
         if let Err(e) = start_turn(rt, client, turn, None).await {
             if let Some(s) = rt.live(s) {
                 if let Some(a) = &mut lock(&s.meta).attempt {

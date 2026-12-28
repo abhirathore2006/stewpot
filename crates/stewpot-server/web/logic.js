@@ -121,7 +121,7 @@ const Logic = (() => {
           if (e.provenance === 'user' && !e.cause) turn.asked.push({ text: e.text, files: e.attachments, at: at(e.ts) }); else say(e, e.text, 'from');
           break;
         case 'input.added':
-          if (e.provenance === 'user') { demote(); now(e).steps.push({ kind: 'you', key: `u${e.seq}`, text: e.text, files: e.attachments, at: at(e.ts) }); } else if (e.provenance !== 'other_session') say(e, e.text);
+          if (e.provenance === 'user') { demote(); now(e).steps.push({ kind: 'you', key: `u${e.seq}`, text: e.text, files: e.attachments, at: at(e.ts) }); } else if (e.provenance === 'command') say(e, e.text, 'from', { fold: 'The text of the command, which you did not write' }); else if (e.provenance !== 'other_session') say(e, e.text);
           break;
         case 'model.delta': if (!e.thinking) now(e).streaming += e.text; break;
         case 'model.message': {
@@ -353,10 +353,17 @@ const Logic = (() => {
     return [...top, ...rest.sort((a, b) => a.model.localeCompare(b.model))];
   }
 
+  /** The command made of a prompt that a message starts, and what comes after its name. The app's own `names` come first. */
+  function commandOf(text, commands, names = []) {
+    const [, name, rest] = text.match(/^\/([a-z0-9][a-z0-9_.-]*)(?:\s+([^]*))?$/) || [];
+    return name && !names.includes(name) && commands.some((c) => c.name === name) ? { command: name, text: (rest || '').trim() } : null;
+  }
+  const commandAbout = (c) => `${c.hint ? `${c.hint}: ` : ''}${c.description}${c.from === 'plugin' ? ` (plugin ${c.plugin})` : c.from === 'project' ? ' (project)' : ''}`;
+
   /** What is typed at the cursor when it begins with `/` or `@`: the sign, what follows, and where it begins. */
   function typed(text, cursor) {
     const before = text.slice(0, cursor);
-    const slash = before.match(/^\/([\w-]*)$/), file = before.match(/(?:^|\s)@([^\s@]*)$/);
+    const slash = before.match(/^\/([\w.-]*)$/), file = before.match(/(?:^|\s)@([^\s@]*)$/);
     if (slash) return { sign: '/', word: slash[1], from: 0 };
     if (file) return { sign: '@', word: file[1], from: cursor - file[1].length - 1 };
     return null;
@@ -506,6 +513,6 @@ const Logic = (() => {
   return {
     serverNote, changeText, wav, base64, attemptState, fileDid, changedLines, checkWord, attemptCost,
     lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
-    sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
+    sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, commandOf, commandAbout, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };
 })();

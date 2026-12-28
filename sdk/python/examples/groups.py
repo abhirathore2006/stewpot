@@ -69,6 +69,10 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
         print(m.model, m.usage["output_tokens"], m.usage.get("cost_usd"))
     for w in activity.waiting:
         print("waits for you:", w.text)
+    # -- commands
+    for c in (await session.commands.list())["commands"]:
+        print(f"/{c['name']} {c.get('hint', '')}: {c['description']}")
+    # `session.send("1.4", command="release")` starts one.
     # -- files
     found = await session.files.find("notes")
     file = await session.files.read(path=found["paths"][0])

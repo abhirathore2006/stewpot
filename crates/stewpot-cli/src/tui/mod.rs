@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
-use stewpot_protocol::{ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionListResult, SessionState};
+use stewpot_protocol::{CommandListResult, ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionListResult, SessionState};
 use tokio::sync::mpsc;
 
 use crate::attach::{self, Message, Reader};
@@ -41,6 +41,8 @@ pub struct Start {
     pub once: bool,
     pub approve_all: bool,
     pub output_schema: Option<Value>,
+    /// The command that the prompt is for.
+    pub command: Option<String>,
     pub resumed: bool,
     /// Where the look of the terminal is kept.
     pub data_dir: std::path::PathBuf,
@@ -177,6 +179,7 @@ struct Ui {
     unsure: Option<(Message, String)>,
     reader: Reader,
     output_schema: Option<Value>,
+    command: Option<String>,
     data_dir: std::path::PathBuf,
     followed: Followed,
     /// The changes that were shown, by path, with the state they were in: comments are about these.
@@ -200,6 +203,11 @@ impl Ui {
     async fn follow(&mut self, id: &str) -> Result<()> {
         let r = self.call("events/subscribe", json!({"session_id": id, "from_seq": self.followed.from(id)})).await?;
         self.followed.begun(id, &r);
+        if self.app.info.session == id && self.app.chat {
+            // An older Stewpot on another computer has none.
+            let l = self.call("command/list", json!({"session_id": id})).await.ok();
+            self.app.prompts = l.and_then(|l| serde_json::from_value::<CommandListResult>(l).ok()).unwrap_or_default().commands;
+        }
         Ok(())
     }
 
@@ -221,6 +229,11 @@ impl Ui {
         }
         let mut p = json!({"session_id": self.session()});
         m.clone().into_params(&mut p);
+        if let Some(name) = &self.command {
+            p["command"] = json!(name);
+        } else if let Some((name, rest)) = self.app.prompt_of(&m.text) {
+            (p["command"], p["text"]) = (json!(name), json!(rest));
+        }
         if let Some(s) = &self.output_schema {
             p["output_schema"] = s.clone();
         }
@@ -646,7 +659,7 @@ fn still(shown: &[text::Line], now: Option<&view::Speaking>, w: usize) -> Vec<te
 
 /// Run the interface until the user leaves, or the single turn is over.
 pub async fn run(start: Start) -> Result<ExitCode> {
-    let Start { backend, mut rx, session, prompt, files, reader, once, approve_all, output_schema, resumed, data_dir } = start;
+    let Start { backend, mut rx, session, prompt, files, reader, once, approve_all, output_schema, command, resumed, data_dir } = start;
     let raw = Raw::on()?;
     let light = light_background();
     let look = crate::look::Look::load(&data_dir);
@@ -663,7 +676,7 @@ pub async fn run(start: Start) -> Result<ExitCode> {
     let (aside, mut unanswered) = mpsc::unbounded_channel();
     let (said, mut words) = mpsc::unbounded_channel();
     let speech = speak::Speech::new(Box::new(reader.microphone()), backend.clone(), said);
-    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, speech, exit: None };
+    let mut ui = Ui { backend, app, turn: None, unsure: None, reader, output_schema, command, data_dir, followed: Followed::default(), reviewed: Default::default(), aside, speech, exit: None };
     if resumed {
         ui.history(&session).await?;
         notice.iter().for_each(|n| ui.app.error(n));

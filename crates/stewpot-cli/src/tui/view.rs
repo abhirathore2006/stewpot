@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use serde_json::Value;
-use stewpot_protocol::{Attachment, ContentBlock, CopyInfo, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
+use stewpot_protocol::{Attachment, CommandFrom, CommandInfo, ContentBlock, CopyInfo, DecisionKind, DecisionSource, Event, EventKind, Mode, Provenance, ToolOutcome, Usage};
 
 use super::form::{Form, Reply};
 use super::input::Input;
@@ -45,6 +45,17 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("output", "Show the last step's output in full (ctrl+o)"),
     ("quit", "Leave; you can resume the session later"),
 ];
+
+/// A command made of a prompt, in one line that says who wrote it.
+fn about(c: &CommandInfo) -> String {
+    let whose = match (c.from, &c.plugin) {
+        (CommandFrom::Plugin, Some(p)) => format!(" (plugin {p})"),
+        (CommandFrom::Project, _) => " (project)".into(),
+        _ => String::new(),
+    };
+    let hint = if c.hint.is_empty() { String::new() } else { format!("{}: ", c.hint) };
+    clean(&format!("{hint}{}{whose}", c.description))
+}
 
 /// What the program must do after a key.
 #[derive(Clone, Debug, PartialEq)]
@@ -291,6 +302,8 @@ impl Info {
 
 pub struct App {
     pub info: Info,
+    /// The session's commands that are made of a prompt.
+    pub prompts: Vec<CommandInfo>,
     pub mode: Mode,
     pub input: Input,
     pub running: bool,
@@ -449,6 +462,7 @@ impl App {
     pub fn new(info: Info, mode: Mode) -> Self {
         App {
             info,
+            prompts: vec![],
             mode,
             input: Input::default(),
             running: false,
@@ -852,6 +866,8 @@ impl App {
         self.finish_stream();
         if from == Provenance::User {
             self.blocks.push_back(Block::User(clean(text)));
+        } else if from == Provenance::Command {
+            self.note(&format!("The text of the command goes with it, {} lines.", text.lines().count().saturating_sub(1)));
         } else {
             self.note(text);
         }
@@ -1443,11 +1459,23 @@ impl App {
         ]
     }
 
-    fn matches(&self) -> Vec<(&'static str, &'static str)> {
+    /// The commands that fit what is typed: Stewpot's, then those made of a prompt.
+    fn matches(&self) -> Vec<(String, String)> {
         match self.input.text().strip_prefix('/') {
-            Some(t) if !t.contains(char::is_whitespace) => COMMANDS.iter().filter(|(n, _)| n.starts_with(t)).copied().collect(),
+            Some(t) if !t.contains(char::is_whitespace) => {
+                let own = COMMANDS.iter().map(|(n, d)| (n.to_string(), d.to_string()));
+                own.chain(self.prompts.iter().map(|c| (c.name.clone(), about(c)))).filter(|(n, _)| n.starts_with(t)).collect()
+            }
             _ => vec![],
         }
+    }
+
+    /// The command of a prompt that a message starts, and what comes after its name. Stewpot's own names come first.
+    pub fn prompt_of<'a>(&self, text: &'a str) -> Option<(&str, &'a str)> {
+        let c = text.strip_prefix('/')?;
+        let (name, rest) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
+        let own = COMMANDS.iter().any(|(n, _)| *n == name) || name == "exit";
+        self.prompts.iter().find(|p| p.name == name && !own).map(|p| (p.name.as_str(), rest.trim()))
     }
 
     fn message_box(&self, w: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
@@ -1475,7 +1503,7 @@ impl App {
         let chosen = self.palette.min(found.len().saturating_sub(1));
         for (i, (n, d)) in found.iter().enumerate().skip((chosen + 1).saturating_sub(room)).take(room) {
             let mut l = vec![plain("  ")];
-            l.extend(choice(i == chosen, vec![plain(format!("/{n:<10}")), dim(*d)], None));
+            l.extend(choice(i == chosen, vec![plain(format!("/{n:<10}")), dim(d.clone())], None));
             out.push(l);
         }
         if found.is_empty() || self.speaking.is_some() {
@@ -1643,10 +1671,18 @@ impl App {
             Key::Down if !found.is_empty() => self.palette = (self.palette + 1).min(found.len() - 1),
             Key::Tab if !found.is_empty() => self.input.set(&format!("/{}", found[self.palette].0)),
             Key::Enter if !found.is_empty() => {
-                let name = found[self.palette].0;
-                self.input.take();
+                let name = &found[self.palette].0;
+                let own = COMMANDS.iter().find(|(n, _)| n == name).map(|c| c.0);
                 self.palette = 0;
-                return self.command(name, "");
+                match own {
+                    Some(n) => {
+                        self.input.take();
+                        return self.command(n, "");
+                    }
+                    // Typed in full, it goes. Else there is room for what comes after it.
+                    None if self.input.text() == format!("/{name}") => return self.submit(),
+                    None => self.input.set(&format!("/{name} ")),
+                }
             }
             Key::Enter => return self.submit(),
             Key::Esc if self.running => return Some(Action::Interrupt),
@@ -1694,6 +1730,14 @@ impl App {
         m.text = m.text.trim().to_string();
         if m.text.is_empty() && m.files.is_empty() {
             return None;
+        }
+        if self.prompt_of(&m.text).is_some() {
+            if self.running {
+                self.error("A command starts when Stewpot is done with what it does now. esc stops that.");
+                self.input.restore(&m);
+                return None;
+            }
+            return Some(Action::Send(m));
         }
         if let Some(c) = m.text.strip_prefix('/').filter(|_| m.files.is_empty()) {
             let (name, arg) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
@@ -1752,6 +1796,7 @@ impl App {
             "attach" => return Some(Action::Attach(arg.into())),
             "help" => {
                 let mut rows: Vec<(String, String)> = COMMANDS.iter().map(|(n, d)| (format!("/{n}"), d.to_string())).collect();
+                rows.extend(self.prompts.iter().map(|c| (format!("/{}", c.name), about(c))));
                 for (k, d) in [
                     ("enter", "Send. While Stewpot works, it is added to what it is doing"),
                     ("alt+enter", "New line (also ctrl+j, or \\ before enter)"),

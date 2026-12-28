@@ -62,6 +62,11 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     said.extend(activity.calls.iter().map(|c| format!("{}: {:?} after {:?} ms, {:?}", c.tool, c.state, c.ms, c.decided.as_ref().map(|d| d.source))));
     said.extend(activity.model_calls.iter().map(|m| format!("{} {} {:?}", m.model, m.usage.output_tokens, m.usage.cost_usd)));
     said.extend(activity.waiting.iter().map(|w| format!("waits for you: {}", w.text)));
+    // -- commands
+    for c in session.commands().list().await?.commands {
+        said.push(format!("/{} {}: {}", c.name, c.hint, c.description));
+    }
+    // `session.send_command("release", "1.4")` starts one.
     // -- files
     let found = session.files().find("notes").await?;
     let file = session.files().read(args::FilesRead { path: found.paths[0].clone() }).await?;

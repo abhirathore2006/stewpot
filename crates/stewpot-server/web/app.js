@@ -138,7 +138,10 @@ function newScreen() {
           return;
         }
         // A file that is refused must not leave an empty session behind.
-        try { await call('turn/send', { session_id: made.session_id, text, attachments }); } catch (e) { await call('session/delete', { session_id: made.session_id }).catch(() => {}); throw e; }
+        try {
+          const own = text.startsWith('/') && knows('command/list') ? (await call('command/list', { session_id: made.session_id })).commands : [];
+          await call('turn/send', { session_id: made.session_id, text, attachments, ...Logic.commandOf(text, own) });
+        } catch (e) { await call('session/delete', { session_id: made.session_id }).catch(() => {}); throw e; }
         lately(p.model);
         sessionsNow = [made, ...sessionsNow];
         // A choice counts for one session. Dangerous mode above all is not the next one's, too.

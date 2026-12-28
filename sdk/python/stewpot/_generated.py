@@ -898,6 +898,51 @@ class ClientInfo(TypedDict):
     version: str
 
 
+# Who wrote a command.
+CommandFrom = Literal[
+    "user",  # The user, for all projects.
+    "project",  # The project.
+    "plugin",  # A plugin.
+]
+
+
+_CommandInfoRequired = TypedDict(
+    "_CommandInfoRequired",
+    {
+        # Its name, without the slash. That of a plugin starts with the plugin's.
+        "name": "str",
+        # What it does, in the words of who wrote it.
+        "description": "str",
+        # Who wrote it.
+        "from": "CommandFrom",
+    },
+)
+
+
+class CommandInfo(_CommandInfoRequired, total=False):
+    """A command that a session has."""
+
+    #: What can be typed after it.
+    hint: str
+
+    #: The plugin it is from.
+    plugin: Optional[str]
+
+
+class CommandListParams(TypedDict):
+    """`command/list` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+
+class CommandListResult(TypedDict):
+    """`command/list` result."""
+
+    #: By name.
+    commands: List[CommandInfo]
+
+
 class ConfigExplainResult(TypedDict):
     """`config/explain` result (TOOL-14, XH-12)."""
 
@@ -4583,6 +4628,7 @@ Provenance = Literal[
     "imported_config",  # Configuration imported from another harness.
     "hook",  # Added by a hook.
     "trigger",  # A trigger: schedule, timer, webhook.
+    "command",  # The text of a command that the user started and somebody else wrote.
 ]
 
 
@@ -6324,6 +6370,9 @@ class _TurnSendParamsOptional(TypedDict, total=False):
     #: Pictures and PDFs that go with it (ATT-1).
     attachments: List[AttachmentInput]
 
+    #: Start this command of `command/list` (PLG-13). `text` is then what goes after its name.
+    command: Optional[str]
+
     #: Idempotency key (PROTO-12).
     idempotency_key: Optional[str]
 
@@ -6400,6 +6449,7 @@ UntrustedKind = Literal[
     "file",  # A file changed by a session that had read untrusted content.
     "session",  # Another session that had read untrusted content.
     "schedule",  # A schedule that was set up by a session that had read untrusted content.
+    "plugin",  # Text of a plugin that the agent was given, such as a command of it.
     "agent",  # All that an external agent says and reports.
     "attachment",  # A PDF, or with a setting a picture, that the user attached to a message.
     "pull_request",  # Names and logs of the checks of a pull request.
@@ -6717,6 +6767,7 @@ METHODS: Dict[str, MethodSpec] = {
     "attempt/list": MethodSpec("AttemptListParams", "AttemptListResult", "read_events"),
     "attempt/start": MethodSpec("AttemptStartParams", "AttemptsInfo", "send_turns"),
     "change/list": MethodSpec("ChangeListParams", "ChangeListResult", "manage_config"),
+    "command/list": MethodSpec("CommandListParams", "CommandListResult", "read_events"),
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
@@ -6942,6 +6993,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["change/list"], params: Optional[ChangeListParams] = None
     ) -> ChangeListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["command/list"], params: CommandListParams
+    ) -> CommandListResult: ...
 
     @overload
     async def request(

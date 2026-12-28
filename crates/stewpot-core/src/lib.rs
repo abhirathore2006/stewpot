@@ -20,6 +20,7 @@ pub mod shared_tasks;
 pub mod checkpoint;
 pub mod client_hooks;
 mod changes;
+mod commands;
 pub mod checks;
 pub mod config;
 pub mod confine;

@@ -50,6 +50,9 @@ pub struct TurnOpts {
     /// Send a picture or a PDF along: PNG, JPEG, GIF, WebP or PDF. May be repeated.
     #[arg(long = "file", short = 'f', visible_alias = "image", visible_short_alias = 'i', value_name = "PATH")]
     pub files: Vec<PathBuf>,
+    /// Start this command, a prompt kept in a file, with the text after it: --command release "1.4".
+    #[arg(long, value_name = "NAME")]
+    pub command: Option<String>,
 }
 
 impl TurnOpts {
@@ -284,6 +287,8 @@ struct Client {
     input: Option<mpsc::UnboundedReceiver<String>>,
     /// Events that arrived while a question was open.
     held: VecDeque<Notification>,
+    /// What the next message starts.
+    command: Option<String>,
     session: String,
 }
 
@@ -360,6 +365,9 @@ impl Client {
     async fn turn(&mut self, m: Message, opts: &TurnOpts) -> Result<String> {
         let mut p = json!({"session_id": self.session});
         m.into_params(&mut p);
+        if let Some(name) = self.command.take().or_else(|| opts.command.clone()) {
+            p["command"] = json!(name);
+        }
         if let Some(schema) = opts.schema()? {
             p["output_schema"] = schema;
         }
@@ -939,7 +947,14 @@ impl Client {
                 }
                 continue;
             }
-            let m = Message { text: line, files: std::mem::take(&mut files) };
+            let mut m = Message { text: line, files: std::mem::take(&mut files) };
+            if let Some((name, rest)) = m.text.strip_prefix('/').map(|c| c.split_once(char::is_whitespace).unwrap_or((c, ""))) {
+                let l = self.call("command/list", json!({"session_id": self.session})).await.unwrap_or_default();
+                if l["commands"].as_array().into_iter().flatten().any(|c| c["name"] == name) {
+                    self.command = Some(name.into());
+                    m.text = rest.trim().into();
+                }
+            }
             if let Err(e) = self.turn(m, opts).await {
                 eprintln!("{}", self.term.red(&e.to_string()));
             }
@@ -1098,14 +1113,14 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
             anyhow!("{}", e.message)
         }
     })?;
-    let prompt = (!a.prompt.is_empty()).then(|| a.prompt.join(" "));
+    let prompt = (!a.prompt.is_empty() || a.opts.command.is_some()).then(|| a.prompt.join(" "));
     let copy = Told::new(&info);
     if a.opts.full() {
         return copy.after(full(common, (backend, rx), info, prompt, a.opts, false, files).await);
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
     // The full interface says by itself when a theme is gone.
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session: session.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session: session.clone() };
     c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
     // Show what config loaded, and what was skipped and why (CTX-8).
     if !a.opts.json {
@@ -1118,7 +1133,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
 async fn full(common: &Common, (backend, rx): (Backend, mpsc::UnboundedReceiver<Notification>), info: Value, prompt: Option<String>, opts: TurnOpts, resumed: bool, (reader, files): (Reader, Vec<AttachmentInput>)) -> Result<ExitCode> {
     let session = serde_json::from_value(info)?;
     let output_schema = opts.schema()?;
-    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, files, reader, approve_all: opts.approve_all, output_schema, resumed, data_dir: look::folder(common) }).await
+    tui::run(tui::Start { backend, rx, session, once: prompt.is_some(), prompt, files, reader, approve_all: opts.approve_all, output_schema, command: opts.command, resumed, data_dir: look::folder(common) }).await
 }
 
 async fn drain_startup(c: &mut Client) {
@@ -1177,6 +1192,7 @@ pub async fn find(backend: &Backend, session: String) -> Result<String> {
 
 /// `stewpot resume`.
 pub async fn resume(common: &Common, session: String, prompt: Option<String>, salvage: bool, opts: TurnOpts) -> Result<ExitCode> {
+    let prompt = prompt.or_else(|| opts.command.as_ref().map(|_| String::new()));
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let call = |method: &'static str, p: Value| {
         let backend = &backend;
@@ -1209,7 +1225,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     // A turn that is still running there is shown from its beginning.
     let running = backend.remote().and_then(|_| open_turn(&events)).filter(|_| prompt.is_none());
     let last = running.as_ref().map_or(events.last().map_or(0, |e| e.seq), |(_, seq)| seq - 1);
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session: id.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
     copy.after(drive(c, prompt, running.map(|r| r.0), opts, files).await)
 }
@@ -1230,7 +1246,7 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
     let files = opts.read_files(common, None)?;
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let id = find(&backend, session).await?;
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session: id.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session: id.clone() };
     let info = c.call("session/resume", json!({"session_id": id})).await?;
     let log = c.call("events/read", json!({"session_id": id})).await?;
     let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
@@ -1275,7 +1291,7 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
 /// `stewpot attempts`: show what attempts do until all of them ended.
 pub async fn follow_attempts(common: &Common, backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, all: &AttemptsInfo, approve_all: bool, quiet: bool) -> Result<()> {
     let session = all.attempts.first().map(|a| a.session.session_id.0.clone()).unwrap_or_default();
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), session };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session };
     c.follow_all(all, approve_all, quiet).await
 }
 

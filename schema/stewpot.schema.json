@@ -1745,6 +1745,89 @@
       ],
       "type": "object"
     },
+    "CommandFrom": {
+      "description": "Who wrote a command.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The user, for all projects.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "The project.",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "A plugin.",
+          "type": "string"
+        }
+      ]
+    },
+    "CommandInfo": {
+      "description": "A command that a session has.",
+      "properties": {
+        "description": {
+          "description": "What it does, in the words of who wrote it.",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/CommandFrom",
+          "description": "Who wrote it."
+        },
+        "hint": {
+          "description": "What can be typed after it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name, without the slash. That of a plugin starts with the plugin's.",
+          "type": "string"
+        },
+        "plugin": {
+          "description": "The plugin it is from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "from"
+      ],
+      "type": "object"
+    },
+    "CommandListParams": {
+      "description": "`command/list` parameters.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "CommandListResult": {
+      "description": "`command/list` result.",
+      "properties": {
+        "commands": {
+          "description": "By name.",
+          "items": {
+            "$ref": "#/$defs/CommandInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "type": "object"
+    },
     "ConfigExplainResult": {
       "description": "`config/explain` result (TOOL-14, XH-12).",
       "properties": {
@@ -8883,6 +8966,11 @@
           "const": "trigger",
           "description": "A trigger: schedule, timer, webhook.",
           "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "The text of a command that the user started and somebody else wrote.",
+          "type": "string"
         }
       ]
     },
@@ -12306,6 +12394,13 @@
           },
           "type": "array"
         },
+        "command": {
+          "description": "Start this command of `command/list` (PLG-13). `text` is then what goes after its name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "idempotency_key": {
           "description": "Idempotency key (PROTO-12).",
           "type": [
@@ -12468,6 +12563,11 @@
         {
           "const": "schedule",
           "description": "A schedule that was set up by a session that had read untrusted content.",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "Text of a plugin that the agent was given, such as a command of it.",
           "type": "string"
         },
         {
@@ -13333,6 +13433,17 @@
         "$ref": "#/$defs/ChangeListResult"
       },
       "scope": "manage_config"
+    },
+    "command/list": {
+      "about": "The commands made of a prompt that a session has. `turn/send` starts one.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/CommandListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CommandListResult"
+      },
+      "scope": "read_events"
     },
     "config/explain": {
       "about": "What a session loaded, from where, and what was left out.",

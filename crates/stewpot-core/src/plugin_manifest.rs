@@ -73,6 +73,13 @@ pub(crate) struct SettingToml {
     pub env: Option<String>,
 }
 
+/// `[themes.NAME]` and `[commands.NAME]`: what they are is in a file of the plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InFile {
+    pub file: String,
+}
+
 /// `[tools.NAME]`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +166,10 @@ pub(crate) struct ManifestV2 {
     pub mcp_servers: BTreeMap<String, ServerV2>,
     #[serde(default)]
     pub agents: BTreeMap<String, AgentDef>,
+    #[serde(default)]
+    pub themes: BTreeMap<String, InFile>,
+    #[serde(default)]
+    pub commands: BTreeMap<String, InFile>,
     #[serde(default)]
     pub deny: Vec<RuleSpec>,
 }
@@ -343,12 +354,44 @@ impl ManifestV2 {
         for (name, a) in &self.agents {
             crate::plugins::check_agent(name, a).map_err(|e| (format!("subagent {name}"), e))?;
         }
+        for (what, name, f) in self.themes.iter().map(|(n, f)| ("theme", n, f)).chain(self.commands.iter().map(|(n, f)| ("command", n, f))) {
+            let at = |e: &str| (format!("{what} {name}"), e.to_string());
+            if !crate::commands::is_name(name) {
+                return Err(at("its name must be of small letters, digits and -, at most 40"));
+            }
+            if f.file.is_empty() || !Path::new(&f.file).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                return Err(at("file must name a file inside the plugin"));
+            }
+        }
         for s in &self.skills {
             if !Path::new(s).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
                 return Err(("skills".into(), format!("{s} must be a folder inside the plugin")));
             }
         }
         Ok(())
+    }
+
+    /// Its themes and commands in `root`, one line each. One that cannot be used refuses the plugin, as whoever
+    /// wrote it can see that before anybody else does.
+    pub fn in_files(&self, root: &Path) -> Result<Vec<String>, PluginError> {
+        let mut out = vec![];
+        for (name, f) in &self.themes {
+            let of = crate::themes::Origin::Plugin { plugin: self.name.clone(), name: name.clone(), root: root.into() };
+            let t = crate::themes::load(&root.join(&f.file), &of).map_err(|e| err(format!("plugin {}: theme {name}: {e}", self.name)))?;
+            out.push(format!("theme {}.{name}: {}", self.name, t.info.name));
+        }
+        for (name, f) in &self.commands {
+            let (c, unused) = self.command(name, &root.join(&f.file)).map_err(|e| err(format!("plugin {}: command {name}: {e}", self.name)))?;
+            if !unused.is_empty() {
+                return Err(err(format!("plugin {}: command {name}: there is no {}", self.name, unused.join(", "))));
+            }
+            out.push(format!("command /{}: {}", c.info.name, c.info.description));
+        }
+        Ok(out)
+    }
+
+    fn command(&self, name: &str, file: &Path) -> Result<(crate::commands::Command, Vec<String>), String> {
+        crate::commands::load(file, (format!("{}.{name}", self.name), stewpot_protocol::CommandFrom::Plugin, Some(self.name.clone())))
     }
 
     /// The program itself is what the user approves, so nothing is filled into it.

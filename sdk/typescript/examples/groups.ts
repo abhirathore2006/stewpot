@@ -44,6 +44,9 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   for (const c of activity.calls) console.log(`${c.tool}: ${c.state} after ${c.ms} ms, ${c.decided?.source}`);
   for (const m of activity.modelCalls) console.log(m.model, m.usage.output_tokens, m.usage.cost_usd);
   for (const w of activity.waiting) console.log("waits for you:", w.text);
+  // -- commands
+  for (const c of (await session.commands.list()).commands) console.log(`/${c.name} ${c.hint ?? ""}: ${c.description}`);
+  // `client.sessions.send({ session_id, command: "release", text: "1.4" })` starts one.
   // -- files
   const { paths } = await session.files.find("notes");
   const file = await session.files.read({ path: paths[0]! });

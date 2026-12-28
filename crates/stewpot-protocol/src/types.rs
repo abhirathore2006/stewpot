@@ -91,6 +91,8 @@ pub enum Provenance {
     Hook,
     /// A trigger: schedule, timer, webhook.
     Trigger,
+    /// The text of a command that the user started and somebody else wrote.
+    Command,
 }
 
 impl Provenance {
@@ -143,6 +145,8 @@ pub enum UntrustedKind {
     Session,
     /// A schedule that was set up by a session that had read untrusted content.
     Schedule,
+    /// Text of a plugin that the agent was given, such as a command of it.
+    Plugin,
     /// All that an external agent says and reports.
     Agent,
     /// A PDF, or with a setting a picture, that the user attached to a message.
@@ -176,6 +180,7 @@ impl std::fmt::Display for UntrustedSource {
             UntrustedKind::File => write!(f, "the file {n}, changed after untrusted content was read"),
             UntrustedKind::Session => write!(f, "session {n}, which had read some"),
             UntrustedKind::Schedule => write!(f, "the schedule {n}, set up after untrusted content was read"),
+            UntrustedKind::Plugin => write!(f, "the plugin {n}"),
             UntrustedKind::Agent => write!(f, "the external agent {n}"),
             UntrustedKind::Attachment => write!(f, "the attached file {n}"),
             UntrustedKind::PullRequest => write!(f, "checks of the pull request {n}"),

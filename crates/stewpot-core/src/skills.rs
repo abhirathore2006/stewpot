@@ -341,6 +341,16 @@ pub(crate) fn refused(cfg: &LoadedConfig, closed: &crate::sandbox::SandboxProfil
     [file, canon].iter().any(|p| crate::tool::denied(closed, p, false)).then_some("a deny rule closes it")
 }
 
+/// The same for a command, which has to be in the project whose folder of commands `dir` is.
+pub(crate) fn refused_command(cfg: &LoadedConfig, closed: &crate::sandbox::SandboxProfile, dir: &Path, file: &Path, canon: &Path) -> Option<&'static str> {
+    let own = cfg.command_dirs.iter().any(|(origin, d)| d == dir && origin == "user");
+    let top = dir.parent().and_then(Path::parent).filter(|_| !own)?;
+    if !canon.starts_with(crate::paths::normalize(top)) {
+        return Some("it is a link that leads out of the project");
+    }
+    [file, canon].iter().any(|p| crate::tool::denied(closed, p, false)).then_some("a deny rule closes it")
+}
+
 /// Which skill folders to collect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirStage {
@@ -362,11 +372,13 @@ pub fn collect_dirs(out: &mut LoadedConfig, sources: &[ConfigSource], env: &Plan
                     ConfigSource::Project if trust.is_trusted(&ws) => {
                         out.skill_dirs.push(("project".into(), ws.join(".stewpot/skills")));
                         out.project_skills.push((ws.join(".stewpot/skills"), ws.clone()));
+                        out.command_dirs.push(("project".into(), ws.join(".stewpot/commands")));
                     }
                     ConfigSource::Folder { path } => {
                         let p = crate::paths::normalize(Path::new(path));
                         if trust.is_trusted(&p) {
                             out.skill_dirs.push((format!("folder:{}", p.display()), p.join(".stewpot/skills")));
+                            out.command_dirs.push((format!("folder:{}", p.display()), p.join(".stewpot/commands")));
                             out.project_skills.push((p.join(".stewpot/skills"), p));
                         }
                     }
@@ -374,7 +386,9 @@ pub fn collect_dirs(out: &mut LoadedConfig, sources: &[ConfigSource], env: &Plan
                 }
             }
             if sources.iter().any(|s| matches!(s, ConfigSource::User)) {
-                out.skill_dirs.push(("user".into(), stewpot_protocol::folders::config_dir(data_dir).join("skills")));
+                let own = stewpot_protocol::folders::config_dir(data_dir);
+                out.skill_dirs.push(("user".into(), own.join("skills")));
+                out.command_dirs.push(("user".into(), own.join("commands")));
             }
         }
         DirStage::Imports => {

@@ -266,6 +266,35 @@ impl Changes<'_> {
     }
 }
 
+/// `client.commands()`
+#[derive(Clone, Copy, Debug)]
+pub struct Commands<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Commands<'_> {
+    /// The commands made of a prompt that a session has. `turn/send` starts one.
+    /// `command/list`, needs the `read_events` scope.
+    pub async fn list(&self, session_id: &p::SessionId) -> Result<p::CommandListResult, Error> {
+        self.client.ask("command/list", json!({"session_id": session_id})).await
+    }
+}
+
+/// `session.commands()`
+#[derive(Clone, Copy, Debug)]
+pub struct SessionCommands<'a> {
+    client: &'a Client,
+    id: &'a p::SessionId,
+}
+
+impl SessionCommands<'_> {
+    /// The commands made of a prompt that a session has. `turn/send` starts one.
+    /// `command/list`, needs the `read_events` scope.
+    pub async fn list(&self) -> Result<p::CommandListResult, Error> {
+        self.client.ask("command/list", json!({"session_id": self.id})).await
+    }
+}
+
 /// `client.config()`
 #[derive(Clone, Copy, Debug)]
 pub struct Config<'a> {
@@ -1223,6 +1252,11 @@ impl Client {
         Changes { client: self }
     }
 
+    /// The functions about commands.
+    pub fn commands(&self) -> Commands<'_> {
+        Commands { client: self }
+    }
+
     /// The functions about config.
     pub fn config(&self) -> Config<'_> {
         Config { client: self }
@@ -1393,6 +1427,11 @@ impl Session {
     /// The functions about attempts of this session.
     pub fn attempts(&self) -> SessionAttempts<'_> {
         SessionAttempts { client: self.client(), id: self.id() }
+    }
+
+    /// The functions about commands of this session.
+    pub fn commands(&self) -> SessionCommands<'_> {
+        SessionCommands { client: self.client(), id: self.id() }
     }
 
     /// The functions about config of this session.
@@ -1680,6 +1719,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("attempt/list", "attempts.list", None),
     ("attempt/start", "attempts.start", None),
     ("change/list", "changes.list", None),
+    ("command/list", "commands.list", Some("commands.list")),
     ("config/explain", "config.explain", Some("config.explain")),
     ("config/get", "config.get", Some("config.get")),
     ("context/get", "context.get", Some("context.get")),

@@ -652,6 +652,38 @@ export interface ClientInfo {
   version: string;
 }
 
+/** Who wrote a command. */
+export type CommandFrom =
+  | "user" // The user, for all projects.
+  | "project" // The project.
+  | "plugin"; // A plugin.
+
+/** A command that a session has. */
+export interface CommandInfo {
+  /** Its name, without the slash. That of a plugin starts with the plugin's. */
+  name: string;
+  /** What it does, in the words of who wrote it. */
+  description: string;
+  /** Who wrote it. */
+  from: CommandFrom;
+  /** What can be typed after it. */
+  hint?: string;
+  /** The plugin it is from. */
+  plugin?: string | null;
+}
+
+/** `command/list` parameters. */
+export interface CommandListParams {
+  /** Session. */
+  session_id: SessionId;
+}
+
+/** `command/list` result. */
+export interface CommandListResult {
+  /** By name. */
+  commands: CommandInfo[];
+}
+
 /** `config/explain` result (TOOL-14, XH-12). */
 export interface ConfigExplainResult {
   /** Each loaded item and its origin. */
@@ -3394,7 +3426,8 @@ export type Provenance =
   | "other_session" // A message from another session or agent.
   | "imported_config" // Configuration imported from another harness.
   | "hook" // Added by a hook.
-  | "trigger"; // A trigger: schedule, timer, webhook.
+  | "trigger" // A trigger: schedule, timer, webhook.
+  | "command"; // The text of a command that the user started and somebody else wrote.
 
 /** A browser that gets notifications while the web app is closed. */
 export interface PushDevice {
@@ -4714,6 +4747,8 @@ export interface TurnSendParams {
   text: string;
   /** Pictures and PDFs that go with it (ATT-1). */
   attachments?: AttachmentInput[];
+  /** Start this command of `command/list` (PLG-13). `text` is then what goes after its name. */
+  command?: string | null;
   /** Idempotency key (PROTO-12). */
   idempotency_key?: string | null;
   /** JSON Schema the final answer must match (SDK-7). */
@@ -4769,6 +4804,7 @@ export type UntrustedKind =
   | "file" // A file changed by a session that had read untrusted content.
   | "session" // Another session that had read untrusted content.
   | "schedule" // A schedule that was set up by a session that had read untrusted content.
+  | "plugin" // Text of a plugin that the agent was given, such as a command of it.
   | "agent" // All that an external agent says and reports.
   | "attachment" // A PDF, or with a setting a picture, that the user attached to a message.
   | "pull_request"; // Names and logs of the checks of a pull request.
@@ -4984,6 +5020,7 @@ export interface Methods {
   "attempt/list": { params: AttemptListParams; result: AttemptListResult };
   "attempt/start": { params: AttemptStartParams & IdempotencyKey; result: AttemptsInfo };
   "change/list": { params: ChangeListParams; result: ChangeListResult };
+  "command/list": { params: CommandListParams; result: CommandListResult };
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "context/get": { params: SessionRef; result: ContextGetResult };
@@ -5103,6 +5140,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "attempt/list": "read_events",
   "attempt/start": "send_turns",
   "change/list": "manage_config",
+  "command/list": "read_events",
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "context/get": "read_events",

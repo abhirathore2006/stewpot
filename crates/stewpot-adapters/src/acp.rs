@@ -45,7 +45,7 @@ use stewpot_core::attachments::{of_event, told};
 use stewpot_core::{paths::normalize, ClientCtx, Engine};
 use stewpot_protocol::limits::{json_depth, Limits};
 use stewpot_protocol::{
-    ApprovalDecision, AttachmentInput, ErrorCode, Event, EventKind, McpServerSpec, Mode, ParentKind, RpcError, Scope, SessionId, SessionInfo,
+    ApprovalDecision, AttachmentInput, CommandInfo, CommandListResult, ErrorCode, Event, EventKind, McpServerSpec, Mode, ParentKind, RpcError, Scope, SessionId, SessionInfo,
     SessionListResult, ToolOutcome, TurnSendResult,
 };
 use stewpot_server::{FrameReader, Inbound, LineReader};
@@ -110,6 +110,8 @@ pub mod update {
     pub const CURRENT_MODE_UPDATE: &str = "current_mode_update";
     /// A configuration option changed.
     pub const CONFIG_OPTION_UPDATE: &str = "config_option_update";
+    /// The commands that a prompt can start with, as `/name`.
+    pub const AVAILABLE_COMMANDS_UPDATE: &str = "available_commands_update";
 }
 
 /// Field names used on the wire.
@@ -393,8 +395,15 @@ impl Conn {
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let conn = self.clone();
                 tasks.spawn(async move {
+                    let opened = params.get(field::SESSION_ID).and_then(Value::as_str).map(String::from);
+                    let mut commands = None;
                     let reply = match conn.clone().handle_request(&m, params).await {
-                        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                        Ok(result) => {
+                            if [method::SESSION_NEW, method::SESSION_LOAD, method::SESSION_RESUME].contains(&m.as_str()) {
+                                commands = result.get(field::SESSION_ID).and_then(Value::as_str).map(String::from).or(opened);
+                            }
+                            json!({"jsonrpc": "2.0", "id": id, "result": result})
+                        }
                         Err(e) => {
                             let mut err = json!({"code": e.code, "message": e.message});
                             if let Some(d) = e.data {
@@ -404,6 +413,10 @@ impl Conn {
                         }
                     };
                     conn.send(reply);
+                    // Only now does the editor know the session.
+                    if let Some(id) = commands {
+                        conn.tell_commands(&SessionId(id)).await;
+                    }
                 });
             }
             (Some(m), None) => {
@@ -807,8 +820,13 @@ impl Conn {
         let mut rx = s.events.lock().await;
         while rx.try_recv().is_ok() {}
         s.cancelled.store(false, Ordering::SeqCst);
-        let turn: TurnSendResult =
-            common::call(&self.engine, &self.ctx, "turn/send", json!({"session_id": s.id, "text": text, "attachments": files})).await?;
+        let mut p = json!({"session_id": s.id, "text": text, "attachments": files});
+        if let Some((name, rest)) = text.strip_prefix('/').map(|c| c.split_once(char::is_whitespace).unwrap_or((c, ""))) {
+            if self.commands(&s.id).await.iter().any(|c| c.name == name) {
+                (p["command"], p["text"]) = (json!(name), json!(rest.trim()));
+            }
+        }
+        let turn: TurnSendResult = common::call(&self.engine, &self.ctx, "turn/send", p).await?;
         let mut mapper = AcpMapper::new(&s.workspace);
         let mut last_error: Option<String> = None;
         loop {
@@ -862,6 +880,26 @@ impl Conn {
             for u in mapper.map(&ev) {
                 self.notify_update(&s.id, u);
             }
+        }
+    }
+
+    /// The session's commands that are made of a prompt.
+    async fn commands(&self, id: &SessionId) -> Vec<CommandInfo> {
+        let r: Result<CommandListResult, _> = common::call(&self.engine, &self.ctx, "command/list", json!({"session_id": id})).await;
+        r.map(|r| r.commands).unwrap_or_default()
+    }
+
+    async fn tell_commands(&self, id: &SessionId) {
+        let one = |c: &CommandInfo| {
+            let mut v = json!({"name": c.name, "description": c.description});
+            if !c.hint.is_empty() {
+                v["input"] = json!({"hint": c.hint});
+            }
+            v
+        };
+        let all: Vec<Value> = self.commands(id).await.iter().map(one).collect();
+        if !all.is_empty() {
+            self.notify_update(id, json!({field::SESSION_UPDATE: update::AVAILABLE_COMMANDS_UPDATE, "availableCommands": all}));
         }
     }
 

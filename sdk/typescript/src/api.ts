@@ -14,6 +14,7 @@ import type {
   AttemptListResult,
   AttemptsInfo,
   ChangeListResult,
+  CommandListResult,
   ConfigExplainResult,
   ConfigGetResult,
   ContextGetResult,
@@ -363,6 +364,35 @@ export class Changes {
    */
   async list(params: Methods["change/list"]["params"] = {}): Promise<ChangeListResult> {
     return this.client.request("change/list", params);
+  }
+}
+
+/** `client.commands` */
+export class Commands {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * The commands made of a prompt that a session has. `turn/send` starts one.
+   * `command/list`, needs the `read_events` scope.
+   */
+  async list(params: Methods["command/list"]["params"] | string): Promise<CommandListResult> {
+    return this.client.request("command/list", (typeof params === "string" ? { session_id: params } : params) as Methods["command/list"]["params"]);
+  }
+}
+
+/** `session.commands` */
+export class SessionCommands {
+  constructor(
+    private readonly client: Caller,
+    private readonly id: string,
+  ) {}
+
+  /**
+   * The commands made of a prompt that a session has. `turn/send` starts one.
+   * `command/list`, needs the `read_events` scope.
+   */
+  async list(): Promise<CommandListResult> {
+    return this.client.request("command/list", { session_id: this.id });
   }
 }
 
@@ -1393,6 +1423,7 @@ export abstract class ClientApi implements Caller {
   readonly attachments: Attachments = new Attachments(this);
   readonly attempts: Attempts = new Attempts(this);
   readonly changes: Changes = new Changes(this);
+  readonly commands: Commands = new Commands(this);
   readonly config: Config = new Config(this);
   readonly context: Context = new Context(this);
   readonly copies: Copies = new Copies(this);
@@ -1433,6 +1464,7 @@ export abstract class SessionApi {
   readonly approvals: SessionApprovals;
   readonly attachments: SessionAttachments;
   readonly attempts: SessionAttempts;
+  readonly commands: SessionCommands;
   readonly config: SessionConfig;
   readonly context: SessionContext;
   readonly files: SessionFiles;
@@ -1451,6 +1483,7 @@ export abstract class SessionApi {
     this.approvals = new SessionApprovals(client, id);
     this.attachments = new SessionAttachments(client, id);
     this.attempts = new SessionAttempts(client, id);
+    this.commands = new SessionCommands(client, id);
     this.config = new SessionConfig(client, id);
     this.context = new SessionContext(client, id);
     this.files = new SessionFiles(client, id);
@@ -1539,6 +1572,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "attempt/list": { client: "attempts.list" },
   "attempt/start": { client: "attempts.start" },
   "change/list": { client: "changes.list" },
+  "command/list": { client: "commands.list", session: "commands.list" },
   "config/explain": { client: "config.explain", session: "config.explain" },
   "config/get": { client: "config.get", session: "config.get" },
   "context/get": { client: "context.get", session: "context.get" },

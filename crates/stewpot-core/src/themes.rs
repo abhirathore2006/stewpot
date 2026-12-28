@@ -117,6 +117,16 @@ pub enum Origin {
     },
 }
 
+impl Origin {
+    /// The ID that a plugin's theme has.
+    fn shown(&self) -> String {
+        match self {
+            Origin::User => String::new(),
+            Origin::Plugin { plugin, name, .. } => format!("{plugin}.{name}"),
+        }
+    }
+}
+
 /// A theme that can be read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -148,7 +158,7 @@ pub fn folder(data_dir: &Path) -> PathBuf {
     stewpot_protocol::folders::config_dir(data_dir).join("themes")
 }
 
-/// Read and check the theme in `file`. For the user's files, and for a plugin once its manifest names themes.
+/// Read and check the theme in `file`. For the user's files and those of plugins.
 pub fn load(file: &Path, origin: &Origin) -> Result<Theme, Refused> {
     let (id, plugin, root) = match origin {
         Origin::User => {
@@ -176,8 +186,20 @@ pub fn load(file: &Path, origin: &Origin) -> Result<Theme, Refused> {
     Ok(theme)
 }
 
-/// Every theme that can be chosen. Those of plugins join here.
-pub fn list(folder: &Path) -> ThemeListResult {
+/// Every theme that can be chosen: the built-in ones, those of the user, and those of plugins that are on and that
+/// the administrator lets be used.
+pub fn list(data_dir: &Path, admin: &crate::admin::Place) -> ThemeListResult {
+    let mut out = own(&folder(data_dir));
+    for (origin, file) in crate::plugins::theme_files(data_dir, admin) {
+        match load(&file, &origin) {
+            Ok(t) => out.themes.push(t.info),
+            Err(e) => out.refused.push(ThemeRefused { file: origin.shown(), why: e.to_string() }),
+        }
+    }
+    out
+}
+
+fn own(folder: &Path) -> ThemeListResult {
     let mut out = ThemeListResult { themes: BUILT_IN.iter().filter_map(|b| built_in(b.0)).map(|t| t.info).collect(), refused: vec![] };
     let files = match files(folder) {
         Ok(f) => f,
@@ -196,10 +218,18 @@ pub fn list(folder: &Path) -> ThemeListResult {
 }
 
 /// One theme by its ID.
-pub fn get(folder: &Path, id: &str) -> Result<Theme, Refused> {
+pub fn get(data_dir: &Path, admin: &crate::admin::Place, id: &str) -> Result<Theme, Refused> {
     if let Some(t) = built_in(id) {
         return Ok(t);
     }
+    if id.contains('.') {
+        let of = crate::plugins::theme_files(data_dir, admin).into_iter().find(|(o, _)| o.shown() == id);
+        return of.map_or_else(|| Err(Refused::Gone(shown(id, 120))), |(o, f)| load(&f, &o));
+    }
+    get_own(&folder(data_dir), id)
+}
+
+fn get_own(folder: &Path, id: &str) -> Result<Theme, Refused> {
     // An ID comes from a client, and must not become a path.
     if !is_id(id) {
         return Err(Refused::Gone(shown(id, 60)));

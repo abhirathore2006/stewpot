@@ -301,13 +301,23 @@ impl Session {
 
     /// Start a turn with pictures and PDFs, which [`attachment`] makes (ATT-1).
     pub async fn send_with(&self, text: impl Into<String>, attachments: Vec<AttachmentInput>, output_schema: Option<Value>) -> Result<TurnSendResult, Error> {
+        self.start(text.into(), None, attachments, output_schema).await
+    }
+
+    /// Start a turn with a command of the session and what goes after its name (PLG-13).
+    pub async fn send_command(&self, name: impl Into<String>, text: impl Into<String>) -> Result<TurnSendResult, Error> {
+        self.start(text.into(), Some(name.into()), vec![], None).await
+    }
+
+    async fn start(&self, text: String, command: Option<String>, attachments: Vec<AttachmentInput>, output_schema: Option<Value>) -> Result<TurnSendResult, Error> {
         self.client
             .call::<TurnSend>(TurnSendParams {
                 session_id: self.id().clone(),
-                text: text.into(),
+                text,
                 output_schema,
                 idempotency_key: None,
                 attachments,
+                command,
             })
             .await
     }

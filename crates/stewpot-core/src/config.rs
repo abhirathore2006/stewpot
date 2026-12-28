@@ -785,6 +785,12 @@ pub struct LoadedConfig {
     pub skill_dirs: Vec<(String, PathBuf)>,
     /// Those of them that belong to a project, with the top of that.
     pub project_skills: Vec<(PathBuf, PathBuf)>,
+    /// Folders with commands, with their origin (PLG-13).
+    pub command_dirs: Vec<(String, PathBuf)>,
+    /// Commands of plugins: the plugin, the name and the file.
+    pub command_files: Vec<(String, String, PathBuf)>,
+    /// Commands found for the session.
+    pub commands: Vec<crate::commands::Command>,
     /// Skill names disabled by any layer.
     pub disabled_skills: Vec<String>,
     /// Plugin names disabled by any layer (PLG-4).

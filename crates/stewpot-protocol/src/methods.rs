@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
 use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
 use crate::changes::{ChangeListParams, ChangeListResult};
+use crate::commands::{CommandListParams, CommandListResult};
 use crate::plugins::PluginListResult;
 use crate::content::Usage;
 use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
@@ -898,6 +899,9 @@ pub struct TurnSendParams {
     /// Pictures and PDFs that go with it (ATT-1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentInput>,
+    /// Start this command of `command/list` (PLG-13). `text` is then what goes after its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// `turn/send` result.
@@ -2829,6 +2833,7 @@ methods! {
     PluginList = "plugin/list", Some(Scope::ManageConfig), Empty => PluginListResult;
     TelemetryGet = "telemetry/get", Some(Scope::ManageConfig), Empty => TelemetryGetResult;
     FlagsList = "flags/list", Some(Scope::ReadEvents), Empty => FlagsListResult;
+    CommandList = "command/list", Some(Scope::ReadEvents), CommandListParams => CommandListResult;
     ThemeList = "theme/list", Some(Scope::ReadEvents), Empty => ThemeListResult;
     ThemeGet = "theme/get", Some(Scope::ReadEvents), ThemeGetParams => ThemeGetResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;

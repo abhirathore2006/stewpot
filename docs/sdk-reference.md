@@ -367,6 +367,14 @@ for c in client.changes().list(ChangeListParams { limit: Some(20) }).await?.chan
 
 Returns `ChangeListResult`: `changes`, `more`.
 
+## commands
+
+**`client.commands.list`, `session.commands.list`**: The commands made of a prompt that a session has. `turn/send` starts one. Needs `read_events`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+
+Returns `CommandListResult`: `commands`.
+
 ## config
 
 ```ts
@@ -1309,6 +1317,7 @@ Returns nothing.
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `text`, text: User message.
 - `attachments`, list of `AttachmentInput`, may be left out: Pictures and PDFs that go with it (ATT-1).
+- `command`, text, may be left out: Start this command of `command/list` (PLG-13). `text` is then what goes after its name.
 - `output_schema`, any JSON, may be left out: JSON Schema the final answer must match (SDK-7).
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 

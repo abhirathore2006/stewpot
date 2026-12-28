@@ -133,6 +133,36 @@ fn select(option: &'static str) -> impl FnMut(&Value) -> Option<Value> {
     }
 }
 
+/// An editor lists the commands made of a prompt, and one that it sends is started (PLG-13).
+#[tokio::test]
+async fn an_editor_sees_the_commands_and_starts_one() {
+    let model = Scripted::new(vec![Message::assistant_text("Released.")]);
+    let env = env(model);
+    let commands = env.data.join("commands");
+    std::fs::create_dir_all(&commands).unwrap();
+    std::fs::write(commands.join("release.md"), "---\ndescription: Makes a release\nargument-hint: VERSION\n---\nRelease $1 now.\n").unwrap();
+    // Only when whoever starts the adapter wants the config.
+    let mut cfg = AcpConfig { operator_enabled: true, ..Default::default() };
+    let limits = common::env(Scripted::new(vec![]));
+    std::fs::create_dir_all(limits.data.join("commands")).unwrap();
+    std::fs::copy(commands.join("release.md"), limits.data.join("commands/release.md")).unwrap();
+    let mut without = connect(limits, cfg.clone());
+    let sid = without.init_and_new().await;
+    let (_, notes) = without.request("session/load", json!({"sessionId": sid, "cwd": without.ws(), "mcpServers": []}), |_| None, |_| vec![]).await;
+    assert!(notes.is_empty(), "{notes:?}");
+    cfg.session.config = true;
+    let mut ed = connect(env, cfg);
+    let sid = ed.init_and_new().await;
+    let told = ed.recv().await;
+    assert_eq!(told["params"]["sessionId"], json!(sid));
+    assert_eq!(updates(&[told])[0], json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "release", "description": "Makes a release", "input": {"hint": "VERSION"}}]}));
+    let (r, _) = ed.request("session/prompt", json!({"sessionId": sid, "prompt": [{"type": "text", "text": "/release 1.4"}]}), |_| None, |_| vec![]).await;
+    assert_eq!(r["result"]["stopReason"], "end_turn", "{r}");
+    let (_, notes) = ed.request("session/load", json!({"sessionId": sid, "cwd": ed.ws(), "mcpServers": []}), |_| None, |_| vec![]).await;
+    let said = serde_json::to_string(&updates(&notes)).unwrap();
+    assert!(said.contains("/release 1.4") && said.contains("Release 1.4 now."), "{said}");
+}
+
 #[tokio::test]
 async fn prompt_streams_updates_and_permission_round_trip() {
     let model = Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("It says hello.")]);

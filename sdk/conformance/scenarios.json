@@ -11,6 +11,9 @@
       ],
       "steps": [
         {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "mode": "manual", "name": "garden"}, "get": {"name": "garden", "mode": "manual", "state": "idle"}, "keep": {"session": "session_id"}},
+        {"do": "session.commands.list", "get": {"commands": []}},
+        {"do": "client.commands.list", "with": "$session", "get": {"commands": []}},
+        {"do": "client.sessions.send", "with": {"session_id": "$session", "command": "release", "text": "1.4"}, "fails": "not_found"},
         {"do": "session.send", "with": "change it", "get": {"turn_id": "~turn_"}},
         {"wait": "approval.requested", "get": {"tool": "core.edit"}, "keep": {"request": "request_id"}},
         {"do": "client.approvals.list", "get": {"approvals": [{"request_id": "$request", "session_id": "$session", "tool": "core.edit"}]}},

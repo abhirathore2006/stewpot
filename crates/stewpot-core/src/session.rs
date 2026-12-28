@@ -574,7 +574,7 @@ impl Session {
         self.enqueue(text, from, None, false, true, None, vec![]);
     }
 
-    /// Add an event for the turn that is about to start.
+    /// Add an event or the text of a command for the turn that is about to start.
     pub(crate) fn queue_event(&self, text: String, from: Provenance) {
         self.enqueue(text, from, None, true, false, None, vec![]);
     }
@@ -594,7 +594,7 @@ impl Session {
     fn enqueue(&self, mut text: String, from: Provenance, client: Option<String>, event: bool, passing: bool, data: Option<String>, attachments: Vec<stewpot_protocol::Attachment>) {
         // Here and not when it is logged: after a crash the two are compared. Messages were counted
         // when they were received.
-        text = match event || from == Provenance::OtherSession {
+        text = match event && from == Provenance::Trigger || from == Provenance::OtherSession {
             true => self.mask.at(MaskPlace::Stored).text(&text).into_owned(),
             false => self.clean(&text),
         };
