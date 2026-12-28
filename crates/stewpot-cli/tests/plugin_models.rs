@@ -1,4 +1,6 @@
 //! Model providers that a plugin brings without code (PLG-14, PLG-11): a real server here speaks for them.
+// The administrator's file of a test counts only where others cannot change its folder, as in `admin.rs`.
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;

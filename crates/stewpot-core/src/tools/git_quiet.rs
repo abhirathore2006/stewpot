@@ -26,9 +26,15 @@ const SECTIONS: &[&str] = &[
     "alias", "http",
 ];
 
+/// Where a path really is. Links are followed as the system does it: `link/..` is not where it seems to be. Windows puts
+/// something before a whole path, which goes again.
+fn real(p: PathBuf) -> Option<PathBuf> {
+    std::fs::canonicalize(p).ok().map(|p| crate::paths::normalize(&p))
+}
+
 /// Whether Git, started in `dir`, starts no program of a repository.
 pub(super) fn is_quiet(dir: &Path) -> bool {
-    std::fs::canonicalize(dir).is_ok_and(|d| found(&d, &mut 0))
+    real(dir.to_path_buf()).is_some_and(|d| found(&d, &mut 0))
 }
 
 /// Look for the repository as Git does, from `dir` up.
@@ -69,8 +75,6 @@ fn repository(top: &Path, git: &Path, seen: &mut usize) -> bool {
 
 /// `None` as soon as something could start a program, or cannot be told.
 fn checked(top: &Path, git: &Path, seen: &mut usize) -> Option<()> {
-    // Links are followed as the system does it: `link/..` is not where it seems to be.
-    let real = |p: PathBuf| std::fs::canonicalize(p).ok();
     let own = real(if git.is_dir() { git.to_path_buf() } else { top.join(text(git)?.strip_prefix("gitdir: ")?.trim_end_matches(['\n', '\r'])) })?;
     let common = match text(&own.join("commondir"))?.trim_end_matches(['\n', '\r']) {
         "" => own.clone(),
@@ -141,7 +145,7 @@ fn checked(top: &Path, git: &Path, seen: &mut usize) -> Option<()> {
         for sub in submodules(&read(&index, MAX_INDEX)?, if long { 32 } else { 20 })? {
             let at = top.join(sub);
             let git = at.join(".git");
-            if git.symlink_metadata().is_ok() && !repository(&std::fs::canonicalize(&at).ok()?, &git, seen) {
+            if git.symlink_metadata().is_ok() && !repository(&real(at)?, &git, seen) {
                 return None;
             }
         }

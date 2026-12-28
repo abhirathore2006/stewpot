@@ -93,7 +93,8 @@ pub(crate) fn discover(cfg: &LoadedConfig, refused: &dyn Fn(&Path, &Path, &Path)
             } else if found.contains_key(&name) {
                 Err("you have a command with this name already".into())
             } else {
-                let canon = f.canonicalize().map_err(|e| format!("it cannot be read: {e}"));
+                // Windows puts something before a whole path.
+                let canon = f.canonicalize().map(|c| crate::paths::normalize(&c)).map_err(|e| format!("it cannot be read: {e}"));
                 canon.and_then(|c| refused(dir, &f, &c).map_or_else(|| load(&c, (name.clone(), from, None)), |why| Err(why.into())))
             };
             match made {
