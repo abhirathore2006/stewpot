@@ -19,9 +19,21 @@ const MAX_ENTRIES: usize = 10_000;
 /// Settings that start a program, load a library, or decide who the server is.
 const STARTS: &[&str] = &["proxycommand", "localcommand", "knownhostscommand", "match", "pkcs11provider", "securitykeyprovider", "xauthlocation", "smartcarddevice", "userknownhostsfile", "globalknownhostsfile"];
 
+/// Whether a command starts ssh itself, perhaps with `NAME=value` before it. Then it knows our options.
+pub(super) fn is_ssh(command: &str) -> bool {
+    let name = |w: &str| w.split_once('=').is_some_and(|(n, _)| !n.is_empty() && !n.starts_with(|c: char| c.is_ascii_digit()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    words(command).iter().find(|w| !name(w)).is_some_and(|w| Path::new(w).file_name().is_some_and(|n| n == "ssh"))
+}
+
+/// Whether options at the end of a command are certain to reach ssh: with more for the shell in it, what
+/// is at the end can belong to something else.
+fn sure(command: &str) -> bool {
+    is_ssh(command) && !command.contains([';', '|', '&', '(', ')', '<', '>', '`', '#', '$', '\\', '\n'])
+}
+
 /// What is wrong with the settings that ssh reads. `command` is the user's own command for it.
 pub(super) fn wrong(command: Option<&str>, home: &Path, theirs: &Theirs, path: &OsStr) -> Option<String> {
-    let mut r = Reader { home, theirs, path, files: 0, entries: 0 };
+    let mut r = Reader { home, theirs, path, sockets: command.is_some_and(|c| !sure(c)), files: 0, entries: 0 };
     let own = home.join(".ssh");
     let given = words(command.unwrap_or_default());
     // Such a file stands in for the usual ones.
@@ -37,6 +49,8 @@ struct Reader<'a> {
     home: &'a Path,
     theirs: &'a Theirs,
     path: &'a OsStr,
+    /// It may use a connection that is open, so where the sockets are counts.
+    sockets: bool,
     files: usize,
     entries: usize,
 }
@@ -79,6 +93,8 @@ impl Reader<'_> {
                 for p in words(rest) {
                     self.follow(&p, base, deep + 1)?;
                 }
+            } else if key == "controlpath" && self.sockets {
+                self.socket(&words(rest).into_iter().next().unwrap_or_default(), file)?;
             } else if STARTS.contains(&key.as_str()) {
                 if let Some(at) = self.theirs.named(rest, self.home).or_else(|| self.theirs.started(rest, self.path)) {
                     return Err(format!("{} in {} leads to a program or file of an agent: {at}", file_shown(&key), file_shown(&file.display().to_string())));
@@ -86,6 +102,21 @@ impl Reader<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Who can make the socket can play the server. Signs such as `%h` are fine in the name of the socket
+    /// itself; before that they could lead anywhere.
+    fn socket(&self, given: &str, file: &Path) -> Result<(), String> {
+        if given.is_empty() || given.eq_ignore_ascii_case("none") {
+            return Ok(());
+        }
+        let no = |why: String| Err(format!("ControlPath in {} {why}, and your core.sshCommand is none that Stewpot can keep from using it. With one that begins with ssh, or with `ControlPath none`, it works", file_shown(&file.display().to_string())));
+        let at = ["~/", "%d/", "${HOME}/"].iter().find_map(|h| given.strip_prefix(h)).map_or_else(|| PathBuf::from(given), |rest| self.home.join(rest));
+        let folder = at.parent().unwrap_or(&at).to_string_lossy().into_owned();
+        if !at.is_absolute() || at.to_string_lossy().contains("${") || folder.contains('%') {
+            return no(format!("is {}, and it is not known where that is", file_shown(given)));
+        }
+        self.theirs.has(&at).map_or(Ok(()), |why| no(format!("is {}", self.theirs.says(&at, why))))
     }
 
     /// Look through all files that a name in an `Include` stands for.
