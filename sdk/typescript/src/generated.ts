@@ -558,6 +558,7 @@ export type ChangeAction =
   | "updated" // Installed over another version of itself.
   | "enabled" // Turned on.
   | "disabled" // Turned off.
+  | "configured" // A setting of it was changed.
   | "removed" // Removed.
   | "approved" // Approved.
   | "revoked"; // An approval was taken back.
@@ -3301,8 +3302,12 @@ export interface PluginInfo {
   installed_at?: string;
   /** Why it does not load, although it is on. */
   problem?: string | null;
+  /** What can be set for it. */
+  settings?: PluginSetting[];
   /** What of it is not used, and why. */
   unused?: string[];
+  /** It sees what is said in sessions, and can send something out. */
+  warning?: string | null;
 }
 
 /** `plugin/list` result. */
@@ -3310,6 +3315,35 @@ export interface PluginListResult {
   /** By name. */
   plugins: PluginInfo[];
 }
+
+/** A setting that a plugin has (PLG-17). */
+export interface PluginSetting {
+  /** Its name. */
+  name: string;
+  /** Its kind. */
+  kind: PluginSettingKind;
+  /** What it is for, in the plugin's words. */
+  about: string;
+  /** Whether the user set it. A secret is not set any more when it would now go elsewhere. */
+  set: boolean;
+  /** What uses it does not load before it is set. */
+  needed: boolean;
+  /** For a secret: where it goes. */
+  goes_to?: string[];
+  /** For a choice: the words. */
+  options?: string[];
+  /** What counts now. Never there for a secret. */
+  value?: unknown;
+}
+
+/** Kind of a plugin's setting. */
+export type PluginSettingKind =
+  | "text" // One line of text.
+  | "number" // A number.
+  | "switch" // On or off.
+  | "choice" // One of some words.
+  | "host" // Name of a server. Who sets it lets the plugin contact it.
+  | "secret"; // A key. Stewpot adds it to requests to certain hosts, and the plugin does not get it.
 
 /** A hypothetical call for `policy/explain` (POL-20). */
 export interface PolicyExplainParams {

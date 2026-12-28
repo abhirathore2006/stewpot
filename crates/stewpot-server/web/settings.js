@@ -171,7 +171,7 @@ const SECTIONS = [
   ['checks', 'check', 'Checks, setup and language servers', 'Commands of a project that show whether the work is right.', () => false],
   ['external', 'agents', 'External agents', 'Other agent programs that a session here can give work to.', (k) => k.startsWith('external_agents.')],
   ['servers', 'tool', 'MCP servers', 'Where agents get more tools.', () => false],
-  ['plugins', 'files', 'Plugins and hooks', 'What was installed, approved or taken back, when and by whom. Both are changed on the command line, with stewpot plugin and stewpot hooks.', () => false],
+  ['plugins', 'files', 'Plugins and hooks', 'What others wrote for Stewpot, what it may do, and what was changed when. Hooks of projects are approved on the command line, with stewpot hooks.', () => false],
   ['memory', 'memory', 'Memory', 'What agents remember between sessions.', () => false],
   ['budgets', 'schedules', 'Budgets', 'Where a session stops by itself. Agents have limits for each day too, on the Team page.', () => false],
   ['notifications', 'notifications', 'Notifications', 'How Stewpot tells you that something needs you.', () => false],
@@ -196,10 +196,10 @@ const settings = {
   title: 'Settings', cls: 'settings', query: '', tried: {},
   load: seldom(async () => {
     const quiet = (method) => (knows(method) ? call(method).catch(() => null) : null);
-    const [themes, s, r, have, sent, servers, external, changes] = await Promise.all([loadThemes().then(async (l) => { await renewTheme(); return l; }).catch(() => null), may('manage_config') ? call('settings/list') : null, fetch('/auth/devices'), models().catch(() => null), quiet('telemetry/get'), quiet('mcp/list'), quiet('external_agent/list'), quiet('change/list')]);
+    const [themes, s, r, have, sent, servers, external, changes, plugins] = await Promise.all([loadThemes().then(async (l) => { await renewTheme(); return l; }).catch(() => null), may('manage_config') ? call('settings/list') : null, fetch('/auth/devices'), models().catch(() => null), quiet('telemetry/get'), quiet('mcp/list'), quiet('external_agent/list'), quiet('change/list'), quiet('plugin/list')]);
     if (!r.ok) throw new Error('The settings could not be read.');
     const d = await r.json();
-    return { ...(s || { settings: [], changeable: [], left_out: [], none: true }), have, sent, servers, external, changes, refused: themes?.refused, themes: ownThemes, look: [Theme.get('theme'), Theme.why()], until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
+    return { ...(s || { settings: [], changeable: [], left_out: [], none: true }), have, sent, servers, external, changes, plugins, refused: themes?.refused, themes: ownThemes, look: [Theme.get('theme'), Theme.why()], until: d.devices.find((x) => x.id === d.this)?.settings_until || 0 };
   }),
   draw: (s) => {
     const open = s.until * 1000 > Date.now();
@@ -231,7 +231,7 @@ const settings = {
         more: el('details', { class: 'setting-line', 'data-key': `line-${x.key}` }, el('summary', null, x.cmd ? 'How to change it' : 'How to set it in the file'),
           x.cmd ? takeAlong(x.cmd, 'Run this on the computer that runs Stewpot:') : takeAlong(x.line, 'For example, in config.toml on the computer that runs Stewpot:')) };
     };
-    const extra = { appearance: () => refusedPart(s.refused), models: () => providersPart(s.have), sandbox: () => null, masking: () => maskingTry(settings.tried), guardrails: () => guardrailsTry(settings.tried), external: () => externalPart(s.external), servers: () => serversPart(s.servers), plugins: () => changesPart(s.changes),
+    const extra = { appearance: () => refusedPart(s.refused), models: () => providersPart(s.have), sandbox: () => null, masking: () => maskingTry(settings.tried), guardrails: () => guardrailsTry(settings.tried), external: () => externalPart(s.external), servers: () => serversPart(s.servers), plugins: () => [pluginsPart(s.plugins, (work) => (open ? work : unlock(work))), changesPart(s.changes)],
       memory: () => el('p', null, el('a', { href: '#/memory' }, 'See and change what they remember')), budgets: () => el('p', null, el('a', { href: '#/team' }, 'Daily limits of agents')),
       notifications: () => el('p', null, el('a', { href: '#/notifications' }, 'Notifications of this browser, and what was sent')), telemetry: () => s.sent && el('p', null, telemetryLine(s.sent).flat().slice(0, -1)) };
     const all = SECTIONS.map(([id, sign, title, about, mine]) => ({ id, sign, title, about, counts: COUNTS[s.changeable.find((c) => mine(c.key))?.counts], rows: id === 'appearance' ? appearanceRows() : [...s.changeable.filter((c) => mine(c.key)).map(own), ...(s.none ? [] : (FILE_ONLY[id] || []).map(inFile))] }));
@@ -312,6 +312,71 @@ const SERVER_STATE = { running: 'Running', stopped: 'Not running. It starts when
 function serversPart(d) {
   return d && el('div', { class: 'beside' }, el('h3', null, 'Now'), d.servers.length ? el('ul', { class: 'list' }, d.servers.map((m) => el('li', { class: 'entry' }, el('div', null, el('b', null, m.name), el('p', { class: 'small quiet' }, `From ${m.scope}, ${m.instance === 'shared' ? 'shared by sessions' : 'one for each session'}`)),
     el('span', { class: `small${m.state === 'failed' ? ' bad' : ''}` }, SERVER_STATE[m.state] || m.state, m.sessions > 0 && `, ${plural(m.sessions, 'session')}`)))) : el('p', { class: 'quiet' }, 'No session uses one.'));
+}
+const askPlugin = (what) => post('/auth/plugins', what);
+const NOW_ON = 'It counts for new sessions.';
+/** What a plugin brings and may do. Its words are its own. */
+const pluginDoes = (p) => [
+  p.does.length > 0 ? el('ul', { class: 'lost' }, p.does.map((d) => el('li', { class: 'wrap' }, d))) : el('p', { class: 'quiet' }, 'It brings nothing that Stewpot uses.'),
+  p.unused?.length > 0 && [el('p', { class: 'small quiet' }, 'Not used:'), el('ul', { class: 'lost small quiet' }, p.unused.map((d) => el('li', { class: 'wrap' }, d)))],
+  p.warning && el('p', { class: 'bad wrap' }, p.warning),
+];
+/** Shows what a folder holds, and installs exactly that after a yes. */
+async function installPlugin(path) {
+  let seen = null;
+  if (path) seen = await askPlugin({ do: 'look', path });
+  else if (!(await ask({ title: 'Install a plugin', action: 'Look at it', body: el('p', null, 'Give its folder on the computer that runs Stewpot. You see what it may do before anything is installed.'),
+    fields: el('label', null, 'Folder', el('input', { name: 'path', required: true, autocomplete: 'off', spellcheck: false, placeholder: '~/plugins/acme' })), work: async (v) => { path = v.path; seen = await askPlugin({ do: 'look', path }); } }))) return;
+  const { plugin: p, replaces: had } = seen;
+  if (had?.hash === p.hash) { toast(`${p.name} ${p.version} is installed already`); return; }
+  const done = await ask({
+    title: had ? `Update ${p.name} from ${had.version} to ${p.version}?` : `Install ${p.name} ${p.version}?`, action: had ? 'Update' : 'Install', wide: true,
+    body: el('div', { class: 'stack' }, p.description && el('p', null, p.description), el('p', { class: 'small quiet wrap' }, `From ${short(p.source)}`),
+      had && (seen.new.length ? [el('h3', null, 'New in this version'), el('ul', { class: 'lost' }, seen.new.map((d) => el('li', { class: 'wrap' }, d)))] : el('p', null, 'It may do nothing that it could not do before.')),
+      el('h3', null, had ? 'All that it brings and may do' : 'It brings and may do'), pluginDoes(p), el('p', { class: 'small quiet' }, 'Only install what you trust.')),
+    work: () => askPlugin({ do: 'install', path, hash: p.hash }),
+  });
+  if (!done) return;
+  toast(p.settings?.some((x) => x.needed) ? `${p.name} is installed. Some of it waits for its settings.` : `${p.name} is installed. ${NOW_ON}`);
+  await refresh(true);
+}
+const settingNow = (x) => (x.kind === 'secret' ? (x.set ? 'Set, not shown' : 'Not set') : x.value === undefined ? 'Not set' : x.kind === 'switch' ? (x.value ? 'On' : 'Off') : String(x.value));
+/** One setting of a plugin. A secret is typed on the computer, as all keys are. */
+async function editPluginSetting(p, x) {
+  const name = `${x.name} of ${p.name}`, about = el('p', { class: 'wrap' }, x.about);
+  const send = (value) => askPlugin({ do: 'set', name: p.name, setting: x.name, value });
+  if (x.kind === 'secret') {
+    tell(name, about, el('p', null, `Stewpot adds it to requests to ${x.goes_to.join(', ')}. The plugin does not get it.`), takeAlong(`stewpot plugin set ${p.name} ${x.name}`, 'Keys are given on the computer only. Run this there, and it asks for it:'));
+    return;
+  }
+  const none = ['', 'Not set'], shown = x.value === undefined ? '' : String(x.value);
+  const field = x.kind === 'switch' ? pickField('Value', 'value', shown, [none, ['true', 'On'], ['false', 'Off']])
+    : x.kind === 'choice' ? pickField('Value', 'value', shown, [none, ...x.options.map((o) => [o, o])])
+    : el('label', null, x.kind === 'host' ? 'Server, such as example.com' : 'Value', el('input', { name: 'value', value: shown, autocomplete: 'off', spellcheck: false, inputMode: x.kind === 'number' ? 'decimal' : null }));
+  const read = (v) => {
+    if (v.trim() === '') return undefined;
+    if (x.kind === 'switch') return v === 'true';
+    if (x.kind !== 'number') return x.kind === 'host' ? v.trim() : v;
+    if (Number.isNaN(Number(v))) throw new Error('Give a number.');
+    return Number(v);
+  };
+  if (await ask({ title: name, action: 'Save', body: [about, x.kind === 'host' && el('p', { class: 'small quiet' }, 'The plugin may then contact this server.')], fields: field, work: (v) => send(read(v.value)) })) { toast(`Saved. ${NOW_ON}`); await refresh(true); }
+}
+function pluginsPart(d, guard) {
+  if (!d) return null;
+  const turn = (p, on) => async () => { await askPlugin({ do: 'turn', name: p.name, on }); toast(`${p.name} is ${on ? 'on' : 'off'}. ${NOW_ON}`); await refresh(true); };
+  const remove = (p) => async () => {
+    if (await ask({ title: `Remove ${p.name}?`, action: 'Remove', danger: true, body: el('p', null, 'Its files, its settings and its keys go.'), work: () => askPlugin({ do: 'remove', name: p.name }) })) { toast(`${p.name} is removed`); await refresh(true); }
+  };
+  const one = (p) => el('li', { class: 'plugin stack' },
+    el('div', { class: 'entry' }, el('div', null, el('b', null, p.name), ' ', el('span', { class: 'quiet' }, p.version), p.description && el('p', { class: 'small quiet wrap' }, p.description)), el('span', { class: 'small' }, p.enabled ? 'On' : 'Off')),
+    p.problem && el('p', { class: 'problem wrap' }, `It does not load: ${p.problem}`), p.warning && el('p', { class: 'small bad wrap' }, p.warning),
+    p.settings?.length > 0 && el('ul', { class: 'plugin-settings' }, p.settings.map((x) => el('li', { class: 'entry' }, el('div', null, el('span', null, x.name), el('p', { class: 'small quiet wrap' }, x.about), el('p', { class: x.needed ? 'small bad' : 'small wrap' }, x.needed ? 'Not set. What uses it waits for it.' : settingNow(x))),
+      el('button', { type: 'button', class: 'slim', 'data-key': `set-${p.name}-${x.name}`, 'aria-label': `Change ${x.name} of ${p.name}`, on: { click: press(x.kind === 'secret' ? () => editPluginSetting(p, x) : guard(() => editPluginSetting(p, x))) } }, x.kind === 'secret' ? 'How to set it' : 'Change')))),
+    el('details', { 'data-key': `does-${p.name}` }, el('summary', null, 'What it brings and may do'), el('div', { class: 'stack' }, el('span'), pluginDoes({ ...p, warning: null }), el('p', { class: 'small quiet wrap' }, `From ${short(p.source)}, installed ${moment(p.installed_at)}`))),
+    el('div', { class: 'row' }, button(p.enabled ? 'Turn off' : 'Turn on', guard(turn(p, !p.enabled)), 'slim', `turn-${p.name}`), button('Look for a new version', guard(() => installPlugin(p.source)), 'slim', `update-${p.name}`), button('Remove', guard(remove(p)), 'slim', `remove-${p.name}`)));
+  return el('div', { class: 'beside' }, el('h3', null, 'Installed'), d.plugins.length ? el('ul', { class: 'list' }, d.plugins.map(one)) : el('p', { class: 'quiet' }, 'No plugin is installed.'),
+    el('div', { class: 'row' }, button('Install a plugin', guard(() => installPlugin()), '', 'install-plugin')));
 }
 function changesPart(d) {
   return d && el('div', { class: 'beside' }, el('h3', null, 'Changes'), d.changes.length ? el('ul', { class: 'list' }, d.changes.map((c) => {

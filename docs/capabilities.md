@@ -18,7 +18,7 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 11 | 2 | 9 | 11 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 13 | 2 | 9 | 9 |
 | [MCP](#mcp) | 18 | 0 | 5 | 10 |
 | [Other harnesses' files](#other-harnesses-files) | 7 | 1 | 4 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 23 | 2 | 4 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
 | [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 524** | **386** | **16** | **81** | **41** |
+| **All 524** | **388** | **16** | **81** | **39** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -294,21 +294,21 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-3 | Partial | Declarative and out-of-process: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says`. No WASM or in-process Rust |
 | PLG-4 | Built | Per user and project: `plugins::install_load_tamper_disable`. For one session: `ecosystem::plugins_install_load_and_stay_governed` |
 | PLG-5 | Built | `plugins::api_version_and_capabilities_are_enforced` |
-| PLG-6 | Missing | Designed in [extensions.md](extensions.md) |
+| PLG-6 | Partial | Tools, hooks and servers run in a sandbox with what each declares: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else`, `unconfined-plugin::without_a_sandbox_no_part_of_a_plugin_starts_by_itself`, `cli-plugins::what_a_manifest_cannot_say`. With version 1 of the manifest, tools and hooks run in the one of the agent. Not yet: pages. The rest is designed in [extensions.md](extensions.md) |
 | PLG-7 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-8 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-9 | Partial | Which plugins may be used: `admin::only_approved_plugins_are_installed_and_loaded`. Not yet: requiring one. The rest is designed in [extensions.md](extensions.md) |
-| PLG-10 | Partial | `plugins::an_update_is_whole_and_from_the_same_place`, `plugins::install_load_tamper_disable`; what is new is shown: `cli::plugin_install_shows_what_it_does_and_asks`. The files are not compared again when a program starts later in a session |
+| PLG-10 | Built | `plugins::an_update_is_whole_and_from_the_same_place`, `plugins::install_load_tamper_disable`; at each start of a program: `cli-plugins::files_changed_during_a_session_do_not_run`; what is new is shown: `cli::plugin_install_shows_what_it_does_and_asks` |
 | PLG-11 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-12 | Partial | From a file in the user's own folder, for the web app, the desktop app and the terminal. Colours only: `themes::what_is_no_theme_is_refused_and_says_why`, `web-theme::only colours are set, whatever is kept`. One that cannot be read is refused: `themes::a_theme_that_cannot_be_read_is_refused`, `themes::colors_have_to_work_in_a_terminal_too`. Contrast and colour vision stay above it: `themes::color_vision_stays_above_a_theme`, `web-theme::what a person needs to see counts more than a theme`. Clients: `theme-methods::clients_get_the_users_themes_and_hear_what_is_wrong`, `web-theme::a theme of the user's own is there at once and before the next page is`, `tui::a_theme_of_the_user_is_shown_and_missed`, `cli-themes::own_themes_are_listed_chosen_and_checked`. Not from a plugin: a manifest cannot name themes yet. The desktop app's own list of places has the built-in theme below it |
 | PLG-13 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-14 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-15 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-16 | Missing | Designed in [extensions.md](extensions.md) |
-| PLG-17 | Missing | Designed in [extensions.md](extensions.md) |
+| PLG-17 | Built | `cli-plugins::a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said` |
 | PLG-18 | Missing | Designed in [extensions.md](extensions.md) |
 | PLG-19 | Missing | Designed in [extensions.md](extensions.md) |
-| PLG-20 | Partial | Command line; the list in the three SDKs: `sdk_conformance`. Not yet in the web and desktop apps, and no commands to write one |
+| PLG-20 | Partial | Command line; web and desktop apps: `web::a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown`; the list in the three SDKs: `sdk_conformance`. Not yet: commands to write one |
 | SKL-1 | Built | `skills::frontmatter_subset`, `ecosystem::skills_disclose_progressively_and_record_loads` |
 | SKL-2 | Built | `ecosystem::skills_disclose_progressively_and_record_loads` |
 | SKL-3 | Partial | Folders and plugins: `skills::discovery_precedence_dedupe_and_extras`. Not from MCP servers |
@@ -1112,7 +1112,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | py-spawn | [sdk/python/tests/test_spawn.py](../sdk/python/tests/test_spawn.py) |
 | themes | [crates/stewpot-core/src/themes/tests.rs](../crates/stewpot-core/src/themes/tests.rs) |
 | theme-methods | [crates/stewpot-core/tests/themes.rs](../crates/stewpot-core/tests/themes.rs) |
+| cli-plugins | [crates/stewpot-cli/tests/plugins.rs](../crates/stewpot-cli/tests/plugins.rs) |
 | cli-themes | [crates/stewpot-cli/tests/themes.rs](../crates/stewpot-cli/tests/themes.rs) |
+| unconfined-plugin | [crates/stewpot-cli/tests/unconfined_plugin.rs](../crates/stewpot-cli/tests/unconfined_plugin.rs) |
 | look | [crates/stewpot-cli/src/look.rs](../crates/stewpot-cli/src/look.rs) |
 | desktop-app | [desktop/src/app.rs](../desktop/src/app.rs) |
 | desktop-watch | [desktop/src/watch.rs](../desktop/src/watch.rs) |

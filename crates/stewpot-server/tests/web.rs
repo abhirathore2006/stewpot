@@ -899,3 +899,71 @@ fn no_method_changes_a_setting() {
     let about: Vec<_> = stewpot_protocol::METHODS.iter().map(|m| m.name).filter(|n| n.contains("setting") || n.starts_with("config/")).collect();
     assert_eq!(about, ["config/get", "config/explain", "settings/list"]);
 }
+
+#[tokio::test]
+async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown() {
+    let web = start(None).await;
+    let at = |p: &str| web._dir.path().join(p);
+    std::fs::create_dir_all(at("kit/skills/s")).unwrap();
+    std::fs::write(at("kit/skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\nbody\n").unwrap();
+    let manifest = "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[settings.key]\ntype = \"secret\"\nabout = \"Key\"\nhosts = [\"api.example.com\"]\n\
+                    [settings.place]\ntype = \"text\"\nabout = \"Place\"\n[tools.t]\ndescription = \"t\"\ncommand = [\"echo\", \"${settings.place}\"]\n";
+    std::fs::write(at("kit/stewpot-plugin.toml"), manifest).unwrap();
+    let kit = at("kit").display().to_string();
+    let ((me, _), (other, _)) = (web.sign_in("mine").await, web.sign_in("other").await);
+    let ask = |v: Value| web.post("/auth/plugins", &me, v);
+    let all = [
+        json!({"do": "look", "path": kit}),
+        json!({"do": "install", "path": kit, "hash": "x"}),
+        json!({"do": "turn", "name": "acme", "on": false}),
+        json!({"do": "set", "name": "acme", "setting": "place", "value": "x"}),
+        json!({"do": "remove", "name": "acme"}),
+    ];
+    for v in &all {
+        let (status, _, body) = ask(v.clone()).await;
+        assert!(status == 403 && body.contains("code_needed"), "{status} {body}");
+        assert_eq!(web.post("/auth/plugins", "", v.clone()).await.0, 401);
+    }
+    let code = web.issuer.create_settings_code("me").unwrap();
+    assert_eq!(web.post("/auth/settings/allow", &me, json!({ "code": code })).await.0, 200);
+    for v in &all {
+        assert_eq!(web.post("/auth/plugins", &other, v.clone()).await.0, 403, "it was for one browser");
+        for origin in ["", "Origin: https://evil.example\r\n"] {
+            assert_eq!(web.post_from(origin, "/auth/plugins", &me, v.clone()).await.0, 403);
+        }
+    }
+
+    for (wrong, why) in [
+        (json!({"do": "look", "path": "kit"}), "whole path"),
+        (json!({"do": "install", "path": kit}), "which plugin"),
+        (json!({"do": "install", "path": kit, "hash": "x"}), "changed"),
+        (json!({"do": "look", "path": kit, "more": 1}), "which plugin"),
+        (json!({"do": "turn", "name": "acme", "on": true}), "acme"),
+    ] {
+        let (status, _, body) = ask(wrong.clone()).await;
+        assert!(status == 400 && body.contains(why), "{wrong}: {status} {body}");
+    }
+    let (status, _, body) = ask(all[0].clone()).await;
+    let seen: Value = serde_json::from_str(&body).unwrap();
+    assert!(status == 200 && seen["replaces"].is_null() && body.contains("runs echo"), "{body}");
+    let install = json!({"do": "install", "path": kit, "hash": seen["plugin"]["hash"]});
+    std::fs::write(at("kit/stewpot-plugin.toml"), manifest.replace("echo", "curl")).unwrap();
+    let (status, _, body) = ask(install.clone()).await;
+    assert!(status == 400 && body.contains("changed"), "{body}");
+    std::fs::write(at("kit/stewpot-plugin.toml"), manifest).unwrap();
+    assert_eq!(ask(install).await.0, 200);
+    assert_eq!(ask(all[3].clone()).await.0, 200);
+    let (status, _, body) = ask(json!({"do": "set", "name": "acme", "setting": "key", "value": "s3cret-value"})).await;
+    assert!(status == 400 && body.contains("stewpot plugin set acme key") && !body.contains("s3cret"), "{body}");
+    assert_eq!(ask(all[2].clone()).await.0, 200);
+
+    // The connection shows it, and who did what.
+    let mut ws = web.socket(&web.host, Some(&web.origin), &me).await.unwrap();
+    call(&mut ws, "initialize", json!({"protocol_version": "0.1", "client": {"name": "t", "version": "0"}})).await;
+    let list = call(&mut ws, "plugin/list", json!({})).await["result"]["plugins"].clone();
+    assert_eq!((&list[0]["enabled"], &list[0]["settings"][0]["value"]), (&json!(false), &json!("x")), "{list}");
+    let changes = call(&mut ws, "change/list", json!({})).await["result"]["changes"].clone();
+    assert!(changes.as_array().unwrap().iter().all(|c| c["by"] != "user"), "{changes}");
+    assert_eq!(ask(all[4].clone()).await.0, 200);
+    assert_eq!(call(&mut ws, "plugin/list", json!({})).await["result"]["plugins"], json!([]));
+}

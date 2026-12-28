@@ -60,6 +60,8 @@ fn start_in(dir: tempfile::TempDir, script: Value, args: &[&str]) -> Term {
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            // Ignored when the tests run under nohup, and a window that closes has to be noticed.
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
             libc::ioctl(0, libc::TIOCSCTTY as _, 0);
             Ok(())
         });

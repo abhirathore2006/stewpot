@@ -16,7 +16,7 @@ use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
 use stewpot_core::settings::{Change, Refused};
 use stewpot_core::{ChecksSendParams, ClientCtx, CommitParams, Engine, PushParams};
-use stewpot_protocol::{ErrorCode, NotificationType, RpcError, Scope, SessionId};
+use stewpot_protocol::{ErrorCode, NotificationType, PluginSettingKind, RpcError, Scope, SessionId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -318,6 +318,20 @@ fn refused(e: &RpcError) -> Reply {
     Reply::error(status, &e.message)
 }
 
+/// What a person asks of plugins on the settings page.
+#[derive(serde::Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum PluginAsk {
+    /// Show what is in a folder of this computer.
+    Look { path: String },
+    /// Install that, if it still is what was shown.
+    Install { path: String, hash: String },
+    Turn { name: String, on: bool },
+    Remove { name: String },
+    /// Without a value, take back what was set.
+    Set { name: String, setting: String, value: Option<Value> },
+}
+
 impl App {
     /// The origin this request was sent to, when it is one of ours.
     fn origin(&self, r: &Request) -> Option<&String> {
@@ -399,7 +413,7 @@ impl App {
                 let origin = self.origin(r).map_or("", |o| o);
                 Reply::json("200 OK", json!({ "proof": self.issuer.proof_of(origin, &p["/auth/proof/".len()..]) }))
             }
-            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/session/commit" | "/session/commit/preview" | "/session/push" | "/session/push/preview" | "/session/checks" | "/session/checks/send" | "/session/trace") => {
+            ("POST", "/auth/sign-in" | "/auth/sign-out" | "/auth/revoke" | "/auth/push" | "/auth/push/off" | "/auth/settings" | "/auth/settings/allow" | "/auth/plugins" | "/session/commit" | "/session/commit/preview" | "/session/push" | "/session/push/preview" | "/session/checks" | "/session/checks/send" | "/session/trace") => {
                 if !self.own_page(r) {
                     return Reply::error("403 Forbidden", "forbidden");
                 }
@@ -457,6 +471,7 @@ impl App {
                 };
             }
             "/auth/settings" => return self.settings(me, body),
+            "/auth/plugins" => return self.plugins(me, body),
             _ => {}
         }
         let me = me.id;
@@ -516,6 +531,38 @@ impl App {
         match done {
             Ok(d) => Reply::json("200 OK", d),
             Err(e) => refused(&e),
+        }
+    }
+
+    /// Look at, install, set or remove a plugin (PLG-20), after a code from this computer, as with a setting.
+    /// What is installed is exactly what was shown. Secrets are typed at the computer, like all keys.
+    fn plugins(&self, me: Device, body: &Value) -> Reply {
+        if !self.issuer.may_change_settings(&me) {
+            return Reply::json("403 Forbidden", json!({ "error": "this browser needs a code from the computer that runs Stewpot first", "code_needed": true }));
+        }
+        let Ok(ask) = serde_json::from_value::<PluginAsk>(body.clone()) else { return Reply::error("400 Bad Request", "say what to do with which plugin") };
+        let (e, by) = (&self.engine, Some(me.id.as_str()));
+        let folder = |p: &str| match p.trim().strip_prefix("~/") {
+            Some(rest) => e.config().home.join(rest),
+            None => std::path::PathBuf::from(p.trim()),
+        };
+        let done = match &ask {
+            PluginAsk::Look { path } | PluginAsk::Install { path, .. } if !folder(path).is_absolute() => return Reply::error("400 Bad Request", "give the whole path of the folder, from / or ~/"),
+            PluginAsk::Look { path } => e.plugin_compare(&folder(path)).map(|c| json!(c)),
+            PluginAsk::Install { path, hash } => e.plugin_install_by(by, &folder(path), Some(hash)).map(|r| json!({ "name": r.name })),
+            PluginAsk::Turn { name, on } => e.plugin_set_enabled_by(by, name, *on).map(|_| json!({})),
+            PluginAsk::Remove { name } => e.plugin_uninstall_by(by, name).map(|()| json!({})),
+            PluginAsk::Set { name, setting, value } => {
+                let secret = || e.plugin_infos().is_ok_and(|all| all.iter().filter(|p| p.name == *name).flat_map(|p| &p.settings).any(|s| s.name == *setting && s.kind == PluginSettingKind::Secret));
+                if value.is_some() && secret() {
+                    return Reply::error("400 Bad Request", &format!("a secret is given on the computer: stewpot plugin set {name} {setting}"));
+                }
+                e.plugin_configure(by, name, setting, value.clone()).map(|p| json!(p))
+            }
+        };
+        match done {
+            Ok(v) => Reply::json("200 OK", v),
+            Err(e) => Reply::error("400 Bad Request", &e.to_string()),
         }
     }
 

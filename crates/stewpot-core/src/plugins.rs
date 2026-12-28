@@ -1380,7 +1380,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
 
     #[test]
     fn api_version_and_capabilities_are_enforced() {
-        assert!(parse_manifest("api_version = 9\nname = \"x\"\nversion = \"1\"").unwrap_err().0.contains("supports version 1"));
+        assert!(parse_manifest("api_version = 9\nname = \"x\"\nversion = \"1\"").unwrap_err().0.contains("supports versions 1 to 2"));
         let m = parse_manifest(MANIFEST_OK).unwrap();
         check_manifest(&m).unwrap();
         let bad = MANIFEST_OK.replace("exec = [\"rg\", ", "exec = [");

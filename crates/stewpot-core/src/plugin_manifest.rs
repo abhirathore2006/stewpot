@@ -542,7 +542,9 @@ impl Filled<'_> {
                 goes_to: if secret { self.places(d) } else { vec![] },
             }
         };
-        self.m.settings.iter().map(one).collect()
+        // Where a secret goes can depend on the others, so they come first.
+        let (secrets, others): (Vec<_>, Vec<_>) = self.m.settings.iter().map(one).partition(|s| s.kind == Kind::Secret);
+        others.into_iter().chain(secrets).collect()
     }
 
     /// Where a secret goes, for a person.

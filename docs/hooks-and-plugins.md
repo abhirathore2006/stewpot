@@ -168,13 +168,18 @@ and they have 10 seconds unless `timeout_ms` says otherwise. For something new, 
 ```sh
 stewpot plugin install ./my-plugin   # shows what it brings, then asks; --yes does not ask
 stewpot plugin list                  # with --json: what each brings and may do. Also: enable, disable, uninstall
+stewpot plugin show acme             # one of them, with its settings
+stewpot plugin set acme server tickets.example.com
 stewpot run --without-plugin acme "…"            # not for this session
 stewpot run --no-config --plugin acme "…"        # only this one, and nothing else of your configuration
 ```
 
 Installing over an installed one shows what is new in it, and keeps the old one if you say no. A plugin of the same name from another
 folder is another plugin and is refused until you remove the first. An administrator can [name the plugins](network.md#which-plugins)
-that may be used. Programs get the list with `plugin/list`. No method installs or changes one, so that no agent, token or
+that may be used.
+
+The web and desktop apps do the same under **Settings**, **Plugins and hooks**, once you typed a code from the computer
+(`stewpot web settings`). Programs get the list with `plugin/list`. No method installs or changes one, so that no agent, token or
 editor can.
 
 A plugin is a local folder with one of two manifests. With both, Stewpot uses its own.
@@ -192,6 +197,71 @@ of yours fits them. Its [hooks](#what-a-hook-may-do) and
 [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) run in the sandbox, with the plugin's own two folders added. A
 server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
 program the plugin names, such as `npx`, can download others. Only install what you trust.
+
+### What each part may use
+
+With `api_version = 2`, a `stewpot-plugin.toml` says for each tool, hook and server what that one needs:
+
+```toml
+api_version = 2
+min_stewpot = "0.1"                  # optional
+name = "acme"
+version = "1.4.0"
+description = "Tickets of Acme"
+
+[settings.server]
+type = "host"
+about = "Your ticket server"
+
+[settings.key]
+type = "secret"
+about = "Key of the ticket server"
+hosts = ["${settings.server}"]
+paths = ["/v1"]
+env = "ACME_KEY"
+
+[tools.tickets]                      # plugin.acme.tickets in a session
+description = "Finds tickets"
+command = ["${PLUGIN_ROOT}/bin/tickets", "--json"]
+effect = "read_only"
+permissions = { network = ["${settings.server}"] }
+
+[[hooks]]
+name = "notes"
+event = "Stop"
+command = "${PLUGIN_ROOT}/bin/notes"
+permissions = { write = ["workspace/notes"] }
+```
+
+- **Each runs in a sandbox of its own with that and nothing else.** It reads the plugin's folder and writes in the one for its data. Without
+  `permissions` it sees neither the project nor your files, and reaches no host. This holds for hooks and tools too, which with version 1 see
+  what the agent's own commands do.
+- `read` and `write` name `workspace`, a folder in it, or a folder in your home that starts with `~/`. Not all of the home folder.
+- **Without a sandbox**, as on Windows or on Linux without Bubblewrap, such a part does not run. You can let one run all the same, in your own
+  `config.toml`, with `off = true`. The same table gives a part more than it declares:
+
+  ```toml
+  [[sandbox.allow]]
+  from = "plugin:acme"
+  tool = "tickets"                   # or hook = "notes", or server = "docs"
+  read = ["~/tickets"]
+  ```
+- The install says so when hooks of a plugin see your conversations and it can also send something out.
+- Its files are compared with those you approved each time one of its programs starts, not only when a session does.
+- What this version of Stewpot does not know in such a manifest is an error, so that nothing is left out in silence.
+
+### Settings of a plugin
+
+`type` is `text`, `number`, `switch`, `choice` (with `options`), `host` or `secret`. Each has `about`, and can have a `default`, `optional = true`, and for
+numbers `min` and `max`. `${settings.NAME}` puts the value into arguments, and a host also into `network`, `hosts` and the `url` of a server. It is
+never read by a shell. A part whose setting is missing is left out, and the session says so. An update keeps what you set, as far as it still fits.
+
+- **A host** is chosen by you, never by the plugin: it can have no default. Addresses inside your network need `internal = true`, which the install shows.
+- **A secret never reaches the plugin.** You type it at the computer: `stewpot plugin set acme key` asks for it, or reads a pipe. It is
+  kept with your [credentials](credentials.md). Stewpot adds it to HTTPS requests to its `hosts`, and only to those the part may contact, in the header
+  `authorization` or the one named by `header`, for its `paths` and `methods`. The variable in `env` holds a word in its place.
+- When a secret would go somewhere else, because you chose another server or an update says so, it is not used until you type it again.
+- `stewpot plugin set acme server --clear` takes a value back. Removing the plugin removes its settings and keys.
 
 ### Subagents of a plugin
 
@@ -247,7 +317,7 @@ Where the specification leaves a choice, or Stewpot differs:
 stewpot changes                    # the newest first; --limit 1000 and --json
 ```
 
-Each time a plugin is installed, updated, enabled, disabled or removed, and each time a hook is approved or an approval is
+Each time a plugin is installed, updated, configured, enabled, disabled or removed, and each time a hook is approved or an approval is
 taken back, Stewpot adds a line to `changes.jsonl` in its data folder: when, which user of the computer, the hash, where it came
 from, and what it may do. Of a hook it has the program and the files that were approved, not the arguments, because those can hold
 a key. If the record cannot be written, nothing is changed. Agents cannot write there, in any mode, and hooks and servers in the

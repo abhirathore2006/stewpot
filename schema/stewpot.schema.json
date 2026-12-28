@@ -1479,6 +1479,11 @@
           "type": "string"
         },
         {
+          "const": "configured",
+          "description": "A setting of it was changed.",
+          "type": "string"
+        },
+        {
           "const": "removed",
           "description": "Removed.",
           "type": "string"
@@ -8588,6 +8593,13 @@
             "null"
           ]
         },
+        "settings": {
+          "description": "What can be set for it.",
+          "items": {
+            "$ref": "#/$defs/PluginSetting"
+          },
+          "type": "array"
+        },
         "source": {
           "description": "Where it was installed from. With the name it says which plugin this is.",
           "type": "string"
@@ -8602,6 +8614,13 @@
         "version": {
           "description": "Its version, as it says itself.",
           "type": "string"
+        },
+        "warning": {
+          "description": "It sees what is said in sessions, and can send something out.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8630,6 +8649,91 @@
         "plugins"
       ],
       "type": "object"
+    },
+    "PluginSetting": {
+      "description": "A setting that a plugin has (PLG-17).",
+      "properties": {
+        "about": {
+          "description": "What it is for, in the plugin's words.",
+          "type": "string"
+        },
+        "goes_to": {
+          "description": "For a secret: where it goes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/PluginSettingKind",
+          "description": "Its kind."
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "needed": {
+          "description": "What uses it does not load before it is set.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "For a choice: the words.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "set": {
+          "description": "Whether the user set it. A secret is not set any more when it would now go elsewhere.",
+          "type": "boolean"
+        },
+        "value": {
+          "description": "What counts now. Never there for a secret."
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "about",
+        "set",
+        "needed"
+      ],
+      "type": "object"
+    },
+    "PluginSettingKind": {
+      "description": "Kind of a plugin's setting.",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "One line of text.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "A number.",
+          "type": "string"
+        },
+        {
+          "const": "switch",
+          "description": "On or off.",
+          "type": "string"
+        },
+        {
+          "const": "choice",
+          "description": "One of some words.",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "Name of a server. Who sets it lets the plugin contact it.",
+          "type": "string"
+        },
+        {
+          "const": "secret",
+          "description": "A key. Stewpot adds it to requests to certain hosts, and the plugin does not get it.",
+          "type": "string"
+        }
+      ]
     },
     "PolicyExplainParams": {
       "description": "A hypothetical call for `policy/explain` (POL-20).",

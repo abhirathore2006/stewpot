@@ -773,6 +773,7 @@ ChangeAction = Literal[
     "updated",  # Installed over another version of itself.
     "enabled",  # Turned on.
     "disabled",  # Turned off.
+    "configured",  # A setting of it was changed.
     "removed",  # Removed.
     "approved",  # Approved.
     "revoked",  # An approval was taken back.
@@ -4432,8 +4433,14 @@ class _PluginInfoOptional(TypedDict, total=False):
     #: Why it does not load, although it is on.
     problem: Optional[str]
 
+    #: What can be set for it.
+    settings: List[PluginSetting]
+
     #: What of it is not used, and why.
     unused: List[str]
+
+    #: It sees what is said in sessions, and can send something out.
+    warning: Optional[str]
 
 
 class PluginInfo(_PluginInfoOptional):
@@ -4466,6 +4473,47 @@ class PluginListResult(TypedDict):
 
     #: By name.
     plugins: List[PluginInfo]
+
+
+class _PluginSettingOptional(TypedDict, total=False):
+    #: For a secret: where it goes.
+    goes_to: List[str]
+
+    #: For a choice: the words.
+    options: List[str]
+
+    #: What counts now. Never there for a secret.
+    value: Any
+
+
+class PluginSetting(_PluginSettingOptional):
+    """A setting that a plugin has (PLG-17)."""
+
+    #: Its name.
+    name: str
+
+    #: Its kind.
+    kind: PluginSettingKind
+
+    #: What it is for, in the plugin's words.
+    about: str
+
+    #: Whether the user set it. A secret is not set any more when it would now go elsewhere.
+    set: bool
+
+    #: What uses it does not load before it is set.
+    needed: bool
+
+
+# Kind of a plugin's setting.
+PluginSettingKind = Literal[
+    "text",  # One line of text.
+    "number",  # A number.
+    "switch",  # On or off.
+    "choice",  # One of some words.
+    "host",  # Name of a server. Who sets it lets the plugin contact it.
+    "secret",  # A key. Stewpot adds it to requests to certain hosts, and the plugin does not get it.
+]
 
 
 class PolicyExplainParams(TypedDict):

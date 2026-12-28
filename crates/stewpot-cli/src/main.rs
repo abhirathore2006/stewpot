@@ -1395,7 +1395,7 @@ fn show_plugin(p: &PluginInfo) {
                 None if s.kind == PluginSettingKind::Secret && s.set => "set, not shown".into(),
                 None => "not set".into(),
             };
-            let choice = if s.options.is_empty() { String::new() } else { format!(" One of {}.", s.options.join(", ")) };
+            let choice = if s.options.is_empty() { String::new() } else { format!(" ({})", s.options.join(", ")) };
             format!("{}: {now}. {}{choice}", s.name, s.about)
         };
         print_list("Settings:", &p.settings.iter().map(line).collect::<Vec<_>>());
