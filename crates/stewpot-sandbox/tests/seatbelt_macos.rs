@@ -127,12 +127,18 @@ async fn what_may_be_written_cannot_be_moved_away() {
     assert!(o.status == Some(0), "{o:?}");
     // Nor can a folder with a link in it be moved to where one above the place is missing.
     let far = tempfile::tempdir().unwrap();
-    p.write_roots.push(at("outer/late/deep"));
+    std::fs::write(at("outer/plain"), "").unwrap();
+    p.write_roots.extend([at("outer/late/deep"), at("outer/plain/x/y"), at("first"), at("first/late/deep")]);
     let work = format!("mkdir outer/t && ln -s '{}' outer/t/deep && mv outer/t outer/late", far.path().display());
     run(&sb, spec("/bin/sh", &["-c", &work], &at("")), &p).await;
     assert!(!at("outer/late/deep").is_symlink() && at("outer/late").is_dir());
     run(&sb, spec("/bin/sh", &["-c", "echo x > outer/late/deep/file"], &at("")), &p).await;
     assert!(!far.path().join("file").exists());
+    // Also where the outer place is missing too.
+    std::fs::remove_dir_all(at("first")).unwrap();
+    let work = format!("mkdir -p first/t && ln -s '{}' first/t/deep && mv first/t first/late", far.path().display());
+    run(&sb, spec("/bin/sh", &["-c", &work], &at("")), &p).await;
+    assert!(!at("first/late/deep").is_symlink() && at("first/late").is_dir());
     // What is closed inside such a place cannot be moved out from under its rule either.
     std::fs::create_dir_all(at("state/own/prod")).unwrap();
     std::fs::write(at("state/own/prod/key"), "KEY").unwrap();

@@ -151,9 +151,12 @@ fn written(profile: &SandboxProfile) -> impl Iterator<Item = &PathBuf> {
 /// prepare such a folder elsewhere, with a link in it, and move it there: only what exists can be held in place.
 fn make_parents(profile: &SandboxProfile) -> Result<(), SandboxError> {
     let all = written(profile).map(|p| canonicalize_lossy(p)).collect::<Result<Vec<_>, _>>()?;
-    for p in all.iter().filter(|p| !p.exists() && all.iter().any(|o| o != *p && o.is_dir() && p.starts_with(o))) {
-        if let Some(d) = p.parent().filter(|d| !d.exists()) {
-            std::fs::create_dir_all(d).map_err(|e| SandboxError(format!("cannot make {}: {e}", d.display())))?;
+    for p in all.iter().filter(|p| !p.exists() && all.iter().any(|o| o != *p && (o.is_dir() || o.parent().is_some_and(Path::is_dir)) && p.starts_with(o))) {
+        let Some(d) = p.parent().filter(|d| !d.exists()) else { continue };
+        match std::fs::create_dir_all(d) {
+            // A file is in the way, and is held there.
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
+            r => r.map_err(|e| SandboxError(format!("cannot make {}: {e}", d.display())))?,
         }
     }
     Ok(())
