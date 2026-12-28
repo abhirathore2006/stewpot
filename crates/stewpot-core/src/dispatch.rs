@@ -1111,9 +1111,11 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     let by_lead = crate::subagent::is_lead(client);
     let Some(s) = rt.live(id) else {
         if let Some(mut m) = rt.meta(id) {
+            crate::subagent::write_down(rt, &mut m);
             m.closed = true;
             m.kept_closed |= !by_lead;
             let _ = m.save(&*rt.store);
+            crate::subagent::closed(rt, &m);
         }
         return Ok(());
     };
@@ -1145,6 +1147,8 @@ async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) ->
     crate::lsp::close(&s).await;
     crate::extras::on_close(rt, id);
     lock(&rt.sessions).remove(id);
+    let meta = lock(&s.meta).clone();
+    crate::subagent::closed(rt, &meta);
     lock(&s.copy).take();
     Ok(())
 }

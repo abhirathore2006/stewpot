@@ -750,6 +750,9 @@ async fn use_that_nobody_was_charged_with_counts() {
         meta.as_object_mut().unwrap().extend(left.as_object().unwrap().clone());
         std::fs::write(&file, meta.to_string()).unwrap();
         assert!(h.turn(&id, "more").await.contains("the tokens budget was reached"), "{n}");
+        // Also when it is closed without being opened.
+        h.call("session/close", json!({"session_id": h.sub(&id).await})).await.unwrap();
+        assert!(h.turn(&id, "more").await.contains("the tokens budget was reached"), "{n}");
         // Opened and closed again without a turn, it is charged, and once.
         if n == 0 {
             let sub = h.sub(&id).await;

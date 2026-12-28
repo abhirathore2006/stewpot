@@ -179,9 +179,16 @@ pub(crate) fn may_start(rt: &Runtime, s: &Session) -> Result<(), String> {
 pub(crate) struct Owed {
     read: Option<Instant>,
     /// What subagents used and nobody was charged with yet, with the sessions above each.
-    owes: HashMap<SessionId, (Vec<SessionId>, Usage)>,
+    owes: HashMap<SessionId, (Vec<SessionId>, Owes)>,
     /// What the ones above used themselves.
     own: HashMap<SessionId, Usage>,
+}
+
+enum Owes {
+    Known(Usage),
+    /// It was not closed in order, so only its log says what it used. This much was charged. Logs can be long:
+    /// one is read only for somebody above it who has a budget.
+    More(Usage),
 }
 
 /// Other processes can have sessions work as well, so it is read again after this time.
@@ -192,13 +199,9 @@ impl Owed {
         if self.read.is_some_and(|t| t.elapsed() < OWED_FOR) {
             return;
         }
-        let owes = |m: &SessionMeta| match m.closed {
-            true => m.owes,
-            // It was not closed in order: only its log says what it used.
-            false => Some(less(&crate::agents::usage_of(rt, &m.session_id), &m.billed?)),
-        };
+        let owes = |m: &SessionMeta| if m.closed { m.owes.map(Owes::Known) } else { m.billed.map(Owes::More) };
         let subagents = rt.all_meta().into_iter().filter(is_subagent);
-        self.owes = subagents.filter_map(|m| Some((m.session_id.clone(), (ids_above(rt, &m), owes(&m).filter(|o| o.total_tokens() > 0)?)))).collect();
+        self.owes = subagents.filter_map(|m| owes(&m).map(|o| (m.session_id.clone(), (ids_above(rt, &m), o)))).collect();
         self.own.clear();
         self.read = Some(Instant::now());
     }
@@ -212,12 +215,25 @@ fn ids_above(rt: &Runtime, meta: &SessionMeta) -> Vec<SessionId> {
     above(rt, meta).into_iter().map(|m| m.session_id).collect()
 }
 
+/// One that is not open is about to be closed, perhaps after a crash: only its log says what it used.
+pub(crate) fn write_down(rt: &Runtime, m: &mut SessionMeta) {
+    if let Some(billed) = m.billed.filter(|_| !m.closed && is_subagent(m)) {
+        m.owes = Some(less(&crate::agents::usage_of(rt, &m.session_id), &billed)).filter(|o| o.total_tokens() > 0);
+    }
+}
+
+/// A session was closed. What is known of it from an earlier time is no longer true.
+pub(crate) fn closed(rt: &Runtime, m: &SessionMeta) {
+    note_owed(rt, m);
+    lock(&rt.longrun.owed).own.remove(&m.session_id);
+}
+
 /// Its description was saved: keep what is known of what it owes the same.
 fn note_owed(rt: &Runtime, meta: &SessionMeta) {
     let of = meta.owes.map(|o| (ids_above(rt, meta), o));
     let mut all = lock(&rt.longrun.owed);
     match of {
-        Some(o) => all.owes.insert(meta.session_id.clone(), o),
+        Some(o) => all.owes.insert(meta.session_id.clone(), (o.0, Owes::Known(o.1))),
         None => all.owes.remove(&meta.session_id),
     };
 }
@@ -237,9 +253,14 @@ fn with_all_below(rt: &Runtime, id: &SessionId) -> Usage {
     let mut known = lock(&rt.longrun.owed);
     known.fresh(rt);
     used.add(&live.unwrap_or_else(|| *known.own.entry(id.clone()).or_insert_with(|| crate::agents::usage_of(rt, id))));
-    for (sub, (above, owes)) in &known.owes {
+    for (sub, (above, owes)) in &mut known.owes {
         if above.contains(id) && !open.iter().any(|s| s.id == *sub) {
-            used.add(owes);
+            if let Owes::More(billed) = owes {
+                *owes = Owes::Known(less(&crate::agents::usage_of(rt, sub), billed));
+            }
+            if let Owes::Known(o) = owes {
+                used.add(o);
+            }
         }
     }
     used
