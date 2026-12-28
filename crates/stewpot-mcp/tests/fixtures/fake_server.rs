@@ -233,6 +233,13 @@ fn main() {
                 if let Some(t) = freeze("busy_ms") {
                     std::thread::sleep(t);
                 }
+                // Closes what it reads from, and stays.
+                #[cfg(unix)]
+                if arguments.get("deaf").is_some() {
+                    drop(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(0) });
+                    send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": {"content": [text("deaf")]}}));
+                    std::thread::sleep(Duration::from_secs(60));
+                }
                 // Asks without end and reads nothing.
                 if arguments.get("floods").is_some() {
                     // The answer has it too, so the pipe is soon full.

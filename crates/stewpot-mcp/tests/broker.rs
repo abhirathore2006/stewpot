@@ -399,6 +399,64 @@ async fn a_server_that_reads_nothing_is_ended_while_an_agent_tries_again() {
     broker.shutdown().await;
 }
 
+/// One that closed its input answers nothing any more, though its process runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_takes_no_more_requests_is_started_again() {
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_secs(600), restart_initial_backoff: Duration::from_millis(20), ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"deaf": true})).await, "deaf");
+    assert!(find(&tools, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.is_err());
+    assert_eq!(why(&told.next(1).await.2), "it takes no more requests");
+    assert_eq!(told.next(2).await.2, ServerNotice::Runs);
+    broker.shutdown().await;
+}
+
+/// An answer to one call does not mean that it is done with another that nobody waits for.
+#[tokio::test]
+async fn an_answer_does_not_end_the_time_to_finish_something_else() {
+    let broker = McpBroker::new(BrokerConfig { check_every: Duration::from_millis(50), answer_within: Duration::from_millis(100), ..config() });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    let pid = pid_of(&tools, "fake").await;
+    let echo = find(&tools, "mcp.fake.echo");
+    let first = run(echo, json!({"text": "first", "busy_ms": 500}));
+    let left = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(100), echo.run(json!({"text": "x", "busy_ms": 1200}), ctx())).await;
+    };
+    assert_eq!(tokio::join!(first, left).0, "first");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(pid_of(&tools, "fake").await, pid);
+    assert_eq!(told.0.lock().unwrap().len(), 1);
+    broker.shutdown().await;
+}
+
+/// One that hangs each time is given up, however long it took to notice, also when a call started it.
+#[tokio::test]
+async fn a_server_that_always_hangs_is_given_up() {
+    let broker = McpBroker::new(BrokerConfig {
+        check_every: Duration::from_millis(50),
+        answer_within: Duration::from_millis(400),
+        finish_within: Duration::from_millis(400),
+        stable_after: Duration::from_millis(300),
+        restart_initial_backoff: Duration::from_millis(20),
+        max_restart_attempts: 2,
+        ..config()
+    });
+    let told = Told::by(&broker);
+    let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
+    let over = async {
+        while !told.0.lock().unwrap().iter().any(|n| matches!(n.2, ServerNotice::Ended { restarting: false, .. })) {
+            let _ = tokio::time::timeout(Duration::from_millis(500), find(&tools, "mcp.fake.echo").run(json!({"then_hangs_ms": 60_000}), ctx())).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(25), over).await.expect("it is started again and again");
+    broker.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_server_elsewhere_that_is_gone_is_told_after_a_call() {
     let mock = mock_http(HttpMode::default()).await;

@@ -129,16 +129,27 @@ fn new_hook(action: ChangeAction, h: &FoundHook) -> Change {
 /// Only the program: arguments and variables set before it can hold a key. What cannot be told apart for
 /// certain is left out.
 fn program(command: &str) -> String {
-    let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "/\\._-+~:@ ".contains(c));
-    let simple = !command.contains(['\\', '`', '$', '(', ';', '&', '|', '<', '>', '\n']);
-    let words = crate::review::shell_words(command);
-    let first = words.iter().find(|w| !w.contains('=')).filter(|w| plain(w));
-    match (first, command.split_whitespace().next()) {
-        (Some(w), _) if simple => w.clone(),
-        // The first word is the program whatever follows, if no variable is set before it.
-        (Some(w), Some(first)) if w == first => w.clone(),
-        _ => "(a command line)".into(),
+    const UNSURE: &str = "(a command line)";
+    let plain = |w: &&String| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "/._-+~:@ ".contains(c));
+    let mut rest = command.trim_start_matches([' ', '\t']);
+    // Like a shell: a name right at the start of a word, `=`, and a value to the next space outside quotes.
+    while let Some((name, value)) = rest.split_once('=').filter(|(n, _)| n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+        let mut quote = None;
+        let end = value.char_indices().find(|(_, c)| match quote {
+            Some(q) => {
+                quote = Some(q).filter(|q| q != c);
+                false
+            }
+            None => {
+                quote = Some(*c).filter(|c| matches!(c, '"' | '\''));
+                matches!(c, ' ' | '\t')
+            }
+        });
+        // Here a value can go on in ways that this does not follow.
+        let Some((end, _)) = end.filter(|(end, _)| !value[..*end].contains(['\\', '`', '$', '(', ')', ';', '&', '|', '<', '>', '\n'])) else { return UNSURE.into() };
+        rest = rest[name.len() + 1 + end..].trim_start_matches([' ', '\t']);
     }
+    crate::review::shell_words(rest).first().filter(plain).cloned().unwrap_or_else(|| UNSURE.into())
 }
 
 #[cfg(test)]
@@ -156,6 +167,12 @@ mod tests {
             ("AUTH=x\\ sk-1 node", "(a command line)"),
             ("AUTH=$(echo sk-1 x) node", "(a command line)"),
             ("AUTH=x; sk-1", "(a command line)"),
+            ("AUTH=Bearer\u{a0}sk-1 node hook.js", "node"),
+            ("AUTH='x sk-1", "(a command line)"),
+            ("/opt/v=2/check sk-1", "(a command line)"),
+            ("\"A=b\" sk-1", "(a command line)"),
+            ("A= B=c\tnode x", "node"),
+            ("node\\ x sk-1", "node x"),
             ("", "(a command line)"),
         ] {
             assert_eq!(program(command), shown, "{command}");

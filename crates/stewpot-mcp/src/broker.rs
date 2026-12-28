@@ -66,6 +66,9 @@ pub struct BrokerConfig {
     pub client: ClientOptions,
 }
 
+/// More than it takes to end a server that does not end by itself.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
+
 impl Default for BrokerConfig {
     fn default() -> Self {
         BrokerConfig {
@@ -309,6 +312,10 @@ impl Instance {
                 "shared MCP server speaks a legacy stateful revision; state it keeps is visible to every session sharing it"
             );
         }
+        // Whether it answers such a question, while nothing else keeps it from that. Most do at once.
+        let ask = client.pid().is_some() && !lock(&self.heard).answers;
+        let soon = CallOptions { timeout: Some(self.config.answer_within.min(Duration::from_millis(500))), ..Default::default() };
+        let answers = ask && !matches!(client.request("ping", None, &soon).await, Err(McpError::Timeout | McpError::Closed(_) | McpError::Transport(_)));
         let generation = {
             let mut st = lock(&self.st);
             st.generation += 1;
@@ -318,12 +325,14 @@ impl Instance {
             st.started_at = Some(Instant::now());
             st.next_restart_at = None;
             st.last_error = None;
-            *lock(&self.heard) = Heard { generation: st.generation, ..Default::default() };
+            // The same program as before, so it answers if that did.
+            let mut heard = lock(&self.heard);
+            *heard = Heard { generation: st.generation, answers: heard.answers || answers, ..Default::default() };
             st.generation
         };
         tokio::spawn(monitor(self.clone(), client.clone(), generation));
-        if client.pid().is_some() {
-            // Whether it answers such a question at all.
+        if ask && !answers {
+            // It may be slow.
             tokio::spawn(self.clone().check(client.clone(), generation));
         }
         self.emit(BrokerEvent::Started {
@@ -402,6 +411,8 @@ impl Instance {
             st.client = None;
             st.state = ServerState::Failed;
             st.last_error = Some(reason.clone());
+            // Its end can take a while. No call starts another one meanwhile.
+            st.next_restart_at = Some(Instant::now() + ENDS_WITHIN);
             st.sessions.keys().cloned().collect::<Vec<_>>()
         };
         tracing::warn!(server = %self.name, "MCP server crashed: {reason}");
@@ -421,19 +432,24 @@ impl Instance {
         let here = client.pid().is_some();
         let heard = || Some(lock(&self.heard)).filter(|h| h.generation == generation);
         loop {
+            let Some(before) = heard().map(|h| *h) else { return };
             // Whether it answers at all is asked in any case.
-            let known = heard().is_none_or(|h| h.left.is_none() && (h.answers || !here));
+            let known = before.left.is_none() && (before.answers || !here);
             if client.is_closed() || (self.calls.load(Ordering::SeqCst) > 0 && known) {
                 return;
             }
+            // It comes to this question when it is done with what it was asked before.
+            let finishes = before.left.filter(|_| here).map(|t| self.config.finish_within.saturating_sub(t.elapsed()));
+            let timeout = self.config.answer_within.max(finishes.unwrap_or_default());
             // Any answer will do, also that it does not know the question.
-            let why = match client.request("ping", None, &CallOptions { timeout: Some(self.config.answer_within), ..Default::default() }).await {
-                Err(McpError::Timeout) => "it stopped answering".to_string(),
-                Err(McpError::Transport(e)) => format!("it cannot be reached: {e}"),
-                Err(McpError::Closed(_)) => return,
+            let (why, sure) = match client.request("ping", None, &CallOptions { timeout: Some(timeout), ..Default::default() }).await {
+                Err(McpError::Timeout) => ("it stopped answering".to_string(), false),
+                Err(McpError::Transport(e)) => (format!("it cannot be reached: {e}"), false),
+                Err(McpError::Closed(_)) if client.is_closed() => return,
+                Err(McpError::Closed(_)) => ("it takes no more requests".to_string(), true),
                 _ => {
                     if let Some(mut h) = heard() {
-                        (h.answers, h.left) = (true, None);
+                        *h = Heard { answers: true, left: None, alive: Some(Instant::now()), ..*h };
                     }
                     return;
                 }
@@ -441,18 +457,18 @@ impl Instance {
             let Some(now) = heard().map(|h| *h) else { return };
             if here {
                 // Some never answer this, and work.
-                if !now.answers {
+                if !sure && !now.answers {
                     return;
                 }
                 match now.left {
-                    // More calls to it do not make it answer.
+                    _ if sure => {}
                     Some(since) if since.elapsed() < self.config.finish_within => continue,
                     None if self.calls.load(Ordering::SeqCst) > 0 => return,
                     _ => {}
                 }
-                // The time in which nobody knew is no time that it ran well.
+                // It ran well until it was last heard, not until somebody noticed.
                 let mut st = lock(&self.st);
-                st.started_at = st.started_at.map(|t| t + self.config.check_every + self.config.answer_within);
+                st.started_at = st.started_at.map(|t| now.alive.map_or_else(Instant::now, |a| t + a.elapsed()));
             } else if self.calls.load(Ordering::SeqCst) > 0 {
                 return;
             }
@@ -615,11 +631,12 @@ impl SessionHandle {
         let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), semaphore: inst.semaphore.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
         let mut busy = Busy::new(inst);
         let r = client.call_tool(tool, arguments, &CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask }).await;
-        busy.answered = !matches!(r, Err(McpError::Timeout | McpError::Transport(_) | McpError::Cancelled));
+        busy.answered = !matches!(r, Err(McpError::Timeout | McpError::Transport(_) | McpError::Cancelled | McpError::Closed(_)));
         drop(busy);
         lock(&place).take();
         // The call was too slow, or the server is gone. The caller does not wait for the difference.
-        if matches!(r, Err(McpError::Timeout | McpError::Transport(_))) {
+        let stopped = matches!(r, Err(McpError::Cancelled)) && client.pid().is_some();
+        if stopped || matches!(r, Err(McpError::Timeout | McpError::Transport(_) | McpError::Closed(_))) {
             let generation = lock(&inst.st).generation;
             if inst.live_client().is_some_and(|c| Arc::ptr_eq(&c, &client)) {
                 tokio::spawn(inst.clone().check(client, generation));
@@ -635,8 +652,10 @@ struct Heard {
     generation: u64,
     /// It answered the question whether it still answers.
     answers: bool,
-    /// Since when somebody stopped waiting for a call, and it said nothing more.
+    /// When somebody stopped waiting for a call. It can be at work on that until it answers a later question.
     left: Option<Instant>,
+    /// When it last answered anything.
+    alive: Option<Instant>,
 }
 
 /// Counts a call while it is made.
@@ -659,7 +678,10 @@ impl Drop for Busy {
         self.inst.calls.fetch_sub(1, Ordering::SeqCst);
         let mut h = lock(&self.inst.heard);
         if h.generation == self.generation {
-            h.left = if self.answered { None } else { Some(h.left.unwrap_or_else(Instant::now)) };
+            match self.answered {
+                true => h.alive = Some(Instant::now()),
+                false => h.left = Some(h.left.unwrap_or_else(Instant::now)),
+            }
         }
     }
 }
