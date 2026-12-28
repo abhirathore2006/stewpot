@@ -178,6 +178,32 @@ Each has to be in the manifest, so the install shows all of them.
 
 **Never**, whatever is declared: answering approvals or questions, tokens, keys, settings, other plugins, and the mode of a session.
 
+**In the manifest** there is one program for a plugin, and each part that it serves says so instead of naming a command of its own:
+
+```toml
+[program]
+command = "${PLUGIN_ROOT}/bin/acme"
+start = "first_use"                  # or "startup"
+api = ["sessions.read", "notify"]
+permissions = { network = ["${settings.server}"] }
+
+[commands.status]
+description = "Shows the state of a release"
+served = true
+
+[channels.pager]
+about = "Calls whoever is on duty"
+```
+
+**How it speaks:** it is a client on its input and output, with an identity of its own: the plugin. It has none of the scopes of tokens. Each call is looked up
+in one table that says which `api` it needs, and what is not in the table is refused, so a method that is added later is closed to plugins until
+somebody decides otherwise. Sessions it may not read are not there for it, as those of another user are not.
+
+Stewpot asks the program with the notification `program.asked`, which has an ID, the part and its input, and the program answers with `program/answer`. A
+question goes only to the program that serves the part, counts once, and ends after a time limit. A part that is not in the manifest is never
+asked, whatever the program says it can do. If the program is gone, the part fails with that reason: a hook that can refuse refuses, a
+guardrail refuses, and the others say so and the turn goes on.
+
 **While it runs:** a small environment without your keys, a folder of its own, limits on memory and processes, and a log you can read. If it ends, it
 is started again, later each time, and after five times it is off until you say otherwise. Its files are compared with the approved
 hash at each start.
