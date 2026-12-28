@@ -14,6 +14,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
+use stewpot_core::plugin_sources::{CatalogueToml, PluginFrom};
+use stewpot_core::plugins::PluginError;
 use stewpot_core::settings::{Change, Refused};
 use stewpot_core::{ChecksSendParams, ClientCtx, CommitParams, Engine, PushParams};
 use stewpot_protocol::{ErrorCode, NotificationType, PluginSettingKind, RpcError, Scope, SessionId};
@@ -333,10 +335,33 @@ fn refused(e: &RpcError) -> Reply {
 #[derive(serde::Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum PluginAsk {
-    /// Show what is in a folder of this computer.
-    Look { path: String },
+    /// Show the plugin in a folder of this computer, at the address of a repository, or as `NAME@CATALOGUE`.
+    Look {
+        path: String,
+        #[serde(default)]
+        at: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
+    },
     /// Install that, if it still is what was shown.
-    Install { path: String, hash: String },
+    Install {
+        path: String,
+        #[serde(default)]
+        at: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
+        hash: String,
+        /// Somebody else signed it than before, or nobody, and that was shown.
+        #[serde(default)]
+        new_publisher: bool,
+    },
+    /// Look for a newer version of one that came from a repository.
+    Update { name: String },
+    Catalogues,
+    /// The plugins that one lists.
+    Catalogue { name: String },
+    /// Add one, which has to be there, or without an address take one out.
+    SetCatalogue { name: String, address: Option<String>, at: Option<String> },
     Turn { name: String, on: bool },
     Remove { name: String },
     /// Without a value, take back what was set.
@@ -555,14 +580,27 @@ impl App {
         }
         let Ok(ask) = serde_json::from_value::<PluginAsk>(body.clone()) else { return Reply::error("400 Bad Request", "say what to do with which plugin") };
         let (e, by) = (&self.engine, Some(me.id.as_str()));
-        let folder = |p: &str| match p.trim().strip_prefix("~/") {
-            Some(rest) => e.config().home.join(rest),
-            None => std::path::PathBuf::from(p.trim()),
+        let from = |path: &str, at: &Option<String>, folder: &Option<String>| {
+            // An empty field is one that nobody filled in.
+            let given = |t: &'_ Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+            match PluginFrom::parse(path.trim(), given(at).as_deref(), given(folder).as_deref())? {
+                PluginFrom::Folder(p) => match p.strip_prefix("~").map_or(p.clone(), |rest| e.config().home.join(rest)) {
+                    p if p.is_absolute() => Ok(PluginFrom::Folder(p)),
+                    _ => Err(PluginError("give the whole path of the folder, from / or ~/, the address of a repository, or NAME@CATALOGUE".into())),
+                },
+                other => Ok(other),
+            }
         };
         let done = match &ask {
-            PluginAsk::Look { path } | PluginAsk::Install { path, .. } if !folder(path).is_absolute() => return Reply::error("400 Bad Request", "give the whole path of the folder, from / or ~/"),
-            PluginAsk::Look { path } => e.plugin_compare(&folder(path)).map(|c| json!(c)),
-            PluginAsk::Install { path, hash } => e.plugin_install_by(by, &folder(path), Some(hash)).map(|r| json!({ "name": r.name })),
+            PluginAsk::Look { path, at, folder } => from(path, at, folder).and_then(|f| e.plugin_compare_from(&f)).map(|c| json!(c)),
+            PluginAsk::Install { path, at, folder, hash, new_publisher } => from(path, at, folder).and_then(|f| e.plugin_install_from(by, &f, hash, *new_publisher)).map(|r| json!({ "name": r.name })),
+            PluginAsk::Update { name } => e.plugin_updates(Some(name)).map(|all| json!(all.first())),
+            PluginAsk::Catalogues => e.plugin_catalogues().map(|all| json!({ "catalogues": all })),
+            PluginAsk::Catalogue { name } => e.plugin_catalogue(name).map(|all| json!({ "plugins": all })),
+            PluginAsk::SetCatalogue { name, address, at } => {
+                let to = address.as_ref().map(|a| CatalogueToml { repository: a.trim().into(), at: at.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(String::from) });
+                e.plugin_catalogue_change(name, to.as_ref()).map(|n| json!({ "plugins": n }))
+            }
             PluginAsk::Turn { name, on } => e.plugin_set_enabled_by(by, name, *on).map(|_| json!({})),
             PluginAsk::Remove { name } => e.plugin_uninstall_by(by, name).map(|()| json!({})),
             PluginAsk::Set { name, setting, value } => {

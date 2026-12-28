@@ -28,6 +28,7 @@ mod untrusted;
 mod usage;
 mod network;
 mod panels;
+mod plugin_from;
 mod notifications;
 mod external_agents;
 mod remote;
@@ -651,15 +652,17 @@ enum HooksCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    /// Install a plugin from a local folder with a stewpot-plugin.toml, or with a plugin.json as
-    /// in the Agent Plugins specification. Shows what it can do and asks first.
-    Install {
-        /// Plugin folder.
-        path: PathBuf,
-        /// Do not ask.
-        #[arg(long, short)]
-        yes: bool,
-    },
+    /// Install a plugin from a folder, a git repository or a catalogue. It has a stewpot-plugin.toml, or a
+    /// plugin.json as in the Agent Plugins specification. Shows what it can do and asks first.
+    #[command(visible_alias = "add")]
+    Install(plugin_from::InstallArgs),
+    /// Look for newer versions of plugins from repositories. Shows each, and asks before it installs one.
+    Update(plugin_from::UpdateArgs),
+    /// Catalogues to install plugins from.
+    #[command(subcommand)]
+    Catalogue(plugin_from::CatalogueCmd),
+    /// Sign a plugin that you publish, so that others notice when somebody else changes it.
+    Sign(plugin_from::SignArgs),
     /// List installed plugins, and why one does not load.
     List {
         /// Print JSON, with what each brings and may do.
@@ -704,6 +707,7 @@ enum PluginCmd {
         name: String,
     },
     /// Remove a plugin.
+    #[command(visible_alias = "remove")]
     Uninstall {
         /// Plugin name.
         name: String,
@@ -1419,7 +1423,6 @@ fn show_plugin(p: &PluginInfo) {
     if let Some(w) = &p.warning {
         println!("\nTake care: {}", one_line(w));
     }
-    println!("\nOnly install what you trust.");
 }
 
 /// What has to be set before all of it works.
@@ -1438,42 +1441,18 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
     }
     let engine = setup::engine_for_changes(setup::engine_config(common)?)?;
     match cmd {
-        PluginCmd::Install { path, yes } => {
-            use std::io::{IsTerminal, Write};
-            let path = std::path::absolute(path)?;
-            let seen = engine.plugin_compare(&path).map_err(|e| anyhow::anyhow!("{}", tui::text::reveal(&e.to_string())))?;
-            let p = &seen.plugin;
-            show_plugin(p);
-            if let Some(had) = &seen.replaces {
-                let was = format!("It replaces version {}", one_line(&had.version));
-                match () {
-                    _ if had.hash == p.hash => println!("\nIt is the one that is installed, with the same files."),
-                    // What the old one could do is not known when its files are not the approved ones.
-                    _ if had.problem.is_some() => println!("\n{was}, which does not load: {}", one_line(had.problem.as_deref().unwrap_or_default())),
-                    _ if seen.new.is_empty() => println!("\n{was}, and can do nothing more than that. Its files are others."),
-                    _ => print_list(&format!("{was}. New:"), &seen.new),
-                }
-            }
-            if !yes {
-                if !std::io::stdin().is_terminal() {
-                    anyhow::bail!("not installed: nobody to ask; add --yes to install it");
-                }
-                print!("\nInstall it? [y/N] ");
-                std::io::stdout().flush()?;
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
-                if !matches!(answer.trim(), "y" | "Y" | "yes") {
-                    println!("not installed");
-                    return Ok(std::process::ExitCode::FAILURE);
-                }
-            }
-            let r = engine.plugin_install(&path, Some(&p.hash)).map_err(|e| anyhow::anyhow!("{e}"))?;
-            println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
-            println!("{}", if r.enabled { "It loads in new sessions that use user config.".into() } else { format!("It is off, as it was. Turn it on with: stewpot plugin enable {}", r.name) });
-            if let Some(p) = engine.plugin_infos().unwrap_or_default().iter().find(|p| p.name == r.name) {
-                print_needed(p);
+        PluginCmd::Install(a) => {
+            if !plugin_from::install(&engine, a).await? {
+                return Ok(std::process::ExitCode::FAILURE);
             }
         }
+        PluginCmd::Update(a) => {
+            let fine = plugin_from::update(&engine, a).await?;
+            setup::send_changes(&engine).await;
+            return Ok(if fine { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
+        }
+        PluginCmd::Catalogue(cmd) => plugin_from::catalogue(&engine, cmd).await?,
+        PluginCmd::Sign(a) => plugin_from::sign(&engine, &a)?,
         PluginCmd::List { json } => {
             let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
             if json {
@@ -1494,7 +1473,8 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
             let all = engine.plugin_infos().map_err(|e| anyhow::anyhow!("{e}"))?;
             let p = all.iter().find(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no plugin named {} is installed", one_line(&name)))?;
             show_plugin(p);
-            println!("\nFrom {}, installed {}. It is {}.", one_line(&p.source), p.installed_at, if p.enabled { "on" } else { "off" });
+            plugin_from::show_origin(p);
+            println!("Installed {}. It is {}{}.", p.installed_at, if p.enabled { "on" } else { "off" }, if p.required { ", as the administrator requires" } else { "" });
             if let Some(why) = &p.problem {
                 println!("It does not load: {}", one_line(why));
             }

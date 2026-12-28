@@ -4870,8 +4870,17 @@ class _PluginInfoOptional(TypedDict, total=False):
     #: When, RFC 3339. Empty for one that was only looked at.
     installed_at: str
 
+    #: The repository it came from. Nothing for one from a folder.
+    origin: Optional[PluginOrigin]
+
     #: Why it does not load, although it is on.
     problem: Optional[str]
+
+    #: The key that signed it, as `ed25519:` and base64. An update has to be signed by the same.
+    publisher: Optional[str]
+
+    #: The administrator requires it, so it cannot be turned off or removed.
+    required: bool
 
     #: What can be set for it.
     settings: List[PluginSetting]
@@ -4913,6 +4922,33 @@ class PluginListResult(TypedDict):
 
     #: By name.
     plugins: List[PluginInfo]
+
+
+class _PluginOriginOptional(TypedDict, total=False):
+    #: The tag, branch or commit that was asked for. Nothing: what others start from.
+    at: Optional[str]
+
+    #: The catalogue that listed it, by its name in the user's settings.
+    catalogue: Optional[str]
+
+    #: Where that catalogue is, such as `example.org/team/plugins`.
+    catalogue_repository: Optional[str]
+
+    #: When that was made, as it says itself, RFC 3339.
+    committed_at: Optional[str]
+
+    #: The folder of the plugin in it, if it is not the top.
+    folder: Optional[str]
+
+
+class PluginOrigin(_PluginOriginOptional):
+    """The commit of a repository that a plugin was installed from."""
+
+    #: The address of the repository, as it was given.
+    repository: str
+
+    #: The whole ID of the commit.
+    commit: str
 
 
 class _PluginSettingOptional(TypedDict, total=False):

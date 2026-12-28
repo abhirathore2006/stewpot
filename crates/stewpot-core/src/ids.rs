@@ -19,6 +19,11 @@ pub fn now() -> String {
     t.format(&fmt).unwrap_or_else(|_| t.unix_timestamp().to_string())
 }
 
+/// A time in seconds since 1970, RFC 3339. `None` for one that no calendar has.
+pub fn at_second(s: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(s).ok()?.format(&time::format_description::well_known::Rfc3339).ok()
+}
+
 /// Parse an RFC 3339 time.
 pub fn parse_time(s: &str) -> Option<time::OffsetDateTime> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()

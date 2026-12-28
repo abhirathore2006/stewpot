@@ -1,7 +1,7 @@
 # Extending Stewpot: the design
 
 This page says how plugins extend every part of Stewpot, what holds them, and in which order that is built.
-**Steps 1 to 4 of [the work](#order-of-the-work) are built. Sharing and the tools to write a plugin are not.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
+**Steps 1 to 5 of [the work](#order-of-the-work) are built. The tools to write a plugin are not.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
 in [themes.md](themes.md), and
 [capabilities.md](capabilities.md#hooks-plugins-and-skills) says for each requirement (PLG-6 to PLG-20) whether it is there.
 
@@ -214,13 +214,14 @@ stewpot plugin list | enable | disable | remove | logs
 
 - **Git:** a tag is resolved to a commit, and the commit and the hash of the content are kept. Nothing of the repository is run: no hooks,
   no submodules, no install scripts.
-- **A catalogue** is a JSON file in a git repository that lists plugins, each with a repository and a full commit. A team keeps its own.
+- **A catalogue** is a `marketplace.json` in a git repository, the format of Claude Code and Codex, that lists plugins. A team keeps its own.
   Stewpot has none built in.
 - **A project** can name plugins it wants, with commit and hash. Whoever opens it is asked, and sees the permissions. Trusting a folder
   installs nothing.
 - **Signatures:** a publisher can sign the hash with an Ed25519 key. The key is kept at the first install, and an update signed by another
   key, or not at all, is refused until you accept the new one.
-- **Updates** are never installed by themselves. You are told that there is one, and how old it is.
+- **Updates** are never installed by themselves. When you look for them you see what is new, and when its commit was made. Stewpot asks no
+  server by itself, as that would tell others what you use and when.
 - **Off and on** for you, for a project, or for one session.
 - **The administrator** can name what is allowed, by catalogue, repository, publisher's key and plugin; require plugins; forbid others; and
   turn plugins off. A program or page that is not allowed does not run, also if it was installed before.

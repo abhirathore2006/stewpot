@@ -9401,12 +9401,34 @@
           "description": "Its name.",
           "type": "string"
         },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository it came from. Nothing for one from a folder."
+        },
         "problem": {
           "description": "Why it does not load, although it is on.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "publisher": {
+          "description": "The key that signed it, as `ed25519:` and base64. An update has to be signed by the same.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "description": "The administrator requires it, so it cannot be turned off or removed.",
+          "type": "boolean"
         },
         "settings": {
           "description": "What can be set for it.",
@@ -9462,6 +9484,59 @@
       },
       "required": [
         "plugins"
+      ],
+      "type": "object"
+    },
+    "PluginOrigin": {
+      "description": "The commit of a repository that a plugin was installed from.",
+      "properties": {
+        "at": {
+          "description": "The tag, branch or commit that was asked for. Nothing: what others start from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "catalogue": {
+          "description": "The catalogue that listed it, by its name in the user's settings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "catalogue_repository": {
+          "description": "Where that catalogue is, such as `example.org/team/plugins`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "description": "The whole ID of the commit.",
+          "type": "string"
+        },
+        "committed_at": {
+          "description": "When that was made, as it says itself, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "The folder of the plugin in it, if it is not the top.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "The address of the repository, as it was given.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "commit"
       ],
       "type": "object"
     },

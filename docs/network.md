@@ -132,12 +132,25 @@ plugins = [
   "acme",                                          # any plugin of that name
   { name = "*", from = "/opt/corp/plugins/*" },    # any from that folder
   { name = "tools", hash = "…" },                  # only this content
+  { name = "*", from = "git.example/acme/*" },     # any from those repositories
+  { name = "*", catalogue = "git.example/team/plugins" },       # any that this catalogue lists
+  { name = "*", publisher = "ed25519:…" },         # any that this key signed
 ]
+required_plugins = [{ name = "guard", from = "git.example/acme/guard" }]
 ```
 
 All that an entry has must fit. The hash is in `stewpot plugin list --json`. A plugin that is not in the list cannot be installed or turned
 on, and one that was installed before does not load; the list says why. **A name alone is weak:** anybody can give a plugin that name. Use
-`from` with a folder that only the administrator can write to, or `hash`. The models and servers of an approved plugin still have to be approved themselves.
+`from` with a repository of yours or a folder that only the administrator can write to, `publisher`, or `hash`. The models and servers of
+an approved plugin still have to be approved themselves.
+
+A repository is written as `stewpot plugin show` has it after "From": the host and the path, with `#folder` for a plugin below the top. It
+does not say how the user reached the host; the [address rewriting](https://git-scm.com/docs/git-config#Documentation/git-config.txt-urlltbasegtinsteadOf)
+of their own Git settings is followed first, and the place it leads to is what counts.
+
+**`required_plugins`** are approved, load in every session, also in one of an SDK that names no configuration, and cannot be turned off or
+removed. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
+`plugins.disabled` in this file forbids plugins by name.
 
 ## What it does not do
 

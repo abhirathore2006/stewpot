@@ -41,6 +41,39 @@ pub struct PluginInfo {
     /// Why it does not load, although it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The repository it came from. Nothing for one from a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PluginOrigin>,
+    /// The key that signed it, as `ed25519:` and base64. An update has to be signed by the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    /// The administrator requires it, so it cannot be turned off or removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+}
+
+/// The commit of a repository that a plugin was installed from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginOrigin {
+    /// The address of the repository, as it was given.
+    pub repository: String,
+    /// The folder of the plugin in it, if it is not the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The tag, branch or commit that was asked for. Nothing: what others start from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The whole ID of the commit.
+    pub commit: String,
+    /// When that was made, as it says itself, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_at: Option<String>,
+    /// The catalogue that listed it, by its name in the user's settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<String>,
+    /// Where that catalogue is, such as `example.org/team/plugins`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_repository: Option<String>,
 }
 
 /// `plugin/list` result.

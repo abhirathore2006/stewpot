@@ -167,6 +167,8 @@ and they have 10 seconds unless `timeout_ms` says otherwise. For something new, 
 
 ```sh
 stewpot plugin install ./my-plugin   # shows what it brings, then asks; --yes does not ask
+stewpot plugin install https://git.example/acme/plugin --at v1.4.0      # or from a repository, or acme@team
+stewpot plugin update                # looks for newer versions, shows each and asks
 stewpot plugin list                  # with --json: what each brings and may do. Also: enable, disable, uninstall
 stewpot plugin show acme             # one of them, with its settings
 stewpot plugin set acme server tickets.example.com
@@ -175,14 +177,14 @@ stewpot run --no-config --plugin acme "…"        # only this one, and nothing 
 ```
 
 Installing over an installed one shows what is new in it, and keeps the old one if you say no. A plugin of the same name from another
-folder is another plugin and is refused until you remove the first. An administrator can [name the plugins](network.md#which-plugins)
-that may be used.
+place is another plugin and is refused until you remove the first. An administrator can [name the plugins](network.md#which-plugins)
+that may be used, and those that every session must have.
 
 The web and desktop apps do the same under **Settings**, **Plugins and hooks**, once you typed a code from the computer
 (`stewpot web settings`). Programs get the list with `plugin/list`. No method installs or changes one, so that no agent, token or
 editor can.
 
-A plugin is a local folder with one of two manifests. With both, Stewpot uses its own.
+A plugin is a folder with one of two manifests. With both, Stewpot uses its own.
 
 | | `stewpot-plugin.toml` | `plugin.json` ([Agent Plugins](https://agent-plugins.org/specification)) |
 | --- | --- | --- |
@@ -505,6 +507,50 @@ mode = "plan"
 - It may use another model than the session, which then reads what the subagent works on. It cannot hand work to an
   [external agent](external-agents.md).
 - Models are told that its description and prompt are the plugin's words, not yours. That is a label, not a barrier.
+
+### From a repository or a catalogue
+
+```sh
+stewpot plugin install git@git.example:team/tools.git --folder plugins/acme --at main
+stewpot plugin catalogue add team https://git.example/team/plugins
+stewpot plugin catalogue show team
+stewpot plugin install acme@team
+```
+
+- **How it gets here.** Your own Git fetches one commit, over https or ssh, with the sign-in you use for that server. Nothing is checked
+  out and nothing of the repository runs: no hook, no filter, no submodule. A server may send 512 MB, and a plugin may have 64 MB in
+  10,000 files. The [network lists](network.md) hold for the server. On Windows, only folders work so far.
+- **What is kept.** The place, the commit, the tag or branch you named, and the hash of the files. The install takes only the files that
+  you were shown. The same repository by https and by ssh is the same place.
+- **Updates** are never installed by themselves, and Stewpot asks no server for them until you do. A plugin that you installed at a whole
+  commit ID stays there.
+- **A catalogue** is a git repository with a `.agents/plugins/marketplace.json` or `.claude-plugin/marketplace.json`, as Codex and Claude
+  Code have them. Stewpot takes entries that are a folder of the catalogue or a git repository. It shows those from npm, an archive or a
+  command, and does not install them. Where an entry names a commit (`sha`), that one is installed. None is built in.
+- **A project can want plugins.** Whoever opens a trusted one is told, and `stewpot plugin install --wanted` shows them one by one. Trusting
+  a folder installs nothing.
+
+  ```toml
+  # .stewpot/config.toml of the project
+  [[plugins.wanted]]
+  name = "acme"
+  repository = "https://git.example/acme/plugin"
+  commit = "0123456789abcdef0123456789abcdef01234567"
+  # folder = "plugins/acme"   hash = "…"   the hash as in: stewpot plugin list --json
+  ```
+
+### Sign a plugin
+
+```sh
+stewpot plugin sign ./my-plugin --key ~/keys/plugins.key --new-key   # the first time; later without --new-key
+```
+
+This writes `stewpot-plugin.sig` into the plugin: your public key, and an Ed25519 signature of the name, the version and the hash of the
+files. Sign again after each change. Keep the key out of the plugin, and safe.
+
+A signature that does not fit is refused. The key of the first install counts from then on: an update that is signed with another key, or
+not at all, is refused until you accept it with `--new-publisher`. **The first time, a signature says only that the files are what the owner of
+that key signed, not who that is.** Compare the key with one that you got another way.
 
 ### What a plugin cannot bring
 

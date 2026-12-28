@@ -64,6 +64,7 @@ use crate::confine::{Loaded, Part, Program, Whose};
 use crate::config::{rule_from_spec, AgentDef, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
+use crate::plugin_sources::Got;
 use crate::plugin_manifest::{Given, ManifestV2, Permissions};
 use crate::memory::{FileMemoryStore, MemoryReadTool, MemoryWriteTool};
 use crate::skills::{DirStage, LocalSkills, SessionLink, SkillTool};
@@ -91,6 +92,18 @@ pub struct PluginsToml {
     /// Plugins not to load here. Any layer may add names (PLG-4).
     #[serde(default)]
     pub disabled: Vec<String>,
+    /// Catalogues to install from, by the name the user gives them. In the user's or the administrator's file.
+    #[serde(default)]
+    pub catalogues: BTreeMap<String, crate::plugin_sources::CatalogueToml>,
+    /// Plugins that a project wants. In its file, and it installs none of them.
+    #[serde(default)]
+    pub wanted: Vec<crate::plugin_sources::WantedToml>,
+}
+
+impl PluginsToml {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        self.wanted.iter().try_for_each(|w| w.check())
+    }
 }
 
 /// What a plugin may use (PLG-2).
@@ -165,8 +178,14 @@ pub struct PluginRecord {
     pub hash: String,
     /// Enabled for the user (PLG-4).
     pub enabled: bool,
-    /// Folder it was installed from.
+    /// Where it was installed from: a folder, or a repository as `example.org/a/b#folder`.
     pub source: String,
+    /// The commit of that repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<stewpot_protocol::PluginOrigin>,
+    /// The key that signed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
     /// Install time.
     pub installed_at: String,
     /// Capabilities approved at install.
@@ -622,6 +641,8 @@ pub struct PluginComparison {
     pub replaces: Option<PluginInfo>,
     /// What it brings or can do that the replaced one does not.
     pub new: Vec<String>,
+    /// It is not signed by who signed the replaced one. It is installed only when the user accepts that.
+    pub other_publisher: Option<String>,
 }
 
 /// A copy of the plugin in `src`, not yet installed.
@@ -636,8 +657,8 @@ impl Drop for Staged {
     }
 }
 
-fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
-    let src = crate::paths::normalize(src);
+fn stage(data_dir: &Path, got: &Got, signed: bool) -> Result<Staged, PluginError> {
+    let src = crate::paths::normalize(&got.dir);
     let top = std::fs::canonicalize(&src).map_err(|e| err(format!("{}: {e}", src.display())))?;
     let (files, left_out) = if portable(&src) {
         agent_plugins::files(&src)?
@@ -657,7 +678,9 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         description: String::new(),
         hash: String::new(),
         enabled: true,
-        source: src.display().to_string(),
+        source: got.source.clone().unwrap_or_else(|| src.display().to_string()),
+        origin: got.origin.clone(),
+        publisher: None,
         installed_at: crate::ids::now(),
         capabilities: PluginCaps::default(),
         id: hex::encode(rand::random::<[u8; 8]>()),
@@ -667,7 +690,8 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
     std::fs::create_dir_all(&staged.dir).map_err(|e| err(e.to_string()))?;
     let open = |p: &Path| crate::tree::Root::open(p).map_err(|e| err(format!("{}: {e}", p.display())));
     let (out_of, into) = (open(&top)?, open(&staged.dir)?);
-    for (rel, from) in &files {
+    // The signature is about the rest, and no part of it.
+    for (rel, from) in files.iter().filter(|(rel, _)| rel != Path::new(crate::plugin_sources::SIGNATURE)) {
         let to = staged.dir.join(rel);
         if let Some(p) = to.parent() {
             std::fs::create_dir_all(p).map_err(|e| err(e.to_string()))?;
@@ -690,7 +714,11 @@ fn stage(data_dir: &Path, src: &Path) -> Result<Staged, PluginError> {
         Plugin::V2(m) => (&m.name, &m.version, &m.description),
     };
     (p.record.name, p.record.version, p.record.description, p.record.capabilities) = (name.clone(), version.clone(), description.clone(), plugin.caps());
-    if let Some(had) = load_registry(data_dir).remove(&p.record.name) {
+    got.is(&p.record.name)?;
+    if signed {
+        p.record.publisher = crate::plugin_sources::publisher(&src, &p.record.name, &p.record.version, &p.record.hash)?;
+    }
+    if let Some(had) = load_registry(data_dir).remove(&p.record.name).filter(|_| signed) {
         same_plugin(&had, &p.record)?;
         // An update keeps what the user set, as far as it still fits, and is no wish to have it on again.
         p.record.settings = had.settings;
@@ -762,23 +790,36 @@ fn skill_dirs(named: &[String], root: &Path) -> Vec<String> {
 
 /// Look at the plugin in `src` without installing it.
 pub fn preview(data_dir: &Path, src: &Path) -> Result<Preview, PluginError> {
-    Ok(stage(data_dir, src)?.preview.clone())
+    preview_got(data_dir, &Got::folder(src))
 }
 
-/// Install a plugin from a local folder, replacing an installed one of the same
+fn preview_got(data_dir: &Path, got: &Got) -> Result<Preview, PluginError> {
+    Ok(stage(data_dir, got, true)?.preview.clone())
+}
+
+/// The plugin in a folder as it would be recorded, whoever signed it before.
+pub(crate) fn unsigned(data_dir: &Path, src: &Path) -> Result<PluginRecord, PluginError> {
+    Ok(stage(data_dir, &Got::folder(src), false)?.preview.record.clone())
+}
+
+/// Install a plugin that lies in a folder now, replacing an installed one of the same
 /// name. The plugin starts enabled: installing is the user's approval of what it can do
-/// (PLG-2). With `approved`, the hash of a [`preview`], it must still be what the user saw.
-pub(crate) fn install(data_dir: &Path, src: &Path, approved: Option<&str>, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
-    let staged = stage(data_dir, src)?;
+/// (PLG-2). With `approved`, the hash of a [`preview`], it must still be what the user saw. `new_publisher`: the
+/// user accepted that somebody else signed it than before, or nobody.
+fn install(data_dir: &Path, got: &Got, approved: Option<&str>, new_publisher: bool, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
+    let staged = stage(data_dir, got, true)?;
     let mut rec = staged.preview.record.clone();
     if approved.is_some_and(|h| h != rec.hash) {
         return Err(err("the plugin changed since it was shown"));
     }
-    admin.check_plugin(&rec.name, &rec.source, &rec.hash).map_err(err)?;
+    admin.check_plugin(&rec).map_err(err)?;
     let _alone = alone(data_dir)?;
     let mut reg = read_registry(data_dir)?;
     if let Some(had) = reg.get(&rec.name) {
         same_plugin(had, &rec)?;
+        if let Some(why) = other_publisher(had, &rec).filter(|_| !new_publisher) {
+            return Err(err(format!("{why}. If the publisher told you so, install it with --new-publisher")));
+        }
         // Again, as they may have changed while the user looked.
         rec.enabled = had.enabled;
         rec.settings = had.settings.clone();
@@ -810,6 +851,15 @@ fn same_plugin(had: &PluginRecord, new: &PluginRecord) -> Result<(), PluginError
         return Ok(());
     }
     Err(err(format!("a plugin named {} is installed from {}, and this one is from {}. To replace it with its data, first run: stewpot plugin uninstall {0}", had.name, had.source, new.source)))
+}
+
+/// What there is to know when an update of a signed plugin is not signed by the same key.
+fn other_publisher(had: &PluginRecord, new: &PluginRecord) -> Option<String> {
+    let old = had.publisher.as_ref().filter(|k| Some(*k) != new.publisher.as_ref())?;
+    Some(match &new.publisher {
+        Some(k) => format!("{} was signed with the key {old}, and this one is signed with another: {k}", had.name),
+        None => format!("{} was signed with the key {old}, and this one is not signed", had.name),
+    })
 }
 
 /// What the user's own file allows a plugin of this name. It was written for the one that had the name then.
@@ -1286,8 +1336,8 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
 /// them off, and the administrator approves them.
 pub(crate) fn in_use(data_dir: &Path, admin: &crate::admin::Admin) -> Result<Vec<PluginRecord>, String> {
     let user = crate::config::user_file(data_dir, admin).map_err(|e| e.to_string())?;
-    let off = |n: &String| user.plugins.disabled.contains(n) || admin.cfg.plugins.disabled.contains(n);
-    Ok(list(data_dir).into_iter().filter(|r| r.enabled && !off(&r.name) && admin.check_plugin(&r.name, &r.source, &r.hash).is_ok()).collect())
+    let off = |r: &PluginRecord| !r.enabled || user.plugins.disabled.contains(&r.name) || admin.cfg.plugins.disabled.contains(&r.name);
+    Ok(list(data_dir).into_iter().filter(|r| (!off(r) || admin.requires_plugin(r)) && admin.check_plugin(r).is_ok()).collect())
 }
 
 /// The external agents that plugins which are on offer, by name, and what each is good for. For settings, where
@@ -1385,20 +1435,36 @@ pub fn finish_load(out: &mut LoadedConfig, sources: &[ConfigSource], data_dir: &
     for name in with.iter().filter(|n| !installed.iter().any(|r| r.name == ***n)) {
         out.skipped.push(item("plugin", name, "session", Some("not installed".into())));
     }
-    for rec in installed.iter().filter(|r| all || with.contains(&&r.name)) {
+    for rec in installed.iter().filter(|r| all || with.contains(&&r.name) || out.admin.requires_plugin(r)).collect::<Vec<_>>() {
         let origin = format!("plugin:{}", rec.name);
-        let off = if !rec.enabled {
+        let required = out.admin.requires_plugin(rec);
+        let off = if required {
+            load_plugin(out, data_dir, rec, env)
+        } else if !rec.enabled {
             Err("disabled".to_string())
         } else if out.disabled_plugins.contains(&rec.name) {
             Err("disabled in config".into())
         } else if without.contains(&&rec.name) {
             Err("disabled for this session".into())
         } else {
-            out.admin.check_plugin(&rec.name, &rec.source, &rec.hash).and_then(|_| load_plugin(out, data_dir, rec, env))
+            out.admin.check_plugin(rec).and_then(|_| load_plugin(out, data_dir, rec, env))
         };
         if let Err(e) = off {
+            if required {
+                out.unsafe_config.get_or_insert(format!("the administrator requires the plugin {}, which does not load: {e}", rec.name));
+            }
             out.skipped.push(item("plugin", &rec.name, &origin, Some(e)));
         }
+    }
+    let missing = out.admin.lacks_plugin(&installed);
+    if let Some(why) = missing {
+        out.unsafe_config.get_or_insert(why);
+    }
+    // Another commit of it is not what the project wants, but may be what the user wants, so only one that is
+    // not there at all is told.
+    out.wanted_plugins.retain(|w| !installed.iter().any(|r| r.name == w.name));
+    for w in &out.wanted_plugins {
+        out.skipped.push(item("plugin", &w.name, "project", Some("this project wants it, and it is not installed; look at it with: stewpot plugin install --wanted".into())));
     }
     crate::skills::collect_dirs(out, sources, env, data_dir, DirStage::Imports);
 }
@@ -1511,12 +1577,13 @@ fn can(c: PluginCaps) -> ChangeCapabilities {
 /// A plugin as clients see it.
 fn info(p: Preview) -> PluginInfo {
     let Preview { record: r, does, unused, warning, settings } = p;
-    PluginInfo { name: r.name, version: r.version, description: r.description, hash: r.hash, enabled: r.enabled, source: r.source, installed_at: r.installed_at, capabilities: can(r.capabilities), does, unused, warning, settings, problem: None }
+    PluginInfo { origin: r.origin, publisher: r.publisher, required: false, name: r.name, version: r.version, description: r.description, hash: r.hash, enabled: r.enabled, source: r.source, installed_at: r.installed_at, capabilities: can(r.capabilities), does, unused, warning, settings, problem: None }
 }
 
 fn installed_info(data_dir: &Path, admin: &crate::admin::Admin, r: PluginRecord) -> PluginInfo {
     let root = crate::paths::normalize(&plugins_dir(data_dir).join(&r.name));
-    let mut problem = admin.check_plugin(&r.name, &r.source, &r.hash).err();
+    let mut problem = admin.check_plugin(&r).err();
+    let required = admin.requires_plugin(&r);
     let mut p = Preview { record: r, does: vec![], unused: vec![], warning: None, settings: vec![] };
     // What changed since is not what was approved, so it is not described either.
     match verified(data_dir, &root, &p.record) {
@@ -1524,7 +1591,7 @@ fn installed_info(data_dir: &Path, admin: &crate::admin::Admin, r: PluginRecord)
         Err(e) => problem = Some(e),
     }
     p.does.extend(granted(data_dir, &p.record.name));
-    PluginInfo { problem, ..info(p) }
+    PluginInfo { problem, required, ..info(p) }
 }
 
 /// What the record of changes has of one with a plugin (TEL-5).
@@ -1533,7 +1600,7 @@ fn change(action: ChangeAction, r: &PluginRecord) -> Change {
 }
 
 /// What the administrator decided, now. If that cannot be read, no plugin is changed.
-fn admin_now(cfg: &crate::EngineConfig) -> Result<crate::admin::Admin, PluginError> {
+pub(crate) fn admin_now(cfg: &crate::EngineConfig) -> Result<crate::admin::Admin, PluginError> {
     crate::reach::follow(&cfg.data_dir, &cfg.admin).map_err(err)
 }
 
@@ -1552,9 +1619,13 @@ impl crate::Engine {
     /// protocol, as with [`crate::Engine::change_setting`].
     pub fn plugin_install_by(&self, by: Option<&str>, path: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
         let admin = admin_now(self.config())?;
+        self.plugin_install_got(by, &Got::folder(path), approved, false, &admin)
+    }
+
+    pub(crate) fn plugin_install_got(&self, by: Option<&str>, got: &Got, approved: Option<&str>, new_publisher: bool, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
         self.recorded(by, |dir| {
             let before = load_registry(dir);
-            let r = install(dir, path, approved, &admin)?;
+            let r = install(dir, got, approved, new_publisher, admin)?;
             let change = change(if before.contains_key(&r.name) { ChangeAction::Updated } else { ChangeAction::Installed }, &r);
             Ok((r, vec![change]))
         })
@@ -1564,7 +1635,7 @@ impl crate::Engine {
     pub fn plugin_preview(&self, path: &Path) -> Result<Preview, PluginError> {
         let admin = admin_now(self.config())?;
         let p = preview(&self.config().data_dir, path)?;
-        admin.check_plugin(&p.record.name, &p.record.source, &p.record.hash).map_err(err)?;
+        admin.check_plugin(&p.record).map_err(err)?;
         Ok(p)
     }
 
@@ -1589,7 +1660,10 @@ impl crate::Engine {
         self.recorded(by, |dir| {
             let had = load_registry(dir).remove(name);
             if let Some(r) = had.as_ref().filter(|_| enabled) {
-                admin.check_plugin(&r.name, &r.source, &r.hash).map_err(err)?;
+                admin.check_plugin(r).map_err(err)?;
+            }
+            if had.as_ref().is_some_and(|r| !enabled && admin.requires_plugin(r)) {
+                return Err(err(format!("the administrator of this computer requires the plugin {name}")));
             }
             let r = set_enabled(dir, name, enabled)?;
             let news = (had.map(|r| r.enabled) != Some(enabled)).then(|| change(if enabled { ChangeAction::Enabled } else { ChangeAction::Disabled }, &r));
@@ -1614,8 +1688,12 @@ impl crate::Engine {
 
     /// The same, asked for in the web app.
     pub fn plugin_uninstall_by(&self, by: Option<&str>, name: &str) -> Result<(), PluginError> {
+        let admin = admin_now(self.config())?;
         let left = self.recorded(by, |dir| {
             let was = load_registry(dir).remove(name);
+            if was.as_ref().is_some_and(|r| admin.requires_plugin(r)) {
+                return Err(err(format!("the administrator of this computer requires the plugin {name}")));
+            }
             let left = uninstall(dir, name)?;
             // Not worth an error: without the plugin nothing can use them.
             crate::programs::forget_log(&self.config().data_dir, name);
@@ -1628,11 +1706,18 @@ impl crate::Engine {
 
     /// What installing the plugin in a folder would bring, against the version it would replace.
     pub fn plugin_compare(&self, path: &Path) -> Result<PluginComparison, PluginError> {
-        let seen = self.plugin_preview(path)?;
+        self.plugin_compare_got(&Got::folder(path), &admin_now(self.config())?)
+    }
+
+    pub(crate) fn plugin_compare_got(&self, got: &Got, admin: &crate::admin::Admin) -> Result<PluginComparison, PluginError> {
+        let seen = preview_got(&self.config().data_dir, got)?;
+        admin.check_plugin(&seen.record).map_err(err)?;
+        let had = load_registry(&self.config().data_dir).remove(&seen.record.name);
+        let other_publisher = had.and_then(|had| other_publisher(&had, &seen.record));
         let replaces = self.plugin_infos()?.into_iter().find(|i| i.name == seen.record.name);
         let new = replaces.iter().flat_map(|had| seen.does.iter().chain(&seen.warning).filter(|d| !had.does.contains(d) && had.warning.as_ref() != Some(d))).cloned().collect();
         let plugin = PluginInfo { installed_at: String::new(), ..info(seen) };
-        Ok(PluginComparison { plugin, replaces, new })
+        Ok(PluginComparison { plugin, replaces, new, other_publisher })
     }
 
     /// The memory store for an owner and workspace, for listing, editing and
@@ -1694,7 +1779,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         [&kit, &data, &home].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
         std::fs::write(kit.join(MANIFEST), "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[tools.t]\ndescription = \"d\"\ncommand = [\"${PLUGIN_ROOT}/t\"]\neffect = \"read_only\"\n[external_agents.a]\ndescription = \"d\"\ncommand = \"${PLUGIN_ROOT}/a\"\n").unwrap();
         std::fs::write(data.join("config.toml"), "[external_agents.\"plugin.acme.a\"]\nenabled = true\nsandbox = { write = [\"~/notes\"] }\n").unwrap();
-        install(&data, &kit, None, &Default::default()).unwrap();
+        install(&data, &Got::folder(&kit), None, false, &Default::default()).unwrap();
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home, project: None };
         let admin = crate::admin::Admin::default();
         let out = crate::config::Loader { data_dir: &data, admin: &admin, env: &env }.load(&[ConfigSource::User]);
@@ -1731,7 +1816,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let (data, src) = (t.path().join("data"), t.path().join("src"));
         make_plugin(&src, &format!("{MANIFEST_OK}{agents}"));
         let seen = preview(&data, &src)?;
-        install(&data, &src, Some(&seen.record.hash), &Default::default())?;
+        install(&data, &Got::folder(&src), Some(&seen.record.hash), false, &Default::default())?;
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h"), project: None };
         finish_load(out, &[ConfigSource::User], &data, &env);
         Ok(seen.does)
@@ -1782,7 +1867,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let data = t.path().join("data");
         let src = t.path().join("src");
         make_plugin(&src, MANIFEST_OK);
-        let rec = install(&data, &src, None, &Default::default()).unwrap();
+        let rec = install(&data, &Got::folder(&src), None, false, &Default::default()).unwrap();
         assert!(rec.enabled);
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h"), project: None };
         let mut out = LoadedConfig::default();
@@ -1828,12 +1913,12 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(crate::user_config::path(&data), "[[sandbox.allow]]\nfrom = \"plugin:kit\"\nhook = \"h\"\noff = true\n").unwrap();
         assert!(preview(&data, &src).unwrap().does.iter().any(|d| d.contains("already allows it more") && d.contains("\"off\":true")));
-        install(&data, &src, None, &Default::default()).unwrap();
+        install(&data, &Got::folder(&src), None, false, &Default::default()).unwrap();
         set_enabled(&data, "kit", false).unwrap();
         std::fs::create_dir_all(plugin_data(&data, "kit")).unwrap();
         std::fs::write(plugin_data(&data, "kit").join("own"), "x").unwrap();
 
-        for e in [preview(&data, &other).unwrap_err(), install(&data, &other, None, &Default::default()).unwrap_err()] {
+        for e in [preview(&data, &other).unwrap_err(), install(&data, &Got::folder(&other), None, false, &Default::default()).unwrap_err()] {
             assert!(e.0.contains("stewpot plugin uninstall kit"), "{e}");
         }
         std::fs::write(src.join("hook.sh"), "#!/bin/sh\nexit 1\n").unwrap();
@@ -1841,9 +1926,9 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let tmp = plugins_dir(&data).join("registry.json.tmp");
         std::fs::create_dir(&tmp).unwrap();
         let hook = || std::fs::read_to_string(plugins_dir(&data).join("kit/hook.sh")).unwrap();
-        assert!(install(&data, &src, None, &Default::default()).is_err() && hook().contains("exit 0"));
+        assert!(install(&data, &Got::folder(&src), None, false, &Default::default()).is_err() && hook().contains("exit 0"));
         std::fs::remove_dir(&tmp).unwrap();
-        assert!(!install(&data, &src, None, &Default::default()).unwrap().enabled, "it was off, and an update does not turn it on");
+        assert!(!install(&data, &Got::folder(&src), None, false, &Default::default()).unwrap().enabled, "it was off, and an update does not turn it on");
         assert!(hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists());
         assert_eq!(std::fs::read_dir(plugins_dir(&data)).unwrap().count(), 2, "nothing is left over");
 
@@ -1859,10 +1944,10 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         }
         assert_eq!(uninstall(&data, "kit").unwrap(), Vec::<String>::new());
         assert_eq!(std::fs::read_dir(data.join("plugin-data")).unwrap().count(), 0, "nothing stays, whatever its mode");
-        install(&data, &other, None, &Default::default()).unwrap();
+        install(&data, &Got::folder(&other), None, false, &Default::default()).unwrap();
         assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");
         std::fs::write(registry_path(&data), "{").unwrap();
-        assert!(set_enabled(&data, "kit", false).unwrap_err().0.contains("damaged") && install(&data, &other, None, &Default::default()).is_err());
+        assert!(set_enabled(&data, "kit", false).unwrap_err().0.contains("damaged") && install(&data, &Got::folder(&other), None, false, &Default::default()).is_err());
         assert_eq!(std::fs::read_to_string(registry_path(&data)).unwrap(), "{");
     }
 
@@ -1874,7 +1959,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             for n in 0..8 {
                 let (src, data) = (t.path().join(format!("p{n}")), &data);
                 make_plugin(&src, &MANIFEST_OK.replace("name = \"kit\"", &format!("name = \"kit{n}\"")));
-                s.spawn(move || install(data, &src, None, &Default::default()).unwrap());
+                s.spawn(move || install(data, &Got::folder(&src), None, false, &Default::default()).unwrap());
             }
         });
         assert_eq!(list(&data).len(), 8);

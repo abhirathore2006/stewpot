@@ -3625,8 +3625,14 @@ export interface PluginInfo {
   description?: string;
   /** When, RFC 3339. Empty for one that was only looked at. */
   installed_at?: string;
+  /** The repository it came from. Nothing for one from a folder. */
+  origin?: PluginOrigin | null;
   /** Why it does not load, although it is on. */
   problem?: string | null;
+  /** The key that signed it, as `ed25519:` and base64. An update has to be signed by the same. */
+  publisher?: string | null;
+  /** The administrator requires it, so it cannot be turned off or removed. */
+  required?: boolean;
   /** What can be set for it. */
   settings?: PluginSetting[];
   /** What of it is not used, and why. */
@@ -3639,6 +3645,24 @@ export interface PluginInfo {
 export interface PluginListResult {
   /** By name. */
   plugins: PluginInfo[];
+}
+
+/** The commit of a repository that a plugin was installed from. */
+export interface PluginOrigin {
+  /** The address of the repository, as it was given. */
+  repository: string;
+  /** The whole ID of the commit. */
+  commit: string;
+  /** The tag, branch or commit that was asked for. Nothing: what others start from. */
+  at?: string | null;
+  /** The catalogue that listed it, by its name in the user's settings. */
+  catalogue?: string | null;
+  /** Where that catalogue is, such as `example.org/team/plugins`. */
+  catalogue_repository?: string | null;
+  /** When that was made, as it says itself, RFC 3339. */
+  committed_at?: string | null;
+  /** The folder of the plugin in it, if it is not the top. */
+  folder?: string | null;
 }
 
 /** A setting that a plugin has (PLG-17). */

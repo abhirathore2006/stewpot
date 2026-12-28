@@ -3,6 +3,7 @@
 //! more, to Git, to ssh, to a shell or to a reader.
 
 use super::super::commit::repo::Scoped;
+use super::outside::For;
 
 /// The address of a repository on a server.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,13 +64,13 @@ impl Address {
 
 /// The address that Git makes of one with the user's settings `url.….insteadOf` and `pushInsteadOf`.
 /// It is worked out here, so that what is shown and checked is where the push goes.
-pub(super) fn rewritten(url: &str, users: &[Scoped]) -> Result<String, String> {
+pub(super) fn rewritten(url: &str, users: &[Scoped], to: For) -> Result<String, String> {
     let rules = |name: &str| {
         let end = format!(".{name}");
         let base = move |s: &Scoped| Some((s.key.strip_prefix("url.")?.strip_suffix(&end)?.to_string(), s.value.clone()?));
         users.iter().filter_map(base).collect::<Vec<_>>()
     };
-    let (push, all) = (rules("pushinsteadof"), rules("insteadof"));
+    let (push, all) = (if to == For::Push { rules("pushinsteadof") } else { vec![] }, rules("insteadof"));
     // The longest one counts, and the first of two that are as long.
     let by = |rules: &[(String, String)]| {
         let mut best: Option<&(String, String)> = None;
@@ -138,13 +139,15 @@ mod tests {
     #[test]
     fn the_users_rewriting_counts_once() {
         let rule = |k: &str, v: &str| Scoped { scope: "global".into(), file: "".into(), key: k.into(), value: Some(v.into()) };
-        let to = |rules: &[Scoped]| rewritten("https://github.com/a/b", rules);
+        let to = |rules: &[Scoped]| rewritten("https://github.com/a/b", rules, For::Push);
         assert_eq!(to(&[]).unwrap(), "https://github.com/a/b");
         let (hub, mine) = (rule("url.git@github.com:.insteadof", "https://github.com/"), rule("url.https://x.test/.insteadof", "https://github.com/a/"));
         assert_eq!(to(&[hub]).unwrap(), "git@github.com:a/b");
         assert_eq!(to(&[rule("url.git@github.com:.insteadof", "https://github.com/"), mine]).unwrap(), "https://x.test/b");
         // One for pushes comes first, however short.
         assert_eq!(to(&[rule("url.https://x.test/.insteadof", "https://github.com/a/"), rule("url.ssh://h/.pushinsteadof", "https://")]).unwrap(), "ssh://h/github.com/a/b");
+        // Which does not count for what comes from there.
+        assert_eq!(rewritten("https://github.com/a/b", &[rule("url.ssh://h/.pushinsteadof", "https://")], For::Get).unwrap(), "https://github.com/a/b");
         assert!(to(&[rule("url.https://x.test/.insteadof", "https://github.com/a/b"), rule("url.y.insteadof", "https://x.test/")]).is_err());
     }
 }

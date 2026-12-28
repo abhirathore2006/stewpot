@@ -61,7 +61,7 @@ impl PluginModels {
     fn plugin(&self, name: &str) -> Result<(PluginRecord, Arc<ManifestV2>), String> {
         let rec = crate::plugins::list(&self.data_dir).into_iter().find(|r| r.name == name).ok_or_else(|| format!("the plugin {name} is not installed"))?;
         let admin = self.admin.read()?;
-        admin.check_plugin(&rec.name, &rec.source, &rec.hash)?;
+        admin.check_plugin(&rec)?;
         if !crate::plugins::in_use(&self.data_dir, &admin)?.contains(&rec) {
             return Err(format!("the plugin {name} is turned off"));
         }

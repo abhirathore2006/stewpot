@@ -321,24 +321,65 @@ const pluginDoes = (p) => [
   p.unused?.length > 0 && [el('p', { class: 'small quiet' }, 'Not used:'), el('ul', { class: 'lost small quiet' }, p.unused.map((d) => el('li', { class: 'wrap' }, d)))],
   p.warning && el('p', { class: 'bad wrap' }, p.warning),
 ];
-/** Shows what a folder holds, and installs exactly that after a yes. */
-async function installPlugin(path) {
-  let seen = null;
-  if (path) seen = await askPlugin({ do: 'look', path });
-  else if (!(await ask({ title: 'Install a plugin', action: 'Look at it', body: el('p', null, 'Give its folder on the computer that runs Stewpot. You see what it may do before anything is installed.'),
-    fields: el('label', null, 'Folder', el('input', { name: 'path', required: true, autocomplete: 'off', spellcheck: false, placeholder: '~/plugins/acme' })), work: async (v) => { path = v.path; seen = await askPlugin({ do: 'look', path }); } }))) return;
+/** Where a plugin is from, and who says so. */
+const pluginFrom = (p) => [
+  el('p', { class: 'small quiet wrap' }, `From ${short(p.source)}`, p.origin?.catalogue && `, listed by the catalogue ${p.origin.catalogue}`),
+  p.origin && el('p', { class: 'small quiet wrap' }, 'Commit ', el('code', { title: p.origin.commit }, p.origin.commit.slice(0, 12)), p.origin.at && p.origin.at !== p.origin.commit && ` (${p.origin.at})`, p.origin.committed_at && `, made ${moment(p.origin.committed_at)}`),
+  p.publisher ? el('p', { class: 'small quiet wrap' }, 'Signed with the key ', el('code', null, p.publisher)) : p.origin && el('p', { class: 'small quiet' }, 'It is not signed.'),
+];
+const wordField = (label, name, more) => el('label', null, label, el('input', { name, autocomplete: 'off', spellcheck: false, ...more }));
+/** Shows a plugin, and installs exactly that after a yes. `from`: `path`, `at` and `folder` as the service takes them. `seen`: when it was looked at already. */
+async function installPlugin(from, seen) {
+  if (from) seen ||= await askPlugin({ do: 'look', ...from });
+  else if (!(await ask({ title: 'Install a plugin', action: 'Look at it', body: el('p', null, 'Give its folder on the computer that runs Stewpot, the address of its git repository, or its name and catalogue. You see what it may do before anything is installed.'),
+    fields: [wordField('Folder, address or name', 'path', { required: true, placeholder: 'https://example.com/team/plugin' }), el('details', null, el('summary', null, 'More about a repository'), el('div', { class: 'stack' }, wordField('Tag, branch or commit', 'at', { placeholder: 'The newest one' }), wordField('Folder of the plugin in it', 'folder', { placeholder: 'The top' })))],
+    work: async (v) => { from = { path: v.path, at: v.at || null, folder: v.folder || null }; seen = await askPlugin({ do: 'look', ...from }); } }))) return;
   const { plugin: p, replaces: had } = seen;
   if (had?.hash === p.hash) { toast(`${p.name} ${p.version} is installed already`); return; }
   const done = await ask({
-    title: had ? `Update ${p.name} from ${had.version} to ${p.version}?` : `Install ${p.name} ${p.version}?`, action: had ? 'Update' : 'Install', wide: true,
-    body: el('div', { class: 'stack' }, p.description && el('p', null, p.description), el('p', { class: 'small quiet wrap' }, `From ${short(p.source)}`),
+    title: had ? `Update ${p.name} from ${had.version} to ${p.version}?` : `Install ${p.name} ${p.version}?`, action: had ? 'Update' : 'Install', wide: true, danger: Boolean(seen.other_publisher),
+    body: el('div', { class: 'stack' }, p.description && el('p', null, p.description), pluginFrom(p),
+      seen.other_publisher && el('p', { class: 'bad wrap', role: 'alert' }, `${seen.other_publisher}. Go on only if the publisher told you so.`),
       had && (seen.new.length ? [el('h3', null, 'New in this version'), el('ul', { class: 'lost' }, seen.new.map((d) => el('li', { class: 'wrap' }, d)))] : el('p', null, 'It may do nothing that it could not do before.')),
       el('h3', null, had ? 'All that it brings and may do' : 'It brings and may do'), pluginDoes(p), el('p', { class: 'small quiet' }, 'Only install what you trust.')),
-    work: () => askPlugin({ do: 'install', path, hash: p.hash }),
+    work: () => askPlugin({ do: 'install', ...from, hash: p.hash, new_publisher: Boolean(seen.other_publisher) }),
   });
   if (!done) return;
   toast(p.settings?.some((x) => x.needed) ? `${p.name} is installed. Some of it waits for its settings.` : `${p.name} is installed. ${NOW_ON}`);
   await refresh(true);
+}
+/** Looks where an installed plugin came from. Nothing asks a server for that by itself. */
+async function updatePlugin(p) {
+  if (!p.origin) return installPlugin({ path: p.source });
+  const u = await askPlugin({ do: 'update', name: p.name });
+  if (u.problem) throw new Error(u.problem);
+  if (!u.newer) { toast(`There is nothing new for ${p.name}`); return null; }
+  const o = p.origin;
+  return installPlugin(o.catalogue ? { path: `${p.name}@${o.catalogue}` } : { path: o.repository, at: o.at || null, folder: o.folder || null }, u.newer);
+}
+/** The catalogues, and what is in one. What a catalogue says is somebody else's words. */
+async function showCatalogues() {
+  const { catalogues } = await askPlugin({ do: 'catalogues' });
+  const leave = (work) => async () => { $('ask').close(); await work(); };
+  const add = async () => {
+    if (await ask({ title: 'Add a catalogue', action: 'Add', body: el('p', null, 'A catalogue is a git repository that lists plugins. Adding one installs nothing.'),
+      fields: [wordField('What you call it', 'name', { required: true, placeholder: 'team', pattern: '[a-z0-9_\\-]+', title: 'Lower case letters, digits, - and _' }), wordField('Address of its repository', 'address', { required: true, placeholder: 'https://example.com/team/plugins' }), wordField('Tag, branch or commit', 'at', { placeholder: 'The newest one' })],
+      work: (v) => askPlugin({ do: 'set_catalogue', name: v.name, address: v.address, at: v.at || null }) })) await showCatalogues();
+  };
+  const drop = async (c) => {
+    if (await ask({ title: `Remove the catalogue ${c.name}?`, action: 'Remove', danger: true, body: el('p', null, 'The plugins that you installed from it stay, and get no updates.'), work: () => askPlugin({ do: 'set_catalogue', name: c.name, address: null, at: null }) })) await showCatalogues();
+  };
+  const see = async (c) => {
+    const { plugins } = await askPlugin({ do: 'catalogue', name: c.name });
+    $('ask').close();
+    tell(`Plugins of ${c.name}`, plugins.length ? el('ul', { class: 'list' }, plugins.map((p) => el('li', { class: 'entry' },
+      el('div', { class: 'wrap' }, el('b', null, clean(p.name)), ' ', el('span', { class: 'quiet' }, clean(p.version)), p.description && el('p', { class: 'small quiet wrap' }, clean(p.description)), p.problem && el('p', { class: 'small bad wrap' }, clean(p.problem))),
+      !p.problem && button('Look at it', leave(() => installPlugin({ path: `${p.name}@${c.name}` })), 'slim', `look-${p.name}`)))) : el('p', { class: 'quiet' }, 'It lists no plugin.'));
+  };
+  tell('Catalogues', catalogues.length ? el('ul', { class: 'list' }, catalogues.map((c) => el('li', { class: 'entry' },
+    el('div', { class: 'wrap' }, el('b', null, c.name), el('p', { class: 'small quiet wrap' }, c.repository, c.at && ` at ${c.at}`, c.administrator && ', from the administrator')),
+    el('div', { class: 'row' }, button('See its plugins', () => see(c), 'slim', `see-${c.name}`), !c.administrator && button('Remove', leave(() => drop(c)), 'slim', `drop-${c.name}`))))) : el('p', { class: 'quiet' }, 'You have no catalogue. Stewpot comes with none.'),
+  el('div', { class: 'row' }, button('Add a catalogue', leave(add))));
 }
 const settingNow = (x) => (x.kind === 'secret' ? (x.set ? 'Set, not shown' : 'Not set') : x.value === undefined ? 'Not set' : x.kind === 'switch' ? (x.value ? 'On' : 'Off') : String(x.value));
 /** One setting of a plugin. A secret is typed on the computer, as all keys are. */
@@ -373,10 +414,11 @@ function pluginsPart(d, guard) {
     p.problem && el('p', { class: 'problem wrap' }, `It does not load: ${p.problem}`), p.warning && el('p', { class: 'small bad wrap' }, p.warning),
     p.settings?.length > 0 && el('ul', { class: 'plugin-settings' }, p.settings.map((x) => el('li', { class: 'entry' }, el('div', null, el('span', null, x.name), el('p', { class: 'small quiet wrap' }, x.about), el('p', { class: x.needed ? 'small bad' : 'small wrap' }, x.needed ? 'Not set. What uses it waits for it.' : settingNow(x))),
       el('button', { type: 'button', class: 'slim', 'data-key': `set-${p.name}-${x.name}`, 'aria-label': `Change ${x.name} of ${p.name}`, on: { click: press(x.kind === 'secret' ? () => editPluginSetting(p, x) : guard(() => editPluginSetting(p, x))) } }, x.kind === 'secret' ? 'How to set it' : 'Change')))),
-    el('details', { 'data-key': `does-${p.name}` }, el('summary', null, 'What it brings and may do'), el('div', { class: 'stack' }, el('span'), pluginDoes({ ...p, warning: null }), el('p', { class: 'small quiet wrap' }, `From ${short(p.source)}, installed ${moment(p.installed_at)}`))),
-    el('div', { class: 'row' }, button(p.enabled ? 'Turn off' : 'Turn on', guard(turn(p, !p.enabled)), 'slim', `turn-${p.name}`), button('Look for a new version', guard(() => installPlugin(p.source)), 'slim', `update-${p.name}`), button('Remove', guard(remove(p)), 'slim', `remove-${p.name}`)));
+    el('details', { 'data-key': `does-${p.name}` }, el('summary', null, 'What it brings and may do'), el('div', { class: 'stack' }, el('span'), pluginDoes({ ...p, warning: null }), pluginFrom(p), el('p', { class: 'small quiet' }, `Installed ${moment(p.installed_at)}`))),
+    p.required && el('p', { class: 'small quiet' }, 'The administrator of this computer requires it.'),
+    el('div', { class: 'row' }, !p.required && button(p.enabled ? 'Turn off' : 'Turn on', guard(turn(p, !p.enabled)), 'slim', `turn-${p.name}`), button('Look for a new version', guard(() => updatePlugin(p)), 'slim', `update-${p.name}`), !p.required && button('Remove', guard(remove(p)), 'slim', `remove-${p.name}`)));
   return el('div', { class: 'beside' }, el('h3', null, 'Installed'), d.plugins.length ? el('ul', { class: 'list' }, d.plugins.map(one)) : el('p', { class: 'quiet' }, 'No plugin is installed.'),
-    el('div', { class: 'row' }, button('Install a plugin', guard(() => installPlugin()), '', 'install-plugin')));
+    el('div', { class: 'row' }, button('Install a plugin', guard(() => installPlugin()), '', 'install-plugin'), button('Catalogues', guard(showCatalogues), '', 'catalogues')));
 }
 function changesPart(d) {
   return d && el('div', { class: 'beside' }, el('h3', null, 'Changes'), d.changes.length ? el('ul', { class: 'list' }, d.changes.map((c) => {

@@ -345,6 +345,28 @@ pub(crate) fn save_notifications(data_dir: &Path, admin: &Admin, n: &Notificatio
     })
 }
 
+/// Write one catalogue of plugins, or take it out.
+pub(crate) fn save_catalogue(data_dir: &Path, name: &str, to: Option<&crate::plugin_sources::CatalogueToml>) -> io::Result<()> {
+    edit(data_dir, |doc| {
+        let plugins = table(doc, "plugins")?;
+        let all = plugins.entry("catalogues").or_insert_with(|| toml_edit::Item::Table(Default::default()));
+        let all = all.as_table_like_mut().ok_or_else(|| bad("[plugins] catalogues is no table"))?;
+        match to {
+            Some(c) => {
+                let mut t = toml_edit::Table::new();
+                t.insert("repository", value(&c.repository));
+                if let Some(at) = &c.at {
+                    t.insert("at", value(at));
+                }
+                all.insert(name, toml_edit::Item::Table(t));
+            }
+            None if all.remove(name).is_none() => return Err(bad(format!("there is no catalogue {name} in your settings"))),
+            None => {}
+        }
+        Ok(())
+    })
+}
+
 /// Write who keeps memory: a plugin, as `PLUGIN.NAME`, or files.
 pub fn save_memory(data_dir: &Path, admin: &Admin, plugin: Option<&str>) -> io::Result<()> {
     may_change(admin, "memory.plugin")?;

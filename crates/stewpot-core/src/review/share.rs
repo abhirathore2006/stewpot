@@ -27,10 +27,11 @@ use crate::session::lock;
 use address::Address;
 use commits::{Commit, History};
 use hub::{words, Hub};
-use outside::{Outside, Said};
+use outside::{For, Outside, Said};
 
 mod address;
 mod commits;
+pub(crate) mod fetched;
 mod hub;
 mod outside;
 mod ssh;
@@ -361,7 +362,7 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &PushParams) -> Result<Pr
     if mask.holds(&url) {
         return Err(failed("the address of the remote origin holds a sign-in; take that out and let Git ask your keychain"));
     }
-    let outside = Outside::new(rt, &repo)?;
+    let outside = Outside::new(rt, &repo, For::Push)?;
     let address = outside.goes(&url)?;
     let hub = address.hub();
     if p.pull && hub.is_none() {
@@ -589,7 +590,7 @@ fn place<'r>(rt: &'r Runtime, m: &crate::session::SessionMeta) -> Result<(Repo<'
         None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(failed)?,
     };
     let repo = Repo::open(rt, &crate::checkpoint::folder(m), rules, false).map_err(pushing)?;
-    let outside = Outside::new(rt, &repo)?;
+    let outside = Outside::new(rt, &repo, For::Push)?;
     Ok((repo, outside, masker(rt, m)))
 }
 

@@ -941,6 +941,10 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
         json!({"do": "turn", "name": "acme", "on": false}),
         json!({"do": "set", "name": "acme", "setting": "place", "value": "x"}),
         json!({"do": "remove", "name": "acme"}),
+        json!({"do": "update", "name": "acme"}),
+        json!({"do": "catalogues"}),
+        json!({"do": "catalogue", "name": "team"}),
+        json!({"do": "set_catalogue", "name": "team", "address": "https://example.invalid/a/b", "at": null}),
     ];
     for v in &all {
         let (status, _, body) = ask(v.clone()).await;
@@ -958,6 +962,10 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
 
     for (wrong, why) in [
         (json!({"do": "look", "path": "kit"}), "whole path"),
+        (json!({"do": "look", "path": "http://example.invalid/a/b"}), "not encrypted"),
+        (json!({"do": "look", "path": kit, "at": "v1"}), "goes with the address"),
+        (json!({"do": "look", "path": "acme@team"}), "no catalogue team"),
+        (json!({"do": "set_catalogue", "name": "team", "address": "file:///etc", "at": null}), "not https or ssh"),
         (json!({"do": "install", "path": kit}), "which plugin"),
         (json!({"do": "install", "path": kit, "hash": "x"}), "changed"),
         (json!({"do": "look", "path": kit, "more": 1}), "which plugin"),

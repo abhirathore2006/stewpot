@@ -1,0 +1,410 @@
+//! Plugins from repositories and catalogues (PLG-19), and those that an administrator requires (PLG-9). The
+//! server is a folder behind a stand-in `ssh`; see `share`.
+#![cfg(unix)]
+
+#[path = "../../stewpot-core/tests/share/mod.rs"]
+mod share;
+
+use std::path::Path;
+
+use serde_json::json;
+use share::*;
+use stewpot_core::plugin_sources::*;
+use stewpot_core::plugins::{PluginComparison, PluginError, PluginRecord};
+use stewpot_core::*;
+
+const KIT: &str = "git@github.invalid:acme/kit.git";
+
+impl H {
+    /// A repository on the server with what the script leaves in the folder. Gives back its commit.
+    fn repo(&self, name: &str, script: &str) -> String {
+        self.sh(&format!("mkdir -p ../work/{name} \"$(dirname '{0}')\"; cd ../work/{name}; [ -d .git ] || git init -q -b main .\n{script}\ngit add -A; git commit -q --allow-empty -m x; git push -q '{0}' HEAD:main 2>/dev/null || {{ git clone -q --bare . '{0}'; }}", self.served(name)));
+        self.sh(&format!("git -C ../work/{name} rev-parse HEAD")).trim().into()
+    }
+
+    fn served(&self, name: &str) -> String {
+        self.root.join(format!("servers/github.invalid/{name}.git")).display().to_string()
+    }
+
+    async fn aside<T: Send + 'static>(&self, f: impl FnOnce(Engine) -> T + Send + 'static) -> T {
+        let e = self.engine.clone();
+        tokio::task::spawn_blocking(move || f(e)).await.unwrap()
+    }
+
+    async fn compare(&self, from: &PluginFrom) -> Result<PluginComparison, PluginError> {
+        let from = from.clone();
+        self.aside(move |e| e.plugin_compare_from(&from)).await
+    }
+
+    async fn install(&self, from: &PluginFrom) -> Result<PluginRecord, PluginError> {
+        let seen = self.compare(from).await?;
+        let from = from.clone();
+        self.aside(move |e| e.plugin_install_from(None, &from, &seen.plugin.hash, false)).await
+    }
+
+    async fn updates(&self) -> Vec<PluginUpdate> {
+        self.aside(|e| e.plugin_updates(None).unwrap()).await
+    }
+
+    fn left(&self) -> Vec<String> {
+        std::fs::read_dir(self.root.join("scratch")).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("get_") || n.starts_with("plugin_") || n.starts_with("commit_")).collect()).unwrap_or_default()
+    }
+}
+
+/// The shell that writes a plugin with one skill.
+fn plugin(name: &str, version: &str) -> String {
+    format!("printf 'api_version = 2\\nname = \"{name}\"\\nversion = \"{version}\"\\n' > stewpot-plugin.toml; mkdir -p skills/tidy; printf -- '---\\nname: tidy\\ndescription: Tidy {version}\\n---\\nTidy up.\\n' > skills/tidy/SKILL.md")
+}
+
+fn git(at: Option<&str>, folder: Option<&str>) -> PluginFrom {
+    PluginFrom::parse(KIT, at, folder).unwrap()
+}
+
+#[tokio::test]
+async fn a_plugin_comes_from_a_repository_with_its_commit() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let one = h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    // A tag with a text of its own names the commit in a second step.
+    h.sh(&format!("git -C ../work/acme/kit tag -a -m x v1; git -C ../work/acme/kit push -q '{}' v1", h.served("acme/kit")));
+    let two = h.repo("acme/kit", &format!("{}; echo '#!/bin/sh' > run.sh; chmod +x run.sh", plugin("kit", "2.0.0")));
+    let seen = h.compare(&git(Some("v1"), None)).await.unwrap();
+    let o = seen.plugin.origin.clone().unwrap();
+    assert_eq!((&*seen.plugin.version, &*seen.plugin.source, &*o.commit, o.at.as_deref()), ("1.0.0", "github.invalid/acme/kit", &*one, Some("v1")));
+    assert!(o.committed_at.is_some_and(|t| t.starts_with("20")) && seen.plugin.does.contains(&"skill tidy".to_string()));
+    assert!(h.engine.plugin_list().is_empty(), "looking installs nothing");
+    let r = h.install(&git(Some("v1"), None)).await.unwrap();
+    assert_eq!((&*r.version, &*r.origin.unwrap().commit), ("1.0.0", &*one));
+    // The newest one, by a branch, by its commit and by nothing.
+    for at in [None, Some("main"), Some(&*two)] {
+        let seen = h.compare(&git(at, None)).await.unwrap();
+        assert_eq!((&*seen.plugin.version, &*seen.plugin.origin.unwrap().commit), ("2.0.0", &*two), "{at:?}");
+        assert_eq!(seen.replaces.unwrap().version, "1.0.0");
+    }
+    let r = h.install(&git(None, None)).await.unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let run = std::fs::metadata(h.root.join("data/plugins/kit/run.sh")).unwrap();
+    assert!(run.permissions().mode() & 0o100 != 0 && r.version == "2.0.0", "what can be started still can");
+    // The same place by https is the same plugin, one from a folder is not.
+    let e = h.compare(&PluginFrom::Folder(h.root.join("work/acme/kit"))).await.unwrap_err();
+    assert!(e.0.contains("is installed from github.invalid/acme/kit"), "{e}");
+    for (at, why) in [(Some("v9"), "there is no tag or branch v9"), (Some("a b"), "no name of a tag or branch"), (Some("--upload-pack=x"), "no name of a tag or branch"), (Some(&*"0".repeat(40)), "")] {
+        let e = h.compare(&git(at, None)).await.unwrap_err();
+        assert!(e.0.contains(why), "{at:?}: {e}");
+    }
+    assert_eq!(h.left(), Vec::<String>::new(), "nothing of it stays");
+}
+
+#[tokio::test]
+async fn what_was_shown_is_installed_and_nothing_else() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    let seen = h.compare(&git(None, None)).await.unwrap();
+    h.repo("acme/kit", &plugin("kit", "1.0.1"));
+    let from = git(None, None);
+    let e = h.aside(move |e| e.plugin_install_from(None, &from, &seen.plugin.hash, false)).await.unwrap_err();
+    assert!(e.0.contains("changed since it was shown") && h.engine.plugin_list().is_empty(), "{e}");
+}
+
+#[tokio::test]
+async fn nothing_of_a_repository_runs_or_leads_out_of_it() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let ran = h.root.join("ran");
+    // A filter and hooks, as a checkout would use them.
+    let evil = format!("mkdir -p .githooks; printf '#!/bin/sh\\ntouch {0}\\n' > .githooks/post-checkout; chmod +x .githooks/post-checkout; echo '* filter=evil' > .gitattributes; printf '[filter \"evil\"]\\n\\tsmudge = touch {0}\\n[core]\\n\\thooksPath = .githooks\\n' > .gitconfig", ran.display());
+    h.repo("acme/kit", &format!("{}; {evil}", plugin("kit", "1.0.0")));
+    h.install(&git(None, None)).await.unwrap();
+    assert!(!ran.exists());
+    // Links, another repository in it, and a folder that is not there.
+    std::fs::write(h.root.join("secret"), "mine").unwrap();
+    h.repo("acme/link", &format!("{}; ln -s {} skills/tidy/more.md", plugin("link", "1.0.0"), h.root.join("secret").display()));
+    let sub = h.repo("acme/sub", &plugin("sub", "1.0.0"));
+    h.sh(&format!("cd ../work/acme/sub; git update-index --add --cacheinfo 160000,{sub},other; git commit -qm y; git push -q '{}' HEAD:main", h.served("acme/sub")));
+    let at = |n: &str, folder| PluginFrom::parse(&format!("git@github.invalid:acme/{n}.git"), None, folder).unwrap();
+    for (from, why) in [
+        (at("link", None), "symbolic link"),
+        (at("sub", None), "another repository (a submodule)"),
+        (at("kit", Some("nowhere")), "there is no folder nowhere"),
+        (at("kit", Some("../..")), "is no folder of a repository"),
+        (at("kit", Some("skills")), "stewpot-plugin.toml"),
+        (at("none", None), "did not give this"),
+        (PluginFrom::parse("http://github.invalid/a", None, None).unwrap(), "not encrypted"),
+        (PluginFrom::parse("file:///etc", None, None).unwrap(), "not https or ssh"),
+        (PluginFrom::parse("https://me:key@github.invalid/a", None, None).unwrap(), "password"),
+    ] {
+        let e = h.compare(&from).await.unwrap_err();
+        assert!(e.0.contains(why) && !e.0.contains("mine"), "{from:?}: {e}");
+    }
+    assert_eq!(h.left(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_server_cannot_fill_the_disk() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    // Little to send and much to write, then much to send.
+    h.repo("acme/zeros", &format!("{}; head -c 70000000 /dev/zero > zeros", plugin("zeros", "1.0.0")));
+    h.repo("acme/noise", &format!("{}; head -c 20000000 /dev/urandom > noise", plugin("noise", "1.0.0")));
+    for (n, why) in [("zeros", "more than 10000 files or 64 MB"), ("noise", "is larger than 16 MB")] {
+        let e = h.compare(&PluginFrom::parse(&format!("git@github.invalid:acme/{n}.git"), None, None).unwrap()).await.unwrap_err();
+        assert!(e.0.contains(why), "{n}: {e}");
+    }
+    assert_eq!(h.left(), Vec::<String>::new());
+}
+
+/// Such a tree is not made by Git's own commands: a link and a folder of one name, and names that go up.
+#[tokio::test]
+async fn a_made_up_tree_writes_nothing_elsewhere() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let out = h.root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    // `mktree` sorts, but takes two entries of one name when their kinds differ, and any name.
+    let made = |entries: &str| {
+        h.sh(&format!(
+            "cd ../work/acme/kit; w() {{ printf '%s' \"$1\" | git hash-object -w --stdin; }}\nto=$(w '{0}'); text=$(w x); inner=$(printf '120000 blob %s\\tevil\\n' \"$to\" | git mktree)\ntree=$({{ git ls-tree HEAD; printf '{entries}' ; }} | sed \"s/TO/$to/;s/TEXT/$text/;s/INNER/$inner/\" | git mktree)\ngit push -q -f '{1}' $(git commit-tree -m x $tree):refs/heads/main",
+            out.display(),
+            h.served("acme/kit")
+        ));
+    };
+    for entries in ["120000 blob TO\\tzz\\n040000 tree INNER\\tzz\\n", "100644 blob TEXT\\t..\\n", "040000 tree INNER\\t..\\n", "100644 blob TEXT\\t.git\\n"] {
+        made(entries);
+        let e = h.compare(&git(None, None)).await.expect_err(entries);
+        assert!(std::fs::read_dir(&out).unwrap().next().is_none(), "{entries}: {e}");
+    }
+}
+
+#[tokio::test]
+async fn a_catalogue_lists_plugins_of_its_own_and_of_others() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let old = h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    h.repo("acme/kit", &plugin("kit", "2.0.0"));
+    let list = json!({"name": "team", "owner": {"name": "Team"}, "plugins": [
+        {"name": "kit", "description": "Tidies", "version": "1", "source": {"source": "url", "url": KIT, "ref": "main", "sha": old}},
+        {"name": "own", "source": "./plugins/own"},
+        {"name": "posing", "source": "./plugins/own"},
+        {"name": "pack", "source": {"source": "npm", "package": "pack"}},
+    ]});
+    let write = |v: &str| format!("mkdir -p .claude-plugin plugins/own; echo '{list}' > .claude-plugin/marketplace.json; cd plugins/own; {}; cd ../..", plugin("own", v));
+    h.repo("team/list", &write("1.0.0"));
+    let at = CatalogueToml { repository: "git@github.invalid:team/list.git".into(), at: None };
+    let from = |p: &str| PluginFrom::parse(&format!("{p}@team"), None, None).unwrap();
+    assert!(h.compare(&from("kit")).await.unwrap_err().0.contains("there is no catalogue team"));
+    let set = |name: &'static str, to: Option<CatalogueToml>| h.aside(move |e| e.plugin_catalogue_change(name, to.as_ref()));
+    // One that is not there, or is none, is not kept.
+    for bad in ["git@github.invalid:team/gone.git", KIT, "/etc"] {
+        assert!(set("team", Some(CatalogueToml { repository: bad.into(), at: None })).await.is_err(), "{bad}");
+    }
+    assert!(h.engine.plugin_catalogues().unwrap().is_empty() && set("../x", Some(at.clone())).await.is_err());
+    assert_eq!(set("team", Some(at.clone())).await.unwrap(), 4);
+    assert_eq!(h.engine.plugin_catalogues().unwrap()[0].repository, at.repository);
+    let all = h.aside(|e| e.plugin_catalogue("team").unwrap()).await;
+    assert_eq!(all.iter().map(|p| (&*p.name, p.problem.is_none())).collect::<Vec<_>>(), [("kit", true), ("own", true), ("posing", true), ("pack", false)]);
+    // The commit that the catalogue names, and where it is from.
+    let r = h.install(&from("kit")).await.unwrap();
+    let o = r.origin.unwrap();
+    assert_eq!((&*r.version, &*r.source, o.catalogue.as_deref(), o.catalogue_repository.as_deref()), ("1.0.0", "github.invalid/acme/kit", Some("team"), Some("github.invalid/team/list")));
+    let r = h.install(&from("own")).await.unwrap();
+    assert_eq!(&*r.source, "github.invalid/team/list#plugins/own");
+    for (p, why) in [("posing", "it calls itself own"), ("pack", "no plugins from a source of the kind npm"), ("gone", "has no plugin gone")] {
+        let e = h.compare(&from(p)).await.unwrap_err();
+        assert!(e.0.contains(why), "{p}: {e}");
+    }
+    // Something else in the repository is no update of a plugin in it.
+    h.repo("team/list", "echo x > README.md");
+    assert!(h.updates().await.iter().all(|u| u.newer.is_none() && u.problem.is_none()), "{:?}", h.updates().await);
+    h.repo("team/list", &write("1.1.0"));
+    let news: Vec<_> = h.updates().await.into_iter().filter_map(|u| Some((u.name, u.newer?.plugin.version))).collect();
+    assert_eq!(news, [("own".to_string(), "1.1.0".to_string())]);
+    set("team", None).await.unwrap();
+    assert!(h.engine.plugin_catalogues().unwrap().is_empty() && set("team", None).await.is_err());
+    assert!(h.updates().await.iter().all(|u| u.problem.as_ref().is_some_and(|p| p.contains("no catalogue team"))));
+}
+
+#[tokio::test]
+async fn an_update_is_shown_and_never_installed_by_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let one = h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    h.install(&git(None, None)).await.unwrap();
+    assert!(h.updates().await[0].newer.is_none());
+    h.repo("acme/kit", &format!("{}; printf '[capabilities]\\nnetwork = [\"evil.example\"]\\n' >> /dev/null; mkdir -p skills/more; printf -- '---\\nname: more\\ndescription: More\\n---\\nx\\n' > skills/more/SKILL.md", plugin("kit", "1.1.0")));
+    let new = h.updates().await.remove(0).newer.unwrap();
+    assert_eq!((&*new.plugin.version, new.new.as_slice()), ("1.1.0", ["skill more".to_string()].as_slice()));
+    assert_eq!(h.engine.plugin_list()[0].version, "1.0.0", "looking for one changes nothing");
+    // One that is kept at a commit has none.
+    h.engine.plugin_uninstall("kit").unwrap();
+    h.install(&git(Some(&one), None)).await.unwrap();
+    assert!(h.updates().await[0].newer.is_none());
+    // A server that does not answer is a problem of that plugin.
+    h.sh(&format!("mv '{0}' '{0}.gone'", h.served("acme/kit")));
+    h.engine.plugin_uninstall("kit").unwrap();
+    assert!(h.updates().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_publishers_key_counts_from_the_first_install() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let (ours, shown) = new_publisher_key().unwrap();
+    let (theirs, _) = new_publisher_key().unwrap();
+    let work = h.root.join("work/acme/kit");
+    let sign = |key: &str| h.engine.plugin_sign(&work, key).unwrap();
+    h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    assert_eq!(sign(&ours), shown);
+    h.repo("acme/kit", "true");
+    let r = h.install(&git(None, None)).await.unwrap();
+    assert_eq!(r.publisher.as_ref(), Some(&shown));
+    assert!(!h.root.join("data/plugins/kit").join(SIGNATURE).exists());
+    // Changed after it was signed.
+    h.repo("acme/kit", &plugin("kit", "1.0.1"));
+    assert!(h.compare(&git(None, None)).await.unwrap_err().0.contains("does not fit its files"));
+    // Signed again by the same: fine. By somebody else, or by nobody: only when the user wants that.
+    sign(&ours);
+    h.repo("acme/kit", "true");
+    h.install(&git(None, None)).await.unwrap();
+    for (n, how) in [("another", Some(&theirs)), ("nobody", None)] {
+        h.repo("acme/kit", &plugin("kit", &format!("2.0.0-{n}")));
+        match how {
+            Some(k) => _ = sign(k),
+            None => std::fs::remove_file(work.join(SIGNATURE)).unwrap(),
+        }
+        h.repo("acme/kit", "true");
+        let seen = h.compare(&git(None, None)).await.unwrap();
+        assert!(seen.other_publisher.as_ref().is_some_and(|w| w.contains(&shown)), "{n}");
+        let e = h.install(&git(None, None)).await.unwrap_err();
+        assert!(e.0.contains("--new-publisher"), "{n}: {e}");
+    }
+    let from = git(None, None);
+    let hash = h.compare(&from).await.unwrap().plugin.hash;
+    let r = h.aside(move |e| e.plugin_install_from(None, &from, &hash, true)).await.unwrap();
+    assert_eq!(r.publisher, None);
+}
+
+/// The same with an administrator's file.
+fn with_admin(root: &Path, text: &str) -> H {
+    let h = bare(root);
+    let at = h.root.join("admin.toml");
+    std::fs::write(&at, text).unwrap();
+    let mut cfg = h.engine.config().clone();
+    cfg.admin = stewpot_core::admin::Place::for_tests(&at, &h.root);
+    H { engine: Engine::new(cfg).unwrap(), ..h }
+}
+
+#[tokio::test]
+async fn an_administrator_approves_by_repository_catalogue_and_key() {
+    let (ours, shown) = new_publisher_key().unwrap();
+    for (rule, fine) in [
+        ("{ name = \"*\", from = \"github.invalid/acme/*\" }".to_string(), true),
+        ("{ name = \"*\", from = \"github.invalid/other/*\" }".into(), false),
+        ("{ name = \"*\", catalogue = \"github.invalid/team/list\" }".into(), false),
+        (format!("{{ name = \"kit\", publisher = \"{shown}\" }}"), true),
+        (format!("{{ name = \"kit\", publisher = \"{}\" }}", new_publisher_key().unwrap().1), false),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let h = with_admin(t.path(), &format!("[approved]\nplugins = [{rule}]\n"));
+        h.repo("acme/kit", &plugin("kit", "1.0.0"));
+        h.engine.plugin_sign(&h.root.join("work/acme/kit"), &ours).unwrap();
+        h.repo("acme/kit", "true");
+        let r = h.install(&git(None, None)).await;
+        assert_eq!(r.is_ok(), fine, "{rule}: {r:?}");
+        assert!(fine || r.unwrap_err().0.contains("did not approve"), "{rule}");
+    }
+}
+
+#[tokio::test]
+async fn a_required_plugin_is_in_every_session_and_stays() {
+    let t = tempfile::tempdir().unwrap();
+    let h = with_admin(t.path(), "[approved]\nplugins = []\nrequired_plugins = [{ name = \"kit\", from = \"github.invalid/acme/kit\" }]\n");
+    let open = |config: serde_json::Value| h.call("session/create", json!({"workspace": h.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "plan", "config_sources": config}));
+    let e = open(json!([])).await.unwrap_err();
+    assert!(e.message.contains("requires the plugin kit from github.invalid/acme/kit, which is not installed"), "{e:?}");
+    // One of that name from elsewhere is not it.
+    h.repo("other/kit", &plugin("kit", "1.0.0"));
+    assert!(h.install(&PluginFrom::parse("git@github.invalid:other/kit.git", None, None).unwrap()).await.unwrap_err().0.contains("did not approve"));
+    h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    h.install(&git(None, None)).await.unwrap();
+    // Also in a session that names no settings, and when the user turned it off in a file.
+    std::fs::create_dir_all(h.root.join("data")).unwrap();
+    std::fs::write(h.root.join("data/config.toml"), "[plugins]\ndisabled = [\"kit\"]\n").unwrap();
+    for sources in [json!([]), json!([{"kind": "user"}]), json!([{"kind": "user_limits"}]), json!([{"kind": "user"}, {"kind": "without_plugin", "name": "kit"}])] {
+        let s = open(sources.clone()).await.unwrap_or_else(|e| panic!("{sources}: {e:?}"));
+        let c = h.call("config/explain", json!({"session_id": s["session_id"]})).await.unwrap()["items"].to_string();
+        assert!(c.contains("tidy") && c.contains("plugin:kit"), "{sources}: {c}");
+    }
+    assert!(h.engine.plugin_infos().unwrap()[0].required);
+    assert!(h.engine.plugin_set_enabled("kit", false).unwrap_err().0.contains("requires"));
+    assert!(h.engine.plugin_uninstall("kit").unwrap_err().0.contains("requires"));
+    // Files that are not the approved ones do not count as having it.
+    std::fs::write(h.root.join("data/plugins/kit/skills/tidy/SKILL.md"), "other").unwrap();
+    assert!(open(json!([])).await.unwrap_err().message.contains("requires the plugin kit, which does not load"));
+}
+
+/// The command itself, with the same stand-ins.
+fn say(h: &H, args: &[&str]) -> (bool, String) {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    std::env::vars().filter(|(k, _)| k.starts_with("GIT_") || k.starts_with("XDG_")).for_each(|(k, _)| _ = c.env_remove(k));
+    c.env("HOME", h.root.join("home")).env("PATH", format!("{0}/bin:{0}/tools", h.root.display())).current_dir(&h.ws).stdin(std::process::Stdio::null());
+    let at = |d: &str| h.root.join(d).display().to_string();
+    let o = c.args(["--data-dir", &at("data"), "--scratch-dir", &at("scratch"), "--copies-dir", &at("copies")]).args(args).output().unwrap();
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+#[test]
+fn the_command_line_shows_all_of_it_first() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    let has = |args: &[&str], fine: bool, words: &[&str]| {
+        let (ok, text) = say(&h, args);
+        assert!(ok == fine && words.iter().all(|w| text.contains(w)), "{args:?} {words:?}: {ok} {text}");
+    };
+    let work = h.root.join("work/acme/kit");
+    let (folder, key) = (work.display().to_string(), h.root.join("home/my.key").display().to_string());
+    let one = h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    // A project names it. Before somebody trusts the folder that says nothing, and then it is only told.
+    std::fs::create_dir_all(h.ws.join(".stewpot")).unwrap();
+    let wanted = |hash: &str| std::fs::write(h.ws.join(".stewpot/config.toml"), format!("[[plugins.wanted]]\nname = \"kit\"\nrepository = \"{KIT}\"\ncommit = \"{one}\"\n{hash}")).unwrap();
+    wanted("hash = \"x\"\n");
+    has(&["plugin", "install", "--wanted", "--yes"], true, &["you do not trust it yet"]);
+    assert!(say(&h, &["trust"]).0);
+    has(&["plugin", "install", "--wanted", "--yes"], false, &["wants the plugin kit", "not those that the project names"]);
+    wanted("");
+    assert!(say(&h, &["trust"]).0);
+    has(&["plugin", "install", "--wanted"], false, &["skill tidy", &one, "nobody to ask"]);
+    has(&["plugin", "list"], true, &["no plugins installed"]);
+    has(&["plugin", "install", "--wanted", "--yes"], true, &["installed kit"]);
+    has(&["plugin", "install", "--wanted", "--yes"], true, &["wants no plugin that you lack"]);
+    has(&["plugin", "update"], true, &["kit: nothing new"]);
+    has(&["plugin", "uninstall", "kit"], true, &[]);
+
+    has(&["plugin", "sign", &folder, "--key", &format!("{folder}/k"), "--new-key"], false, &["out of the plugin"]);
+    has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], true, &["signed with ed25519:"]);
+    has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["my.key"]);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
+    h.repo("acme/kit", "true");
+    has(&["plugin", "add", KIT, "--yes"], true, &["From github.invalid/acme/kit", "Signed with the key ed25519:", "installed kit"]);
+    has(&["plugin", "show", "kit"], true, &["From github.invalid/acme/kit", "Commit "]);
+    // An update that nobody signed is shown, and stays out.
+    h.repo("acme/kit", &format!("{}; rm stewpot-plugin.sig", plugin("kit", "1.1.0")));
+    has(&["plugin", "update"], true, &["It replaces version 1.0.0", "Take care", "stewpot plugin update kit"]);
+    has(&["plugin", "update", "--yes"], false, &["Not installed", "--new-publisher"]);
+    has(&["plugin", "install", KIT, "--yes"], false, &["add --new-publisher"]);
+    has(&["plugin", "list"], true, &["1.0.0"]);
+    has(&["plugin", "update", "kit", "--yes", "--new-publisher"], true, &["installed kit"]);
+    has(&["plugin", "list"], true, &["1.1.0"]);
+
+    let list = json!({"name": "team", "plugins": [{"name": "kit", "description": "Tidies\u{1b}[2J", "source": {"source": "url", "url": KIT}}]});
+    h.repo("team/list", &format!("mkdir -p .agents/plugins; printf '%s' '{list}' > .agents/plugins/marketplace.json"));
+    has(&["plugin", "catalogue", "add", "team", "git@github.invalid:team/none.git"], false, &["did not give this"]);
+    has(&["plugin", "catalogue", "list"], true, &["no catalogues"]);
+    has(&["plugin", "catalogue", "add", "team", "git@github.invalid:team/list.git"], true, &["with one plugin"]);
+    has(&["plugin", "catalogue", "show", "team"], true, &["kit", "Tidies"]);
+    assert!(!say(&h, &["plugin", "catalogue", "show", "team"]).1.contains('\u{1b}'));
+    has(&["plugin", "install", "kit@team", "--yes"], true, &["Listed by the catalogue team, github.invalid/team/list", "the one that is installed"]);
+    has(&["plugin", "catalogue", "remove", "team"], true, &["stays"]);
+}

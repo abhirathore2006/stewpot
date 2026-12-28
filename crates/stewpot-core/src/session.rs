@@ -958,7 +958,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         }
     }
     if let Some(why) = &cfg.unsafe_config {
-        return Err(RpcError::conflict(format!("the configuration cannot be used, because rules for safety in it are wrong: {why}")));
+        return Err(RpcError::conflict(format!("the configuration cannot be used, because its rules for safety do not hold: {why}")));
     }
     let mask = Arc::new(crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
     if meta.params.reviewer_model.is_some() {

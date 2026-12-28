@@ -52,11 +52,14 @@ pub struct ApprovedToml {
     /// Plugins, by name and, if given, where they come from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Vec<PluginEntry>>,
+    /// Plugins that every session has to have. Nobody can turn them off, and they are approved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_plugins: Vec<PluginEntry>,
 }
 
 /// An approved plugin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, expecting = "a name, or { name = \"NAME\", from = \"FOLDER/*\", hash = \"HASH\" }")]
+#[serde(untagged, expecting = "a name, or { name = \"NAME\", from = \"FOLDER/*\", hash = \"HASH\", catalogue = \"HOST/PATH\", publisher = \"ed25519:KEY\" }")]
 pub enum PluginEntry {
     /// Any of that name.
     Name(String),
@@ -76,6 +79,34 @@ pub struct ApprovedPlugin {
     /// The content, as `stewpot plugin list --json` shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+    /// The repository of the catalogue it came from, such as `example.org/team/plugins`, with `*` in the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<String>,
+    /// The key that signed it, as `stewpot plugin list --json` shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+}
+
+impl PluginEntry {
+    /// The name, with `*` for any run of characters.
+    pub fn name(&self) -> &str {
+        match self {
+            PluginEntry::Name(n) => n,
+            PluginEntry::Exact(p) => &p.name,
+        }
+    }
+
+    fn fits(&self, r: &crate::plugins::PluginRecord) -> bool {
+        let is = |pattern: &Option<String>, what: Option<&str>| pattern.as_deref().is_none_or(|p| what.is_some_and(|w| glob_match(p, w)));
+        glob_match(self.name(), &r.name)
+            && match self {
+                PluginEntry::Name(_) => true,
+                PluginEntry::Exact(p) => {
+                    let catalogue = r.origin.as_ref().and_then(|o| o.catalogue_repository.as_deref());
+                    is(&p.from, Some(&r.source)) && is(&p.catalogue, catalogue) && p.hash.as_ref().is_none_or(|h| *h == r.hash) && p.publisher.as_ref().is_none_or(|k| Some(k) == r.publisher.as_ref())
+                }
+            }
+    }
 }
 
 /// An approved MCP server: the address, or the command with its arguments, with `*` for any run of
@@ -115,6 +146,9 @@ impl ApprovedToml {
         if let Some(e) = self.models.iter().flatten().find(|e| !e.contains('/') && *e != "*") {
             return Err(format!("[approved] models has {e:?}; write provider/model, such as anthropic/*"));
         }
+        if let Some(e) = self.required_plugins.iter().find(|e| e.name().is_empty() || e.name().contains('*')) {
+            return Err(format!("[approved] required_plugins has {:?}; a required plugin needs its whole name", e.name()));
+        }
         for (e, env) in self.mcp_servers.iter().flatten().map(ServerEntry::parts) {
             if env.iter().any(|k| k.eq_ignore_ascii_case("PATH")) {
                 return Err(format!("[approved] mcp_servers lets {e:?} set PATH, which decides what is started"));
@@ -147,13 +181,25 @@ impl ApprovedToml {
 
 impl Admin {
     /// Whether a plugin may be installed and loaded (PLG-9).
-    pub fn check_plugin(&self, name: &str, source: &str, hash: &str) -> Result<(), String> {
+    pub fn check_plugin(&self, r: &crate::plugins::PluginRecord) -> Result<(), String> {
         let Some(list) = &self.cfg.approved.plugins else { return Ok(()) };
-        let fits = |e: &PluginEntry| match e {
-            PluginEntry::Name(n) => glob_match(n, name),
-            PluginEntry::Exact(p) => glob_match(&p.name, name) && p.from.as_deref().is_none_or(|f| glob_match(f, source)) && p.hash.as_deref().is_none_or(|h| h == hash),
+        let fine = list.iter().any(|e| e.fits(r)) || self.requires_plugin(r);
+        fine.then_some(()).ok_or_else(|| format!("the administrator of this computer did not approve the plugin {}", r.name))
+    }
+
+    /// Whether every session has to have this plugin.
+    pub fn requires_plugin(&self, r: &crate::plugins::PluginRecord) -> bool {
+        self.cfg.approved.required_plugins.iter().any(|e| e.fits(r))
+    }
+
+    /// Which required plugin is not among these, and what to do about it.
+    pub fn lacks_plugin(&self, installed: &[crate::plugins::PluginRecord]) -> Option<String> {
+        let e = self.cfg.approved.required_plugins.iter().find(|e| !installed.iter().any(|r| e.fits(r)))?;
+        let more = match e {
+            PluginEntry::Exact(p) => [("from", &p.from), ("of the catalogue", &p.catalogue), ("signed by", &p.publisher)].iter().filter_map(|(w, v)| Some(format!(" {w} {}", v.as_ref()?))).collect(),
+            PluginEntry::Name(_) => String::new(),
         };
-        list.iter().any(fits).then_some(()).ok_or_else(|| format!("the administrator of this computer did not approve the plugin {name}"))
+        Some(format!("the administrator of this computer requires the plugin {}{more}, which is not installed; install it with: stewpot plugin install", e.name()))
     }
 
     /// Whether an MCP server may be used: an approved one, or one that the administrator set up.

@@ -686,7 +686,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         let line = e.span().map(|s| format!(" line {}:", text[..s.start.min(text.len())].matches('\n').count() + 1)).unwrap_or_default();
         format!("{origin}:{line} {}", e.message().trim())
     })?;
-    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| cfg.dictation.check()).and_then(|_| cfg.memory.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
+    cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| cfg.dictation.check()).and_then(|_| cfg.memory.check()).and_then(|_| cfg.plugins.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -813,6 +813,8 @@ pub struct LoadedConfig {
     pub disabled_skills: Vec<String>,
     /// Plugin names disabled by any layer (PLG-4).
     pub disabled_plugins: Vec<String>,
+    /// Plugins that the project wants, as far as the user does not have them so.
+    pub wanted_plugins: Vec<crate::plugin_sources::WantedToml>,
     /// Declarative command tools.
     pub command_tools: Vec<crate::declarative::CommandToolDef>,
     /// Skills discovered for the session.
@@ -1334,6 +1336,12 @@ impl Loader<'_> {
         crate::declarative::collect(out, cfg.tools, origin, weak);
         out.disabled_skills.extend(cfg.skills.disabled);
         out.disabled_plugins.extend(cfg.plugins.disabled);
+        if weak && !cfg.plugins.catalogues.is_empty() {
+            out.skipped.push(item("plugins", "catalogues", origin, Some("only the user can add catalogues".into())));
+        }
+        if weak {
+            out.wanted_plugins.extend(cfg.plugins.wanted);
+        }
     }
 }
 

@@ -49,6 +49,7 @@ const LOCK: &str = "review";
 
 pub(crate) use commit::{commit, preview};
 pub use commit::{CommitDone, CommitParams, CommitPreview};
+pub(crate) use share::fetched;
 pub(crate) use share::{checks, preview as push_preview, push, send_checks, Pulls};
 pub use share::{Check, CheckState, ChecksSendParams, ChecksSent, PullRequest, PullState, PushCommit, PushDone, PushParams, PushPreview};
 

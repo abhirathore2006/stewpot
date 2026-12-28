@@ -58,6 +58,7 @@ pub mod paths;
 pub mod patterns;
 pub mod plugin_memory;
 pub mod plugin_models;
+pub mod plugin_sources;
 pub mod plugins;
 pub mod programs;
 mod plugin_manifest;

@@ -25,6 +25,21 @@ const MAX_SAID: usize = 8 << 20;
 /// Bytes kept of its complaints.
 const MAX_COMPLAINT: usize = 64 * 1024;
 
+/// What the server is asked for, as errors and the rewriting of addresses depend on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum For {
+    /// To push commits of the project there.
+    Push,
+    /// To get a commit from there, such as one with a plugin.
+    Get,
+}
+
+impl For {
+    fn no(self, why: impl std::fmt::Display) -> RpcError {
+        failed(format!("Stewpot does not {} here: {why}", if self == For::Push { "push" } else { "get anything" }))
+    }
+}
+
 /// What a program said.
 pub(super) struct Said {
     /// `None` when it took too long, or was ended.
@@ -125,6 +140,7 @@ fn config(address: &Address, long: bool, taken: &str) -> String {
 /// Git, `gh` and a folder of their own.
 pub(super) struct Outside<'r> {
     rt: &'r Runtime,
+    to: For,
     /// The private folder, which goes with the repository it is part of.
     pub dir: PathBuf,
     env: BTreeMap<String, String>,
@@ -142,7 +158,7 @@ pub(super) struct Outside<'r> {
 impl<'r> Outside<'r> {
     /// Make the folder below that of `repo`, and find the programs. Outside the sandbox
     /// it only asks Git where its own programs are.
-    pub fn new(rt: &'r Runtime, repo: &Repo<'_>) -> Result<Outside<'r>, RpcError> {
+    pub fn new(rt: &'r Runtime, repo: &Repo<'_>, to: For) -> Result<Outside<'r>, RpcError> {
         let dir = repo.tmp.0.join("outside");
         for d in ["", "objects", "objects/info", "refs", "refs/heads"] {
             fs::create_dir(dir.join(d)).map_err(failed)?;
@@ -151,7 +167,7 @@ impl<'r> Outside<'r> {
         fs::write(dir.join("objects/info/alternates"), format!("{}\n", repo.common.join("objects").display())).map_err(failed)?;
         let theirs = repo.open_to_agents();
         let path = folders(rt, &theirs);
-        let no = |why: String| failed(format!("Stewpot does not push here: {why}"));
+        let no = |why: String| to.no(why);
         let git = theirs.program("git", &path).map_err(no)?.ok_or_else(|| failed("Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens"))?;
         let gh = theirs.program("gh", &path);
         // What sign-in helpers need: where the user's files are, and the way to an agent or a keychain
@@ -188,13 +204,13 @@ impl<'r> Outside<'r> {
         let users = |from: &Path| -> Result<Vec<Scoped>, RpcError> {
             let all = repo.scoped(from)?;
             if let Some(why) = repo.users_in_reach(&all, &theirs) {
-                return Err(failed(format!("Stewpot does not push here: {why}")));
+                return Err(to.no(why));
             }
             // Programs and files that they name, such as a helper for the sign-in.
             for s in all.iter().filter(|s| !s.is_projects() && (reaches(&s.key) && !s.key.starts_with("url.") || s.key.starts_with("alias.credential-"))) {
                 let v = s.value.as_deref().unwrap_or_default();
                 if let Some(at) = theirs.named(v, &rt.cfg.home).or_else(|| theirs.started(&command(&s.key, v)?, &path)) {
-                    return Err(failed(format!("Stewpot does not push here: {} in your own Git settings names {at}", stewpot_protocol::file_shown(&s.key))));
+                    return Err(to.no(format!("{} in your own Git settings names {at}", stewpot_protocol::file_shown(&s.key))));
                 }
             }
             Ok(all.into_iter().filter(|s| !s.is_projects() && (reaches(&s.key) || s.key.starts_with("remote.") || s.key.starts_with("hook."))).collect())
@@ -204,7 +220,7 @@ impl<'r> Outside<'r> {
         let gh_config = env.get("GH_CONFIG_DIR").map_or_else(|| config.join("gh"), PathBuf::from);
         let others = [gh_config.join("config.yml"), gh_config.join("hosts.yml")];
         if let Some(at) = others.iter().find_map(|f| Some(theirs.says(f, theirs.has(f)?))) {
-            return Err(failed(format!("Stewpot does not push here: the settings of gh are, or can be, in {at}")));
+            return Err(to.no(format!("the settings of gh are, or can be, in {at}")));
         }
         let there = users(&repo.own)?;
         fs::write(dir.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n").map_err(failed)?;
@@ -214,7 +230,7 @@ impl<'r> Outside<'r> {
             // They come after those that count here anyway, so the last one of each is that of the project.
             false => there.into_iter().map(|s| Scoped { scope: "taken".into(), ..s }).collect(),
         };
-        Ok(Outside { rt, dir, env, git, gh, ssh, path, theirs, users })
+        Ok(Outside { rt, to, dir, env, git, gh, ssh, path, theirs, users })
     }
 
     pub fn git_is(&self) -> String {
@@ -236,8 +252,8 @@ impl<'r> Outside<'r> {
 
     /// Where an address of the project leads with the user's settings, if a push may go there.
     pub fn goes(&self, url: &str) -> Result<Address, RpcError> {
-        let no = |why: String| RpcError::conflict(format!("Stewpot does not push to the address of the remote origin: {why}"));
-        let address = Address::parse(&rewritten(url, &self.users).map_err(no)?).map_err(no)?;
+        let no = |why: String| RpcError::conflict(if self.to == For::Push { format!("Stewpot does not push to the address of the remote origin: {why}") } else { format!("Stewpot gets nothing from {}: {why}", stewpot_protocol::file_shown(url)) });
+        let address = Address::parse(&rewritten(url, &self.users, self.to).map_err(no)?).map_err(no)?;
         // For Git an address is the name of a remote as well, which can have another address for pushes.
         if let Some(s) = self.users.iter().find(|s| s.key.starts_with(&format!("remote.{}.", address.url))) {
             return Err(no(format!("your own Git settings have {}, which says something else for it", stewpot_protocol::file_shown(&s.key))));
@@ -285,8 +301,36 @@ impl<'r> Outside<'r> {
         fs::write(self.dir.join("config"), config(address, long, &(taken + &hooks))).map_err(failed)
     }
 
+    /// The same as `git`, but ended when what it stores is more than this many bytes. The server decides how
+    /// much it sends.
+    pub fn git_within(&self, address: &Address, args: &[&str], wall: u64, most: u64) -> Result<Said, RpcError> {
+        let (cancel, done) = (tokio_util::sync::CancellationToken::new(), std::sync::atomic::AtomicBool::new(false));
+        let there = self.dir.join("objects");
+        let said = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if size(&there) > most {
+                        cancel.cancel();
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let said = self.git_until(address, args, wall, &cancel);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            said
+        })?;
+        if cancel.is_cancelled() || size(&there) > most {
+            return Err(failed(format!("the repository at {} is larger than {} MB, which Stewpot does not get", address.host, most >> 20)));
+        }
+        Ok(said)
+    }
+
     /// Run Git. No hook, no question, only https and ssh.
     pub fn git(&self, address: &Address, args: &[&str], wall: u64) -> Result<Said, RpcError> {
+        self.git_until(address, args, wall, &Default::default())
+    }
+
+    fn git_until(&self, address: &Address, args: &[&str], wall: u64, cancel: &tokio_util::sync::CancellationToken) -> Result<Said, RpcError> {
         let mut env = self.env.clone();
         let set = [
             ("GIT_DIR", self.dir.display().to_string()),
@@ -313,7 +357,7 @@ impl<'r> Outside<'r> {
             let held = if crate::reach::network().is_open() { String::new() } else { format!(" -oHostName={} -oProxyCommand=none", address.host) };
             env.insert("GIT_SSH_COMMAND".into(), format!("{own} -oBatchMode=yes -oControlMaster=no -oControlPath=none -Snone{held}"));
         }
-        run(&self.dir, &self.git, args, env, None, wall, false)
+        run_until(&self.dir, &self.git, args, env, None, wall, false, cancel)
     }
 
     /// Which files of the user's Git reads.
@@ -349,8 +393,19 @@ impl<'r> Outside<'r> {
     }
 }
 
+/// Bytes of the files below a folder. One that goes meanwhile counts nothing.
+fn size(dir: &Path) -> u64 {
+    let all = fs::read_dir(dir).into_iter().flatten().flatten();
+    all.map(|e| e.metadata().map_or(0, |m| if m.is_dir() { size(&e.path()) } else { m.len() })).sum()
+}
+
 /// Run one of them in the private folder.
 fn run(dir: &Path, program: &Path, args: &[&str], env: BTreeMap<String, String>, stdin: Option<Vec<u8>>, wall: u64, tail: bool) -> Result<Said, RpcError> {
+    run_until(dir, program, args, env, stdin, wall, tail, &Default::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_until(dir: &Path, program: &Path, args: &[&str], env: BTreeMap<String, String>, stdin: Option<Vec<u8>>, wall: u64, tail: bool, cancel: &tokio_util::sync::CancellationToken) -> Result<Said, RpcError> {
     let spec = CommandSpec { program: program.display().to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: dir.into(), env, stdin };
     let limits = ResourceLimits { wall: Duration::from_secs(wall), max_output: 0, ..Default::default() };
     let (mut out, mut err, mut cut) = (vec![], vec![], false);
@@ -368,9 +423,8 @@ fn run(dir: &Path, program: &Path, args: &[&str], env: BTreeMap<String, String>,
         cut |= !is_err && b.len() > room;
         to.extend_from_slice(&b[..b.len().min(room)]);
     };
-    let cancel = Default::default();
     // Without `linger`, a helper that stays in the background would be waited for.
-    let ran = run_streams(&spec, &limits, &cancel, Some(Duration::from_secs(5)), &|| Duration::ZERO, sink);
+    let ran = run_streams(&spec, &limits, cancel, Some(Duration::from_secs(5)), &|| Duration::ZERO, sink);
     let r = tokio::runtime::Handle::current().block_on(ran).map_err(|e| failed(format!("{} could not be started: {e}", program.display())))?;
     Ok(Said { status: r.status, out, cut, err: String::from_utf8_lossy(&err).into_owned(), late: r.timed_out })
 }
