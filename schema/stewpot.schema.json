@@ -11614,6 +11614,204 @@
       ],
       "type": "object"
     },
+    "ThemeBase": {
+      "description": "Whether a theme is light or dark.",
+      "oneOf": [
+        {
+          "const": "light",
+          "description": "Dark text on light.",
+          "type": "string"
+        },
+        {
+          "const": "dark",
+          "description": "Light text on dark.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThemeFrom": {
+      "description": "Who made a theme.",
+      "oneOf": [
+        {
+          "const": "built_in",
+          "description": "It is part of Stewpot.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "A file in the user's own `themes` folder.",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "A plugin, which `plugin` names.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThemeGetParams": {
+      "additionalProperties": false,
+      "description": "`theme/get` parameters.",
+      "properties": {
+        "id": {
+          "description": "The ID from `theme/list`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ThemeGetResult": {
+      "description": "`theme/get` result. Every colour is `#rrggbb`.",
+      "properties": {
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The colour of every role, such as `text` or `accent`, also of those the theme leaves to its base.",
+          "type": "object"
+        },
+        "page": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "For the web app: what differs from the built-in theme of its kind, by the names of its style sheet.",
+          "type": "object"
+        },
+        "page_states": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The same for states, changes and code. These count only for who sees all colours: with another setting the\nbuilt-in ones do.",
+          "type": "object"
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInfo",
+          "description": "What it is."
+        }
+      },
+      "required": [
+        "theme",
+        "colors"
+      ],
+      "type": "object"
+    },
+    "ThemeInfo": {
+      "description": "A theme, without its colours.",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/ThemeBase",
+          "description": "Light or dark. What the theme leaves out comes from the built-in theme of this kind."
+        },
+        "from": {
+          "$ref": "#/$defs/ThemeFrom",
+          "description": "Who made it."
+        },
+        "high_contrast": {
+          "default": false,
+          "description": "Its text has a contrast of 7:1 or more. When a person asks for more contrast, one without this must not be shown.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "What it is chosen by, such as `dark`, `dusk` or `acme.dusk` for one of a plugin.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name, for people. Show it as text.",
+          "type": "string"
+        },
+        "plugin": {
+          "description": "The plugin it comes from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visions": {
+          "description": "With which settings for colour vision it can be read. With any other, show the built-in theme of its kind.",
+          "items": {
+            "$ref": "#/$defs/ThemeVision"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "base",
+        "from",
+        "visions"
+      ],
+      "type": "object"
+    },
+    "ThemeListResult": {
+      "description": "`theme/list` result.",
+      "properties": {
+        "refused": {
+          "description": "Files that were left out, and why.",
+          "items": {
+            "$ref": "#/$defs/ThemeRefused"
+          },
+          "type": "array"
+        },
+        "themes": {
+          "description": "The built-in ones first, then the others by their IDs.",
+          "items": {
+            "$ref": "#/$defs/ThemeInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "themes"
+      ],
+      "type": "object"
+    },
+    "ThemeRefused": {
+      "description": "A file that is no theme that can be used.",
+      "properties": {
+        "file": {
+          "description": "Its name, without its folder.",
+          "type": "string"
+        },
+        "why": {
+          "description": "What is wrong with it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "why"
+      ],
+      "type": "object"
+    },
+    "ThemeVision": {
+      "description": "Which colours a person can tell apart, by the names of the setting. It counts more than any theme.",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "All of them.",
+          "type": "string"
+        },
+        {
+          "const": "red-green",
+          "description": "Red and green look alike.",
+          "type": "string"
+        },
+        {
+          "const": "blue-yellow",
+          "description": "Blue and yellow look alike.",
+          "type": "string"
+        },
+        {
+          "const": "monochrome",
+          "description": "None.",
+          "type": "string"
+        }
+      ]
+    },
     "TimerCancelParams": {
       "description": "`timer/cancel` parameters.",
       "properties": {
@@ -13714,6 +13912,28 @@
         "$ref": "#/$defs/TelemetryGetResult"
       },
       "scope": "manage_config"
+    },
+    "theme/get": {
+      "about": "The colours of a theme.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ThemeGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThemeGetResult"
+      },
+      "scope": "read_events"
+    },
+    "theme/list": {
+      "about": "The themes that can be chosen: the built-in ones and those of the user, and which files were refused.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ThemeListResult"
+      },
+      "scope": "read_events"
     },
     "timer/cancel": {
       "about": "Remove a timer.",

@@ -1054,6 +1054,26 @@ impl Telemetry<'_> {
     }
 }
 
+/// `client.themes()`
+#[derive(Clone, Copy, Debug)]
+pub struct Themes<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Themes<'_> {
+    /// The colours of a theme.
+    /// `theme/get`, needs the `read_events` scope.
+    pub async fn get(&self, id: impl Into<String>) -> Result<p::ThemeGetResult, Error> {
+        self.client.ask("theme/get", json!({"id": Into::<String>::into(id)})).await
+    }
+
+    /// The themes that can be chosen: the built-in ones and those of the user, and which files were refused.
+    /// `theme/list`, needs the `read_events` scope.
+    pub async fn list(&self) -> Result<p::ThemeListResult, Error> {
+        self.client.ask("theme/list", json!({})).await
+    }
+}
+
 /// `client.timers()`
 #[derive(Clone, Copy, Debug)]
 pub struct Timers<'a> {
@@ -1312,6 +1332,11 @@ impl Client {
     /// The functions about telemetry.
     pub fn telemetry(&self) -> Telemetry<'_> {
         Telemetry { client: self }
+    }
+
+    /// The functions about themes.
+    pub fn themes(&self) -> Themes<'_> {
+        Themes { client: self }
     }
 
     /// The functions about timers.
@@ -1707,6 +1732,8 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("task/get", "tasks.get", Some("tasks.get")),
     ("task/list", "tasks.list", Some("tasks.list")),
     ("telemetry/get", "telemetry.get", None),
+    ("theme/get", "themes.get", None),
+    ("theme/list", "themes.list", None),
     ("timer/cancel", "timers.cancel", Some("timers.cancel")),
     ("timer/list", "timers.list", Some("timers.list")),
     ("tool/list", "tools.list", Some("tools.list")),

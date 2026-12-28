@@ -1440,6 +1440,36 @@ for to in client.telemetry().get().await?.to {
 
 Returns `TelemetryGetResult`: `to`.
 
+## themes
+
+```ts
+const { themes } = await client.themes.list();
+const { theme, colors } = await client.themes.get(themes[0].id);
+console.log(`${theme.name} is ${theme.base}: ${colors.text} on ${colors.ground}`);
+```
+
+```python
+themes = (await client.themes.list())["themes"]
+look = await client.themes.get(themes[0]["id"])
+print(f"{look['theme']['name']} is {look['theme']['base']}: {look['colors']['text']} on {look['colors']['ground']}")
+```
+
+```rust,ignore
+let themes = client.themes().list().await?.themes;
+let look = client.themes().get(&themes[0].id).await?;
+said.push(format!("{} is {:?}: {} on {}", look.theme.name, look.theme.base, look.colors["text"], look.colors["ground"]));
+```
+
+**`client.themes.get`**: The colours of a theme. Needs `read_events`.
+
+- `id`, text: The ID from `theme/list`.
+
+Returns `ThemeGetResult`: `theme`, `colors`, `page`, `page_states`.
+
+**`client.themes.list`**: The themes that can be chosen: the built-in ones and those of the user, and which files were refused. Needs `read_events`.
+
+Returns `ThemeListResult`: `themes`, `refused`.
+
 ## timers
 
 ```ts

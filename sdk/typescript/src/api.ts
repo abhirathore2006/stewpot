@@ -62,6 +62,8 @@ import type {
   TaskListResult,
   TeamListResult,
   TelemetryGetResult,
+  ThemeGetResult,
+  ThemeListResult,
   TimerListResult,
   ToolListResult,
   TurnSendResult,
@@ -1240,6 +1242,27 @@ export class Telemetry {
   }
 }
 
+/** `client.themes` */
+export class Themes {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * The colours of a theme.
+   * `theme/get`, needs the `read_events` scope.
+   */
+  async get(params: Methods["theme/get"]["params"] | string): Promise<ThemeGetResult> {
+    return this.client.request("theme/get", (typeof params === "string" ? { id: params } : params) as Methods["theme/get"]["params"]);
+  }
+
+  /**
+   * The themes that can be chosen: the built-in ones and those of the user, and which files were refused.
+   * `theme/list`, needs the `read_events` scope.
+   */
+  async list(): Promise<ThemeListResult> {
+    return this.client.request("theme/list", {});
+  }
+}
+
 /** `client.timers` */
 export class Timers {
   constructor(protected readonly client: Caller) {}
@@ -1380,6 +1403,7 @@ export abstract class ClientApi implements Caller {
   readonly sharedTasks: SharedTasks = new SharedTasks(this);
   readonly tasks: Tasks = new Tasks(this);
   readonly telemetry: Telemetry = new Telemetry(this);
+  readonly themes: Themes = new Themes(this);
   readonly timers: Timers = new Timers(this);
   readonly tools: Tools = new Tools(this);
   readonly untrusted: Untrusted = new Untrusted(this);
@@ -1571,6 +1595,8 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "task/get": { client: "tasks.get", session: "tasks.get" },
   "task/list": { client: "tasks.list", session: "tasks.list" },
   "telemetry/get": { client: "telemetry.get" },
+  "theme/get": { client: "themes.get" },
+  "theme/list": { client: "themes.list" },
   "timer/cancel": { client: "timers.cancel", session: "timers.cancel" },
   "timer/list": { client: "timers.list", session: "timers.list" },
   "tool/list": { client: "tools.list", session: "tools.list" },

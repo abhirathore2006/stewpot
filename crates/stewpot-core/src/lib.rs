@@ -66,6 +66,7 @@ pub mod session;
 pub mod store;
 pub mod shellparse;
 pub mod skills;
+pub mod themes;
 pub mod tool;
 pub mod tools;
 pub mod user_config;

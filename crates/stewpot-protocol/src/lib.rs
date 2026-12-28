@@ -34,6 +34,7 @@ pub mod schema;
 pub mod scope;
 pub mod servers;
 pub mod setup;
+pub mod themes;
 pub mod tools;
 pub mod types;
 
@@ -56,6 +57,7 @@ pub use review::*;
 pub use scope::*;
 pub use servers::*;
 pub use setup::*;
+pub use themes::*;
 pub use tools::*;
 pub use types::*;
 

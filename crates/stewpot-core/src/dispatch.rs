@@ -299,6 +299,16 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "telemetry/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
         "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
+        "theme/list" | "theme/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "theme/list" => {
+            let dir = crate::themes::folder(&rt.cfg.data_dir);
+            ok(tokio::task::spawn_blocking(move || crate::themes::list(&dir)).await.map_err(|e| RpcError::internal(e.to_string()))?)
+        }
+        "theme/get" => {
+            let (id, dir) = (params::<ThemeGetParams>(p)?.id, crate::themes::folder(&rt.cfg.data_dir));
+            let found = tokio::task::spawn_blocking(move || crate::themes::get(&dir, &id)).await.map_err(|e| RpcError::internal(e.to_string()))?;
+            ok(found.map_err(|e| if e.gone() { RpcError::not_found(e.to_string()) } else { RpcError::conflict(e.to_string()) })?.result())
+        }
         "task/list" => {
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;

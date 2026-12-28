@@ -27,7 +27,7 @@ const FORMAT: u32 = 1;
 const MANIFEST: &str = "manifest.json";
 const LOG: &str = "events.jsonl";
 /// In the data folder, besides the store and memory.
-const FILES: [&str; 4] = ["config.toml", "trusted.json", "skills", "plugins"];
+const FILES: [&str; 5] = ["config.toml", "trusted.json", "skills", "themes", "plugins"];
 /// Access tokens, signed-in browsers and model keys; the ChatGPT sign-in; the key for stand-ins.
 const SECRETS: [&str; 4] = ["auth", "chatgpt.json", "chatgpt-host", "masking.key"];
 
@@ -408,9 +408,9 @@ fn files_in(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
-/// The folder that a file of [`FILES`] or [`SECRETS`] is in: settings and skills can be apart (CFG-14).
+/// The folder that a file of [`FILES`] or [`SECRETS`] is in: settings, skills and themes can be apart (CFG-14).
 fn place<'a>(config: &'a Path, data: &'a Path, file: &str) -> &'a Path {
-    if ["config.toml", "skills"].contains(&file.split('/').next().unwrap_or_default()) { config } else { data }
+    if ["config.toml", "skills", "themes"].contains(&file.split('/').next().unwrap_or_default()) { config } else { data }
 }
 
 /// Restore a backup into where `cfg` points, or into the folders its own config names. Nothing
@@ -617,6 +617,7 @@ mod tests {
         put("artifacts/a1/v1", "page");
         put("config.toml", "");
         put("plugins/p/hook.sh", "true");
+        put("themes/dusk.toml", "dusk");
         put("memory/me/user/pref.md", "tabs");
         put("chatgpt.json", "SECRET");
         put("auth/tokens.json", "SECRET");
@@ -636,7 +637,7 @@ mod tests {
         let log = format!("sessions/{id}/events.jsonl");
         assert_eq!(q.text(&log), p.text(&log));
         assert_eq!(std::fs::read(q.dir().join(format!("sessions/{id}/checkpoints/c1/blob"))).unwrap(), [0, 159, 146]);
-        assert_eq!((q.text("artifacts/a1/v1").as_str(), q.text("memory/me/user/pref.md").as_str()), ("page", "tabs"));
+        assert_eq!((q.text("artifacts/a1/v1").as_str(), q.text("memory/me/user/pref.md").as_str(), q.text("themes/dusk.toml").as_str()), ("page", "tabs", "dusk"));
         for gone in ["chatgpt.json", "auth", "something-new.json", "artifact-host.json"] {
             assert!(!q.dir().join(gone).exists(), "{gone}");
         }

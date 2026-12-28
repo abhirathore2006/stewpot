@@ -5981,6 +5981,105 @@ class TelemetryTarget(TypedDict):
     signals: List[str]
 
 
+# Whether a theme is light or dark.
+ThemeBase = Literal[
+    "light",  # Dark text on light.
+    "dark",  # Light text on dark.
+]
+
+
+# Who made a theme.
+ThemeFrom = Literal[
+    "built_in",  # It is part of Stewpot.
+    "user",  # A file in the user's own `themes` folder.
+    "plugin",  # A plugin, which `plugin` names.
+]
+
+
+class ThemeGetParams(TypedDict):
+    """`theme/get` parameters."""
+
+    #: The ID from `theme/list`.
+    id: str
+
+
+class _ThemeGetResultOptional(TypedDict, total=False):
+    #: For the web app: what differs from the built-in theme of its kind, by the names of its style sheet.
+    page: Dict[str, str]
+
+    #: The same for states, changes and code. These count only for who sees all colours: with another setting the
+    #: built-in ones do.
+    page_states: Dict[str, str]
+
+
+class ThemeGetResult(_ThemeGetResultOptional):
+    """`theme/get` result. Every colour is `#rrggbb`."""
+
+    #: What it is.
+    theme: ThemeInfo
+
+    #: The colour of every role, such as `text` or `accent`, also of those the theme leaves to its base.
+    colors: Dict[str, str]
+
+
+_ThemeInfoRequired = TypedDict(
+    "_ThemeInfoRequired",
+    {
+        # What it is chosen by, such as `dark`, `dusk` or `acme.dusk` for one of a plugin.
+        "id": "str",
+        # Its name, for people. Show it as text.
+        "name": "str",
+        # Light or dark. What the theme leaves out comes from the built-in theme of this kind.
+        "base": "ThemeBase",
+        # Who made it.
+        "from": "ThemeFrom",
+        # With which settings for colour vision it can be read. With any other, show the built-in theme of its kind.
+        "visions": "List[ThemeVision]",
+    },
+)
+
+
+class ThemeInfo(_ThemeInfoRequired, total=False):
+    """A theme, without its colours."""
+
+    #: Its text has a contrast of 7:1 or more. When a person asks for more contrast, one without this must not be shown.
+    high_contrast: bool
+
+    #: The plugin it comes from.
+    plugin: Optional[str]
+
+
+class _ThemeListResultOptional(TypedDict, total=False):
+    #: Files that were left out, and why.
+    refused: List[ThemeRefused]
+
+
+class ThemeListResult(_ThemeListResultOptional):
+    """`theme/list` result."""
+
+    #: The built-in ones first, then the others by their IDs.
+    themes: List[ThemeInfo]
+
+
+class ThemeRefused(TypedDict):
+    """A file that is no theme that can be used."""
+
+    #: Its name, without its folder.
+    file: str
+
+    #: What is wrong with it.
+    why: str
+
+
+# Which colours a person can tell apart, by the names of the setting. It counts more than any theme.
+ThemeVision = Literal[
+    "default",  # All of them.
+    "red-green",  # Red and green look alike.
+    "blue-yellow",  # Blue and yellow look alike.
+    "monochrome",  # None.
+]
+
+
 class TimerCancelParams(TypedDict):
     """`timer/cancel` parameters."""
 
@@ -6575,6 +6674,8 @@ METHODS: Dict[str, MethodSpec] = {
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
     "telemetry/get": MethodSpec("Empty", "TelemetryGetResult", "manage_config"),
+    "theme/get": MethodSpec("ThemeGetParams", "ThemeGetResult", "read_events"),
+    "theme/list": MethodSpec("Empty", "ThemeListResult", "read_events"),
     "timer/cancel": MethodSpec("TimerCancelParams", "Empty", "manage_schedules"),
     "timer/list": MethodSpec("SessionRef", "TimerListResult", "read_events"),
     "tool/list": MethodSpec("SessionRef", "ToolListResult", "read_events"),
@@ -7089,6 +7190,16 @@ class TypedRequests:
     async def request(
         self, method: Literal["telemetry/get"], params: Optional[Empty] = None
     ) -> TelemetryGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["theme/get"], params: ThemeGetParams
+    ) -> ThemeGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["theme/list"], params: Optional[Empty] = None
+    ) -> ThemeListResult: ...
 
     @overload
     async def request(
