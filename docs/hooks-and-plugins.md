@@ -519,7 +519,8 @@ stewpot plugin install acme@team
 
 - **How it gets here.** Your own Git fetches one commit, over https or ssh, with the sign-in you use for that server. Nothing is checked
   out and nothing of the repository runs: no hook, no filter, no submodule. A server may send 512 MB, and a plugin may have 64 MB in
-  10,000 files. The [network lists](network.md) hold for the server. On Windows, only folders work so far.
+  10,000 files. The [network lists](network.md) hold for the server. On Windows, only folders work so far, and signatures only of
+  plugins without programs of their own.
 - **What is kept.** The place, the commit, the tag or branch you named, and the hash of the files. The install takes only what
   you were shown: the same files, place and signature. The same repository by https and by ssh as `git` is the same place. For any other
   ssh user, the name is part of it.
@@ -553,7 +554,8 @@ files. Sign again after each change. In a Git folder, files that Git does not kn
 them. Keep the key out of the plugin, and safe.
 
 A signature that does not fit is refused. The key of the first install counts from then on: an update that is signed with another key, or
-not at all, is refused until you accept it with `--new-publisher`. **The first time, a signature says only that the files are what the owner of
+not at all, is refused until you accept it with `--new-publisher`. So is an older version with the same
+key until you accept that with `--older`, as somebody who took the repository over could bring back one with a known hole. **The first time, a signature says only that the files are what the owner of
 that key signed, not who that is.** Compare the key with one that you got another way.
 
 ### What a plugin cannot bring

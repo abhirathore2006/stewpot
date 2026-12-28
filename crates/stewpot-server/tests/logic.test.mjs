@@ -486,11 +486,10 @@ test('what a page of an MCP server asks for is in the turn of that page', () => 
 
 test("a dialog that opens as another closes keeps what is in it", () => {
   // As browsers do it, `close` is told later, when the next one is open already.
-  class Node { constructor() { this.kids = []; } append(...k) { this.kids.push(...k); } replaceChildren(...k) { this.kids = k; } addEventListener() {} setAttribute() {} }
-  const dialog = Object.assign(new Node(), { open: false, showModal() { this.open = true; }, close() { this.open = false; } });
-  const document = { getElementById: () => dialog, createElement: () => new Node(), createElementNS: () => new Node() };
+  const dialog = { open: false, kids: [], replaceChildren(...k) { this.kids = k; }, showModal() { this.open = true; }, close() { this.open = false; } };
   const base = readFileSync(new URL('../web/base.js', import.meta.url), 'utf8');
-  const { ask, tell } = new Function('document', 'Node', 'navigator', `${base}\nreturn { ask, tell };`)(document, Node, { platform: '', userAgent: '' });
+  const dialogs = base.slice(base.indexOf('function ask('), base.indexOf('/** Run what a button does'));
+  const { ask, tell } = new Function('$', 'el', 'clean', `${dialogs}\nreturn { ask, tell };`)(() => dialog, () => ({}), String);
   for (const next of [() => ask({ title: 'Second', action: 'Go' }), () => tell('Second')]) {
     tell('First');
     dialog.close();

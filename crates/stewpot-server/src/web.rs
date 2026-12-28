@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
 use stewpot_core::plugin_sources::{CatalogueToml, PluginFrom};
-use stewpot_core::plugins::PluginError;
+use stewpot_core::plugins::{Accepted, PluginError};
 use stewpot_core::settings::{Change, Refused};
 use stewpot_core::{ChecksSendParams, ClientCtx, CommitParams, Engine, PushParams};
 use stewpot_protocol::{ErrorCode, NotificationType, PluginSettingKind, RpcError, Scope, SessionId};
@@ -355,6 +355,9 @@ enum PluginAsk {
         /// Somebody else signed it than before, or nobody, and that was shown.
         #[serde(default)]
         new_publisher: bool,
+        /// It may be older than the installed one, and that was shown.
+        #[serde(default)]
+        older: bool,
     },
     /// Look for a newer version of one that came from a repository.
     Update { name: String },
@@ -594,7 +597,7 @@ impl App {
         };
         let done = match &ask {
             PluginAsk::Look { path, at, folder } => from(path, at, folder).and_then(|f| e.plugin_compare_from(&f)).map(|c| json!(c)),
-            PluginAsk::Install { path, at, folder, shown, new_publisher } => from(path, at, folder).and_then(|f| e.plugin_install_from(by, &f, shown, *new_publisher)).map(|r| json!({ "name": r.name })),
+            PluginAsk::Install { path, at, folder, shown, new_publisher, older } => from(path, at, folder).and_then(|f| e.plugin_install_from(by, &f, shown, Accepted { new_publisher: *new_publisher, older: *older })).map(|r| json!({ "name": r.name })),
             PluginAsk::Update { name } => e.plugin_updates(Some(name)).map(|all| json!(all.first())),
             PluginAsk::Catalogues => e.plugin_catalogues().map(|all| json!({ "catalogues": all })),
             PluginAsk::Catalogue { name } => e.plugin_catalogue(name).map(|all| json!({ "plugins": all })),

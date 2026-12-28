@@ -222,12 +222,17 @@ impl Check {
     }
 }
 
+/// Whether one that is turned on runs in a session. What the administrator fixed runs in any case.
+pub(crate) fn runs(admin: &crate::admin::Admin, on: bool, skip: &[String], name: &str) -> bool {
+    on && !skip.iter().any(|k| k == "*" || k == name) || admin.fixed(&format!("checks.{name}"))
+}
+
 /// The checks that count in a session: neither turned off in the configuration, nor for the session.
 /// What the administrator locked cannot be turned off for one.
 fn active(s: &Session) -> Vec<Check> {
     let skip = lock(&s.meta).params.skip_checks.clone();
     let on = stewpot_protocol::flags::is_on(&s.flags, "checks");
-    let open = |c: &&Check| on && !skip.iter().any(|k| k == "*" || *k == c.name) || s.cfg.admin.locked(&format!("checks.{}", c.name));
+    let open = |c: &&Check| runs(&s.cfg.admin, on, &skip, &c.name);
     s.cfg.checks.all().filter(|c| c.def.enabled).filter(open).cloned().collect()
 }
 
@@ -948,7 +953,7 @@ pub fn list(cfg: &LoadedConfig) -> (Vec<Listed>, u32, Vec<String>) {
     let on = stewpot_protocol::flags::is_on(&flags, "checks");
     let off = |c: &Check| match () {
         _ if !c.def.enabled => Some(format!("turned off in the {} configuration", c.origin)),
-        _ if !on && !cfg.admin.locked(&format!("checks.{}", c.name)) => Some("the feature checks is off".into()),
+        _ if !on && !cfg.admin.fixed(&format!("checks.{}", c.name)) => Some("the feature checks is off".into()),
         _ => None,
     };
     let left_out = cfg.skipped.iter().filter(|i| i.kind == "check" || i.kind == "config" || i.name.starts_with("checks"));

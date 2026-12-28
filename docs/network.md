@@ -154,7 +154,8 @@ must not get around the list, use `publisher` or `hash`.
 `hash` that fits, they do. A commit that an approved catalogue names is approved by `catalogue`.
 
 **`required_plugins`** are approved, load in every session, also in one of an SDK that names no configuration, and cannot be turned off or
-removed. Nor can its servers be replaced, or its checks and language servers be turned off. Its skills can, with `skills.disabled`. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
+removed. Nor can anybody replace its servers and subagents, or turn off its servers, checks and
+language servers, not even with a switch for all of them such as `[flags] checks = false`. Its skills can, with `skills.disabled`. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
 `plugins.disabled` in this file forbids plugins by name.
 
 ## What it does not do

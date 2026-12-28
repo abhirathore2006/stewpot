@@ -25,7 +25,7 @@ use crate::runtime::Runtime;
 use crate::session::{lock, SessionMeta};
 use crate::shared::{look, State, MAX_NAMED};
 use crate::tree::Root;
-use repo::{Entry, Line, Lock, Names, Repo};
+use repo::{Entry, Line, Lock, Names, Repo, To};
 
 pub(super) mod objects;
 pub(super) mod repo;
@@ -188,7 +188,7 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &CommitParams) -> Result<
         let why = c.left_out.iter().find(|l| l.path == crate::shared::shown(&c.folder, n)).map(|l| l.why.as_str());
         leave(n, why.unwrap_or("this session did not change it, or it is as it was before"));
     }
-    let repo = Repo::open(rt, &folder, rules, true)?;
+    let repo = Repo::open(rt, &folder, rules, To::Commit)?;
     repo.borrow_index()?;
     let lines = repo.lines()?;
     let staged: HashMap<&str, &Line> = lines.iter().filter_map(|l| Some((std::str::from_utf8(&l.name).ok()?, l))).collect();

@@ -138,6 +138,8 @@ pub struct Admin {
     pub cfg: Box<ConfigFile>,
     /// The same as written.
     pub table: toml::Table,
+    /// The parts of required plugins that are loaded, as keys of the settings, such as `checks.guard.lint`.
+    pub(crate) parts: std::collections::BTreeSet<String>,
 }
 
 impl Admin {
@@ -186,13 +188,34 @@ impl Admin {
             return Err(format!("{at}: [telemetry] headers_file needs the whole path"));
         }
         let table = toml::from_str(text).map_err(|_| format!("{at}: not TOML"))?;
-        Ok(Admin { path: Some(path.into()), cfg: Box::new(cfg), table })
+        Ok(Admin { path: Some(path.into()), cfg: Box::new(cfg), table, parts: Default::default() })
     }
 
     /// Whether nobody may change this setting.
     pub fn locked(&self, key: &str) -> bool {
         self.cfg.admin.as_ref().is_some_and(|a| a.locked.iter().any(|l| within(key, l)))
             || key.strip_prefix("flags.").is_some_and(|f| self.cfg.locked_flags.iter().any(|l| l == f))
+    }
+
+    /// Whether nobody may turn this part off or put another in its place: a locked one, or one of a required plugin.
+    pub(crate) fn fixed(&self, key: &str) -> bool {
+        self.locked(key) || self.parts.contains(key)
+    }
+
+    /// Hold a session to the parts of required plugins, which are known once those are loaded. As in
+    /// `hold_session`, a client that `asked` for something else is told.
+    pub(crate) fn hold_parts(&self, m: &mut SessionMeta, asked: bool) -> Result<(), String> {
+        let no = |what: &str| format!("the administrator of this computer requires a plugin with {what}, so a session cannot replace or skip that");
+        if let Some(s) = m.params.mcp_servers.iter().find(|s| self.parts.contains(&format!("mcp_servers.{}", s.name))).filter(|_| asked) {
+            return Err(no(&format!("the MCP server {}", s.name)));
+        }
+        m.params.mcp_servers.retain(|s| !self.parts.contains(&format!("mcp_servers.{}", s.name)));
+        // Later they run whatever the session says.
+        let skipped = |n: &String| self.parts.iter().filter_map(|p| p.strip_prefix("checks.")).any(|c| n == "*" || n == c);
+        if asked && m.params.skip_checks.iter().any(skipped) {
+            return Err(no("checks"));
+        }
+        Ok(())
     }
 
     /// Whether this setting can only be made stricter.

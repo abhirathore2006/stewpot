@@ -894,6 +894,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     if let Some(why) = &cfg.broken {
         return Err(RpcError::conflict(format!("your settings cannot be used, so no session starts without them: {why}")));
     }
+    cfg.admin.hold_parts(&mut meta, asked).map_err(RpcError::forbidden)?;
     if meta.replay.is_some() {
         crate::replay::contain(&mut cfg);
     }
@@ -1006,10 +1007,11 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     for spec in &meta.client_tools {
         custom.push(Arc::new(crate::agent::ClientTool::new(spec.clone())));
     }
-    if meta.replay.is_none() && stewpot_protocol::flags::is_on(&flags, "mcp.client") {
+    let mcp_on = stewpot_protocol::flags::is_on(&flags, "mcp.client");
+    let mut servers = cfg.servers(mcp_on);
+    if meta.replay.is_none() && (mcp_on || !servers.is_empty()) {
         if let Some(mcp) = &rt.cfg.mcp {
-            let mut servers = cfg.mcp_servers.clone();
-            servers.extend(meta.params.mcp_servers.iter().map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![], part: None, seal: None }));
+            servers.extend(meta.params.mcp_servers.iter().filter(|_| mcp_on).map(|s| Loaded { spec: s.clone(), from: Whose::Client, own: vec![], part: None, seal: None }));
             let around = Around {
                 sandbox: &rt.cfg.sandbox,
                 home: &env.home,

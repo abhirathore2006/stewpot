@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stewpot_protocol::{ErrorCode, EventKind, Provenance, RpcError, Scope, SessionId, UntrustedKind};
 
-use super::commit::repo::{is_usual, plain_name, Repo};
+use super::commit::repo::{is_usual, plain_name, Repo, To};
 use super::commit::{person, ready};
 use super::{aside, failed, listens, masker, words as said_words};
 use crate::copies::git::is_hash;
@@ -346,7 +346,7 @@ fn prepare<'r>(rt: &'r Runtime, client: &ClientCtx, p: &PushParams) -> Result<Pr
         return Err(RpcError::invalid_params("this is no name of a branch that Stewpot uses"));
     }
     let mask = masker(rt, &m);
-    let mut repo = Repo::open(rt, &folder, rules, false).map_err(pushing)?;
+    let mut repo = Repo::open(rt, &folder, rules, To::Read).map_err(pushing)?;
     let branch = repo.branch.trim_start_matches("refs/heads/").to_string();
     let head = repo.head.clone().ok_or_else(|| failed("the branch has no commit yet"))?;
     if repo.common.join("shallow").exists() {
@@ -589,7 +589,7 @@ fn place<'r>(rt: &'r Runtime, m: &crate::session::SessionMeta) -> Result<(Repo<'
         Some(s) => lock(&s.live).deny_rules.clone(),
         None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(failed)?,
     };
-    let repo = Repo::open(rt, &crate::checkpoint::folder(m), rules, false).map_err(pushing)?;
+    let repo = Repo::open(rt, &crate::checkpoint::folder(m), rules, To::Read).map_err(pushing)?;
     let outside = Outside::new(rt, &repo, For::Push)?;
     Ok((repo, outside, masker(rt, m)))
 }

@@ -15,7 +15,7 @@ use serde_json::Value;
 use stewpot_protocol::{file_shown, PluginOrigin};
 
 use crate::copies::git::is_hash;
-use crate::plugins::{err, PluginComparison, PluginError, PluginRecord, MAX_PLUGIN_BYTES, MAX_PLUGIN_FILES};
+use crate::plugins::{err, Accepted, PluginComparison, PluginError, PluginRecord, MAX_PLUGIN_BYTES, MAX_PLUGIN_FILES};
 use crate::review::fetched::{self, Fetched, Most};
 use crate::runtime::Runtime;
 
@@ -397,11 +397,11 @@ impl crate::Engine {
         self.plugin_compare_got(&get(&self.inner, &admin, from)?, &admin)
     }
 
-    /// Install the plugin that is there, if it still is what was `shown` in a comparison. `new_publisher`: the user saw
-    /// that another key signed it than before, or none, and wants that.
-    pub fn plugin_install_from(&self, by: Option<&str>, from: &PluginFrom, shown: &str, new_publisher: bool) -> Result<PluginRecord, PluginError> {
+    /// Install the plugin that is there, if it still is what was `shown` in a comparison. `accepted`: what the user
+    /// saw a warning about in it, and wants.
+    pub fn plugin_install_from(&self, by: Option<&str>, from: &PluginFrom, shown: &str, accepted: Accepted) -> Result<PluginRecord, PluginError> {
         let admin = crate::plugins::admin_now(self.config())?;
-        self.plugin_install_got(by, &get(&self.inner, &admin, from)?, crate::plugins::Seen::All(shown), new_publisher, &admin)
+        self.plugin_install_got(by, &get(&self.inner, &admin, from)?, crate::plugins::Seen::All(shown), accepted, &admin)
     }
 
     /// Look for newer versions of the plugins that came from a server: of all, or of one.
@@ -477,12 +477,12 @@ impl crate::Engine {
     }
 
     /// The files of the plugin in a folder that are not in the index of its Git repository, so that others would
-    /// not get them. `None`: it is in none, or in one that Stewpot does not read. Waits as the others do.
+    /// not get them. `None`: it is in none. Waits as the others do.
     pub fn plugin_not_in_git(&self, dir: &Path) -> Result<Option<Vec<String>>, PluginError> {
         let all = crate::plugins::files_of(dir)?;
         let dir = std::fs::canonicalize(dir).map_err(|e| err(e.to_string()))?;
         let Some(top) = dir.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()) else { return Ok(None) };
-        let Ok(known) = fetched::in_index(&self.inner, top) else { return Ok(None) };
+        let known = fetched::in_index(&self.inner, top).map_err(no)?;
         let below = dir.strip_prefix(top).unwrap_or(Path::new(""));
         // Behind a link to a folder Git knows the link alone.
         let is = |f: &Path| below.join(f).ancestors().any(|p| known.contains(p.as_os_str().as_encoded_bytes()));

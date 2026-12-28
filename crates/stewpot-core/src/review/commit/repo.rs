@@ -327,10 +327,15 @@ impl Scoped {
     }
 }
 
-/// Git, found where the user's programs are and never in the project.
-fn program(folder: &Path) -> Option<PathBuf> {
-    let name = format!("git{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).filter_map(|d| fs::canonicalize(&d).ok().map(|real| (d, real))).find(|(d, real)| !real.starts_with(folder) && d.join(&name).is_file()).map(|(d, _)| d.join(&name))
+/// What a repository is opened for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum To {
+    /// To make a commit in it, which also needs to know who that is by.
+    Commit,
+    /// To read from it.
+    Read,
+    /// To see its index alone. Then it does not matter what is checked out.
+    Index,
 }
 
 #[cfg(unix)]
@@ -344,8 +349,7 @@ fn link(_: &Path, _: &Path) -> io::Result<()> {
 }
 
 impl<'r> Repo<'r> {
-    /// `commits`: to make a commit in it, which also needs to know who that is by.
-    pub fn open(rt: &'r Runtime, folder: &Path, rules: Vec<Rule>, commits: bool) -> Result<Repo<'r>, RpcError> {
+    pub fn open(rt: &'r Runtime, folder: &Path, rules: Vec<Rule>, to: To) -> Result<Repo<'r>, RpcError> {
         if cfg!(not(unix)) {
             return Err(odd("Stewpot cannot commit on this system yet"));
         }
@@ -355,7 +359,10 @@ impl<'r> Repo<'r> {
         if closed(&own) || closed(&common) || closed(&common.join("objects")) {
             return Err(RpcError::forbidden("a deny rule closes the Git data of this folder"));
         }
-        let git = program(&folder).ok_or_else(|| failed("Git is not installed, or not where programs are looked for"))?;
+        // It runs in the sandbox, and still decides what is shown and committed. So it is none that an agent can have
+        // put there, in this project or in another.
+        let theirs = Theirs::of(rt, &folder, &[&folder, &own, &common]);
+        let git = theirs.git(rt).map_err(failed)?;
         let tmp = rt.private_folder("commit").map_err(failed)?;
         let tmp = Temporary(fs::canonicalize(&tmp).map_err(failed)?);
         for d in ["objects", "refs", "info", "blobs"] {
@@ -364,13 +371,17 @@ impl<'r> Repo<'r> {
         let store = common.join("objects");
         let mut repo = Repo { rt, folder, own, common, tmp, store, git, rules, branch: String::new(), head: None, settings: Settings(vec![]), author: Default::default(), committer: Default::default(), long: false };
         repo.settings = repo.all_settings()?;
-        if commits {
+        if to == To::Commit {
             repo.settings.signs()?;
         }
         let mut config = repo.settings.plain(repo.own != repo.common)?;
         repo.long = config.contains("objectformat = sha256");
         let (g, c) = repo.roots()?;
-        (repo.branch, repo.head) = standing(&g, &c)?;
+        if to != To::Index {
+            (repo.branch, repo.head) = standing(&g, &c)?;
+        } else {
+            repo.branch = "refs/heads/none".into();
+        }
         if repo.head.as_ref().is_some_and(|h| h.len() != if repo.long { 64 } else { 40 }) {
             return Err(odd("the branch names no commit, but something else"));
         }
@@ -386,7 +397,7 @@ impl<'r> Repo<'r> {
         }
         fs::write(repo.tmp.0.join("config"), config).map_err(failed)?;
         fs::write(repo.tmp.0.join("HEAD"), format!("ref: {}\n", repo.branch)).map_err(failed)?;
-        if !commits {
+        if to != To::Commit {
             return Ok(repo);
         }
         let (Some(author), Some(committer)) = (repo.settings.person("author"), repo.settings.person("committer")) else {

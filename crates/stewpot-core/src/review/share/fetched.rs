@@ -12,7 +12,7 @@ use std::path::Path;
 
 use stewpot_protocol::RpcError;
 
-use super::super::commit::repo::{plain_name, Repo, Temporary};
+use super::super::commit::repo::{plain_name, Repo, Temporary, To};
 use super::super::failed;
 use super::address::Address;
 use super::outside::{For, Outside, Said};
@@ -166,7 +166,7 @@ fn stand_in(rt: &Runtime) -> Result<Temporary, RpcError> {
 
 /// The names in the index of a repository on this computer.
 pub(crate) fn in_index(rt: &Runtime, top: &Path) -> Result<HashSet<Vec<u8>>, RpcError> {
-    let repo = Repo::open(rt, top, vec![], false)?;
+    let repo = Repo::open(rt, top, vec![], To::Index)?;
     repo.borrow_index()?;
     Ok(repo.lines()?.into_iter().map(|l| l.name).collect())
 }
@@ -174,7 +174,7 @@ pub(crate) fn in_index(rt: &Runtime, top: &Path) -> Result<HashSet<Vec<u8>>, Rpc
 /// What a tag, a branch or nothing names there now, without getting it.
 pub(crate) fn now(rt: &Runtime, url: &str, at: Option<&str>) -> Result<String, RpcError> {
     let folder = stand_in(rt)?;
-    let repo = Repo::open(rt, &folder.0, vec![], false)?;
+    let repo = Repo::open(rt, &folder.0, vec![], To::Read)?;
     let outside = Outside::new(rt, &repo, For::Get)?;
     let address = outside.goes(url)?;
     outside.settle(&address, false)?;
@@ -184,7 +184,7 @@ pub(crate) fn now(rt: &Runtime, url: &str, at: Option<&str>) -> Result<String, R
 /// Get one commit. This waits for the server, so it is for where waiting is allowed.
 pub(crate) fn fetch<'r>(rt: &'r Runtime, url: &str, at: Option<&str>) -> Result<Fetched<'r>, RpcError> {
     let folder = stand_in(rt)?;
-    let mut repo = Repo::open(rt, &folder.0, vec![], false)?;
+    let mut repo = Repo::open(rt, &folder.0, vec![], To::Read)?;
     let outside = Outside::new(rt, &repo, For::Get)?;
     let address = outside.goes(url)?;
     let place = place(&address).map_err(RpcError::invalid_params)?;

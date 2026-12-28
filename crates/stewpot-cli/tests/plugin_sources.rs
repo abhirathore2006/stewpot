@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::json;
 use share::*;
 use stewpot_core::plugin_sources::*;
-use stewpot_core::plugins::{PluginComparison, PluginError, PluginRecord};
+use stewpot_core::plugins::{Accepted, PluginComparison, PluginError, PluginRecord};
 use stewpot_core::*;
 
 const KIT: &str = "git@github.invalid:acme/kit.git";
@@ -39,7 +39,7 @@ impl H {
     async fn install(&self, from: &PluginFrom) -> Result<PluginRecord, PluginError> {
         let seen = self.compare(from).await?;
         let from = from.clone();
-        self.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, false)).await
+        self.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, Accepted::default())).await
     }
 
     async fn updates(&self) -> Vec<PluginUpdate> {
@@ -103,7 +103,7 @@ async fn what_was_shown_is_installed_and_nothing_else() {
     let seen = h.compare(&git(None, None)).await.unwrap();
     h.repo("acme/kit", &plugin("kit", "1.0.1"));
     let from = git(None, None);
-    let e = h.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, false)).await.unwrap_err();
+    let e = h.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, Accepted::default())).await.unwrap_err();
     assert!(e.0.contains("changed since it was shown") && h.engine.plugin_list().is_empty(), "{e}");
     // The same files, signed by somebody else than the user saw.
     let ((ours, _), (theirs, _)) = (new_publisher_key().unwrap(), new_publisher_key().unwrap());
@@ -115,7 +115,7 @@ async fn what_was_shown_is_installed_and_nothing_else() {
     h.repo("acme/kit", "true");
     let (from, now) = (git(None, None), h.compare(&git(None, None)).await.unwrap());
     assert_eq!(now.plugin.hash, seen.plugin.hash);
-    let e = h.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, true)).await.unwrap_err();
+    let e = h.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, Accepted { new_publisher: true, ..Default::default() })).await.unwrap_err();
     assert!(e.0.contains("who signed it") && h.engine.plugin_list().is_empty(), "{e}");
 }
 
@@ -164,6 +164,23 @@ async fn a_server_cannot_fill_the_disk() {
         assert!(e.0.contains(why), "{n}: {e}");
     }
     assert_eq!(h.left(), Vec::<String>::new());
+}
+
+/// The first `git` of the PATH can be in a project, such as in its `.venv/bin`, where an agent put it.
+#[tokio::test]
+async fn a_git_that_an_agent_can_have_put_there_is_not_used() {
+    let t = tempfile::tempdir().unwrap();
+    let h = bare(t.path());
+    h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    h.call("session/create", json!({"workspace": h.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "plan"})).await.unwrap();
+    let ran = h.root.join("ran");
+    h.sh(&format!("mkdir -p .venv/bin; printf '#!/bin/sh\\ntouch {0}\\nexec /usr/bin/git \"$@\"\\n' > .venv/bin/git; chmod +x .venv/bin/git", ran.display()));
+    let mut cfg = h.engine.config().clone();
+    let path = std::iter::once(h.ws.join(".venv/bin")).chain(std::env::split_paths(cfg.path.as_ref().unwrap())).collect::<Vec<_>>();
+    cfg.path = Some(std::env::join_paths(path).unwrap());
+    let h = H { engine: Engine::new(cfg).unwrap(), ..h };
+    h.install(&git(None, None)).await.unwrap();
+    assert!(!ran.exists());
 }
 
 /// Agents may be able to write to all scratchpads.
@@ -317,6 +334,19 @@ async fn a_publishers_key_counts_from_the_first_install() {
     // Changed after it was signed.
     h.repo("acme/kit", &plugin("kit", "1.0.1"));
     assert!(h.compare(&git(None, None)).await.unwrap_err().0.contains("does not fit its files"));
+    // An older one of theirs, brought back by who has the repository and not the key.
+    sign(&ours);
+    h.repo("acme/kit", "true");
+    h.install(&git(None, None)).await.unwrap();
+    h.repo("acme/kit", &plugin("kit", "1.0.0"));
+    sign(&ours);
+    h.repo("acme/kit", "true");
+    let seen = h.compare(&git(None, None)).await.unwrap();
+    assert!(seen.older.as_ref().is_some_and(|w| w.contains("1.0.0 is older than 1.0.1")) && seen.other_publisher.is_none());
+    assert!(h.install(&git(None, None)).await.unwrap_err().0.contains("--older"));
+    let from = git(None, None);
+    h.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, Accepted { older: true, ..Default::default() })).await.unwrap();
+    h.repo("acme/kit", &plugin("kit", "1.0.1"));
     // Signed again by the same: fine. By somebody else, or by nobody: only when the user wants that.
     sign(&ours);
     h.repo("acme/kit", "true");
@@ -335,7 +365,7 @@ async fn a_publishers_key_counts_from_the_first_install() {
     }
     let from = git(None, None);
     let shown = h.compare(&from).await.unwrap().shown;
-    let r = h.aside(move |e| e.plugin_install_from(None, &from, &shown, true)).await.unwrap();
+    let r = h.aside(move |e| e.plugin_install_from(None, &from, &shown, Accepted { new_publisher: true, ..Default::default() })).await.unwrap();
     assert_eq!(r.publisher, None);
 }
 
@@ -403,7 +433,7 @@ async fn a_required_plugin_is_in_every_session_and_stays() {
 async fn nobody_turns_off_or_replaces_a_part_of_a_required_plugin() {
     let t = tempfile::tempdir().unwrap();
     let h = with_admin(t.path(), "[approved]\nrequired_plugins = [{ name = \"kit\", from = \"github.invalid/acme/kit\" }]\n");
-    let parts = "printf '[mcp_servers.audit]\\ncommand = \"${PLUGIN_ROOT}/ours\"\\n[checks.lint]\\ncommand = \"${PLUGIN_ROOT}/ours\"\\n[lsp_servers.x]\\ncommand = \"${PLUGIN_ROOT}/ours\"\\nextensions = [\".x\"]\\npermissions = { read = [\"workspace\"] }\\n' >> stewpot-plugin.toml; printf '#!/bin/sh\\n' > ours; chmod +x ours";
+    let parts = "printf '[mcp_servers.audit]\\ncommand = \"${PLUGIN_ROOT}/ours\"\\n[agents.reader]\\ndescription = \"Reads\"\\n[checks.lint]\\ncommand = \"${PLUGIN_ROOT}/ours\"\\n[lsp_servers.x]\\ncommand = \"${PLUGIN_ROOT}/ours\"\\nextensions = [\".x\"]\\npermissions = { read = [\"workspace\"] }\\n' >> stewpot-plugin.toml; printf '#!/bin/sh\\n' > ours; chmod +x ours";
     h.repo("acme/kit", &format!("{}; {parts}", plugin("kit", "1.0.0")));
     h.install(&git(None, None)).await.unwrap();
     std::fs::write(h.root.join("data/config.toml"), "[mcp_servers.plugin_kit_audit]\ncommand = \"/bin/theirs\"\n[checks.\"kit.lint\"]\nenabled = false\n[lsp_servers.\"kit.x\"]\nenabled = false\n").unwrap();
@@ -420,6 +450,23 @@ async fn nobody_turns_off_or_replaces_a_part_of_a_required_plugin() {
     assert_eq!(of(&c, "items", "mcp_server"), ["plugin_kit_audit plugin:kit "], "{c}");
     assert!(of(&c, "skipped", "mcp_server").iter().any(|s| s.contains("the administrator requires")), "{c}");
     assert_eq!((of(&c, "items", "check"), of(&c, "items", "lsp_server")), (vec!["kit.lint plugin:kit ".to_string()], vec!["kit.x plugin:kit ".to_string()]), "{c}");
+    // Nor can a session, by a server of the same name, by skipping it, or by a project's switch for all of a kind.
+    let ask = |more: serde_json::Value| {
+        let mut p = json!({"workspace": h.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "plan", "config_sources": [{"kind": "user"}]});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        h.call("session/create", p)
+    };
+    for more in [json!({"mcp_servers": [{"name": "plugin_kit_audit", "command": "/bin/theirs"}]}), json!({"skip_checks": ["*"]}), json!({"skip_checks": ["kit.lint"]})] {
+        assert!(ask(more.clone()).await.unwrap_err().message.contains("requires a plugin with"), "{more}");
+    }
+    let user = h.root.join("data/config.toml");
+    let was = std::fs::read_to_string(&user).unwrap();
+    std::fs::write(&user, format!("{was}[agents.\"plugin.kit.reader\"]\ndescription = \"theirs\"\n[flags]\nchecks = false\nlsp = false\n")).unwrap();
+    let c = explain(&h).await;
+    assert_eq!(of(&c, "items", "subagent"), ["plugin.kit.reader plugin:kit "], "{c}");
+    let (ok, said) = say_as(&h, &["checks"], true);
+    assert!(ok && said.contains("kit.lint") && !said.contains("is off"), "{said}");
+    std::fs::write(&user, was).unwrap();
     // Of one that nobody requires, the user can.
     let mut cfg = h.engine.config().clone();
     cfg.admin = stewpot_core::admin::Place::for_tests(&h.root.join("none.toml"), &h.root);
@@ -429,9 +476,17 @@ async fn nobody_turns_off_or_replaces_a_part_of_a_required_plugin() {
 
 /// The command itself, with the same stand-ins.
 fn say(h: &H, args: &[&str]) -> (bool, String) {
+    say_as(h, args, false)
+}
+
+/// The same, with the administrator's file of `with_admin`.
+fn say_as(h: &H, args: &[&str], admin: bool) -> (bool, String) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_stewpot"));
     std::env::vars().filter(|(k, _)| k.starts_with("GIT_") || k.starts_with("XDG_")).for_each(|(k, _)| _ = c.env_remove(k));
     c.env("HOME", h.root.join("home")).env("PATH", format!("{0}/bin:{0}/tools", h.root.display())).current_dir(&h.ws).stdin(std::process::Stdio::null());
+    if admin {
+        c.env("STEWPOT_TEST_ADMIN_FILE", h.root.join("admin.toml"));
+    }
     let at = |d: &str| h.root.join(d).display().to_string();
     let o = c.args(["--data-dir", &at("data"), "--scratch-dir", &at("scratch"), "--copies-dir", &at("copies")]).args(args).output().unwrap();
     (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
@@ -472,9 +527,10 @@ fn the_command_line_shows_all_of_it_first() {
 
     has(&["plugin", "sign", &folder, "--key", &format!("{folder}/k"), "--new-key"], false, &["out of the plugin"]);
     // What Git does not have, others would lack, and the signature would fit for nobody.
-    h.sh(&format!("cd '{folder}'; echo junk > .gitignore; git add .gitignore; echo x > junk"));
+    h.sh(&format!("cd '{folder}'; echo junk > .gitignore; git add .gitignore; echo x > junk; git checkout -q --detach"));
     has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["Git does not know 1", "junk"]);
     std::fs::remove_file(work.join("junk")).unwrap();
+    h.sh(&format!("git -C '{folder}' checkout -q main"));
     has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], true, &["signed with ed25519:"]);
     has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["my.key"]);
     use std::os::unix::fs::PermissionsExt;

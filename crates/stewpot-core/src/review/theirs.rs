@@ -83,6 +83,19 @@ impl Theirs {
         None
     }
 
+    /// The folders of the user's `PATH` that are in none of these places.
+    pub fn folders(&self, rt: &Runtime) -> OsString {
+        let path = rt.cfg.path.clone().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let fine = |d: &PathBuf| d.is_absolute() && self.has(d).is_none();
+        std::env::join_paths(std::env::split_paths(&path).filter(fine)).unwrap_or_default()
+    }
+
+    /// The Git of these folders.
+    pub fn git(&self, rt: &Runtime) -> Result<PathBuf, String> {
+        let name = format!("git{}", std::env::consts::EXE_SUFFIX);
+        self.program(&name, &self.folders(rt))?.ok_or_else(|| "Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens".into())
+    }
+
     /// The program that a shell starts for a name: the first in these folders. When that one is in such a
     /// place, or a link there leads to one, it is refused, as a later one is not what would run. That counts
     /// also for one that is not there yet, or cannot be started now.

@@ -471,14 +471,30 @@ fn tree_files(root: &Path) -> Result<Vec<PathBuf>, PluginError> {
     Ok(out)
 }
 
-/// Content hash of a plugin folder: every file's relative path and bytes (SEC-7).
+/// Whether the owner of a file can start it. Windows does not say.
+fn starts(file: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        false
+    }
+}
+
+/// Content hash of a plugin folder: every file's relative path and bytes, and whether it can be started (SEC-7).
 pub fn tree_hash(root: &Path) -> Result<String, PluginError> {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
     for rel in tree_files(root)? {
         let bytes = std::fs::read(root.join(&rel)).map_err(|e| err(e.to_string()))?;
         let p = rel.to_string_lossy().replace('\\', "/");
-        h.update((p.len() as u64).to_le_bytes());
+        // A program that cannot be started any more is another plugin: many hooks do nothing when they fail.
+        let starts = u64::from(starts(&root.join(&rel))) << 63;
+        h.update((p.len() as u64 | starts).to_le_bytes());
         h.update(p.as_bytes());
         h.update((bytes.len() as u64).to_le_bytes());
         h.update(&bytes);
@@ -643,8 +659,20 @@ pub struct PluginComparison {
     pub new: Vec<String>,
     /// It is not signed by who signed the replaced one. It is installed only when the user accepts that.
     pub other_publisher: Option<String>,
+    /// It is signed by the same key, and is an older version or may be one. It is installed only when the user
+    /// accepts that: who has the repository and not the key can still bring back a version with a known hole.
+    pub older: Option<String>,
     /// All of this that has to be the same when it is installed: the files, where they are from and who signed them.
     pub shown: String,
+}
+
+/// What the user accepted after a warning.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Accepted {
+    /// Somebody else signed it than before, or nobody.
+    pub new_publisher: bool,
+    /// The version may be older than the installed one.
+    pub older: bool,
 }
 
 /// What the user saw of a plugin before it is installed.
@@ -832,7 +860,7 @@ pub(crate) fn unsigned(data_dir: &Path, src: &Path) -> Result<PluginRecord, Plug
 /// name. The plugin starts enabled: installing is the user's approval of what it can do
 /// (PLG-2). It must still be what the user saw. `new_publisher`: the
 /// user accepted that somebody else signed it than before, or nobody.
-fn install(data_dir: &Path, got: &Got, seen: Seen<'_>, new_publisher: bool, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
+fn install(data_dir: &Path, got: &Got, seen: Seen<'_>, accepted: Accepted, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
     let staged = stage(data_dir, got, true)?;
     let mut rec = staged.preview.record.clone();
     match seen {
@@ -845,8 +873,11 @@ fn install(data_dir: &Path, got: &Got, seen: Seen<'_>, new_publisher: bool, admi
     let mut reg = read_registry(data_dir)?;
     if let Some(had) = reg.get(&rec.name) {
         same_plugin(had, &rec)?;
-        if let Some(why) = other_publisher(had, &rec).filter(|_| !new_publisher) {
+        if let Some(why) = other_publisher(had, &rec).filter(|_| !accepted.new_publisher) {
             return Err(err(format!("{why}. If the publisher told you so, install it with --new-publisher")));
+        }
+        if let Some(why) = older(had, &rec).filter(|_| !accepted.older) {
+            return Err(err(format!("{why}. If you want that one, install it with --older")));
         }
         // Again, as they may have changed while the user looked.
         rec.enabled = had.enabled;
@@ -887,6 +918,56 @@ fn other_publisher(had: &PluginRecord, new: &PluginRecord) -> Option<String> {
     Some(match &new.publisher {
         Some(k) => format!("{} was signed with the key {old}, and this one is signed with another: {k}", had.name),
         None => format!("{} was signed with the key {old}, and this one is not signed", had.name),
+    })
+}
+
+/// What there is to know when a signed plugin from a server is not surely newer than the installed one.
+fn older(had: &PluginRecord, new: &PluginRecord) -> Option<String> {
+    if new.origin.is_none() || had.publisher.is_none() || had.publisher != new.publisher || had.version == new.version {
+        return None;
+    }
+    match newer(&new.version, &had.version) {
+        Some(true) => None,
+        Some(false) => Some(format!("{} {} is older than {}, which is installed", had.name, new.version, had.version)),
+        None => Some(format!("nobody can tell whether {} {:?} is older than {:?}, which is installed", had.name, new.version, had.version)),
+    }
+}
+
+/// Whether version `a` comes after `b`, as semver.org has it, with any count of numbers. `None`: they do not say.
+fn newer(a: &str, b: &str) -> Option<bool> {
+    let parts = |v: &str| -> Option<(Vec<u64>, Option<String>)> {
+        let v = v.split('+').next()?;
+        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p.to_string())));
+        let mut core = core.strip_prefix('v').unwrap_or(core).split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
+        while core.last() == Some(&0) {
+            core.pop();
+        }
+        Some((core, pre))
+    };
+    let ((a, pre_a), (b, pre_b)) = (parts(a)?, parts(b)?);
+    let word = |a: &str, b: &str| match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(a), Ok(b)) => a.cmp(&b),
+        (Ok(_), _) => std::cmp::Ordering::Less,
+        (_, Ok(_)) => std::cmp::Ordering::Greater,
+        _ => a.cmp(b),
+    };
+    let pre = match (&pre_a, &pre_b) {
+        (None, b) => b.is_some(),
+        (Some(_), None) => false,
+        (Some(a), Some(b)) => {
+            let (mut a, mut b) = (a.split('.'), b.split('.'));
+            loop {
+                match (a.next(), b.next()) {
+                    (Some(x), Some(y)) if word(x, y).is_eq() => {}
+                    (Some(x), Some(y)) => break word(x, y).is_gt(),
+                    (x, _) => break x.is_some(),
+                }
+            }
+        }
+    };
+    Some(match a.cmp(&b) {
+        std::cmp::Ordering::Equal => pre,
+        o => o.is_gt(),
     })
 }
 
@@ -1023,20 +1104,24 @@ fn remove_all(p: &Path) -> std::io::Result<()> {
 /// must not fit one that a plugin gave the same name.
 /// Whether a server of a plugin can have this name. That of a required plugin takes the place of any other.
 fn free(out: &mut LoadedConfig, required: bool, name: &str, origin: &str) -> bool {
-    let Some(at) = out.mcp_servers.iter().position(|x| x.spec.name == name) else { return true };
     if required {
-        out.mcp_servers.remove(at);
-        insist(out, "mcp_server", name, origin);
-    } else {
+        out.mcp_servers.retain(|x| x.spec.name != name);
+        insist(out, ("mcp_servers", "mcp_server"), name, origin);
+        return true;
+    }
+    let taken = out.mcp_servers.iter().any(|x| x.spec.name == name);
+    if taken {
         out.skipped.push(item("mcp_server", name, origin, Some("a server with this name is already configured".into())));
     }
-    required
+    !taken
 }
 
-/// What others said about a part of a required plugin does not count.
-fn insist(out: &mut LoadedConfig, kind: &str, name: &str, origin: &str) {
-    let others: Vec<_> = out.items.extract_if(.., |i| i.kind == kind && i.name == name).collect();
-    out.skipped.extend(others.into_iter().map(|i| item(kind, name, &i.origin, Some(format!("it is a part of {origin}, which the administrator requires")))));
+/// Keep a part of a required plugin, whatever others say about it before or after. `kind`: as the settings call
+/// it, and as lists do.
+fn insist(out: &mut LoadedConfig, kind: (&str, &str), name: &str, origin: &str) {
+    out.admin.parts.insert(format!("{}.{name}", kind.0));
+    let others: Vec<_> = out.items.extract_if(.., |i| i.kind == kind.1 && i.name == name).collect();
+    out.skipped.extend(others.into_iter().map(|i| item(kind.1, name, &i.origin, Some(format!("it is a part of {origin}, which the administrator requires")))));
 }
 
 pub(crate) fn server_name(plugin: &str, server: &str) -> String {
@@ -1149,16 +1234,18 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
         };
         out.mcp_servers.push(Loaded { spec, from: Whose::Plugin(rec.name.clone()), own: vec![(root.clone(), false)], part: None, seal: Some(seal.clone()) });
     }
-    load_words(out, &rec.name, (m.agents, &m.deny, skill_dirs), &root, env);
+    load_words(out, (&rec.name, required), (m.agents, &m.deny, skill_dirs), &root, env);
     Ok(())
 }
 
 /// Subagents, deny rules and skills, which are the same in both versions of the manifest.
-fn load_words(out: &mut LoadedConfig, plugin: &str, (agents, deny, skill_dirs): (BTreeMap<String, AgentDef>, &[RuleSpec], Vec<String>), root: &Path, env: &PlanEnv) {
+fn load_words(out: &mut LoadedConfig, (plugin, required): (&str, bool), (agents, deny, skill_dirs): (BTreeMap<String, AgentDef>, &[RuleSpec], Vec<String>), root: &Path, env: &PlanEnv) {
     let origin = format!("plugin:{plugin}");
     for (key, mut a) in agents {
         let name = format!("plugin.{plugin}.{key}");
-        if out.agents.contains_key(&name) {
+        if required {
+            insist(out, ("agents", "subagent"), &name, &origin);
+        } else if out.agents.contains_key(&name) {
             out.skipped.push(item("subagent", &name, &origin, Some("a subagent with this name is already configured".into())));
             continue;
         }
@@ -1314,7 +1401,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             Ok(p) => {
                 let off = out.checks.add_of(crate::checks::Check { name: name.clone(), def: c.as_toml(p.shown()), origin: origin.clone(), program: Some(p) }, required);
                 if required {
-                    insist(out, "check", &name, &origin);
+                    insist(out, ("checks", "check"), &name, &origin);
                 }
                 out.items.push(item("check", &name, &origin, off.then(|| "turned off".into())));
             }
@@ -1329,7 +1416,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
                 let def = l.as_toml(p.part.command.clone(), p.args.clone(), vars);
                 let off = out.lsp_servers.add_of(crate::lsp::Server { name: name.clone(), def, origin: origin.clone(), program: Some(p) }, required);
                 if required {
-                    insist(out, "lsp_server", &name, &origin);
+                    insist(out, ("lsp_servers", "lsp_server"), &name, &origin);
                 }
                 out.items.push(item("lsp_server", &name, &origin, off.then(|| "turned off".into())));
             }
@@ -1379,7 +1466,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
         }
     }
     let skills = skill_dirs(&m.skills, root);
-    load_words(out, &rec.name, (m.agents, &m.deny, skills), root, env);
+    load_words(out, (&rec.name, required), (m.agents, &m.deny, skills), root, env);
     Ok(())
 }
 
@@ -1670,13 +1757,13 @@ impl crate::Engine {
     /// protocol, as with [`crate::Engine::change_setting`].
     pub fn plugin_install_by(&self, by: Option<&str>, path: &Path, approved: Option<&str>) -> Result<PluginRecord, PluginError> {
         let admin = admin_now(self.config())?;
-        self.plugin_install_got(by, &Got::folder(path), approved.map_or(Seen::Nothing, Seen::Files), false, &admin)
+        self.plugin_install_got(by, &Got::folder(path), approved.map_or(Seen::Nothing, Seen::Files), Accepted::default(), &admin)
     }
 
-    pub(crate) fn plugin_install_got(&self, by: Option<&str>, got: &Got, seen: Seen<'_>, new_publisher: bool, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
+    pub(crate) fn plugin_install_got(&self, by: Option<&str>, got: &Got, seen: Seen<'_>, accepted: Accepted, admin: &crate::admin::Admin) -> Result<PluginRecord, PluginError> {
         self.recorded(by, |dir| {
             let before = load_registry(dir);
-            let r = install(dir, got, seen, new_publisher, admin)?;
+            let r = install(dir, got, seen, accepted, admin)?;
             let change = change(if before.contains_key(&r.name) { ChangeAction::Updated } else { ChangeAction::Installed }, &r);
             Ok((r, vec![change]))
         })
@@ -1765,11 +1852,12 @@ impl crate::Engine {
         admin.check_plugin(&seen.record).map_err(err)?;
         let had = load_registry(&self.config().data_dir).remove(&seen.record.name);
         let shown = shown(&seen.record);
+        let older = had.as_ref().and_then(|had| older(had, &seen.record));
         let other_publisher = had.and_then(|had| other_publisher(&had, &seen.record));
         let replaces = self.plugin_infos()?.into_iter().find(|i| i.name == seen.record.name);
         let new = replaces.iter().flat_map(|had| seen.does.iter().chain(&seen.warning).filter(|d| !had.does.contains(d) && had.warning.as_ref() != Some(d))).cloned().collect();
         let plugin = PluginInfo { installed_at: String::new(), ..info(seen) };
-        Ok(PluginComparison { plugin, replaces, new, other_publisher, shown })
+        Ok(PluginComparison { plugin, replaces, new, other_publisher, older, shown })
     }
 
     /// The memory store for an owner and workspace, for listing, editing and
@@ -1794,6 +1882,48 @@ pub(crate) fn store_for(rt: &Arc<crate::runtime::Runtime>, owner: &str, workspac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_have_an_order_or_say_nothing() {
+        for (a, b, is) in [("1.10.0", "1.9", Some(true)), ("1.0", "1.0.1", Some(false)), ("2.0.0", "2.0.0-rc.1", Some(true)), ("2.0.0-rc.2", "2.0.0-rc.10", Some(false)), ("2.0.0-rc.1", "2.0.0-rc", Some(true)), ("v2", "1", Some(true)), ("1.0+b", "1.0.0", Some(false)), ("", "1", None), ("1.x", "1", None)] {
+            assert_eq!(newer(a, b), is, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_required_plugin_takes_its_place_and_keeps_it() {
+        let server = |name: &str, from| Loaded { spec: serde_json::from_value(serde_json::json!({"name": name, "command": "x"})).unwrap(), from, own: vec![], part: None, seal: None };
+        let mut out = LoadedConfig { mcp_servers: vec![server("plugin_kit_a", Whose::User), server("other", Whose::User)], ..Default::default() };
+        assert!(!free(&mut out, false, "plugin_kit_a", "plugin:kit") && out.mcp_servers.len() == 2);
+        assert!(free(&mut out, true, "plugin_kit_a", "plugin:kit") && out.mcp_servers.len() == 1, "the one of the user is gone");
+        out.mcp_servers.push(server("plugin_kit_a", Whose::Plugin("kit".into())));
+        let names = |on| out.servers(on).into_iter().map(|s| s.spec.name).collect::<Vec<_>>();
+        assert_eq!((names(true).len(), names(false)), (2, vec!["plugin_kit_a".to_string()]), "and a switch for all leaves it on");
+        // The same for a check and a language server.
+        insist(&mut out, ("checks", "check"), "kit.c", "plugin:kit");
+        insist(&mut out, ("lsp_servers", "lsp_server"), "kit.l", "plugin:kit");
+        let runs = |on, skip: &[&str], name| crate::checks::runs(&out.admin, on, &skip.iter().map(|s| s.to_string()).collect::<Vec<_>>(), name);
+        assert!(runs(false, &[], "kit.c") && runs(true, &["*"], "kit.c") && !runs(false, &[], "mine") && !runs(true, &["mine"], "mine") && runs(true, &[], "mine"));
+        let lsp = toml::from_str("[\"kit.l\"]\ncommand = \"x\"\nextensions = [\".x\"]\n[mine]\ncommand = \"x\"\nextensions = [\".x\"]\n").unwrap();
+        out.lsp_servers.add(lsp, "user", false);
+        let on: Vec<_> = crate::lsp::list(&out, &[], true).into_iter().filter(|s| s.1.is_none()).map(|s| s.0.name).collect();
+        assert_eq!(on, ["kit.l"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_starts_no_more_is_a_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("run"), "x").unwrap();
+        let hash = |mode| {
+            std::fs::set_permissions(t.path().join("run"), std::fs::Permissions::from_mode(mode)).unwrap();
+            tree_hash(t.path()).unwrap()
+        };
+        assert_ne!(hash(0o755), hash(0o644));
+        assert_eq!(hash(0o755), hash(0o700), "who else can is about this computer");
+    }
+
 
     const MANIFEST_OK: &str = r#"
 api_version = 1
@@ -1831,7 +1961,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         [&kit, &data, &home].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
         std::fs::write(kit.join(MANIFEST), "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[tools.t]\ndescription = \"d\"\ncommand = [\"${PLUGIN_ROOT}/t\"]\neffect = \"read_only\"\n[external_agents.a]\ndescription = \"d\"\ncommand = \"${PLUGIN_ROOT}/a\"\n").unwrap();
         std::fs::write(data.join("config.toml"), "[external_agents.\"plugin.acme.a\"]\nenabled = true\nsandbox = { write = [\"~/notes\"] }\n").unwrap();
-        install(&data, &Got::folder(&kit), Seen::Nothing, false, &Default::default()).unwrap();
+        install(&data, &Got::folder(&kit), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home, project: None };
         let admin = crate::admin::Admin::default();
         let out = crate::config::Loader { data_dir: &data, admin: &admin, env: &env }.load(&[ConfigSource::User]);
@@ -1868,7 +1998,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let (data, src) = (t.path().join("data"), t.path().join("src"));
         make_plugin(&src, &format!("{MANIFEST_OK}{agents}"));
         let seen = preview(&data, &src)?;
-        install(&data, &Got::folder(&src), Seen::Files(&seen.record.hash), false, &Default::default())?;
+        install(&data, &Got::folder(&src), Seen::Files(&seen.record.hash), Accepted::default(), &Default::default())?;
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h"), project: None };
         finish_load(out, &[ConfigSource::User], &data, &env);
         Ok(seen.does)
@@ -1919,7 +2049,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let data = t.path().join("data");
         let src = t.path().join("src");
         make_plugin(&src, MANIFEST_OK);
-        let rec = install(&data, &Got::folder(&src), Seen::Nothing, false, &Default::default()).unwrap();
+        let rec = install(&data, &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         assert!(rec.enabled);
         let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), home: t.path().join("h"), project: None };
         let mut out = LoadedConfig::default();
@@ -1965,12 +2095,12 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(crate::user_config::path(&data), "[[sandbox.allow]]\nfrom = \"plugin:kit\"\nhook = \"h\"\noff = true\n").unwrap();
         assert!(preview(&data, &src).unwrap().does.iter().any(|d| d.contains("already allows it more") && d.contains("\"off\":true")));
-        install(&data, &Got::folder(&src), Seen::Nothing, false, &Default::default()).unwrap();
+        install(&data, &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         set_enabled(&data, "kit", false).unwrap();
         std::fs::create_dir_all(plugin_data(&data, "kit")).unwrap();
         std::fs::write(plugin_data(&data, "kit").join("own"), "x").unwrap();
 
-        for e in [preview(&data, &other).unwrap_err(), install(&data, &Got::folder(&other), Seen::Nothing, false, &Default::default()).unwrap_err()] {
+        for e in [preview(&data, &other).unwrap_err(), install(&data, &Got::folder(&other), Seen::Nothing, Accepted::default(), &Default::default()).unwrap_err()] {
             assert!(e.0.contains("stewpot plugin uninstall kit"), "{e}");
         }
         std::fs::write(src.join("hook.sh"), "#!/bin/sh\nexit 1\n").unwrap();
@@ -1978,9 +2108,9 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         let tmp = plugins_dir(&data).join("registry.json.tmp");
         std::fs::create_dir(&tmp).unwrap();
         let hook = || std::fs::read_to_string(plugins_dir(&data).join("kit/hook.sh")).unwrap();
-        assert!(install(&data, &Got::folder(&src), Seen::Nothing, false, &Default::default()).is_err() && hook().contains("exit 0"));
+        assert!(install(&data, &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).is_err() && hook().contains("exit 0"));
         std::fs::remove_dir(&tmp).unwrap();
-        assert!(!install(&data, &Got::folder(&src), Seen::Nothing, false, &Default::default()).unwrap().enabled, "it was off, and an update does not turn it on");
+        assert!(!install(&data, &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).unwrap().enabled, "it was off, and an update does not turn it on");
         assert!(hook().contains("exit 1") && plugin_data(&data, "kit").join("own").exists());
         assert_eq!(std::fs::read_dir(plugins_dir(&data)).unwrap().count(), 2, "nothing is left over");
 
@@ -1996,10 +2126,10 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         }
         assert_eq!(uninstall(&data, "kit").unwrap(), Vec::<String>::new());
         assert_eq!(std::fs::read_dir(data.join("plugin-data")).unwrap().count(), 0, "nothing stays, whatever its mode");
-        install(&data, &Got::folder(&other), Seen::Nothing, false, &Default::default()).unwrap();
+        install(&data, &Got::folder(&other), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         assert!(!plugin_data(&data, "kit").exists(), "the next one gets no data of the first");
         std::fs::write(registry_path(&data), "{").unwrap();
-        assert!(set_enabled(&data, "kit", false).unwrap_err().0.contains("damaged") && install(&data, &Got::folder(&other), Seen::Nothing, false, &Default::default()).is_err());
+        assert!(set_enabled(&data, "kit", false).unwrap_err().0.contains("damaged") && install(&data, &Got::folder(&other), Seen::Nothing, Accepted::default(), &Default::default()).is_err());
         assert_eq!(std::fs::read_to_string(registry_path(&data)).unwrap(), "{");
     }
 
@@ -2011,7 +2141,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
             for n in 0..8 {
                 let (src, data) = (t.path().join(format!("p{n}")), &data);
                 make_plugin(&src, &MANIFEST_OK.replace("name = \"kit\"", &format!("name = \"kit{n}\"")));
-                s.spawn(move || install(data, &Got::folder(&src), Seen::Nothing, false, &Default::default()).unwrap());
+                s.spawn(move || install(data, &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).unwrap());
             }
         });
         assert_eq!(list(&data).len(), 8);

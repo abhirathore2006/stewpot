@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, ensure, Result};
 use clap::{Args, Subcommand};
 use stewpot_core::plugin_sources::{new_publisher_key, CatalogueToml, PluginFrom, WantedToml};
-use stewpot_core::plugins::{PluginComparison, PluginError};
+use stewpot_core::plugins::{Accepted, PluginComparison, PluginError};
 use stewpot_core::Engine;
 use stewpot_protocol::PluginInfo;
 
@@ -30,6 +30,9 @@ pub struct InstallArgs {
     /// Take it also when it is not signed by who signed the installed one.
     #[arg(long)]
     new_publisher: bool,
+    /// Take it also when it is signed and older than the installed one, or may be.
+    #[arg(long)]
+    older: bool,
     /// Do not ask.
     #[arg(long, short)]
     yes: bool,
@@ -42,6 +45,9 @@ pub struct UpdateArgs {
     /// Take it also when it is not signed by who signed the installed one.
     #[arg(long, requires = "name")]
     new_publisher: bool,
+    /// Take it also when it is signed and older than the installed one, or may be.
+    #[arg(long, requires = "name")]
+    older: bool,
     /// Do not ask.
     #[arg(long, short)]
     yes: bool,
@@ -131,7 +137,7 @@ fn show(seen: &PluginComparison) {
             _ => print_list(&format!("{was}. New:"), &seen.new),
         }
     }
-    if let Some(why) = &seen.other_publisher {
+    for why in seen.other_publisher.iter().chain(&seen.older) {
         println!("\nTake care: {}", one_line(why));
     }
     println!("\nOnly install what you trust.");
@@ -151,17 +157,20 @@ fn agreed(question: &str, yes: bool) -> Result<bool> {
 }
 
 /// Install what was shown, after a yes. Gives back whether it is installed now.
-async fn take(engine: &Engine, from: PluginFrom, seen: PluginComparison, new_publisher: bool, yes: bool) -> Result<bool> {
+async fn take(engine: &Engine, from: PluginFrom, seen: PluginComparison, accepted: Accepted, yes: bool) -> Result<bool> {
     show(&seen);
-    if let Some(why) = seen.other_publisher.as_ref().filter(|_| !new_publisher) {
+    if let Some(why) = seen.other_publisher.as_ref().filter(|_| !accepted.new_publisher) {
         bail!("not installed: {}. If the publisher told you so, add --new-publisher", one_line(why));
+    }
+    if let Some(why) = seen.older.as_ref().filter(|_| !accepted.older) {
+        bail!("not installed: {}. If you want that one, add --older", one_line(why));
     }
     if !agreed("Install it?", yes)? {
         println!("not installed");
         return Ok(false);
     }
     let shown = seen.shown;
-    let r = aside(engine, move |e| e.plugin_install_from(None, &from, &shown, new_publisher)).await?;
+    let r = aside(engine, move |e| e.plugin_install_from(None, &from, &shown, accepted)).await?;
     println!("\ninstalled {} ({})", r.name, &r.hash[..12.min(r.hash.len())]);
     println!("{}", if r.enabled { "It loads in new sessions that use user config.".into() } else { format!("It is off, as it was. Turn it on with: stewpot plugin enable {}", r.name) });
     if let Some(p) = engine.plugin_infos().unwrap_or_default().iter().find(|p| p.name == r.name) {
@@ -177,13 +186,13 @@ async fn look(engine: &Engine, from: &PluginFrom) -> Result<PluginComparison> {
 
 /// Gives back whether all that was asked for is installed.
 pub async fn install(engine: &Engine, a: InstallArgs) -> Result<bool> {
-    let Some(what) = &a.what else { return wanted(engine, a.new_publisher, a.yes).await };
+    let Some(what) = &a.what else { return wanted(engine, Accepted { new_publisher: a.new_publisher, older: a.older }, a.yes).await };
     let from = match PluginFrom::parse(what, a.at.as_deref(), a.folder.as_deref()).map_err(|e| anyhow!("{e}"))? {
         PluginFrom::Folder(p) => PluginFrom::Folder(std::path::absolute(p)?),
         other => other,
     };
     let seen = look(engine, &from).await?;
-    take(engine, from, seen, a.new_publisher, a.yes).await
+    take(engine, from, seen, Accepted { new_publisher: a.new_publisher, older: a.older }, a.yes).await
 }
 
 /// Say why something did not work, where others are still to come.
@@ -192,15 +201,15 @@ fn told(e: anyhow::Error) -> bool {
     false
 }
 
-async fn one_wanted(engine: &Engine, w: &WantedToml, new_publisher: bool, yes: bool) -> Result<bool> {
+async fn one_wanted(engine: &Engine, w: &WantedToml, accepted: Accepted, yes: bool) -> Result<bool> {
     let from = w.from();
     let seen = look(engine, &from).await?;
     ensure!(seen.plugin.name == w.name, "the project calls this plugin {}, and it calls itself {}", one_line(&w.name), one_line(&seen.plugin.name));
     ensure!(w.hash.as_ref().is_none_or(|h| *h == seen.plugin.hash), "the files of {} are not those that the project names", one_line(&w.name));
-    take(engine, from, seen, new_publisher, yes).await
+    take(engine, from, seen, accepted, yes).await
 }
 
-async fn wanted(engine: &Engine, new_publisher: bool, yes: bool) -> Result<bool> {
+async fn wanted(engine: &Engine, accepted: Accepted, yes: bool) -> Result<bool> {
     let all = engine.plugins_wanted(&std::env::current_dir()?);
     if all.is_empty() {
         println!("The project in this folder wants no plugin that you lack, or you do not trust it yet.");
@@ -210,7 +219,7 @@ async fn wanted(engine: &Engine, new_publisher: bool, yes: bool) -> Result<bool>
     for w in all {
         println!("\nThis project wants the plugin {}.\n", one_line(&w.name));
         // One that cannot be had does not keep the others away.
-        every &= one_wanted(engine, &w, new_publisher, yes).await.unwrap_or_else(told);
+        every &= one_wanted(engine, &w, accepted, yes).await.unwrap_or_else(told);
     }
     Ok(every)
 }
@@ -247,7 +256,13 @@ pub async fn update(engine: &Engine, a: UpdateArgs) -> Result<bool> {
             fine = false;
             continue;
         }
-        fine &= take(engine, from, new, a.new_publisher, a.yes).await.map_or_else(told, |is| is || !a.yes);
+        if new.older.is_some() && !a.older {
+            show(&new);
+            println!("\nNot installed. If you want that one: stewpot plugin update {} --older", u.name);
+            fine = false;
+            continue;
+        }
+        fine &= take(engine, from, new, Accepted { new_publisher: a.new_publisher, older: a.older }, a.yes).await.map_or_else(told, |is| is || !a.yes);
     }
     Ok(fine)
 }
@@ -305,13 +320,15 @@ pub async fn sign(engine: &Engine, a: &SignArgs) -> Result<()> {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
     ensure!(!real(key.parent().unwrap_or(&key)).starts_with(real(&folder)), "keep the key out of the plugin, as everybody who gets the plugin would get it");
     let dir = folder.clone();
-    match aside(engine, move |e| e.plugin_not_in_git(&dir)).await? {
-        Some(more) if !more.is_empty() => {
+    let must = "Whoever gets the plugin must get all the files that are here now, and no others.";
+    match aside(engine, move |e| e.plugin_not_in_git(&dir)).await {
+        Err(why) => println!("It is not known which files Git has: {why}. {must}"),
+        Ok(Some(more)) if !more.is_empty() => {
             let some = more.iter().take(8).map(|f| one_line(f)).collect::<Vec<_>>().join(", ");
             bail!("not signed: Git does not know {} of the files here, and whoever gets the plugin from the repository would lack them: {some}. Add them with git add, or remove them", more.len());
         }
-        Some(_) => {}
-        None => println!("This is no Git folder that Stewpot can read. Whoever gets the plugin must get all the files that are here now, and no others."),
+        Ok(Some(_)) => {}
+        Ok(None) => println!("This is no Git folder. {must}"),
     }
     if a.new_key {
         let (secret, _) = new_publisher_key().map_err(|e| anyhow!("{e}"))?;

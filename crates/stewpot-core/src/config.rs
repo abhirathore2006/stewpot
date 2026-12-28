@@ -824,6 +824,11 @@ pub struct LoadedConfig {
 }
 
 impl LoadedConfig {
+    /// The MCP servers that count: all when they are `on`, and else those of plugins that every session must have.
+    pub(crate) fn servers(&self, on: bool) -> Vec<Loaded> {
+        self.mcp_servers.iter().filter(|s| on || self.admin.parts.contains(&format!("mcp_servers.{}", s.spec.name))).cloned().collect()
+    }
+
     /// What one command may use in this session.
     pub fn command_limits(&self) -> crate::sandbox::ResourceLimits {
         self.limits.for_commands(&self.limit_caps)

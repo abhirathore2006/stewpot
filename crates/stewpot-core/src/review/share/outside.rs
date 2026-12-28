@@ -52,13 +52,6 @@ pub(super) struct Said {
     pub late: bool,
 }
 
-/// The folders of the user's `PATH` that are in none of these places.
-fn folders(rt: &Runtime, theirs: &Theirs) -> OsString {
-    let path = rt.cfg.path.clone().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-    let fine = |d: &PathBuf| d.is_absolute() && theirs.has(d).is_none();
-    std::env::join_paths(std::env::split_paths(&path).filter(fine)).unwrap_or_default()
-}
-
 /// Hold a server to the lists of the administrator and the user, before anything is started. The program
 /// looks the name up again itself, so an address that changes in between is not noticed.
 fn allowed(host: &str, port: u16, proxied: bool) -> Result<(), RpcError> {
@@ -166,9 +159,9 @@ impl<'r> Outside<'r> {
         fs::write(dir.join("HEAD"), "ref: refs/heads/none\n").map_err(failed)?;
         fs::write(dir.join("objects/info/alternates"), format!("{}\n", repo.common.join("objects").display())).map_err(failed)?;
         let theirs = repo.open_to_agents();
-        let path = folders(rt, &theirs);
+        let path = theirs.folders(rt);
         let no = |why: String| to.no(why);
-        let git = theirs.program("git", &path).map_err(no)?.ok_or_else(|| failed("Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens"))?;
+        let git = theirs.git(rt).map_err(no)?;
         let gh = theirs.program("gh", &path);
         // What sign-in helpers need: where the user's files are, and the way to an agent or a keychain
         // that runs already. A token in a variable is not passed on.

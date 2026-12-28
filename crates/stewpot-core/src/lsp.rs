@@ -239,7 +239,7 @@ pub fn list(cfg: &LoadedConfig, flags: &[FlagState], trusted: bool) -> Vec<(Serv
     let on = stewpot_protocol::flags::is_on(flags, "lsp");
     let off = |c: &Server| match () {
         _ if !c.def.enabled => Some(format!("turned off in the {} configuration", c.origin)),
-        _ if !on && !cfg.admin.locked(&format!("lsp_servers.{}", c.name)) => Some("the feature lsp is off".into()),
+        _ if !on && !cfg.admin.fixed(&format!("lsp_servers.{}", c.name)) => Some("the feature lsp is off".into()),
         _ if !trusted => Some("this folder is not trusted, and a language server runs code of the project; `stewpot trust` changes that".into()),
         _ => None,
     };

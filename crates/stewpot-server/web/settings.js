@@ -340,12 +340,13 @@ async function installPlugin(from, seen) {
   const { plugin: p, replaces: had } = seen;
   if (had?.hash === p.hash) { toast(`${p.name} ${p.version} is installed already`); return; }
   const done = await ask({
-    title: had ? `Update ${p.name} from ${had.version} to ${p.version}?` : `Install ${p.name} ${p.version}?`, action: had ? 'Update' : 'Install', wide: true, danger: Boolean(seen.other_publisher),
+    title: had ? `Update ${p.name} from ${had.version} to ${p.version}?` : `Install ${p.name} ${p.version}?`, action: had ? 'Update' : 'Install', wide: true, danger: Boolean(seen.other_publisher || seen.older),
     body: el('div', { class: 'stack' }, p.description && el('p', null, p.description), pluginFrom(p),
       seen.other_publisher && el('p', { class: 'bad wrap', role: 'alert' }, `${seen.other_publisher}. Go on only if the publisher told you so.`),
+      seen.older && el('p', { class: 'bad wrap', role: 'alert' }, `Take care: ${seen.older}. Old versions can have known holes.`),
       had && (seen.new.length ? [el('h3', null, 'New in this version'), el('ul', { class: 'lost' }, seen.new.map((d) => el('li', { class: 'wrap' }, d)))] : el('p', null, 'It may do nothing that it could not do before.')),
       el('h3', null, had ? 'All that it brings and may do' : 'It brings and may do'), pluginDoes(p), el('p', { class: 'small quiet' }, 'Only install what you trust.')),
-    work: () => askPlugin({ do: 'install', ...from, shown: seen.shown, new_publisher: Boolean(seen.other_publisher) }),
+    work: () => askPlugin({ do: 'install', ...from, shown: seen.shown, new_publisher: Boolean(seen.other_publisher), older: Boolean(seen.older) }),
   });
   if (!done) return;
   toast(p.settings?.some((x) => x.needed) ? `${p.name} is installed. Some of it waits for its settings.` : `${p.name} is installed. ${NOW_ON}`);
