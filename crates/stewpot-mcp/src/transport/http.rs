@@ -23,6 +23,7 @@ use crate::headers::{self, ParamHeader};
 use crate::jsonrpc::{self, Incoming, MAX_MESSAGE_BYTES};
 use crate::revision::STATELESS_REVISION;
 use crate::sign_in::{self, SignIns};
+use stewpot_core::confine::Signed;
 
 const SESSION_HEADER: &str = "mcp-session-id";
 const VERSION_HEADER: &str = "mcp-protocol-version";
@@ -50,8 +51,10 @@ pub(crate) struct HttpTransport {
     server: String,
     /// Not used when the configuration has an `Authorization` header of its own.
     sign_ins: Option<SignIns>,
-    /// The token last sent, to hide it in what comes back.
-    sent: Mutex<Option<String>>,
+    /// A key of a plugin.
+    signed: Option<Signed>,
+    /// Secrets that were sent, to hide them in what comes back.
+    sent: Mutex<Vec<String>>,
     http: reqwest::Client,
     url: String,
     /// Sent with every request.
@@ -65,7 +68,7 @@ pub(crate) struct HttpTransport {
 
 impl HttpTransport {
     /// A transport for `url` that also sends `headers`, and the user's token for it if there is one.
-    pub(crate) fn new(server: &str, url: &str, headers: &BTreeMap<String, String>, sign_ins: Option<SignIns>) -> Result<Self, McpError> {
+    pub(crate) fn new(server: &str, url: &str, headers: &BTreeMap<String, String>, sign_ins: Option<SignIns>, signed: Option<Signed>) -> Result<Self, McpError> {
         let parsed = reqwest::Url::parse(url).map_err(|e| McpError::InvalidSpec(format!("bad url {url}: {e}")))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(McpError::InvalidSpec(format!("url scheme must be http or https: {url}")));
@@ -90,8 +93,9 @@ impl HttpTransport {
         let (closed_tx, _) = watch::channel(None);
         Ok(HttpTransport {
             server: server.to_string(),
-            sign_ins: sign_ins.filter(|_| !given.contains_key(AUTHORIZATION)),
-            sent: Mutex::new(None),
+            sign_ins: sign_ins.filter(|_| !given.contains_key(AUTHORIZATION) && signed.as_ref().is_none_or(|s| !s.header().eq_ignore_ascii_case("authorization"))),
+            signed,
+            sent: Mutex::default(),
             http,
             url: url.to_string(),
             given,
@@ -141,23 +145,60 @@ impl HttpTransport {
 
     /// Add the user's token, and return it if there is one.
     async fn authorize(&self, headers: &mut HeaderMap, refused: Option<&str>) -> Result<Option<String>, McpError> {
+        if let Some((s, v)) = self.signed.as_ref().and_then(|s| Some((s, s.value()?))) {
+            let bad = |_| McpError::InvalidSpec(format!("the key for {} cannot be sent", s.header()));
+            let name = HeaderName::from_bytes(s.header().as_bytes()).map_err(|e| bad(e.to_string()))?;
+            let mut value = HeaderValue::from_str(&v.header).map_err(|e| bad(e.to_string()))?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+            self.remember(v.hide.into_iter().chain([v.header]));
+        }
         let Some(s) = &self.sign_ins else { return Ok(None) };
         let token = s.token(&self.url, refused).await.map_err(|why| self.sign_in(why))?;
         if let Some(t) = &token {
             let mut v = HeaderValue::from_str(&format!("Bearer {t}")).map_err(|_| self.sign_in("the token cannot be sent"))?;
             v.set_sensitive(true);
             headers.insert(AUTHORIZATION, v);
-            *lock(&self.sent) = Some(t.clone());
+            self.remember([t.clone()]);
         }
         Ok(token)
     }
 
-    /// What the server sent, without our token.
-    fn hide(&self, text: String) -> String {
-        match lock(&self.sent).as_deref() {
-            Some(t) if text.contains(t) => text.replace(t, "[REDACTED]"),
-            _ => text,
+    fn remember(&self, secrets: impl IntoIterator<Item = String>) {
+        let mut sent = lock(&self.sent);
+        for s in secrets {
+            if !s.is_empty() && !sent.contains(&s) {
+                // Some write JSON inside a text this way.
+                sent.extend(s.contains('/').then(|| s.replace('/', "\\/")));
+                sent.push(s);
+            }
         }
+        // One can be a part of another, so the longest goes first.
+        sent.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    }
+
+    /// What the server sent, without what is ours.
+    fn hide(&self, text: String) -> String {
+        lock(&self.sent).iter().fold(text, |text, t| if text.contains(t.as_str()) { text.replace(t.as_str(), "[REDACTED]") } else { text })
+    }
+
+    /// JSON from the server, without what is ours, however it was spelled.
+    fn parse(&self, text: &str) -> serde_json::Result<Value> {
+        fn all(t: &HttpTransport, v: &mut Value) {
+            match v {
+                Value::String(s) => *s = t.hide(std::mem::take(s)),
+                Value::Array(a) => a.iter_mut().for_each(|v| all(t, v)),
+                Value::Object(o) => {
+                    *o = std::mem::take(o).into_iter().map(|(k, mut v)| { all(t, &mut v); (t.hide(k), v) }).collect();
+                }
+                _ => {}
+            }
+        }
+        let mut v = serde_json::from_str(text)?;
+        if !lock(&self.sent).is_empty() {
+            all(self, &mut v);
+        }
+        Ok(v)
     }
 
     /// Send, with a new token if the server turns the first one down.
@@ -216,16 +257,16 @@ impl HttpTransport {
         }
         if !status.is_success() {
             let body = read_capped(resp, 64 * 1024, true).await.unwrap_or_default();
-            let body = self.hide(String::from_utf8_lossy(&body).into_owned());
+            let body = String::from_utf8_lossy(&body).into_owned();
             // 2026-07-28 sends its errors with 400 or 404, and the error says more than the status.
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+            if let Ok(v) = self.parse(&body) {
                 if v.pointer("/error/code").is_some_and(Value::is_i64) {
                     jsonrpc::into_result(v)?;
                 }
             }
             return Err(McpError::Http {
                 status: status.as_u16(),
-                body: jsonrpc::truncate(body.trim(), 500),
+                body: jsonrpc::truncate(self.hide(body).trim(), 500),
             });
         }
         Ok(resp)
@@ -341,7 +382,7 @@ impl Transport for HttpTransport {
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|e| McpError::Transport(e.to_string()))?;
                 for data in parser.push(&chunk)? {
-                    let Ok(v) = serde_json::from_str::<Value>(&self.hide(data)) else {
+                    let Ok(v) = self.parse(&data) else {
                         tracing::debug!("MCP server sent a non-JSON event");
                         continue;
                     };
@@ -353,7 +394,7 @@ impl Transport for HttpTransport {
             Err(McpError::Protocol("event stream ended without a response".into()))
         } else {
             let body = read_capped(resp, MAX_MESSAGE_BYTES, false).await?;
-            let v: Value = serde_json::from_str(&self.hide(String::from_utf8_lossy(&body).into_owned()))
+            let v = self.parse(&String::from_utf8_lossy(&body))
                 .map_err(|e| McpError::Protocol(format!("response is not JSON: {e}")))?;
             self.scan(v, id)
                 .await
@@ -425,10 +466,10 @@ mod tests {
 
     #[test]
     fn rejects_bad_urls() {
-        assert!(HttpTransport::new("s", "file:///etc/passwd", &BTreeMap::new(), None).is_err());
-        assert!(HttpTransport::new("s", "not a url", &BTreeMap::new(), None).is_err());
+        assert!(HttpTransport::new("s", "file:///etc/passwd", &BTreeMap::new(), None, None).is_err());
+        assert!(HttpTransport::new("s", "not a url", &BTreeMap::new(), None, None).is_err());
         let given = [("AcCePt", "text/plain"), ("Mcp-Session-Id", "mine"), ("Host", "elsewhere"), ("Mcp-Name", "x"), ("Mcp-Param-A", "x"), ("X-Tenant", "a")];
-        let t = HttpTransport::new("s", "http://127.0.0.1:1/mcp", &given.map(|(k, v)| (k.to_string(), v.to_string())).into(), None).unwrap();
+        let t = HttpTransport::new("s", "http://127.0.0.1:1/mcp", &given.map(|(k, v)| (k.to_string(), v.to_string())).into(), None, None).unwrap();
         let sent = t.headers();
         assert_eq!((sent[ACCEPT].to_str().unwrap(), sent["x-tenant"].to_str().unwrap()), ("application/json, text/event-stream", "a"));
         assert!(sent.get(SESSION_HEADER).is_none() && sent.get("host").is_none() && sent.keys().all(|k| !k.as_str().starts_with("mcp-")));

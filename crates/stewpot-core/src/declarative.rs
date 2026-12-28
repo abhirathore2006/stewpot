@@ -274,6 +274,8 @@ pub struct CommandTool {
     def: CommandToolToml,
     template: Vec<Vec<Seg>>,
     seal: Option<std::sync::Arc<crate::plugins::Seal>>,
+    /// It starts in a folder of its own, and not in the project.
+    own_place: bool,
 }
 
 impl CommandTool {
@@ -282,7 +284,7 @@ impl CommandTool {
         let key = d.name.rsplit('.').next().unwrap_or_default();
         validate(key, &d.def)?;
         let template = d.def.command[1..].iter().map(|a| parse_arg(a)).collect::<Result<Vec<_>, _>>()?;
-        Ok(CommandTool { name: d.name.clone(), def: d.def.clone(), template, seal: d.seal.clone() })
+        Ok(CommandTool { name: d.name.clone(), def: d.def.clone(), template, seal: d.seal.clone(), own_place: d.part.is_some() })
     }
 
     fn scalar(v: &Value) -> Option<String> {
@@ -343,6 +345,31 @@ impl CommandTool {
         Ok(argv)
     }
 
+    /// The input with its paths written out, for a program that does not start in the project: it has to open
+    /// what was asked about.
+    fn with_paths<'a>(&self, input: &'a Value, env: &PlanEnv) -> Result<std::borrow::Cow<'a, Value>, ToolError> {
+        if !self.own_place {
+            return Ok(std::borrow::Cow::Borrowed(input));
+        }
+        let mut input = input.clone();
+        for field in self.def.paths.keys() {
+            let values = match input.get_mut(field) {
+                Some(Value::Array(a)) => a.iter_mut().collect(),
+                Some(v) => vec![v],
+                None => vec![],
+            };
+            for v in values {
+                let Value::String(s) = v else { continue };
+                // Written out it would no longer look like an option such as `-rf`.
+                if s.starts_with('-') && !self.def.allow_dash_values {
+                    return Err(ToolError::InvalidInput(format!("{field}: {s:?} starts with a dash; write ./{s} for a file of that name")));
+                }
+                *s = env.resolve(s).display().to_string();
+            }
+        }
+        Ok(std::borrow::Cow::Owned(input))
+    }
+
     fn cwd(&self, env: &PlanEnv) -> std::path::PathBuf {
         match self.def.cwd.as_deref() {
             None | Some("workspace") => env.workspace.clone(),
@@ -383,6 +410,8 @@ impl Tool for CommandTool {
     }
 
     fn plan(&self, input: &Value, env: &PlanEnv) -> Result<CallPlan, ToolError> {
+        let input = self.with_paths(input, env)?;
+        let input = &*input;
         let argv = self.argv(input)?;
         let mut plan = CallPlan { effect: Some(self.def.capabilities.effect.unwrap_or(Effect::Mutating)), ..Default::default() };
         for (field, access) in &self.def.paths {
@@ -413,7 +442,7 @@ impl Tool for CommandTool {
         if let Some(s) = &self.seal {
             s.check().map_err(ToolError::Denied)?;
         }
-        let mut argv = self.argv(&input)?;
+        let mut argv = self.argv(&*self.with_paths(&input, &ctx.env)?)?;
         let program = argv.remove(0);
         let spec = CommandSpec { program, args: argv, cwd: self.cwd(&ctx.env), env: Default::default(), stdin: None };
         let out = ctx.run(spec).await?;

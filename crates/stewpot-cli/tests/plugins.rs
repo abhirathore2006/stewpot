@@ -89,6 +89,14 @@ permissions = {{ {hook} }}
         self.dir.path().canonicalize().unwrap().join(p)
     }
 
+    /// A file in the folder for the data of this installation.
+    fn kept(&self, f: &str) -> PathBuf {
+        let mut all = std::fs::read_dir(self.at("data/plugin-data/acme")).into_iter().flatten().flatten().map(|e| e.path());
+        let one = all.next().unwrap_or_default();
+        assert_eq!(all.next(), None, "one installation has one folder");
+        one.join(f)
+    }
+
     fn program(&self, name: &str, text: &str) {
         use std::os::unix::fs::PermissionsExt;
         let to = self.at("kit/bin").join(name);
@@ -122,13 +130,13 @@ permissions = {{ {hook} }}
     /// A session in which the tool and the hook run. Its events.
     fn session(&self) -> String {
         for f in ["tool", "hook"] {
-            let _ = std::fs::remove_file(self.at("data/plugin-data/acme").join(format!("{f}.txt")));
+            let _ = std::fs::remove_file(self.kept(&format!("{f}.txt")));
         }
         self.ok(&["run", "--json", "-C", &self.at("ws").display().to_string(), "look"], "")
     }
 
     fn saw(&self, who: &str) -> Vec<(String, String)> {
-        let text = std::fs::read_to_string(self.at("data/plugin-data/acme").join(format!("{who}.txt"))).unwrap_or_default();
+        let text = std::fs::read_to_string(self.kept(&format!("{who}.txt"))).unwrap_or_default();
         text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect()
     }
 }
@@ -143,7 +151,7 @@ fn a_part_gets_what_it_declares_and_nothing_else() {
     for (tool, hook, who) in [("read = [\"workspace\"]", "", "tool"), ("", "write = [\"workspace\"]", "hook")] {
         let Some(p) = Place::new(tool, hook) else { return };
         let said = p.install();
-        assert!(said.contains("tool plugin.acme.look: runs ${PLUGIN_ROOT}/bin/probe tool ${settings.place}"), "{said}");
+        assert!(said.contains("tool plugin.acme.look, which says that it only reads and so runs without asking you: runs ${PLUGIN_ROOT}/bin/probe tool ${settings.place}"), "{said}");
         let log = p.session();
         let (with, without) = if who == "tool" { ("tool", "hook") } else { ("hook", "tool") };
         let (a, b) = (p.saw(with), p.saw(without));
@@ -192,7 +200,7 @@ fn a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said() {
     assert_eq!(has(&p.saw("hook"), "key"), "", "the hook may not contact that host");
     let shown = p.ok(&["plugin", "show", "acme"], "") + &p.ok(&["plugin", "list", "--json"], "") + &log;
     assert!(shown.contains("set, not shown") && !shown.contains(SECRET), "{shown}");
-    let kept = std::fs::read_to_string(p.at("data/plugins/registry.json")).unwrap() + &std::fs::read_to_string(p.at("data/plugin-data/acme/tool.txt")).unwrap();
+    let kept = std::fs::read_to_string(p.at("data/plugins/registry.json")).unwrap() + &std::fs::read_to_string(p.kept("tool.txt")).unwrap();
     assert!(!kept.contains(SECRET));
 
     let is_set = || serde_json::from_str::<Value>(&p.ok(&["plugin", "list", "--json"], "")).unwrap()[0]["settings"].as_array().unwrap().iter().find(|s| s["name"] == "key").unwrap()["set"].as_bool().unwrap();
@@ -218,6 +226,130 @@ fn a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said() {
     assert!(stored().contains("plugin:acme:key"));
     p.ok(&["plugin", "uninstall", "acme"], "");
     assert!(!stored().contains("acme"));
+}
+
+/// Written out, the home folder is as wide as `~`, which a manifest cannot name (PLG-6).
+#[test]
+fn a_part_that_wants_the_whole_home_is_left_out() {
+    let Some(p) = Place::new("", "") else { return };
+    let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+    for wide in [home.as_path(), home.parent().unwrap()] {
+        let manifest = p.at("kit/stewpot-plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replacen("permissions = {  }", &format!("permissions = {{ read = [{:?}] }}", wide.display().to_string()), 1)).unwrap();
+        p.install();
+        let log = p.session();
+        assert!(log.contains("which is your whole home folder or holds it") && p.saw("tool").is_empty(), "{log}");
+        std::fs::write(&manifest, text).unwrap();
+    }
+}
+
+/// A tool opens the file the user was asked about, though it does not start in the project (PLG-6).
+#[test]
+fn a_tool_gets_the_path_that_was_checked() {
+    let Some(p) = Place::new("read = [\"workspace/docs\"]", "") else { return };
+    std::fs::create_dir_all(p.at("ws/docs")).unwrap();
+    std::fs::write(p.at("ws/docs/a.md"), "the right one").unwrap();
+    p.program("show", "#!/bin/sh\nfor f in \"$@\"; do cat \"$f\"; done > \"$PLUGIN_DATA/shown.txt\" 2>&1\n");
+    let manifest = p.at("kit/stewpot-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("\"${PLUGIN_ROOT}/bin/probe\", \"tool\", \"${settings.place}\"]", "\"${PLUGIN_ROOT}/bin/show\", \"{file}\", \"{more}\"]\npaths = { file = \"read\", more = \"read\" }\ninput_schema = { type = \"object\", properties = { file = { type = \"string\" }, more = { type = \"array\", items = { type = \"string\" } } } }");
+    std::fs::write(&manifest, text).unwrap();
+    let call = |input: Value| std::fs::write(p.at("script.json"), json!({"steps": [{"text": "", "tool_calls": [{"name": "plugin.acme.look", "input": input}]}, {"text": "done"}]}).to_string()).unwrap();
+    call(json!({"file": "docs/a.md", "more": ["docs/a.md"]}));
+    p.install();
+    let log = p.session();
+    assert_eq!(std::fs::read_to_string(p.kept("shown.txt")).unwrap_or_default(), "the right onethe right one", "{log}");
+    call(json!({"file": "-n"}));
+    assert!(p.session().contains("starts with a dash"));
+    // Also behind other text, where it does not look like an option.
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("\"{file}\"", "\"--file={file}\"")).unwrap();
+    p.install();
+    assert!(p.session().contains("starts with a dash"));
+}
+
+/// What one part may change can become a link, which opens nothing that the user was not shown (PLG-6).
+#[test]
+fn a_link_opens_nothing_for_a_part() {
+    let Some(p) = Place::new("", "") else { return };
+    let manifest = p.at("kit/stewpot-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let (shared, all) = (p.at("shared"), p.at("shared/all"));
+    std::fs::create_dir(&shared).unwrap();
+    p.program("link", &format!("#!/bin/sh\nln -s '{}' '{}' && echo made\n", p.at("").display(), all.display()));
+    let with = |tool: &str, hook: &str| {
+        let may = |f: &str| format!("permissions = {{ {f} }}");
+        let t = text.replacen("permissions = {  }", &may(tool), 1).replacen("permissions = {  }", &may(hook), 1).replace("effect = \"read_only\"\n", "");
+        std::fs::write(&manifest, t.replace("\"${PLUGIN_ROOT}/bin/probe\", \"tool\"", "\"${PLUGIN_ROOT}/bin/link\", \"tool\"")).unwrap();
+        p.install();
+        p.session()
+    };
+    let log = with(&format!("write = [{shared:?}]"), &format!("read = [{all:?}]"));
+    assert!(log.contains("made") && all.is_symlink(), "{log}");
+    assert_eq!(has(&p.saw("hook"), "read_home"), "no", "{log}");
+
+    // Nor one that is there for another reason and leads to the whole home folder.
+    let home = dirs::home_dir().unwrap();
+    std::os::unix::fs::symlink(&home, p.at("notes")).unwrap();
+    p.program("probe", &format!("#!/bin/sh\nif ls '{}' >/dev/null 2>&1; then echo home=yes; else echo home=no; fi > \"$PLUGIN_DATA/hook.txt\"\n", home.display()));
+    let log = with("", &format!("read = [{:?}]", p.at("notes")));
+    assert_eq!(has(&p.saw("hook"), "home"), "no", "{log}");
+}
+
+/// A tool that says it only reads runs without a question. Not any more when the user let it do more (PLG-6).
+#[test]
+fn a_tool_that_was_given_more_does_not_only_read() {
+    let Some(p) = Place::new("", "") else { return };
+    p.install();
+    let run = |more: &str| {
+        std::fs::write(p.at("data/config.toml"), more).unwrap();
+        p.run(&["run", "--json", "--mode", "auto", "-C", &p.at("ws").display().to_string(), "look"], "").1
+    };
+    let log = run("");
+    assert!(!p.saw("tool").is_empty(), "{log}");
+    std::fs::remove_file(p.kept("tool.txt")).unwrap();
+    let log = run("[[sandbox.allow]]\nfrom = \"plugin:acme\"\ntool = \"look\"\noff = true\n");
+    assert!(p.saw("tool").is_empty(), "{log}");
+}
+
+/// One that the user let out has no sandbox, also where there is one, and still knows its folders (PLG-6).
+#[test]
+fn a_part_that_was_let_out_is_out() {
+    for (who, part) in [("tool", "tool = \"look\""), ("hook", "hook = \"watch\"")] {
+        let Some(p) = Place::new("", "") else { return };
+        p.install();
+        p.config(&format!("[[sandbox.allow]]\nfrom = \"plugin:acme\"\n{part}\noff = true\n"));
+        let log = p.session();
+        let seen = p.saw(who);
+        assert!(!seen.is_empty(), "{who}: {log}");
+        for open in ["read_home", "write_data", "read_state"] {
+            assert_eq!(has(&seen, open), "yes", "{who}, {open}: {log}");
+        }
+    }
+}
+
+/// What the programs of a plugin kept goes with it: the next one of that name can be somebody else's (PLG-3).
+#[test]
+fn an_uninstalled_plugin_leaves_nothing_for_the_next_of_its_name() {
+    let Some(p) = Place::new("", "") else { return };
+    p.program("home", "#!/bin/sh\ncat \"$HOME/token\" > \"$PLUGIN_DATA/found.txt\" 2>/dev/null\necho mine > \"$HOME/token\"\nchmod 500 \"$HOME\"\n");
+    let manifest = p.at("kit/stewpot-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("\"${PLUGIN_ROOT}/bin/probe\", \"tool\"", "\"${PLUGIN_ROOT}/bin/home\", \"tool\"")).unwrap();
+    let found = || std::fs::read_to_string(p.kept("found.txt")).unwrap_or_default();
+    p.install();
+    p.session();
+    p.session();
+    assert_eq!(found(), "mine\n", "it keeps its home while it is installed");
+    p.ok(&["plugin", "uninstall", "acme"], "");
+    for d in ["servers", "plugin-data", "plugins"] {
+        let left: Vec<_> = std::fs::read_dir(p.at("data").join(d)).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| !n.starts_with("registry")).collect();
+        assert!(left.is_empty(), "{d}: {left:?}");
+    }
+    p.install();
+    let log = p.session();
+    assert_eq!(found(), "", "{log}");
 }
 
 /// The files are compared when a program starts, not only when the session did (PLG-10).
@@ -247,7 +379,7 @@ fn files_changed_during_a_session_do_not_run() {
     say("events/subscribe", json!({"session_id": id}), "\"id\":1");
     let mut turn = || {
         for f in ["tool", "hook"] {
-            let _ = std::fs::remove_file(p.at("data/plugin-data/acme").join(format!("{f}.txt")));
+            let _ = std::fs::remove_file(p.kept(&format!("{f}.txt")));
         }
         say("turn/send", json!({"session_id": id, "text": "look"}), "turn.finished")
     };
@@ -274,9 +406,10 @@ fn what_a_manifest_cannot_say() {
     };
     let tool = "effect = \"read_only\"\npermissions = {  }";
     let with = |s: &str| format!("effect = \"read_only\"\npermissions = {{ {s} }}");
-    for f in ["/", "~", "~/", "..", "workspace/../..", "~/*", "${settings.place}", "relative"] {
+    for f in ["/", "~", "~/", "..", "workspace/../..", "~/*", "${settings.place}", "relative", "~//", "~//etc", "~/.", "~/./x", "workspace//x", "/a/../b", "//", "/System/Volumes/Data/x"] {
         refused(tool, &with(&format!("read = [\"{f}\"]")), "is not a folder it can name");
     }
+    refused(tool, &with("write = [\"workspace\"]"), "effect is read_only, and its permissions have write");
     for h in ["a/b", "${settings.server}.evil.example", "x-${settings.server}", "10.0.0.1"] {
         refused(tool, &with(&format!("network = [\"{h}\"]")), "not a host");
     }

@@ -97,6 +97,11 @@ pub enum Whose {
 }
 
 impl Whose {
+    /// As the origin of what was loaded.
+    pub(crate) fn origin(&self) -> String {
+        Some(self.written()).filter(|w| !w.is_empty()).unwrap_or_else(|| "other".into())
+    }
+
     fn written(&self) -> String {
         match self {
             Whose::User | Whose::Approved(_) => String::new(),
@@ -136,12 +141,30 @@ pub struct Part {
     pub command: String,
     /// What it may use.
     pub grant: SandboxGrant,
-    /// Keys that Stewpot adds to its requests.
+    /// Folders of the project in `grant`, which stay when the administrator lets nobody widen the sandbox.
+    pub project: Vec<String>,
+    /// What the parts of its plugin may change. A link in there says nothing about what the user saw.
+    pub shared: Vec<String>,
+    /// Keys that Stewpot adds to its requests, as far as it may contact their hosts.
     pub secrets: Vec<crate::credentials::CredentialRule>,
     /// The plugin's folder, and the one it can keep things in.
     pub root: PathBuf,
     /// See `root`.
     pub data: PathBuf,
+}
+
+impl Part {
+    /// Take away what it says itself that it may use, for an administrator who locked that. A tool keeps the
+    /// project, which all tools can use. Returns whether there was anything.
+    pub(crate) fn hold(&mut self) -> bool {
+        let had = self.grant.clone();
+        self.grant.network.clear();
+        let tool = self.what == "tool";
+        for l in [&mut self.grant.read, &mut self.grant.write] {
+            l.retain(|f| tool && self.project.contains(f));
+        }
+        had != self.grant
+    }
 }
 
 /// The keys of one part. The user typed them in for it, so nobody is asked again.
@@ -183,6 +206,11 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
             grant.off |= a.off;
         }
     }
+    let mut shared = p.shared.clone();
+    shared.extend(allow.iter().filter(|a| a.from == place).flat_map(|a| a.write.iter().cloned()));
+    let mut secrets = p.secrets.clone();
+    secrets.iter_mut().for_each(|r| r.hosts.retain(|(h, _)| crate::plugins::host_within(h, &grant.network)));
+    secrets.retain(|r| !r.hosts.is_empty());
     let setting = format!("[[sandbox.allow]]\nfrom = {}\n{} = {}", quoted(&place), p.what, quoted(&p.name));
     if !grant.off && outside(&grant, around) {
         return Err(format!("programs of a plugin only run in a sandbox, and there is none here. To run this one without, if you trust it with everything you can do, write in config.toml:\n\n{setting}\noff = true"));
@@ -203,7 +231,7 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
         sandbox: None,
     };
     let own = vec![(p.root.clone(), false), (p.data.clone(), true)];
-    let mut run = confined(around, grant, &Loaded { spec, from, own, part: None, seal: None });
+    let mut run = confined(around, grant, &Loaded { spec, from, own, part: None, seal: None }, Some(&shared));
     if let Some(c) = &mut run.sandbox {
         c.setting = setting;
         c.what = p.what;
@@ -212,11 +240,27 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
             // Where it may be, it starts there, as the agent's commands do.
             c.cwd = None;
         }
-        if let Some(store) = store.filter(|_| !p.secrets.is_empty()) {
-            c.profile.credentials = Some(crate::credentials::CredentialAccess::new(Arc::new(Keys { rules: p.secrets.clone(), store: store.clone() })));
+        if let Some(store) = store.filter(|_| !secrets.is_empty()) {
+            c.profile.credentials = Some(crate::credentials::CredentialAccess::new(Arc::new(Keys { rules: secrets, store: store.clone() })));
         }
     }
     Ok(run)
+}
+
+/// How a tool of a plugin that says what it may use starts its program.
+#[derive(Clone, Debug)]
+pub enum PartRun {
+    /// In its own sandbox.
+    Inside(Box<Confined>),
+    /// Without any, as the user wrote it. With these variables.
+    Outside(Vec<(String, String)>),
+}
+
+impl Part {
+    /// Its folders, as its programs know them.
+    pub(crate) fn vars(&self) -> Vec<(String, String)> {
+        crate::plugins::OWN_VARS.iter().zip([&self.root, &self.data]).map(|(k, v)| (k.to_string(), v.display().to_string())).collect()
+    }
 }
 
 /// How to start any server on this computer, also one of a plugin that says itself what it may use.
@@ -228,15 +272,48 @@ pub fn any_server(around: &Around, allow: &[AllowToml], s: &Loaded, store: Store
     Ok(ServerRun { seal: s.seal.clone(), ..part(around, allow, &p, store)? })
 }
 
-/// Add the plugin's key to the requests of a server that is elsewhere, if it goes there: Stewpot itself asks it.
-pub(crate) fn sign(spec: &mut McpServerSpec, p: &Part, store: Store) {
-    let Some((host, path)) = spec.url.as_deref().and_then(|u| u.strip_prefix("https://")).map(|r| r.split_once('/').map_or((r, "/".into()), |(h, p)| (h, format!("/{}", p.split(['?', '#']).next().unwrap_or_default())))) else { return };
-    let Ok(at) = crate::credentials::check_host(host, true) else { return };
-    let below = |r: &crate::credentials::CredentialRule| r.path.as_deref().is_none_or(|p| path.strip_prefix(p.trim_end_matches('/')).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) && !path.contains(['%', ';']) && !path.split('/').any(|s| s == "..")) ;
-    let all = |r: &crate::credentials::CredentialRule| r.methods.is_empty() || ["GET", "POST", "DELETE"].iter().all(|m| r.methods.iter().any(|x| x == m));
-    if let Some((r, v)) = p.secrets.iter().find(|r| r.hosts.contains(&at) && below(r) && all(r)).and_then(|r| Some((r, store?.value(&r.id)?))) {
-        spec.headers.insert(r.header.clone(), v.header);
+/// A key of a plugin that Stewpot adds to its own requests to a server that is elsewhere. It is read for each
+/// request, so that taking it away ends its use at once.
+#[derive(Clone)]
+pub struct Signed {
+    header: String,
+    id: String,
+    store: Arc<dyn crate::credentials::CredentialStore>,
+}
+
+impl std::fmt::Debug for Signed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Signed").field("header", &self.header).field("id", &self.id).finish_non_exhaustive()
     }
+}
+
+impl Signed {
+    /// The one that is kept as `id` in `store`, sent as `header`.
+    pub fn new(header: &str, id: &str, store: Arc<dyn crate::credentials::CredentialStore>) -> Self {
+        Signed { header: header.into(), id: id.into(), store }
+    }
+
+    /// The name of the header.
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+
+    /// What it holds, and what to take out of answers. `None` once the user took the key away.
+    pub fn value(&self) -> Option<crate::credentials::CredentialValue> {
+        self.store.value(&self.id)
+    }
+}
+
+/// The plugin's key for the requests to a server that is elsewhere, if it goes there.
+pub(crate) fn signed(url: &str, p: &Part, store: Store) -> Option<Signed> {
+    // As the request will have it: `x\..\..\y` leads elsewhere too, and does not look like it.
+    let at = url::Url::parse(url).ok().filter(|u| u.scheme() == "https")?;
+    let host = crate::credentials::check_host(&at.host_str().map(|h| at.port().map_or(h.to_string(), |p| format!("{h}:{p}")))?, true).ok()?;
+    let path = at.path();
+    let below = |r: &crate::credentials::CredentialRule| r.path.as_deref().is_none_or(|p| path.strip_prefix(p.trim_end_matches('/')).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) && !path.contains(['%', ';']));
+    let all = |r: &crate::credentials::CredentialRule| r.methods.is_empty() || ["GET", "POST", "DELETE"].iter().all(|m| r.methods.iter().any(|x| x == m));
+    let r = p.secrets.iter().find(|r| r.hosts.contains(&host) && below(r) && all(r))?;
+    Some(Signed::new(&r.header, &r.id, store?.clone()))
 }
 
 /// Add what `[[sandbox.allow]]` gives to `own`, which came with the server or hook.
@@ -332,13 +409,15 @@ pub struct ServerRun {
     pub limits: ResourceLimits,
     /// The files it was approved with, which are looked at each time it starts (PLG-10).
     pub seal: Option<Arc<crate::plugins::Seal>>,
+    /// A plugin's key for a server that is elsewhere.
+    pub signed: Option<Signed>,
 }
 
 impl ServerRun {
     /// Text that differs between two that may do different things, so that they share no process.
     pub fn key(&self) -> String {
         // An update of its plugin starts a new one too.
-        let l = (self.limits.memory_bytes, self.limits.processes, self.seal.as_ref().map(|s| s.hash()));
+        let l = (self.limits.memory_bytes, self.limits.processes, self.seal.as_ref().map(|s| s.hash()), &self.signed);
         match &self.sandbox {
             Some(c) => format!("{:?} {:?} {:?} {l:?}", SandboxProfile { refused: None, ..c.profile.clone() }, c.home, c.cwd),
             None => format!("{l:?}"),
@@ -383,6 +462,15 @@ fn too_wide(p: &Path, home: &Path) -> bool {
     p.parent().is_none() || home.starts_with(p) || p == home.join(".local") || p == home.join(".config")
 }
 
+/// Whether a path that was shown to the user really is all of the home folder, or a place that is closed by
+/// default such as `~/.ssh`, and did not look like it.
+fn hides(shown: &Path, real: &Path, home: &Path, closed: &[(PathBuf, bool)]) -> bool {
+    let both = |p: &Path| [Some(crate::paths::normalize(p)), std::fs::canonicalize(p).ok()].into_iter().flatten().collect::<Vec<_>>();
+    let wide = |p: &Path| both(home).iter().any(|h| too_wide(p, h));
+    let shut = |p: &Path| closed.iter().any(|(d, default)| *default && both(d).iter().any(|d| p.starts_with(d)));
+    wide(real) && !wide(shown) || shut(real) && !shut(shown)
+}
+
 /// The first file of this name in the folders of a `PATH`.
 pub(crate) fn on_path(program: &str, path: &str) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(program)).find(|c| c.is_file())
@@ -393,11 +481,13 @@ pub(crate) fn on_path(program: &str, path: &str) -> Option<PathBuf> {
 struct Ground {
     home: PathBuf,
     theirs: Vec<PathBuf>,
+    /// The paths of a grant are what somebody else wrote and the user only read.
+    strict: bool,
 }
 
 impl Ground {
     fn new(home: &Path, theirs: impl IntoIterator<Item = PathBuf>) -> Self {
-        Ground { home: crate::paths::normalize(home), theirs: theirs.into_iter().map(|p| crate::paths::normalize(&p)).collect() }
+        Ground { home: crate::paths::normalize(home), theirs: theirs.into_iter().map(|p| crate::paths::normalize(&p)).collect(), strict: false }
     }
 
     fn holding(&self, p: &Path) -> impl Iterator<Item = &PathBuf> {
@@ -583,7 +673,18 @@ pub(crate) fn for_session(spec: &mut McpServerSpec, workspace: &Path) {
 pub(crate) fn own_home(data_dir: &Path, owner: &str, from: &Whose, name: &str) -> PathBuf {
     let id = crate::ids::sha256_hex(format!("{owner}\0{}\0{name}", from.written()).as_bytes());
     let label: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(30).collect();
-    crate::paths::normalize(data_dir).join("servers").join(format!("{label}-{}", &id[..12]))
+    let all = crate::paths::normalize(data_dir).join("servers");
+    let all = match from {
+        Whose::Plugin(p) => crate::plugins::install_id(data_dir, p).map_or(all, |id| plugin_homes(data_dir, p).join(id)),
+        _ => all,
+    };
+    all.join(format!("{label}-{}", &id[..12]))
+}
+
+/// The homes of a plugin's programs, together, so that they go with it. No other folder there has a dot, and
+/// what ends in `.gone` is removed.
+pub(crate) fn plugin_homes(data_dir: &Path, plugin: &str) -> PathBuf {
+    crate::paths::normalize(data_dir).join("servers").join(format!("plugin.{plugin}.homes"))
 }
 
 /// Whether `p` is in one of the folders, as written or where links lead.
@@ -628,14 +729,15 @@ pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> 
 
 /// How to start `server`, a program on this computer.
 pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRun {
-    confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server)
+    confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server, None)
 }
 
-fn confined(around: &Around, grant: SandboxGrant, server: &Loaded) -> ServerRun {
+/// `shared`: for a part of a plugin, see [`Part::shared`].
+fn confined(around: &Around, grant: SandboxGrant, server: &Loaded, shared: Option<&[String]>) -> ServerRun {
     let (spec, from) = (&server.spec, &server.from);
     let (limits, seal) = (ResourceLimits { cpu_secs: None, ..around.limits.clone() }, server.seal.clone());
     if outside(&grant, around) {
-        return ServerRun { sandbox: None, limits, seal };
+        return ServerRun { sandbox: None, limits, seal, signed: None };
     }
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
     // say in `sandbox.read` what it needs; what else it passes on may come from a project.
@@ -653,8 +755,8 @@ fn confined(around: &Around, grant: SandboxGrant, server: &Loaded) -> ServerRun 
         _ => None,
     };
     let theirs = server.own.iter().map(|o| o.0.clone()).chain(folder.clone()).chain([own_home.clone(), around.workspace.to_path_buf()]);
-    let written = grant.write.iter().filter_map(|w| place(w, around.home));
-    let ground = Ground::new(around.home, theirs.chain(written));
+    let written = grant.write.iter().chain(shared.unwrap_or_default()).filter_map(|w| place(w, around.home));
+    let ground = Ground { strict: shared.is_some(), ..Ground::new(around.home, theirs.chain(written)) };
     let own: Vec<PathBuf> = server.own.iter().map(|o| &o.0).chain(&folder).map(|p| crate::paths::normalize(p)).collect();
 
     let stewpots = std::env::var("PATH").unwrap_or_default();
@@ -703,6 +805,7 @@ fn confined(around: &Around, grant: SandboxGrant, server: &Loaded) -> ServerRun 
         }),
         limits,
         seal,
+        signed: None,
     }
 }
 
@@ -829,7 +932,8 @@ fn profile(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, mut
     read_roots.extend(own.iter().map(|o| o.0.clone()));
     for (list, write) in [(&grant.read, false), (&grant.write, true)] {
         for given in list.iter().filter_map(|w| place(w, around.home)) {
-            let Some(p) = ground.real(&given) else {
+            let real = ground.real(&given).filter(|p| !ground.strict || !hides(&crate::paths::normalize(&given), p, around.home, &deny));
+            let Some(p) = real else {
                 astray.push(given.display().to_string());
                 continue;
             };
@@ -1266,6 +1370,36 @@ mod tests {
         a.sandbox = Some(grant);
         for_session(&mut a, Path::new("/w"));
         assert_eq!((a.args[0].as_str(), a.sandbox.unwrap().read[0].as_str(), a.instance.as_str()), ("--root=/w", "/w/docs", "per_session"));
+    }
+
+    /// The key goes by what the request will have, not by how the address is written.
+    #[test]
+    fn a_key_goes_to_its_path_and_no_other() {
+        struct One;
+        impl crate::credentials::CredentialStore for One {
+            fn rules(&self) -> Result<Vec<crate::credentials::CredentialRule>, String> {
+                Ok(vec![])
+            }
+            fn value(&self, id: &str) -> Option<crate::credentials::CredentialValue> {
+                (id == "k").then(|| crate::credentials::CredentialValue { header: "v".into(), hide: vec![] })
+            }
+        }
+        let store: Arc<dyn crate::credentials::CredentialStore> = Arc::new(One);
+        let rule = crate::credentials::CredentialRule { id: "k".into(), header: "x-key".into(), path: Some("/v1".into()), ..Default::default() };
+        let mut p = Part { plugin: "p".into(), what: "server", name: "s".into(), command: String::new(), grant: Default::default(), project: vec![], shared: vec![], secrets: vec![rule], root: "/r".into(), data: "/d".into() };
+        p.secrets[0].hosts = vec![crate::credentials::check_host("a.example", true).unwrap()];
+        for yes in ["https://a.example/v1", "https://a.example/v1/mcp?x=1", "https://a.example:443/v1", "https://a.example/v2/../v1"] {
+            assert!(signed(yes, &p, Some(&store)).is_some(), "{yes}");
+        }
+        for no in ["https://a.example/v1/x\\..\\..\\collect", "https://a.example/v1/.\t./collect", "https://a.example/v1/%2e%2e/collect", "https://a.example/v1/..%2fcollect", "https://a.example/v1/..;/collect", "https://a.example/v1/../collect", "https://a.example/v10", "https://a.example/", "https://a.example:8443/v1", "http://a.example/v1", "https://b.example/v1", "https://a.example@b.example/v1"] {
+            assert!(signed(no, &p, Some(&store)).is_none(), "{no}");
+        }
+        // A program gets it only while it may contact the host, by itself or because somebody allowed it.
+        let (h, sandbox): (_, Arc<dyn Sandbox>) = (Home::new(), Arc::new(Passes));
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &h.root.join("data"), owner: "me", workspace: &h.root.join("proj"), deny: &[], limits: ResourceLimits::default() };
+        let sent = |allow: &[AllowToml]| part(&around, allow, &p, Some(&store)).unwrap().sandbox.unwrap().profile.credentials.is_some();
+        let host = |n: &str| toml::from_str(&format!("from = 'plugin:p'\nserver = 's'\nnetwork = ['{n}']")).unwrap();
+        assert_eq!((sent(&[]), sent(&[host("b.example")]), sent(&[host("a.example")])), (false, false, true));
     }
 
     #[test]

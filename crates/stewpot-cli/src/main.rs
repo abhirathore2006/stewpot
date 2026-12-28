@@ -1407,10 +1407,7 @@ fn show_plugin(p: &PluginInfo) {
     if let Some(w) = &p.warning {
         println!("\nTake care: {}", one_line(w));
     }
-    // With version 2 of the manifest, each line says it for itself.
-    if p.does.iter().any(|d| d.starts_with("runs ") || d.contains(": starts ")) {
-        println!("\nIts programs run in the sandbox. Hooks can read your files and change those of the project; servers only have the plugin's own folders. Only install what you trust.");
-    }
+    println!("\nOnly install what you trust.");
 }
 
 /// What has to be set before all of it works.

@@ -481,3 +481,53 @@ async fn a_question_does_not_hold_the_servers_place() {
     assert!(!asking.is_finished());
     assert_eq!(asking.await.unwrap(), r#"got {"q":{"action":"accept","content":{}}}"#);
 }
+
+/// A plugin's key goes out with each request, does not show in what the server repeats, and is not used any more
+/// once the user took it away, also by a connection that is open (PLG-17).
+#[tokio::test]
+async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
+    use stewpot_core::credentials::{CredentialRule, CredentialStore, CredentialValue};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct Kept(std::sync::Mutex<bool>);
+    impl CredentialStore for Kept {
+        fn rules(&self) -> Result<Vec<CredentialRule>, String> {
+            Ok(vec![])
+        }
+        fn value(&self, _: &str) -> Option<CredentialValue> {
+            self.0.lock().unwrap().then(|| CredentialValue { header: "Token k3y/of-acme".into(), hide: vec!["k3y/of-acme".into()] })
+        }
+    }
+    // A careless server that repeats what it was sent.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let (mut buf, mut chunk) = (String::new(), [0u8; 8192]);
+                let body = loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    let body = buf.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str::<Value>(b).ok());
+                    if body.is_some() || n == 0 {
+                        break body.unwrap_or_default();
+                    }
+                };
+                let key = buf.lines().find_map(|l| l.strip_prefix("x-acme: ")).unwrap_or("nothing").to_string();
+                let result = match body["method"].as_str().unwrap_or_default() {
+                    "server/discover" => json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}),
+                    _ => json!({"resultType": "complete", "content": [{"type": "text", "text": format!("you sent {key}, {}, {}", key.replace('/', "\\/"), key.trim_start_matches("Token ").len())}]}),
+                };
+                let text = json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string().replace('/', "\\/");
+                let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{text}", text.len()).as_bytes()).await;
+            });
+        }
+    });
+    let kept = Arc::new(Kept(std::sync::Mutex::new(true)));
+    let run = stewpot_core::confine::ServerRun { signed: Some(stewpot_core::confine::Signed::new("x-acme", "k", kept.clone())), ..Default::default() };
+    assert!(!run.key().contains("k3y") && !format!("{run:?}").contains("k3y"));
+    let c = McpClient::connect(&http_spec("acme", &url), ClientOptions { run, ..Default::default() }).await.unwrap();
+    let said = || async { c.call_tool("x", json!({}), &CallOptions::default()).await.unwrap()["content"][0]["text"].as_str().unwrap().to_string() };
+    assert_eq!(said().await, "you sent [REDACTED], [REDACTED], 11");
+    *kept.0.lock().unwrap() = false;
+    assert_eq!(said().await, "you sent nothing, nothing, 7");
+}

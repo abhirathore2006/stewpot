@@ -305,6 +305,9 @@ impl ManifestV2 {
         for (key, t) in &self.tools {
             let at = |e| (format!("tool {key}"), e);
             self.permissions(&t.permissions).map_err(at)?;
+            if t.effect == Some(Effect::ReadOnly) && !t.permissions.write.is_empty() {
+                return Err(at("effect is read_only, and its permissions have write".into()));
+            }
             self.program(t.command.first()).map_err(at)?;
             t.command.iter().try_for_each(|a| self.fits(a, false)).map_err(at)?;
             // As it will be with values. No value has braces of its own that count.
@@ -430,9 +433,14 @@ impl ManifestV2 {
             }
         }
         for f in p.read.iter().chain(&p.write) {
-            let inside = f.strip_prefix("workspace/").or(f.strip_prefix("~/"));
-            let named = f == "workspace" || inside.is_some_and(|r| !r.is_empty()) || Path::new(f).is_absolute() && Path::new(f).parent().is_some();
-            if !named || f.split(['/', '\\']).any(|p| p == "..") || f.contains(['*', '?', '$']) {
+            let full = Path::new(f).is_absolute();
+            let inside = f.strip_prefix("workspace/").or(f.strip_prefix("~/")).or(f.strip_prefix('/').filter(|_| full))
+                .or(f.split_once(':').filter(|_| full).map(|(_, r)| r.trim_start_matches(['/', '\\'])));
+            // Every name written out: `~//` would be the whole disk, and `~/.` all of the home folder.
+            let plain = |r: &str| r.split(['/', '\\']).all(|p| !p.is_empty() && p != "." && p != "..");
+            let named = f == "workspace" || inside.map_or(full && Path::new(f).parent().is_some(), plain);
+            // Another name for the disk of macOS, where the home folder does not look like it.
+            if !named || f.contains(['*', '?', '$']) || f.to_ascii_lowercase().starts_with("/system/volumes") {
                 return Err(format!("{f:?} is not a folder it can name: use workspace, workspace/x, ~/x or a full path"));
             }
         }
@@ -625,7 +633,7 @@ impl Filled<'_> {
             });
         }
         let effect = |e: Option<Effect>| match e.unwrap_or(Effect::Mutating) {
-            Effect::ReadOnly => "",
+            Effect::ReadOnly => ", which says that it only reads and so runs without asking you",
             Effect::Mutating => ", can change things",
             Effect::Destructive => ", can delete or publish things",
         };

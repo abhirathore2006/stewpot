@@ -994,7 +994,7 @@ esac
         std::fs::write(src.join("hooks.json"), json!({"$schema": id("hooks"), "hooks": hooks}).to_string()).unwrap();
 
         let seen = h.engine.plugin_preview(&src).unwrap();
-        assert!(seen.does.contains(&"skill greet".to_string()) && seen.does.len() == 6, "{seen:?}");
+        assert!(seen.does.contains(&"skill greet".to_string()) && seen.does.len() == 7 && seen.does.iter().any(|d| d.contains("they can read your files")), "{seen:?}");
         assert!(h.engine.plugin_list().is_empty(), "looking installs nothing");
         std::fs::write(src.join("extra"), "x").unwrap();
         assert!(h.engine.plugin_install(&src, Some(&seen.record.hash)).is_err(), "changed since it was shown");
@@ -1011,7 +1011,7 @@ esac
         assert!(first.contains("start-context") && first.contains("prompt-context") && model.seen.lock().unwrap()[0].system.contains("greet"));
         assert!(told(&model, 1).contains("post-context") && told(&model, 5).contains("finish it"));
 
-        let data = std::fs::canonicalize(h.data.join("plugin-data/acme.kit")).unwrap();
+        let data = std::fs::canonicalize(std::fs::read_dir(h.data.join("plugin-data/acme.kit")).unwrap().next().unwrap().unwrap().path()).unwrap();
         let root = std::fs::canonicalize(h.data.join("plugins/acme.kit")).unwrap();
         let env = std::fs::read_to_string(data.join("env")).unwrap();
         assert_eq!(env.lines().next().unwrap(), format!("{0}|{0}|{0}|{1}", root.display(), data.display()));
