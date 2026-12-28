@@ -58,6 +58,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("reviewer_model", Kind::Plain),
     ("reviewer_guidance", Kind::Plain),
     ("compaction_model", Kind::Plain),
+    ("compact_at", Kind::Plain),
     ("fallback_models", Kind::Plain),
     ("mode", Kind::Ordered),
     ("budgets", Kind::Ordered),

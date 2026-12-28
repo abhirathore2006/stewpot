@@ -21,11 +21,14 @@ struct Scripted {
     cost: std::sync::atomic::AtomicBool,
     /// Tokens read from and written to the cache, call by call.
     cache: Mutex<VecDeque<(u64, u64)>>,
+    /// Tokens that fit, with the answer; 0 for any number.
+    window: AtomicUsize,
+    refused: AtomicUsize,
 }
 
 impl Scripted {
     fn new(steps: Vec<Message>) -> Arc<Self> {
-        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]), cost: Default::default(), cache: Default::default() })
+        Arc::new(Scripted { steps: Mutex::new(steps.into()), seen: Mutex::new(vec![]), cost: Default::default(), cache: Default::default(), window: Default::default(), refused: Default::default() })
     }
 }
 
@@ -35,6 +38,11 @@ impl ModelProvider for Scripted {
         "fake"
     }
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+        let window = self.window.load(SeqCst);
+        if window > 0 && stewpot_core::context::estimate_tokens(&req.system, &req.messages, false) as usize + req.max_tokens as usize > window {
+            self.refused.fetch_add(1, SeqCst);
+            return Err(ProviderError::new(stewpot_core::provider::ProviderErrorKind::ContextTooLong, "too long"));
+        }
         self.seen.lock().unwrap().push(req.clone());
         let msg = self.steps.lock().unwrap().pop_front().unwrap_or_else(|| Message::assistant_text("done"));
         let text = msg.text();
@@ -1057,6 +1065,55 @@ async fn compaction_keeps_what_the_user_said_the_changed_files_and_the_notes() {
     assert!(!after.contains("chatter"));
     let log = h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap().to_string();
     assert!(log.contains("chatter") && log.contains("THE SUMMARY"));
+}
+
+/// CTX-2: a model with little room, such as a local one, can be worked with, and is not sent too much again and again.
+#[tokio::test]
+async fn a_model_that_is_full_goes_on_with_a_summary() {
+    let long = |w: &str| Message::assistant_text(format!("{w} {}", "x".repeat(50_000)));
+    let model = Scripted::new(vec![long("chatter"), Message::assistant_text("THE SUMMARY"), Message::assistant_text("going on"), Message::assistant_text("and on")]);
+    model.window.store(16_000, SeqCst);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    // Only the room for the answer was too much, so nothing is left out.
+    let first = h.turn(&id, "never touch the lemons", None).await;
+    assert!(turn_result(&first).0 == "end_turn" && !kinds(&first).contains(&"context.compacted"), "{:?}", kinds(&first));
+    let second = h.turn(&id, "go on", None).await;
+    assert_eq!((turn_result(&second).1.as_deref(), kinds(&second).iter().filter(|k| **k == "context.compacted").count()), (Some("going on"), 1), "{:?}", kinds(&second));
+    let seen = model.seen.lock().unwrap().clone();
+    let (sums, after) = (json!(seen[1].messages).to_string(), json!(seen[2].messages).to_string());
+    assert!(sums.contains("chatter") && sums.contains("left out to save room") && sums.contains("Summarize this conversation"), "{sums}");
+    assert!(after.contains("THE SUMMARY") && after.contains("never touch the lemons") && !after.contains("chatter"));
+    // It is remembered, and shown.
+    let refused = model.refused.load(SeqCst);
+    assert_eq!(turn_result(&h.turn(&id, "more", None).await).1.as_deref(), Some("and on"));
+    assert_eq!(model.refused.load(SeqCst), refused);
+    let at = h.call("context/get", json!({"session_id": id})).await.unwrap()["compact_at"].as_u64().unwrap();
+    assert!((1000..16_000).contains(&at), "{at}");
+}
+
+/// Where not even the instructions fit, it says so, and does not try for ever.
+#[tokio::test]
+async fn a_model_without_room_for_anything_ends_the_turn() {
+    let model = Scripted::new(vec![]);
+    model.window.store(100, SeqCst);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    let (reason, text) = turn_result(&h.turn(&id, "hi", None).await);
+    assert!(reason == "error" && text.unwrap().contains("Take a model with more room"));
+    assert!(model.refused.load(SeqCst) < 4, "{:?}", model.refused);
+}
+
+#[tokio::test]
+async fn the_user_says_when_a_conversation_is_summarized() {
+    let model = Scripted::new(vec![Message::assistant_text(format!("chatter {}", "x".repeat(40_000))), Message::assistant_text("THE SUMMARY"), Message::assistant_text("going on")]);
+    let mut h = harness(model);
+    std::fs::create_dir_all(h._dir.path().join("data")).unwrap();
+    std::fs::write(h._dir.path().join("data/config.toml"), "compact_at = 9000\n").unwrap();
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.turn(&id, "hi", None).await;
+    let events = h.turn(&id, "go on", None).await;
+    assert!(kinds(&events).contains(&"context.compacted"), "{:?}", kinds(&events));
 }
 
 /// CTX-5: each of the other limits ends the turn, and the event says which one it was.

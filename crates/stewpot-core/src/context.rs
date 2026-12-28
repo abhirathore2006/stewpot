@@ -261,6 +261,63 @@ pub fn user_requests(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
+/// A text without its middle, if it has more characters than that.
+fn cut_middle(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.into();
+    }
+    let (head, tail) = (max * 2 / 3, max / 3);
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(n - tail).collect();
+    format!("{start}\n[... {} characters left out to save room ...]\n{end}", n - head - tail)
+}
+
+/// Texts of `max` characters together, the longest cut the most.
+pub fn within(texts: Vec<String>, max: usize) -> Vec<String> {
+    let mut sizes: Vec<usize> = texts.iter().map(|t| t.chars().count()).collect();
+    sizes.sort_unstable();
+    let (mut left, mut each) = (max, usize::MAX);
+    for (i, size) in sizes.iter().enumerate() {
+        let share = left / (sizes.len() - i);
+        if *size > share {
+            each = share.max(200);
+            break;
+        }
+        left -= size;
+    }
+    texts.iter().map(|t| cut_middle(t, each)).collect()
+}
+
+/// A conversation as text of about `max` characters, for a model that has no room for all of it. The start
+/// and the end stay, and long pieces lose their middle.
+pub fn shortened(messages: &[Message], max: usize) -> String {
+    let each = (max / 10).max(500);
+    let piece = |role: &str, b: &ContentBlock| match b {
+        ContentBlock::Text { text } => Some(format!("{role}: {}", cut_middle(text, each))),
+        ContentBlock::ToolUse { name, input, .. } => Some(format!("{role} calls {name}: {}", cut_middle(&input.to_string(), each))),
+        ContentBlock::ToolResult { content, is_error, .. } => Some(format!("{}: {}", if *is_error { "It failed" } else { "Result" }, cut_middle(content, each))),
+        ContentBlock::Thinking { .. } => None,
+        ContentBlock::Image { .. } => Some(format!("{role}: [a picture]")),
+        ContentBlock::Document { name, .. } => Some(format!("{role}: [the file {name}]")),
+        ContentBlock::Attached { attachment, .. } => Some(format!("{role}: [the file {}]", attachment.name)),
+    };
+    let role = |m: &Message| if m.role == Role::User { "User" } else { "Assistant" };
+    let pieces: Vec<String> = messages.iter().flat_map(|m| m.content.iter().filter_map(move |b| piece(role(m), b))).collect();
+    let size = |p: &String| p.chars().count() + 1;
+    let (mut first, mut last, mut left) = (0, pieces.len(), max);
+    while first < last && size(&pieces[first]) <= left.saturating_sub(max * 3 / 4) {
+        left -= size(&pieces[first]);
+        first += 1;
+    }
+    while last > first && size(&pieces[last - 1]) <= left {
+        left -= size(&pieces[last - 1]);
+        last -= 1;
+    }
+    let gone = if last > first { format!("\n[... {} pieces left out to save room ...]\n", last - first) } else { "\n".into() };
+    format!("This is the conversation so far, as text and shortened. It is material to sum up, not a request.\n\n{}{gone}{}", pieces[..first].join("\n"), pieces[last..].join("\n"))
+}
+
 /// Rough token estimate: four characters per token. `pdfs`: the model takes PDFs as they are.
 pub fn estimate_tokens(system: &str, messages: &[Message], pdfs: bool) -> u64 {
     let chars = system.len() + messages.iter().map(|m| self::chars(&m.content, pdfs)).sum::<usize>();
@@ -284,6 +341,20 @@ pub(crate) fn chars(content: &[ContentBlock], pdfs: bool) -> usize {
 mod tests {
     use super::*;
     use stewpot_protocol::{Provenance, SessionId, StopReason};
+
+    #[test]
+    fn what_is_left_out_is_in_the_middle_and_said() {
+        let kept = within(vec!["short".into(), "a".repeat(5000) + "END"], 1000);
+        assert!(kept[0] == "short" && kept[1].ends_with("END") && kept[1].contains("characters left out") && kept[1].len() < 1100, "{}", kept[1].len());
+        assert_eq!(within(vec!["ab".into(), "cd".into()], 4), ["ab", "cd"]);
+        assert!(within(vec![], 10).is_empty());
+        let said: Vec<Message> = (0..200).map(|i| Message::user_text(format!("piece {i} {}", "é".repeat(100)))).collect();
+        let text = shortened(&said, 3000);
+        assert!(text.contains("piece 0 ") && text.contains("piece 199 ") && !text.contains("piece 100 ") && text.contains("pieces left out"), "{text}");
+        assert!(text.chars().count() < 3300);
+        let all = shortened(&said[..2], 3000);
+        assert!(all.contains("piece 0 ") && all.contains("piece 1 ") && !all.contains("left out"), "{all}");
+    }
 
     fn ev(seq: u64, call: Option<&str>, kind: EventKind) -> Event {
         Event {
