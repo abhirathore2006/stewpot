@@ -675,7 +675,7 @@ fn keys_end_a_dictation_before_anything_else() {
     }
     let mut a = app();
     type_in(&mut a, "Look at");
-    a.speaking = Some(Speaking::Writing { since: Instant::now() });
+    a.speaking = Some(Speaking::Writing { since: Instant::now(), alone: false });
     assert_eq!((a.key(Key::Enter, later()), a.key(Key::Esc, later())), (None, Some(Action::Hush)));
     assert!(a.input.text() == "Look at" && live(&a).contains("Writing it down"));
     a.speaking = None;
@@ -683,6 +683,21 @@ fn keys_end_a_dictation_before_anything_else() {
     a.input.set("");
     type_in(&mut a, "/dictate");
     assert_eq!(a.key(Key::Enter, later()), Some(Action::Dictate));
+}
+
+/// Who still speaks when a recording ends by itself presses enter for "done", and nothing else.
+#[test]
+fn the_key_for_done_does_nothing_else_after_the_end() {
+    let mut a = app();
+    a.running = true;
+    a.event(&approval("main", "core.shell", json!({"command": "ls"})), true);
+    for s in [Speaking::Writing { since: Instant::now(), alone: true }, Speaking::Ended] {
+        a.speaking = Some(s);
+        assert_eq!((a.key(Key::Enter, later()), a.key(Key::Ctrl('t'), later())), (Some(Action::HeardOut), Some(Action::HeardOut)));
+    }
+    assert!(live(&a).contains("The recording ended by itself"), "{}", live(&a));
+    // What stops an agent does so at once.
+    assert!(matches!(a.key(Key::Esc, later()), Some(Action::Approve { decision: "reject", .. })));
 }
 
 #[test]

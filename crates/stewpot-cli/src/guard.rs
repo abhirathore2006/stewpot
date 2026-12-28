@@ -2,10 +2,13 @@
 //! and the recorder would go on listening. So a second, small process starts the recorder and waits at a pipe that
 //! only Stewpot holds: the system closes it however Stewpot ends.
 //!
-//! What Stewpot says there: `s` stops, `x` throws away. Nothing and the end mean that it is gone.
+//! Stewpot says `s` there to stop, and its end means that it is gone. The guard says `d` when the recorder is done.
+//! Its end without that means that the guard was killed. It leads the group that the recorder is in, and Stewpot
+//! does not collect it before the last signal to that group: so the number of the group is never somebody else's.
 
 use std::ffi::OsString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -16,7 +19,7 @@ use std::time::{Duration, Instant};
 /// recorder and its arguments.
 pub const NAME: &str = "recorder-guard";
 pub const STOP: u8 = b's';
-pub const DROP: u8 = b'x';
+pub const DONE: u8 = b'd';
 /// How long a recorder may take to end, and to finish its file.
 pub const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -37,7 +40,6 @@ enum Line {
     /// Still held, and nothing was said.
     Quiet,
     Stop,
-    Drop,
     /// Stewpot is gone.
     Gone,
 }
@@ -53,10 +55,15 @@ fn listen(wait: Duration) -> Line {
     let mut b = [0u8];
     // SAFETY: a buffer of the length given.
     match unsafe { libc::read(0, b.as_mut_ptr().cast(), 1) } {
-        1 if b[0] == STOP => Line::Stop,
-        1 => Line::Drop,
+        1 => Line::Stop,
         _ => Line::Gone,
     }
+}
+
+/// A signal to the recorder, all that it started, and this process.
+fn signal(s: libc::c_int) {
+    // SAFETY: no memory is involved, and `run` made sure that the group is our own.
+    unsafe { libc::kill(0, s) };
 }
 
 /// The recorder and all that it started.
@@ -67,39 +74,10 @@ struct Group {
 }
 
 impl Group {
-    /// The first one is only collected at the very end. Until then its number is not given to anybody else, so a
-    /// signal to the group reaches nobody else.
-    fn signal(&self, s: libc::c_int) {
-        // SAFETY: no memory is involved, and the group is ours, as above.
-        unsafe { libc::kill(-(self.child.id() as libc::pid_t), s) };
-    }
-
-    fn over(&self) -> bool {
-        // SAFETY: an all-zero siginfo is valid, and the pointers are to values that live here.
-        let ended = unsafe {
-            let mut i: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PID, self.child.id(), &raw mut i, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && i.si_signo == libc::SIGCHLD
-        };
+    fn over(&mut self) -> bool {
         let mut p = libc::pollfd { fd: self.held.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd.
-        ended && unsafe { libc::poll(&raw mut p, 1, 0) } > 0
-    }
-
-    fn end(mut self, mut line: Line) -> Line {
-        if line != Line::Drop {
-            self.signal(libc::SIGINT);
-            let until = Instant::now() + PATIENCE;
-            while !self.over() && line != Line::Drop && Instant::now() < until {
-                if line == Line::Gone {
-                    std::thread::sleep(Duration::from_millis(20));
-                } else if let l @ (Line::Drop | Line::Gone) = listen(Duration::from_millis(20)) {
-                    line = l;
-                }
-            }
-        }
-        self.signal(libc::SIGKILL);
-        let _ = self.child.wait();
-        line
+        !matches!(self.child.try_wait(), Ok(None)) && unsafe { libc::poll(&raw mut p, 1, 0) } > 0
     }
 }
 
@@ -108,44 +86,53 @@ fn run(args: Vec<OsString>) -> Option<i32> {
     let most = Duration::from_secs(args.next()?.to_str()?.parse().ok()?);
     let folder = args.next().filter(|f| !f.is_empty()).map(PathBuf::from);
     let program = args.next()?;
+    // Usually it leads its group already. No signal may ever reach another one.
+    // SAFETY: no memory is involved.
+    if unsafe { libc::setpgid(0, 0) != 0 && libc::getpgrp() != libc::getpid() } {
+        return None;
+    }
     for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
         // Not ignored: the recorder would inherit that.
         // SAFETY: the handler only stores a flag.
         unsafe { libc::signal(s, asked as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
-    let mut line = match start(&program, args.collect()) {
-        Ok(group) => {
+    let mut line = Line::Quiet;
+    match start(&program, args.collect()) {
+        Ok(mut group) => {
             let until = Instant::now() + most;
-            let mut line = Line::Quiet;
             while line == Line::Quiet && !group.over() && !ASKED.load(Ordering::SeqCst) && Instant::now() < until {
                 line = listen(Duration::from_millis(50));
             }
-            group.end(line)
+            signal(libc::SIGINT);
+            let until = Instant::now() + PATIENCE;
+            while !group.over() && Instant::now() < until {
+                if line == Line::Gone {
+                    std::thread::sleep(Duration::from_millis(20));
+                } else if listen(Duration::from_millis(20)) == Line::Gone {
+                    line = Line::Gone;
+                }
+            }
         }
         Err(e) => {
             let name = std::path::Path::new(&program).file_stem().unwrap_or_default().to_string_lossy().into_owned();
             eprintln!("{name} {NOT_STARTED}: {e}");
-            Line::Quiet
-        }
-    };
-    // Stewpot takes the end of the sound for the end of all of them, and only then reads the file.
-    if let Ok(nowhere) = std::fs::File::options().write(true).open("/dev/null") {
-        // SAFETY: valid descriptors, and nothing here writes to these two any more.
-        unsafe {
-            libc::dup2(nowhere.as_raw_fd(), 1);
-            libc::dup2(nowhere.as_raw_fd(), 2);
         }
     }
-    while matches!(line, Line::Quiet | Line::Stop) {
-        line = match listen(Duration::from_secs(60)) {
-            Line::Stop => Line::Quiet,
-            l => l,
-        };
+    // As long as Stewpot is there, it still reads the file, and removes it.
+    // SAFETY: one byte that lives here.
+    if line == Line::Gone || unsafe { libc::write(0, [DONE].as_ptr().cast(), 1) } == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::BrokenPipe {
+        if let Some(f) = folder {
+            // One that does not end can still write there.
+            for _ in 0..5 {
+                let _ = std::fs::remove_dir_all(&f);
+            }
+            // Otherwise the next start finds it by its lock.
+            if !f.exists() {
+                let _ = std::fs::remove_file(f.with_extension("lock"));
+            }
+        }
     }
-    if let Some(f) = folder {
-        let _ = std::fs::remove_dir_all(&f);
-        let _ = std::fs::remove_file(f.with_extension("lock"));
-    }
+    signal(libc::SIGKILL);
     Some(0)
 }
 
@@ -177,7 +164,7 @@ fn start(program: &OsString, args: Vec<OsString>) -> std::io::Result<Group> {
     // SAFETY: a valid descriptor. The recorder gets the other end only.
     unsafe { libc::fcntl(held.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
     let mut c = Command::new(program);
-    c.args(args).stdin(Stdio::null()).process_group(0);
+    c.args(args).stdin(Stdio::null());
     #[cfg(target_os = "linux")]
     // SAFETY: one system call that needs no memory and is safe after a fork.
     unsafe {

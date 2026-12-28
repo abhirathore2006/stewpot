@@ -234,6 +234,26 @@ test("a recording goes where the settings say, after a yes that names the place"
   const nameless = ownDictation({ ...PROGRAM, computer: undefined }); await nameless.press(); assert.ok(nameless.out.asked[0].includes('localhost')); nameless.D.drop();
 });
 
+test("after a recording that ended by itself, the press for done does nothing else", async () => {
+  const end = async (d = {}, more) => { const t = ownDictation({ ...PROGRAM, max_seconds: 1, ...d }, more); await t.press(); t.speak(1); await t.turn(); assert.ok(!t.D.on && t.out.shown.at(-1)[1] === 'The recording ended by itself.'); return t; };
+  const sends = await end();
+  assert.ok(sends.D.done() && !sends.D.done(), 'nothing is sent by the first press, and all is as usual after it');
+  assert.equal(sends.out.shown.at(-1)[0], null);
+  const mic = await end(); await mic.press(); assert.ok(!mic.D.on && mic.out.tracks === 0, 'the microphone stays off');
+  await mic.press(); assert.ok(mic.D.on); mic.D.drop();
+  const typed = await end(); typed.D.seen(); assert.ok(!typed.D.done());
+  // The words can still be on their way.
+  let answered = null;
+  const late = ownDictation({ ...PROGRAM, max_seconds: 1 }, { answer: () => new Promise((r) => { answered = r; }) });
+  await late.press(); late.speak(1); await late.turn();
+  assert.ok(late.D.done()); answered({ text: 'x' }); await late.turn(); assert.ok(!late.D.done());
+  const failed = await end({}, { answer: async () => { throw new Error('no'); } }); assert.ok(failed.D.done());
+  // Who ended it knows it.
+  const own = ownDictation(PROGRAM); await own.press(); own.speak(); await own.press(); assert.ok(!own.D.done());
+  const composer = readFileSync(new URL('../web/composer.js', import.meta.url), 'utf8');
+  assert.ok(/async function submit\(e\) \{[^}]*?if \(Dictation\.done\(\)\) return;/s.test(composer));
+});
+
 test("a recording that is thrown away is not sent, and its words go nowhere", async () => {
   const t = ownDictation(PROGRAM);
   await t.press(); t.speak(); t.D.drop(); await t.turn();

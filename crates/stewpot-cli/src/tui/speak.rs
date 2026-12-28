@@ -58,16 +58,28 @@ impl Speech {
 
     /// Stop to listen if the recording ended by itself, or has to: it is as long as one may be.
     pub fn look(&mut self) {
-        if self.recording.as_ref().is_some_and(|(r, _)| r.over()) {
+        if self.recording.as_mut().is_some_and(|(r, _)| r.over()) {
             self.heard_out();
+            if let Some(Speaking::Writing { alone, .. }) = &mut self.now {
+                *alone = true;
+            }
+        }
+    }
+
+    /// The user pressed a key since the recording ended by itself, so the next one is meant as it is.
+    pub fn seen(&mut self) {
+        match &mut self.now {
+            Some(Speaking::Writing { alone, .. }) => *alone = false,
+            Some(Speaking::Ended) => self.now = None,
+            _ => {}
         }
     }
 
     /// Stop to listen, and turn it into text while everything else goes on.
     pub fn heard_out(&mut self) {
-        let Some((recording, to)) = self.recording.take() else { return };
+        let Some((recording, to)) = self.recording.take() else { return self.seen() };
         self.count += 1;
-        self.now = Some(Speaking::Writing { since: Instant::now() });
+        self.now = Some(Speaking::Writing { since: Instant::now(), alone: false });
         let (n, done, backend) = (self.count, self.done.clone(), self.backend.clone());
         self.writing = Some(Writing(tokio::spawn(async move {
             let words = async {
@@ -88,7 +100,10 @@ impl Speech {
 
     /// Do what a key means while there is something to end. Returns whether it was meant for this.
     pub fn key(&mut self, k: &Key) -> bool {
-        let Some(does) = self.now.as_ref().and_then(|s| s.key(k)) else { return false };
+        let Some(does) = self.now.as_ref().and_then(|s| s.key(k)) else {
+            self.seen();
+            return false;
+        };
         match does {
             Some(Action::Hush) => self.stop(),
             Some(Action::HeardOut) => self.heard_out(),
@@ -144,7 +159,8 @@ impl Ui {
             if n != s.count {
                 return;
             }
-            (s.writing, s.now) = (None, None);
+            s.writing = None;
+            s.now = matches!(s.now, Some(Speaking::Writing { alone: true, .. })).then_some(Speaking::Ended);
         }
         match words {
             Ok(t) => self.app.said(&t),
