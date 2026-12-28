@@ -108,6 +108,12 @@ fn a_theme_that_cannot_be_read_is_refused() {
     // Of two pairs with the same names, the one that is further from what it needs is said.
     let e = why("name = \"x\"\nbase = \"dark\"\n[colors]\nground = \"#777777\"");
     assert!(e.contains("warning on ground has a contrast of 2.00, and 4.5 is needed"), "{e}");
+    // The side has three shades, and the one on which its text is least clear is said.
+    let t = parse(DUSK).unwrap();
+    let on = |s: &str| Theme { given: t.given.clone().into_iter().chain([("on_side".into(), hex(s).unwrap())]).collect(), ..t.clone() };
+    let (all, off) = (on("#808080").page(ThemeVision::Default), on("#808080").unreadable(ThemeVision::Default));
+    let said = off.iter().find(|p| (p.front, p.back) == ("on_side", "side")).unwrap().has;
+    assert!(said == contrast(all["on-rim"], all["side-on"]) && said < contrast(all["on-rim"], all["side-hover"]) && contrast(all["on-rim"], all["side-hover"]) < 4.5, "{said}");
     let e = why(&format!("{DUSK}border = \"#3a3352\"\n"));
     assert!(e.contains("border on ground has a contrast of 1.") && e.contains("and 3 is needed"), "{e}");
     // A button nobody sees, and a side that hides what waits there.
@@ -288,6 +294,8 @@ fn an_import_is_strict() {
     assert!(why(&new_format("").replace("\"dark\"", "\"dim\"")).contains("variant is dim"));
     assert!(why(&format!("{OLD}#{}", "x".repeat(MAX_BYTES as usize))).contains("larger"));
     // What a stranger wrote cannot end the comment or the text it is put in.
-    let i = import(&OLD.replace("Anna", "Anna\u{85}evil = 1").replace("Plum Orchard", "It's 'plum'")).unwrap();
+    let i = import(&OLD.replace("Anna", &format!("Anna\u{85}evil\u{202e}{}", "x".repeat(200))).replace("Plum Orchard", "It's 'plum'")).unwrap();
     assert_eq!(parse(&i.toml).unwrap().info.name, "It's 'plum'");
+    let first = i.toml.lines().next().unwrap();
+    assert!(first.contains("by Anna evil x") && !first.chars().any(hidden) && first.len() < 180, "{first}");
 }

@@ -55,7 +55,6 @@ pub fn import(text: &str) -> Result<Imported, Refused> {
     let all = lines(text)?;
     let of = |k: &str| all.get(k).map(String::as_str);
     let name = of("name").or(of("scheme")).unwrap_or_default().trim();
-    check_name(name)?;
     let mut base: BTreeMap<String, u32> = BTreeMap::new();
     for (k, v) in all.iter().filter(|(k, _)| k.starts_with("base")) {
         let Some(c) = hex(&format!("#{}", v.trim_start_matches('#'))) else { return bad(format!("{k} is {}, which is no color", shown(v, 40))) };
@@ -117,7 +116,7 @@ pub fn import(text: &str) -> Result<Imported, Refused> {
             out += &format!("{role} = \"#{c:06x}\"\n");
         }
     }
-    // What is written has to be a theme. This also says what is wrong when it could not be put right.
+    // What is written has to be a theme, with a name that is safe to show. This also says what is wrong when it could not be put right.
     parse(&out)?;
     Ok(Imported { id: id_of(name), toml: out, changed })
 }

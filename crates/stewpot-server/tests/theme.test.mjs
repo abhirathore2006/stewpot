@@ -161,7 +161,7 @@ test("a theme of the user's own is there at once and before the next page is", (
 test("only colours are set, whatever is kept", () => {
   const p = page({ kept: chosen({ ...DUSK, page: { ground: '#1e1a2b', surface: 'url(https://example.com)', hover: 'red', 'x;y': '#ffffff', code: '#FFF', quiet: 7 } }) });
   assert.deepEqual(p.style, { '--ground': '#1e1a2b', '--added': '#aaffcc' });
-  for (const own of ['null', '7', '{}', '{"id":"dusk"}', '{"id":"dusk","base":"x"}', '{"id":"dawn","base":"dark"}', '{"id":"dusk","base":"dark","visions":["default"]}']) {
+  for (const own of ['null', '7', '{}', '{"id":"dusk"}', '{"id":"dusk","base":"x"}', '{"id":"dawn","base":"dark","visions":["default"],"page":{"ground":"#1e1a2b"}}', '{"id":"dusk","base":"dark","visions":["default"]}']) {
     const q = page({ kept: { 'look.theme': '"dusk"', 'look.own': own } });
     assert.deepEqual([q.style, Object.keys(q.root.dataset)], [{}, ['theme', 'vision', 'text']], own);
   }
