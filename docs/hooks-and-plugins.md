@@ -550,12 +550,12 @@ stewpot plugin sign ./my-plugin --key ~/keys/plugins.key --new-key   # the first
 ```
 
 This writes `stewpot-plugin.sig` into the plugin: your public key, and an Ed25519 signature of the name, the version and the hash of the
-files. Sign again after each change. In a Git folder, files that Git does not know are named and nothing is signed, as nobody else would get
-them. Keep the key out of the plugin, and safe.
+files. Sign again after each change. In a Git folder, files that Git does not know, or that can be started in only one
+of the two, are named and nothing is signed, as others would get something else. Keep the key out of the plugin, and safe.
 
 A signature that does not fit is refused. The key of the first install counts from then on: an update that is signed with another key, or
 not at all, is refused until you accept it with `--new-publisher`. So is an older version with the same
-key until you accept that with `--older`, as somebody who took the repository over could bring back one with a known hole. **The first time, a signature says only that the files are what the owner of
+key, or other files with the same version, until you accept that with `--older`, as somebody who took the repository over could bring back one with a known hole. **The first time, a signature says only that the files are what the owner of
 that key signed, not who that is.** Compare the key with one that you got another way.
 
 ### What a plugin cannot bring

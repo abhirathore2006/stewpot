@@ -476,17 +476,25 @@ impl crate::Engine {
         Ok(public(&pair))
     }
 
-    /// The files of the plugin in a folder that are not in the index of its Git repository, so that others would
-    /// not get them. `None`: it is in none. Waits as the others do.
-    pub fn plugin_not_in_git(&self, dir: &Path) -> Result<Option<Vec<String>>, PluginError> {
+    /// The files of the plugin in a folder that are not in the index of its Git repository, or can be started in
+    /// only one of the two, and which it is. Others would get another plugin. `None`: it is in no repository. Waits
+    /// as the others do.
+    pub fn plugin_unlike_git(&self, dir: &Path) -> Result<Option<Vec<(String, &'static str)>>, PluginError> {
         let all = crate::plugins::files_of(dir)?;
         let dir = std::fs::canonicalize(dir).map_err(|e| err(e.to_string()))?;
         let Some(top) = dir.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()) else { return Ok(None) };
         let known = fetched::in_index(&self.inner, top).map_err(no)?;
         let below = dir.strip_prefix(top).unwrap_or(Path::new(""));
-        // Behind a link to a folder Git knows the link alone.
-        let is = |f: &Path| below.join(f).ancestors().any(|p| known.contains(p.as_os_str().as_encoded_bytes()));
-        Ok(Some(all.iter().filter(|f| *f != Path::new(SIGNATURE) && !is(f)).map(|f| f.display().to_string()).collect()))
+        let wrong = |f: &Path| match known.get(below.join(f).as_os_str().as_encoded_bytes()) {
+            // A link counts as what it leads to, which is there under its own name.
+            _ if dir.join(f).is_symlink() => None,
+            Some(starts) if cfg!(unix) && *starts != crate::plugins::starts(&dir.join(f)) => Some(if *starts { "can be started in Git and not here" } else { "can be started here and not in Git" }),
+            Some(_) => None,
+            // Behind a link to a folder Git knows the link alone.
+            None if below.join(f).ancestors().skip(1).any(|p| known.contains_key(p.as_os_str().as_encoded_bytes())) => None,
+            None => Some("not in Git"),
+        };
+        Ok(Some(all.iter().filter(|f| *f != Path::new(SIGNATURE)).filter_map(|f| Some((f.display().to_string(), wrong(f)?))).collect()))
     }
 
     /// The plugins that the project in a folder wants and the user does not have so. Only of a trusted one.

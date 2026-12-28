@@ -5,7 +5,7 @@
 //! - Git never checks it out, so no hook, filter or submodule of it counts. The files are read as objects.
 //! - What the server sends is limited, and so is what is taken from it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -164,11 +164,11 @@ fn stand_in(rt: &Runtime) -> Result<Temporary, RpcError> {
     Ok(at)
 }
 
-/// The names in the index of a repository on this computer.
-pub(crate) fn in_index(rt: &Runtime, top: &Path) -> Result<HashSet<Vec<u8>>, RpcError> {
+/// The names in the index of a repository on this computer, and whether each can be started.
+pub(crate) fn in_index(rt: &Runtime, top: &Path) -> Result<HashMap<Vec<u8>, bool>, RpcError> {
     let repo = Repo::open(rt, top, vec![], To::Index)?;
     repo.borrow_index()?;
-    Ok(repo.lines()?.into_iter().map(|l| l.name).collect())
+    Ok(repo.lines()?.into_iter().map(|l| (l.name, l.entry.0 == "100755")).collect())
 }
 
 /// What a tag, a branch or nothing names there now, without getting it.

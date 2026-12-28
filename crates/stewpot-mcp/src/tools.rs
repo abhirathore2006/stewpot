@@ -25,8 +25,6 @@ const MAX_DESCRIPTION: usize = 4096;
 pub const PAGE_TYPE: &str = "text/html;profile=mcp-app";
 /// Largest page taken from a server.
 const MAX_PAGE: usize = 4 * 1024 * 1024;
-/// Longest sanitized name segment.
-const MAX_SEGMENT: usize = 64;
 
 /// Tool annotations as the server sent them. Hints, never grants.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -117,16 +115,7 @@ impl RemoteTool {
 
 /// Make a name segment safe: ASCII letters, digits, `_` and `-` only, at most 64 bytes.
 pub fn sanitize(s: &str) -> String {
-    let out: String = s
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-        .take(MAX_SEGMENT)
-        .collect();
-    if out.is_empty() {
-        "_".into()
-    } else {
-        out
-    }
+    stewpot_core::tool::name_segment(s)
 }
 
 /// The namespaced tool name, `mcp.<server>.<tool>`.

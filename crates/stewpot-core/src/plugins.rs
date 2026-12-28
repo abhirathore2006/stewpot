@@ -472,7 +472,7 @@ fn tree_files(root: &Path) -> Result<Vec<PathBuf>, PluginError> {
 }
 
 /// Whether the owner of a file can start it. Windows does not say.
-fn starts(file: &Path) -> bool {
+pub(crate) fn starts(file: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -923,8 +923,11 @@ fn other_publisher(had: &PluginRecord, new: &PluginRecord) -> Option<String> {
 
 /// What there is to know when a signed plugin from a server is not surely newer than the installed one.
 fn older(had: &PluginRecord, new: &PluginRecord) -> Option<String> {
-    if new.origin.is_none() || had.publisher.is_none() || had.publisher != new.publisher || had.version == new.version {
+    if new.origin.is_none() || had.publisher.is_none() || had.publisher != new.publisher || had.hash == new.hash {
         return None;
+    }
+    if had.version == new.version {
+        return Some(format!("{} {:?} is installed with other files and the same version, so nobody can tell which of the two is older", had.name, had.version));
     }
     match newer(&new.version, &had.version) {
         Some(true) => None,
@@ -1104,12 +1107,13 @@ fn remove_all(p: &Path) -> std::io::Result<()> {
 /// must not fit one that a plugin gave the same name.
 /// Whether a server of a plugin can have this name. That of a required plugin takes the place of any other.
 fn free(out: &mut LoadedConfig, required: bool, name: &str, origin: &str) -> bool {
+    let same = |x: &Loaded| crate::tool::name_segment(&x.spec.name) == crate::tool::name_segment(name);
     if required {
-        out.mcp_servers.retain(|x| x.spec.name != name);
+        out.mcp_servers.retain(|x| !same(x));
         insist(out, ("mcp_servers", "mcp_server"), name, origin);
         return true;
     }
-    let taken = out.mcp_servers.iter().any(|x| x.spec.name == name);
+    let taken = out.mcp_servers.iter().any(same);
     if taken {
         out.skipped.push(item("mcp_server", name, origin, Some("a server with this name is already configured".into())));
     }
@@ -1270,6 +1274,7 @@ fn load_words(out: &mut LoadedConfig, (plugin, required): (&str, bool), (agents,
 /// says so.
 fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Path, data: &Path, env: &PlanEnv) -> Result<(), String> {
     let origin = format!("plugin:{}", rec.name);
+    let before = out.skipped.len();
     let (root_s, data_s) = (root.display().to_string(), data.display().to_string());
     let own = |s: &str| s.replace("${PLUGIN_ROOT}", &root_s).replace("${PLUGIN_DATA}", &data_s);
     let seal = Arc::new(Seal::new(root, &rec.hash));
@@ -1467,7 +1472,12 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
     }
     let skills = skill_dirs(&m.skills, root);
     load_words(out, (&rec.name, required), (m.agents, &m.deny, skills), root, env);
-    Ok(())
+    // Otherwise whoever clears a setting would take the guard out that the plugin is required for.
+    let guards = ["tool", "hook", "mcp_server", "guardrail", "check", "lsp_server", "program"];
+    match out.skipped[before..].iter().find(|i| required && i.origin == origin && guards.contains(&&*i.kind)) {
+        Some(i) => Err(format!("{} {}: {}", i.kind, i.name, i.note.as_deref().unwrap_or_default())),
+        None => Ok(()),
+    }
 }
 
 /// The plugins that are on and may be used, outside of a session: neither the user nor the administrator turned

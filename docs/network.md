@@ -155,7 +155,8 @@ must not get around the list, use `publisher` or `hash`.
 
 **`required_plugins`** are approved, load in every session, also in one of an SDK that names no configuration, and cannot be turned off or
 removed. Nor can anybody replace its servers and subagents, or turn off its servers, checks and
-language servers, not even with a switch for all of them such as `[flags] checks = false`. Its skills can, with `skills.disabled`. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
+language servers, not even with a switch for all of them such as `[flags] checks = false`.
+No session starts while one of these parts lacks a setting that it needs. Its skills can, with `skills.disabled`. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
 `plugins.disabled` in this file forbids plugins by name.
 
 ## What it does not do

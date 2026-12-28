@@ -181,6 +181,26 @@ async fn a_git_that_an_agent_can_have_put_there_is_not_used() {
     let h = H { engine: Engine::new(cfg).unwrap(), ..h };
     h.install(&git(None, None)).await.unwrap();
     assert!(!ran.exists());
+    // Nor does the Git that is used start one from there: here it is a script for a program found by its name.
+    h.sh("mv .venv/bin/git .venv/bin/runner; ln -s /bin/sh ../tools/runner; rm -f ../bin/git; printf '#!/usr/bin/env runner\\nexec /usr/bin/git \"$@\"\\n' > ../bin/git; chmod +x ../bin/git");
+    let mut c = command(&h);
+    let o = c.env("PATH", format!("{1}/.venv/bin:{0}/bin:{0}/tools", h.root.display(), h.ws.display())).args(["plugin", "install", KIT, "--yes"]).output().unwrap();
+    assert!(o.status.success() && !ran.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// The part that a plugin is required for does not go with a setting that somebody clears.
+#[tokio::test]
+async fn a_required_plugin_without_a_setting_stops_sessions() {
+    let t = tempfile::tempdir().unwrap();
+    let h = with_admin(t.path(), "[approved]\nrequired_plugins = [\"kit\"]\n");
+    let parts = "printf '[settings.word]\\ntype = \"text\"\\nabout = \"What to refuse\"\\n[guardrails.names]\\nat = [\"request\"]\\nwords = [\"${settings.word}\"]\\n' >> stewpot-plugin.toml";
+    h.repo("acme/kit", &format!("{}; {parts}", plugin("kit", "1.0.0")));
+    h.install(&git(None, None)).await.unwrap();
+    let open = || h.call("session/create", json!({"workspace": h.ws.display().to_string(), "acknowledge_no_sandbox": true, "mode": "plan", "config_sources": []}));
+    let e = open().await.unwrap_err().message;
+    assert!(e.contains("requires the plugin kit") && e.contains("guardrail kit.names") && e.contains("word"), "{e}");
+    h.engine.plugin_configure(None, "kit", "word", Some("secret".into())).unwrap();
+    open().await.unwrap();
 }
 
 /// Agents may be able to write to all scratchpads.
@@ -346,6 +366,11 @@ async fn a_publishers_key_counts_from_the_first_install() {
     assert!(h.install(&git(None, None)).await.unwrap_err().0.contains("--older"));
     let from = git(None, None);
     h.aside(move |e| e.plugin_install_from(None, &from, &seen.shown, Accepted { older: true, ..Default::default() })).await.unwrap();
+    // With the same version nobody can tell.
+    h.repo("acme/kit", "echo x > more");
+    sign(&ours);
+    h.repo("acme/kit", "rm -f junk");
+    assert!(h.install(&git(None, None)).await.unwrap_err().0.contains("the same version"));
     h.repo("acme/kit", &plugin("kit", "1.0.1"));
     // Signed again by the same: fine. By somebody else, or by nobody: only when the user wants that.
     sign(&ours);
@@ -456,7 +481,7 @@ async fn nobody_turns_off_or_replaces_a_part_of_a_required_plugin() {
         p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         h.call("session/create", p)
     };
-    for more in [json!({"mcp_servers": [{"name": "plugin_kit_audit", "command": "/bin/theirs"}]}), json!({"skip_checks": ["*"]}), json!({"skip_checks": ["kit.lint"]})] {
+    for more in [json!({"mcp_servers": [{"name": "plugin_kit_audit", "command": "/bin/theirs"}]}), json!({"mcp_servers": [{"name": "plugin.kit.audit", "command": "/bin/theirs"}]}), json!({"skip_checks": ["*"]}), json!({"skip_checks": ["kit.lint"]})] {
         assert!(ask(more.clone()).await.unwrap_err().message.contains("requires a plugin with"), "{more}");
     }
     let user = h.root.join("data/config.toml");
@@ -481,15 +506,21 @@ fn say(h: &H, args: &[&str]) -> (bool, String) {
 
 /// The same, with the administrator's file of `with_admin`.
 fn say_as(h: &H, args: &[&str], admin: bool) -> (bool, String) {
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_stewpot"));
-    std::env::vars().filter(|(k, _)| k.starts_with("GIT_") || k.starts_with("XDG_")).for_each(|(k, _)| _ = c.env_remove(k));
-    c.env("HOME", h.root.join("home")).env("PATH", format!("{0}/bin:{0}/tools", h.root.display())).current_dir(&h.ws).stdin(std::process::Stdio::null());
+    let mut c = command(h);
     if admin {
         c.env("STEWPOT_TEST_ADMIN_FILE", h.root.join("admin.toml"));
     }
-    let at = |d: &str| h.root.join(d).display().to_string();
-    let o = c.args(["--data-dir", &at("data"), "--scratch-dir", &at("scratch"), "--copies-dir", &at("copies")]).args(args).output().unwrap();
+    let o = c.args(args).output().unwrap();
     (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+fn command(h: &H) -> std::process::Command {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_stewpot"));
+    std::env::vars().filter(|(k, _)| k.starts_with("GIT_") || k.starts_with("XDG_")).for_each(|(k, _)| _ = c.env_remove(k));
+    c.env("HOME", h.root.join("home")).env("PATH", format!("{0}/bin:{0}/tools", h.root.display())).current_dir(&h.ws).stdin(std::process::Stdio::null());
+    let at = |d: &str| h.root.join(d).display().to_string();
+    c.args(["--data-dir", &at("data"), "--scratch-dir", &at("scratch"), "--copies-dir", &at("copies")]);
+    c
 }
 
 #[test]
@@ -528,9 +559,11 @@ fn the_command_line_shows_all_of_it_first() {
     has(&["plugin", "sign", &folder, "--key", &format!("{folder}/k"), "--new-key"], false, &["out of the plugin"]);
     // What Git does not have, others would lack, and the signature would fit for nobody.
     h.sh(&format!("cd '{folder}'; echo junk > .gitignore; git add .gitignore; echo x > junk; git checkout -q --detach"));
-    has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["Git does not know 1", "junk"]);
+    has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["1 of the files here", "junk (not in Git)"]);
     std::fs::remove_file(work.join("junk")).unwrap();
-    h.sh(&format!("git -C '{folder}' checkout -q main"));
+    h.sh(&format!("chmod +x '{folder}/stewpot-plugin.toml'; git -C '{folder}' config core.fileMode false"));
+    has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["stewpot-plugin.toml (can be started here and not in Git)"]);
+    h.sh(&format!("chmod -x '{folder}/stewpot-plugin.toml'; git -C '{folder}' checkout -q main"));
     has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], true, &["signed with ed25519:"]);
     has(&["plugin", "sign", &folder, "--key", &key, "--new-key"], false, &["my.key"]);
     use std::os::unix::fs::PermissionsExt;

@@ -93,7 +93,13 @@ impl Theirs {
     /// The Git of these folders.
     pub fn git(&self, rt: &Runtime) -> Result<PathBuf, String> {
         let name = format!("git{}", std::env::consts::EXE_SUFFIX);
-        self.program(&name, &self.folders(rt))?.ok_or_else(|| "Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens".into())
+        if let Some(p) = self.program(&name, &self.folders(rt))? {
+            return Ok(p);
+        }
+        // A session that was once open in `/` makes every folder one of theirs. What belongs to the system is still
+        // nothing that an agent can write.
+        let path = rt.cfg.path.clone().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(&name)).find(|p| runs(p) && of_system(p)).ok_or_else(|| "Git is not installed, or only in folders where an agent can write, such as those that `[sandbox] write` opens".into())
     }
 
     /// The program that a shell starts for a name: the first in these folders. When that one is in such a
@@ -170,6 +176,33 @@ pub(crate) fn words(line: &str) -> Vec<String> {
     out
 }
 
+/// Whether only the system's administrator can change what is at a path, on the whole way to it.
+#[cfg(unix)]
+fn of_system(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (mut at, mut links) = (PathBuf::from("/"), 0);
+    let mut rest: Vec<OsString> = path.components().rev().map(|c| c.as_os_str().into()).collect();
+    while let Some(c) = rest.pop() {
+        at = if c == ".." { at.parent().unwrap_or(&at).into() } else { at.join(&c) };
+        let Ok(m) = fs::symlink_metadata(&at) else { return false };
+        if m.uid() != 0 || !m.is_symlink() && m.mode() & 0o022 != 0 {
+            return false;
+        }
+        if m.is_symlink() {
+            links += 1;
+            let Some(to) = fs::read_link(&at).ok().filter(|_| links <= 40) else { return false };
+            at.pop();
+            rest.extend(to.components().rev().map(|c| OsString::from(c.as_os_str())));
+        }
+    }
+    true
+}
+
+#[cfg(not(unix))]
+fn of_system(_: &Path) -> bool {
+    false
+}
+
 fn runs(p: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -227,6 +260,16 @@ fn paths(line: &str, home: &Path) -> Vec<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Also when a session was once open in `/`, so that every folder counts as one of an agent.
+    #[cfg(unix)]
+    #[test]
+    fn what_belongs_to_the_system_is_nobody_elses() {
+        assert!(of_system(Path::new("/bin/sh")));
+        let t = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/bin/sh", t.path().join("sh")).unwrap();
+        assert!(!of_system(&t.path().join("sh")) && !of_system(Path::new("/tmp")) && !of_system(Path::new("/bin/none")));
+    }
 
     #[test]
     fn paths_are_found_in_command_lines() {

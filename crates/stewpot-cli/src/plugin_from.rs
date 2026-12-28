@@ -321,11 +321,11 @@ pub async fn sign(engine: &Engine, a: &SignArgs) -> Result<()> {
     ensure!(!real(key.parent().unwrap_or(&key)).starts_with(real(&folder)), "keep the key out of the plugin, as everybody who gets the plugin would get it");
     let dir = folder.clone();
     let must = "Whoever gets the plugin must get all the files that are here now, and no others.";
-    match aside(engine, move |e| e.plugin_not_in_git(&dir)).await {
+    match aside(engine, move |e| e.plugin_unlike_git(&dir)).await {
         Err(why) => println!("It is not known which files Git has: {why}. {must}"),
         Ok(Some(more)) if !more.is_empty() => {
-            let some = more.iter().take(8).map(|f| one_line(f)).collect::<Vec<_>>().join(", ");
-            bail!("not signed: Git does not know {} of the files here, and whoever gets the plugin from the repository would lack them: {some}. Add them with git add, or remove them", more.len());
+            let some = more.iter().take(8).map(|(f, why)| format!("{} ({why})", one_line(f))).collect::<Vec<_>>().join(", ");
+            bail!("not signed: {} of the files here are not the same in Git, so the signature would fit for nobody who gets the plugin from there: {some}. Use git add, or remove them", more.len());
         }
         Ok(Some(_)) => {}
         Ok(None) => println!("This is no Git folder. {must}"),
@@ -337,6 +337,6 @@ pub async fn sign(engine: &Engine, a: &SignArgs) -> Result<()> {
     }
     let secret = std::fs::read_to_string(&key).map_err(|e| anyhow!("{}: {e}", key.display()))?;
     let shown = aside(engine, move |e| e.plugin_sign(&folder, &secret)).await?;
-    println!("signed with {shown}\nSign it again after each change.");
+    println!("signed with {shown}\nSign it again after each change, with a higher version. With the same one, updates ask whether it may be older.");
     Ok(())
 }

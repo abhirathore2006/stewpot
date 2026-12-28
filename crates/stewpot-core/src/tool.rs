@@ -538,6 +538,12 @@ pub fn validate_input(schema: &Value, input: &Value) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// A part of a tool's name made safe: ASCII letters, digits, `_` and `-` only, at most 64 bytes.
+pub fn name_segment(s: &str) -> String {
+    let out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).take(64).collect();
+    if out.is_empty() { "_".into() } else { out }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

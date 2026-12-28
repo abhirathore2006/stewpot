@@ -281,6 +281,8 @@ pub(in crate::review) struct Repo<'r> {
     /// Where Git keeps and looks for objects.
     pub store: PathBuf,
     git: PathBuf,
+    /// Where that looks for programs.
+    path: String,
     rules: Vec<Rule>,
     /// `refs/heads/…`, and the commit it names, if there is one.
     pub branch: String,
@@ -363,13 +365,14 @@ impl<'r> Repo<'r> {
         // put there, in this project or in another.
         let theirs = Theirs::of(rt, &folder, &[&folder, &own, &common]);
         let git = theirs.git(rt).map_err(failed)?;
+        let path = Some(theirs.folders(rt)).filter(|p| !p.is_empty()).unwrap_or_else(|| git.parent().unwrap_or(Path::new("")).into());
         let tmp = rt.private_folder("commit").map_err(failed)?;
         let tmp = Temporary(fs::canonicalize(&tmp).map_err(failed)?);
         for d in ["objects", "refs", "info", "blobs"] {
             fs::create_dir(tmp.0.join(d)).map_err(failed)?;
         }
         let store = common.join("objects");
-        let mut repo = Repo { rt, folder, own, common, tmp, store, git, rules, branch: String::new(), head: None, settings: Settings(vec![]), author: Default::default(), committer: Default::default(), long: false };
+        let mut repo = Repo { rt, folder, own, common, tmp, store, git, path: path.to_string_lossy().into_owned(), rules, branch: String::new(), head: None, settings: Settings(vec![]), author: Default::default(), committer: Default::default(), long: false };
         repo.settings = repo.all_settings()?;
         if to == To::Commit {
             repo.settings.signs()?;
@@ -490,6 +493,8 @@ impl<'r> Repo<'r> {
         let tmp = &self.tmp.0;
         // Nothing of ours that Git listens to goes along.
         let mut env = allowlisted_env(&[]);
+        // It can start others by their names.
+        env.insert("PATH".into(), self.path.clone());
         let shown = |p: &Path| p.display().to_string();
         for k in ["HOME", "TMPDIR", "TMP", "TEMP"] {
             env.insert(k.into(), shown(tmp));
