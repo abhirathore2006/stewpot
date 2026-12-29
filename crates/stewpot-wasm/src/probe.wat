@@ -1,0 +1,50 @@
+;; For tests. For each folder it was given and each argument, one line: the folder, then `r` if it can open the
+;; path there for reading and `w` if for writing, and the path.
+(module
+  (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_prestat_get" (func $prestat (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $dir_name (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 60000) " \n-rw")
+  (func $say (param $at i32) (param $len i32)
+    (i32.store (i32.const 0) (local.get $at))
+    (i32.store (i32.const 4) (local.get $len))
+    (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8))))
+  (func $len (param $at i32) (result i32) (local $n i32)
+    (block $done (loop $more
+      (br_if $done (i32.eqz (i32.load8_u (i32.add (local.get $at) (local.get $n)))))
+      (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br $more)))
+    (local.get $n))
+  ;; Whether `path` opens in the folder `fd` with these rights, following links.
+  (func $can (param $fd i32) (param $path i32) (param $rights i64) (result i32)
+    (i32.eqz (call $open (local.get $fd) (i32.const 1) (local.get $path) (call $len (local.get $path))
+      (i32.const 0) (local.get $rights) (i64.const 0) (i32.const 0) (i32.const 12))))
+  (func (export "_start") (local $fd i32) (local $i i32) (local $path i32) (local $name i32)
+    (drop (call $args_sizes (i32.const 16) (i32.const 20)))
+    (drop (call $args_get (i32.const 1024) (i32.const 8192)))
+    (local.set $fd (i32.const 3))
+    (block $end (loop $folders
+      (br_if $end (call $prestat (local.get $fd) (i32.const 24)))
+      (local.set $name (i32.load (i32.const 28)))
+      (drop (call $dir_name (local.get $fd) (i32.const 50000) (local.get $name)))
+      (local.set $i (i32.const 1))
+      (block $next (loop $paths
+        (br_if $next (i32.ge_u (local.get $i) (i32.load (i32.const 16))))
+        (local.set $path (i32.load (i32.add (i32.const 1024) (i32.mul (local.get $i) (i32.const 4)))))
+        (call $say (i32.const 50000) (local.get $name))
+        (call $say (i32.const 60000) (i32.const 1))
+        ;; fd_read is right 2, fd_write is right 64.
+        (call $say (select (i32.const 60003) (i32.const 60002) (call $can (local.get $fd) (local.get $path) (i64.const 2))) (i32.const 1))
+        (call $say (select (i32.const 60004) (i32.const 60002) (call $can (local.get $fd) (local.get $path) (i64.const 64))) (i32.const 1))
+        (call $say (i32.const 60000) (i32.const 1))
+        (call $say (local.get $path) (call $len (local.get $path)))
+        (call $say (i32.const 60001) (i32.const 1))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $paths)))
+      (local.set $fd (i32.add (local.get $fd) (i32.const 1)))
+      ;; Folders come first. What was opened above is behind them.
+      (br $folders)))))

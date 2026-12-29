@@ -19,6 +19,7 @@ use stewpot_policy as policy;
 use stewpot_protocol::{McpServerSpec, SandboxGrant};
 
 use crate::sandbox::{CommandSpec, NetworkAccess, Refused, ResourceLimits, Sandbox, SandboxError, SandboxProfile};
+use crate::wasm::{Folder, Wasm};
 
 /// `[[sandbox.allow]]`: what a server or hook from somewhere else may use.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,13 +253,16 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
         grant.write.extend(a.write.iter().cloned());
         grant.off |= a.off;
     }
+    if crate::wasm::is(&p.command) {
+        (grant.off, grant.network) = (false, vec![]);
+    }
     let mut shared = p.shared.clone();
     shared.extend(allow.iter().filter(|a| a.from == place).flat_map(|a| a.write.iter().cloned()));
     let mut secrets = p.secrets.clone();
     secrets.iter_mut().for_each(|r| r.hosts.retain(|(h, _)| crate::plugins::host_within(h, &grant.network)));
     secrets.retain(|r| !r.hosts.is_empty());
     let setting = format!("[[sandbox.allow]]\nfrom = {}\n{} = {}", quoted(&place), p.what, quoted(&p.name));
-    if !grant.off && outside(&grant, around) {
+    if !grant.off && !crate::wasm::is(&p.command) && outside(&grant, around) {
         return Err(format!("programs of a plugin only run in a sandbox, and there is none here. To run this one without, if you trust it with everything you can do, write in config.toml:\n\n{setting}\noff = true"));
     }
     let called = match p.what {
@@ -429,6 +433,8 @@ pub struct Confined {
     closed: Vec<PathBuf>,
     /// Given by the user, but a link that others control leads elsewhere.
     astray: Vec<String>,
+    /// It is WebAssembly.
+    wasm: Option<Wasm>,
 }
 
 /// What an external agent needs besides what its entry in the config says.
@@ -786,10 +792,14 @@ pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRu
 }
 
 /// `shared`: for a part of a plugin, see [`Part::shared`].
-fn confined(around: &Around, grant: SandboxGrant, server: &Loaded, shared: Option<&[String]>) -> ServerRun {
+fn confined(around: &Around, mut grant: SandboxGrant, server: &Loaded, shared: Option<&[String]>) -> ServerRun {
     let (spec, from) = (&server.spec, &server.from);
+    let is_wasm = spec.command.as_deref().is_some_and(crate::wasm::is);
+    if is_wasm {
+        (grant.off, grant.network) = (false, vec![]);
+    }
     let (limits, seal) = (ResourceLimits { cpu_secs: None, ..around.limits.clone() }, server.seal.clone());
-    if outside(&grant, around) {
+    if !is_wasm && outside(&grant, around) {
         return ServerRun { sandbox: None, limits, seal, signed: None };
     }
     // Only what the user or the administrator wrote opens anything. A client that may bring a server can
@@ -842,6 +852,10 @@ fn confined(around: &Around, grant: SandboxGrant, server: &Loaded, shared: Optio
         profile.read_roots.extend(std::fs::canonicalize("/etc/resolv.conf"));
     }
     profile.limits = limits.clone();
+    let wasm = is_wasm.then(|| {
+        let folders = server.own.iter().filter(|o| !o.1 || !o.0.is_symlink()).map(|(p, write)| (p.clone(), *write)).collect();
+        wasm(around, &grant, folders, &mut profile, (&ground, own_home.join("compiled")))
+    });
     ServerRun {
         sandbox: Some(Confined {
             backend: around.sandbox.clone(),
@@ -857,11 +871,37 @@ fn confined(around: &Around, grant: SandboxGrant, server: &Loaded, shared: Optio
             links: vec![],
             closed,
             astray,
+            wasm,
         }),
         limits,
         seal,
         signed: None,
     }
+}
+
+/// What a WebAssembly program gets, which is only what `profile` opens too.
+fn wasm(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, bool)>, profile: &mut SandboxProfile, (ground, cache): (&Ground, PathBuf)) -> Wasm {
+    let alone = !around.sandbox.is_enforcing();
+    // Rules that close single files are held by the sandbox alone.
+    let asks = !grant.read.is_empty() || !grant.write.is_empty();
+    let mut refused = (alone && asks).then(|| "a WebAssembly program that asks for files of yours only runs in a sandbox, and there is none here".to_string());
+    let name = |p: &Path| p.display().to_string();
+    let mut folders: Vec<_> = own.into_iter().map(|(p, write)| Folder { name: name(&p), at: crate::paths::normalize(&p), write }).collect();
+    for (list, write) in [(&grant.read, false), (&grant.write, true)] {
+        for given in list.iter().filter_map(|w| place(w, around.home)) {
+            // Where nothing is listed as readable, everything is that no rule closes.
+            let (open, all) = if write { (&profile.write_roots, false) } else { (&profile.read_roots, profile.read_roots.is_empty()) };
+            let Some(at) = ground.real(&given).filter(|p| all || open.contains(p)) else { continue };
+            if at.is_file() {
+                refused = Some(format!("a WebAssembly program can be given folders, and {} is a file", given.display()));
+            }
+            folders.push(Folder { name: name(&given), at, write });
+        }
+    }
+    if !profile.read_roots.is_empty() {
+        profile.read_roots.extend(crate::wasm::runner().map(|r| crate::paths::normalize(r)));
+    }
+    Wasm { folders, cache, alone, refused }
 }
 
 /// How an external agent is started (ADP-12): as a server of the user's, in the session's folder.
@@ -974,16 +1014,35 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
         return Ok(c);
     }
     let from = &h.extra.from;
-    let grant = granted(allow, from, None, Some(&h.name), h.sandbox.as_ref());
-    if outside(&grant, around) {
+    let mut grant = granted(allow, from, None, Some(&h.name), h.sandbox.as_ref());
+    let is_wasm = h.is_wasm();
+    if !is_wasm && outside(&grant, around) {
         return Ok(None);
     }
-    let (mut p, astray) = widened(around, &grant, h.extra.own.clone(), command);
+    let mut own = h.extra.own.clone();
+    let own_home = own_home(around.data_dir, around.owner, from, &format!("hook_{}", h.name));
+    if is_wasm {
+        // A hook of the user's is for every project, so it cannot name the folder.
+        let there = |f: &mut String| {
+            if let Some(rest) = f.strip_prefix("workspace").filter(|r| r.is_empty() || r.starts_with('/')) {
+                *f = format!("{}{rest}", around.workspace.display());
+            }
+        };
+        grant.read.iter_mut().chain(&mut grant.write).for_each(there);
+        (grant.off, grant.network) = (false, vec![]);
+        own.push((own_home.clone(), true));
+    }
+    let (mut p, astray) = widened(around, &grant, own, command);
     p.limits = around.limits.clone();
+    let wasm = is_wasm.then(|| {
+        p.network = NetworkAccess::None;
+        let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]);
+        wasm(around, &grant, h.extra.own.clone(), &mut p, (&Ground::new(around.home, theirs), own_home.join("compiled")))
+    });
     Ok(Some(Confined {
         backend: around.sandbox.clone(),
         profile: p,
-        home: None,
+        home: wasm.is_some().then_some(own_home),
         cwd: None,
         setting: match from {
             Whose::User => "# with the hook, in [[hooks]]\n".to_string(),
@@ -995,6 +1054,7 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
         links: vec![],
         closed: vec![],
         astray,
+        wasm,
     }))
 }
 
@@ -1178,6 +1238,12 @@ impl Confined {
         }
         if let Some(d) = &self.cwd {
             cmd.cwd = d.clone();
+        }
+        if let Some(w) = &self.wasm {
+            cmd = w.wrap(cmd)?;
+            if w.alone {
+                return Ok(cmd);
+            }
         }
         self.backend.wrap(cmd, &self.profile)
     }
@@ -1485,6 +1551,43 @@ mod tests {
         // What a tool of the same name got is not the agent's.
         let got = part(&around, &[allow("tool", "network = ['a.test']")], &p, None).unwrap().sandbox.unwrap();
         assert!(!format!("{:?}", got.profile.network).contains("a.test"));
+    }
+
+    /// A WebAssembly program is held by what runs it, so it needs no sandbox unless rules for single files count (CLD-57).
+    #[test]
+    fn webassembly_gets_folders_by_name_and_never_the_network() {
+        crate::wasm::run_with("/bin/runner".into());
+        let h = Home::new();
+        h.put("docs/a", "");
+        h.put("proj/x", "");
+        h.put("r/part.wasm", "");
+        h.put("d/x", "");
+        let (data, proj) = (h.root.join("data"), h.root.join("proj"));
+        let (inside, none): (Arc<dyn Sandbox>, Arc<dyn Sandbox>) = (Arc::new(Passes), Arc::new(crate::sandbox::NoSandbox));
+        let at = |sandbox, read: &[&str], allow: &[AllowToml]| {
+            let around = Around { sandbox, home: &h.root, data_dir: &data, owner: "me", workspace: &proj, deny: &[], limits: ResourceLimits::default() };
+            let grant = SandboxGrant { read: read.iter().map(|r| r.to_string()).collect(), ..Default::default() };
+            let command = h.at("r/part.wasm");
+            let p = Part { plugin: "p".into(), what: "tool", name: "a".into(), command: command.clone(), grant, project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+            let c = part(&around, allow, &p, None).unwrap().sandbox.expect("never outside");
+            assert_eq!(*c.network(), NetworkAccess::None);
+            let env = [("PATH", "/bin"), ("HOME", "/home"), ("GIVEN", "x")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            let cmd = c.wrap(CommandSpec { program: command.clone(), args: vec!["one".into()], cwd: h.root.join("d"), env, stdin: None }, &Default::default())?;
+            assert_eq!((cmd.program.as_str(), cmd.args[0].as_str(), &cmd.args[2..]), ("/bin/runner", crate::wasm::WORD, &[command, "one".to_string()][..]));
+            Ok::<_, SandboxError>(serde_json::from_str::<crate::wasm::Job>(&cmd.args[1]).unwrap())
+        };
+        let all: Vec<AllowToml> = vec![toml::from_str("from = 'plugin:p'\ntool = 'a'\noff = true\nnetwork = ['*']\nread = ['~/docs']").unwrap()];
+        let names = |j: &crate::wasm::Job| j.folders.iter().map(|f| (f.name.replace(&h.at(""), ""), f.write)).collect::<Vec<_>>();
+        let own = [("r".to_string(), false), ("d".to_string(), true)];
+        let job = at(&inside, &[], &[]).unwrap();
+        assert_eq!(names(&job)[..2], own);
+        assert!(names(&job)[2..].iter().all(|(n, _)| n == "."), "{job:?}");
+        // `PATH` and `HOME` are the user's; its own folders have variables.
+        assert_eq!(job.env, ["GIVEN", "PLUGIN_DATA", "PLUGIN_ROOT"]);
+        assert!(names(&at(&inside, &[], &all).unwrap()).contains(&("docs".into(), false)));
+        assert_eq!(names(&at(&none, &[], &[]).unwrap())[..2], own);
+        assert!(at(&none, &["~/docs"], &[]).unwrap_err().0.contains("only runs in a sandbox"));
+        assert!(at(&inside, &["~/docs/a"], &[]).unwrap_err().0.contains("is a file"));
     }
 
     /// The server can write `notes`, so it can put a link in place of what is in it, and then crash.

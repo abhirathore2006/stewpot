@@ -424,6 +424,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
         // Portable commands are used as they are; only their arguments were expanded, when loaded.
         Some(args) if hook.extra.portable => (hook.command.clone(), args.clone()),
         Some(args) => (fill(&hook.command), args.iter().map(|a| fill(a)).collect()),
+        None if hook.is_wasm() => (fill(&hook.command), vec![]),
         None if cfg!(windows) => ("cmd".to_string(), vec!["/C".to_string(), fill(&hook.command)]),
         None => ("/bin/sh".to_string(), vec!["-c".to_string(), hook.command.clone()]),
     };

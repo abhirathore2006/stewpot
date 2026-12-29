@@ -610,7 +610,7 @@ impl ManifestV2 {
                 crate::programs::check_tool(key, t).map_err(at)?;
                 continue;
             }
-            self.program(t.command.first()).map_err(at)?;
+            self.program(t.command.first()).and_then(|()| no_network(t.command.first(), &t.permissions)).map_err(at)?;
             t.command.iter().try_for_each(|a| self.fits(a, false)).map_err(at)?;
             // As it will be with values. No value has braces of its own that count.
             let folders = |s: &str| crate::plugins::OWN_VARS.iter().fold(s.to_string(), |s, v| s.replace(&format!("${{{v}}}"), "/x"));
@@ -630,7 +630,7 @@ impl ManifestV2 {
                 self.served(h.command.is_empty() && h.args.is_empty(), &h.permissions).map_err(at)?;
                 continue;
             }
-            self.program(Some(&h.command)).map_err(at)?;
+            self.program(Some(&h.command)).and_then(|()| no_network(Some(&h.command), &h.permissions)).map_err(at)?;
             h.args.iter().try_for_each(|a| self.fits(a, false)).map_err(at)?;
         }
         for (name, s) in &self.mcp_servers {
@@ -639,7 +639,7 @@ impl ManifestV2 {
                 return Err(at("its name must use lowercase letters, digits, - and _".into()));
             }
             match (&s.command, &s.url) {
-                (Some(c), None) => self.program(Some(c)).map_err(at)?,
+                (Some(c), None) => self.program(Some(c)).and_then(|()| no_network(Some(c), &s.permissions)).map_err(at)?,
                 (None, Some(u)) => {
                     self.fits(u, true).map_err(at)?;
                     let sample = self.settings.keys().fold(u.clone(), |s, k| s.replace(&format!("${{settings.{k}}}"), "host.example"));
@@ -723,6 +723,9 @@ impl ManifestV2 {
             match (&a.command, &a.url) {
                 (Some(c), None) => {
                     self.run((c, &a.args), &a.permissions).and_then(|()| self.vars(&a.env)).map_err(at)?;
+                    if crate::wasm::is(c) {
+                        return Err(at("it is WebAssembly, which cannot reach a model or start programs".into()));
+                    }
                     if a.permissions.read.iter().chain(&a.permissions.write).any(|f| f == "workspace" || f.starts_with("workspace/")) {
                         return Err(at("it works in the project of its session, so its permissions do not name workspace".into()));
                     }
@@ -843,6 +846,7 @@ impl ManifestV2 {
     fn run(&self, (command, args): (&String, &[String]), p: &Permissions) -> Result<(), String> {
         self.permissions(p)?;
         self.program(Some(command))?;
+        no_network(Some(command), p)?;
         args.iter().try_for_each(|a| self.fits(a, false))
     }
 
@@ -968,6 +972,14 @@ impl ManifestV2 {
 const SERVED: &str = "its program does that";
 
 /// The name of a part that is known by the plugin's name, a period and its own.
+/// A WebAssembly program has no network, and one that asked for it would wait for something that never comes.
+fn no_network(command: Option<&String>, p: &Permissions) -> Result<(), String> {
+    match command.is_some_and(|c| crate::wasm::is(c)) && !p.network.is_empty() {
+        true => Err("it is WebAssembly, which has no network; leave network out of its permissions".into()),
+        false => Ok(()),
+    }
+}
+
 fn own_name(name: &str) -> Result<(), String> {
     if valid_name(name) && name.len() <= 40 { Ok(()) } else { Err("its name must use lowercase letters, digits, - and _, at most 40".into()) }
 }

@@ -24,6 +24,7 @@ stewpot-net.workspace = true
 stewpot-sandbox.workspace = true
 stewpot-server.workspace = true
 stewpot-storage.workspace = true
+stewpot-wasm.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 async-trait.workspace = true
@@ -54,4 +55,5 @@ stewpot-core = { workspace = true, features = ["test-seam"] }
 tempfile.workspace = true
 serde_json.workspace = true
 vt100 = "0.15"
+wat.workspace = true
 rcgen.workspace = true

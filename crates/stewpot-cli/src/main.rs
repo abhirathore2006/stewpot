@@ -836,6 +836,12 @@ fn stop_when_nobody_reads() {
 }
 
 fn start() -> std::process::ExitCode {
+    if let Some(code) = stewpot_wasm::main() {
+        std::process::exit(code);
+    }
+    if let Ok(me) = std::env::current_exe() {
+        stewpot_core::wasm::run_with(me);
+    }
     let cli = Cli::try_parse().unwrap_or_else(|e| {
         // An update may have dropped an option that an installed service still has. Nobody sees
         // its terminal, so the log is where to say so.

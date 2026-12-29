@@ -60,6 +60,13 @@ pub struct HookDef {
     pub extra: crate::hooks::HookExtra,
 }
 
+impl HookDef {
+    /// Whether it is a WebAssembly program, and not a line for a shell that has one in it.
+    pub(crate) fn is_wasm(&self) -> bool {
+        crate::wasm::is(&self.command) && (self.args.is_some() || !self.command.contains(char::is_whitespace))
+    }
+}
+
 /// Sandbox settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

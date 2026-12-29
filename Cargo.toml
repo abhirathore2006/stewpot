@@ -23,6 +23,7 @@ stewpot-mcp = { path = "crates/stewpot-mcp", version = "=0.1.0" }
 stewpot-net = { path = "crates/stewpot-net", version = "=0.1.0" }
 stewpot-media = { path = "crates/stewpot-media", version = "=0.1.0" }
 stewpot-storage = { path = "crates/stewpot-storage", version = "=0.1.0" }
+stewpot-wasm = { path = "crates/stewpot-wasm", version = "=0.1.0" }
 stewpot-cli = { path = "crates/stewpot-cli", version = "=0.1.0" }
 stewpot-adapters = { path = "crates/stewpot-adapters", version = "=0.1.0" }
 stewpot = { path = "crates/stewpot", version = "=0.1.0" }
@@ -58,6 +59,7 @@ similar = "2"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
+wat = "1"
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
