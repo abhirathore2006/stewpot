@@ -270,7 +270,7 @@ mod tests {
     /// A client that writes down how it was started, and then does as `run` says.
     fn client(dir: &Path, run: &str) -> ContainerSandbox {
         let file = dir.join("client");
-        std::fs::write(&file, format!("#!/bin/sh\nd={}\nif [ \"$1\" = rm ]; then env > \"$d/rm-env\"; echo \"$3\" >> \"$d/removed\"; exit; fi\nprintf '%s\\n' \"$@\" > \"$d/args\"; cat /dev/fd/9 > \"$d/vars\"; env > \"$d/env\"\n{run}\n", dir.display())).unwrap();
+        std::fs::write(&file, format!("#!/bin/sh\nd={}\nif [ \"$1\" = rm ]; then env > \"$d/rm-env-$3\"; echo \"$3\" >> \"$d/removed\"; exit; fi\nprintf '%s\\n' \"$@\" > \"$d/args\"; cat /dev/fd/9 > \"$d/vars\"; env > \"$d/env\"\n{run}\n", dir.display())).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         ContainerSandbox::untried(Container { image: "debian:stable".into(), program: Some(file.display().to_string()), runtime: Some("runsc".into()) }).unwrap()
     }
@@ -400,7 +400,7 @@ mod tests {
         for _ in 0..100 {
             if removed() {
                 // The watch runs as long as the command, and anybody could look at its variables.
-                let env = std::fs::read_to_string(tool.join("rm-env")).unwrap();
+                let env = std::fs::read_to_string(tool.join(format!("rm-env-{name}"))).unwrap();
                 assert!(env.contains("PATH") && !env.contains("TOKEN"), "{env}");
                 return;
             }

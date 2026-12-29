@@ -44,14 +44,16 @@ impl Due {
     }
 }
 
+/// The clock that nobody sets and that counts the time asleep.
+#[cfg(target_os = "linux")]
+const CLOCK: rustix::time::ClockId = rustix::time::ClockId::Boottime;
+#[cfg(all(unix, not(target_os = "linux")))]
+const CLOCK: rustix::time::ClockId = rustix::time::ClockId::Monotonic;
+
 /// Time since the computer started, with the time it slept, which `Instant` leaves out on Linux and macOS.
 #[cfg(unix)]
 fn since_start() -> Duration {
-    #[cfg(target_os = "linux")]
-    let clock = rustix::time::ClockId::Boottime;
-    #[cfg(not(target_os = "linux"))]
-    let clock = rustix::time::ClockId::Monotonic;
-    Duration::try_from(rustix::time::clock_gettime(clock)).unwrap_or_default()
+    Duration::try_from(rustix::time::clock_gettime(CLOCK)).unwrap_or_default()
 }
 
 #[cfg(not(unix))]
@@ -308,5 +310,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let gone = since_start() - a;
         assert!(gone >= Duration::from_millis(20) && gone < Duration::from_secs(20), "{gone:?}");
+        // No test can put the computer to sleep. The one called monotonic stands still then on Linux, and goes on on macOS.
+        #[cfg(unix)]
+        assert_eq!(format!("{CLOCK:?}"), if cfg!(target_os = "linux") { "Boottime" } else { "Monotonic" });
     }
 }

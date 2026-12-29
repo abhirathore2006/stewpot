@@ -1000,3 +1000,27 @@ async fn a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown
     assert_eq!(ask(all[4].clone()).await.0, 200);
     assert_eq!(call(&mut ws, "plugin/list", json!({})).await["result"]["plugins"], json!([]));
 }
+
+/// WEB-5: a button that calls a method is behind the right to call it, and not behind another one.
+#[test]
+fn what_needs_a_right_is_offered_with_it() {
+    // These only look something up, and leave it out when it is refused. A ticket is shown by tickets.js, which asks for the right.
+    let looked_up = [("/code.js", "approval/preview"), ("/link.js", "model/list"), ("/trace.js", "telemetry/get"), ("/composer.js", "file/find")];
+    let mut found = 0;
+    for (path, text) in SCRIPTS {
+        for m in stewpot_protocol::METHODS {
+            let Some(scope) = m.scope.filter(|s| *s != stewpot_protocol::Scope::ReadEvents) else { continue };
+            if !text.contains(&format!("'{}'", m.name)) || looked_up.contains(&(path, m.name)) {
+                continue;
+            }
+            found += 1;
+            let right = format!("may({})", json!(scope).to_string().replace('"', "'"));
+            assert!(text.contains(&right), "{path} calls {} and never asks {right}", m.name);
+            // A button for it on one line.
+            for line in text.lines().filter(|l| l.contains(&format!("call('{}'", m.name)) && l.contains(" && button(") && l.contains("may('")) {
+                assert!(line.contains(&right), "{path}, {}: {line}", m.name);
+            }
+        }
+    }
+    assert!(found > 50, "{found}");
+}

@@ -888,18 +888,15 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         })
         .cloned()
         .collect();
+    // One that names no host reaches none. Only the commands of the agent reach what the settings open (SBX-3), and what
+    // the user made a tool of says itself what it needs.
     let network = if decl.network.is_empty() {
-        if cfg.network.is_empty() {
+        if cfg.network.is_empty() || spec.kind != ToolKind::Builtin || !decl.exec.allowed {
             NetworkAccess::None
         } else if cfg.network.iter().any(|h| h == "*") {
             NetworkAccess::Any
         } else {
-            // Shell commands may reach the configured allowlist (SBX-3).
-            if spec.capabilities.exec.allowed {
-                NetworkAccess::Hosts(cfg.network.clone())
-            } else {
-                NetworkAccess::None
-            }
+            NetworkAccess::Hosts(cfg.network.clone())
         }
     } else if allowed_hosts.iter().any(|h| h == "*") {
         NetworkAccess::Any
@@ -1685,14 +1682,15 @@ mod tests {
     fn a_call_gets_no_more_than_its_tool_declares() {
         let env = PlanEnv { workspace: "/ws".into(), scratch: "/scratch".into(), shared: Default::default(), home: "/home".into(), project: None };
         let cfg = LoadedConfig { network: vec!["a.example".into(), "b.example".into()], write_roots: vec!["/more".into()], ..Default::default() };
-        let of = |cfg: &LoadedConfig, writes: &[&str], network: &[&str], exec: bool| {
+        let of_kind = |kind: ToolKind, cfg: &LoadedConfig, writes: &[&str], network: &[&str], exec: bool| {
             let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
             let capabilities = CapabilityDecl { fs_read: vec!["*".into()], fs_write: words(writes), network: words(network), exec: ExecDecl { allowed: exec, ..Default::default() }, effect: stewpot_protocol::Effect::Mutating, idempotent: false, parallel: false, long_running: false, secrets: vec![], timeout_ms: Some(1500), max_output: Some(99) };
-            let spec = ToolSpec { name: "t".into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, capabilities, role: None, kind: ToolKind::Builtin };
+            let spec = ToolSpec { name: "t".into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, capabilities, role: None, kind };
             let p = profile(cfg, &env, &[], vec![], &spec);
             assert_eq!((p.limits.wall.as_millis(), p.limits.max_output), (1500, 99));
             (p.write_roots.iter().map(|w| crate::paths::to_policy_path(w)).collect::<Vec<_>>().join(" "), p.network)
         };
+        let of = |cfg: &LoadedConfig, writes: &[&str], network: &[&str], exec: bool| of_kind(ToolKind::Builtin, cfg, writes, network, exec);
         let hosts = |h: &[&str]| NetworkAccess::Hosts(h.iter().map(|h| h.to_string()).collect());
         // One that only reads writes nowhere and reaches nothing, whatever the settings open.
         assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
@@ -1701,6 +1699,11 @@ mod tests {
         // Of the hosts it names, those that the settings open. A command can reach all of these.
         assert_eq!(of(&cfg, &[], &["a.example", "c.example"], false).1, hosts(&["a.example"]));
         assert_eq!(of(&cfg, &[], &[], true).1, hosts(&["a.example", "b.example"]));
+        let open = LoadedConfig { network: vec!["*".into()], ..Default::default() };
+        assert_eq!((of(&open, &[], &[], false).1, of(&open, &[], &[], true).1), (NetworkAccess::None, NetworkAccess::Any));
+        for cfg in [&open, &cfg] {
+            assert_eq!(of_kind(ToolKind::Command, cfg, &[], &[], true).1, NetworkAccess::None, "a tool made of a command says what it needs");
+        }
         assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), ("/ws".into(), hosts(&[])));
     }
 }

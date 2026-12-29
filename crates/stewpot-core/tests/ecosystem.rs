@@ -281,6 +281,19 @@ async fn shared_skills_are_found_up_to_the_top_of_the_repository() {
     assert!(!sys.contains("The farther one") && !sys.contains("Above the repository"), "{sys}");
 }
 
+/// SCR-10: a file in the scratchpad is not in the context until the agent reads it.
+#[tokio::test]
+async fn a_scratch_file_is_not_in_the_context_until_it_is_read() {
+    let model = Scripted::new(vec![call("c1", "core__read", json!({"path": "README.md"})), call("c2", "core__read", json!({"path": "scratch:plan.md"})), Message::assistant_text("ok")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    std::fs::write(h._dir.path().join("scratch").join(&id).join("plan.md"), "plums and pears").unwrap();
+    h.turn(&id, "hi", None).await;
+    let seen = model.seen.lock().unwrap();
+    let knows: Vec<_> = seen.iter().map(|r| r.system.contains("plums") || serde_json::to_string(&r.messages).unwrap().contains("plums")).collect();
+    assert_eq!(knows, [false, false, true]);
+}
+
 /// FLG-12: a feature is turned off for new sessions while Stewpot runs.
 #[tokio::test]
 async fn a_feature_is_turned_off_without_a_restart() {

@@ -22,7 +22,11 @@ fn it_does_nothing_but_decide() {
         assert!(path.extension().is_some_and(|e| e == "rs"), "look into {} too", path.display());
         let text = code(&std::fs::read_to_string(&path).unwrap());
         files += 1;
-        for no in ["std::fs", "std::io", "std::env", "std::process", "std::thread", "std::time", "std::os", "std::net::Tcp", "std::net::Udp", "ToSocketAddrs", "SystemTime", "Instant", "async ", ".await", "unsafe ", "extern ", "println!", "print!", "dbg!", "include_str!", "static mut"] {
+        // Of the standard library, only what this names, so that nothing comes in under another name.
+        for used in text.split("std::").skip(1) {
+            assert!(["net::IpAddr", "fmt::", "error::Error"].iter().any(|ok| used.starts_with(ok)), "{} uses std::{}", path.display(), used.lines().next().unwrap());
+        }
+        for no in ["use std;", "use std as", "ToSocketAddrs", "to_socket_addrs", "async ", ".await", "unsafe ", "extern ", "print!", "println!", "dbg!", "include!", "include_str!", "static mut"] {
             assert!(!text.contains(no), "{} has {no}", path.display());
         }
     }

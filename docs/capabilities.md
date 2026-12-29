@@ -16,7 +16,7 @@ code and its tests on 27 December 2026.
 | [SDKs](#sdks) | 18 | 0 | 2 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
-| [Sandbox and security](#sandbox-and-security) | 14 | 0 | 2 | 0 |
+| [Sandbox and security](#sandbox-and-security) | 13 | 0 | 3 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 32 | 0 | 1 | 0 |
 | [MCP](#mcp) | 32 | 0 | 0 | 1 |
@@ -35,7 +35,7 @@ code and its tests on 27 December 2026.
 | [Attempts](#attempts) | 8 | 0 | 0 | 0 |
 | [Review of changes](#review-of-changes) | 14 | 0 | 0 | 0 |
 | [Files of a session](#files-of-a-session) | 3 | 0 | 0 | 0 |
-| [The web app](#the-web-app) | 9 | 1 | 0 | 0 |
+| [The web app](#the-web-app) | 10 | 0 | 0 | 0 |
 | [Usage and inbox](#usage-and-inbox) | 4 | 0 | 0 | 0 |
 | [Work board](#work-board) | 12 | 0 | 0 | 0 |
 | [The terminal interface](#the-terminal-interface) | 3 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 6 | 0 | 0 | 0 |
-| **All 527** | **494** | **3** | **25** | **5** |
+| **All 527** | **494** | **2** | **26** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -237,7 +237,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-1 | Partial | None, OS-native, [containers](sandbox.md): `sandbox-container::a_command_gets_a_container_with_its_places`, `cli::a_container_that_does_not_hold_is_not_used`, `real-container::a_real_container_confines_commands`, microVMs with Kata as the runtime of the container, and a program of the user. None on other computers, which is out of the plan |
 | SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
-| SBX-4 | Built | `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox` |
+| SBX-4 | Partial | What it may write and which hosts it reaches: `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox`. What it may read is not narrowed: the program of a tool that declares only the workspace can read everything that no deny rule closes. Tools of plugins that name what they use are held to it: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else` |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
 | SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
@@ -409,7 +409,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | SCR-7 | Built | A subagent has its own, and its lead agent is told of files in it: `longrun::a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad` |
 | SCR-8 | Built | `cli::a_shared_scratchpad_is_open_to_commands_that_name_it`, `scratch::a_rewind_brings_back_no_shared_scratchpad`, `scratch::a_rule_about_a_shared_scratchpad_holds_everywhere`, `replay::a_replay_has_shared_scratchpads_of_its_own`, `scratch::sessions_share_a_scratchpad_when_they_are_let_in`, `scratch::a_subagent_shares_what_its_lead_names`, `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`, `scratch::a_shared_scratchpad_goes_after_its_sessions` |
 | SCR-9 | Built | Limits: `scratch::a_full_scratchpad_stops_commands_and_file_tools`, `scratch::all_scratchpads_together_have_a_limit`, `denied::a_command_that_fills_the_scratchpad_is_ended`. Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. A command can go over between two looks |
-| SCR-10 | Built | `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`. Only the notes file is put into the context without being read |
+| SCR-10 | Built | `ecosystem::a_scratch_file_is_not_in_the_context_until_it_is_read`, `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`. The notes file also comes with each summary, so that it survives one (SCR-4) |
 | SCR-11 | Built | `longrun::a_scratchpad_follows_its_session` |
 
 ## Subagents, tasks and messages
@@ -674,7 +674,7 @@ What each asks for: [requirements.md](requirements.md#the-web-app). How it is us
 | WEB-2 | Built | `web-logic::spans have the times of the log, and no made-up ones`, `engine::a_session_says_what_it_is_about_and_when_the_model_was_asked`, `engine::an_older_log_without_model_calls_is_read`. How long a guardrail took is not in the log |
 | WEB-3 | Built | `web::a_page_of_the_app_saves_the_trace_of_a_session`, `web::a_client_gets_the_trace_of_its_own_session`, `otlp::a_stored_session_becomes_a_trace_without_content` |
 | WEB-4 | Built | `web::no_script_of_the_app_makes_markup_from_text`, `web-code::text of a model becomes text, and what cannot be seen gets a mark` |
-| WEB-5 | Built, not tested | Buttons are hidden without the scope. The service refuses the call in any case: `authz::token_matrix` |
+| WEB-5 | Built | `web::what_needs_a_right_is_offered_with_it`. The service refuses the call in any case: `authz::token_matrix` |
 | WEB-6 | Built | `web-logic::what is said becomes text in the box, after a yes, and is never sent`, `web-logic::a recording goes where the settings say, after a yes that names the place`, `web::only_the_apps_own_page_may_use_the_microphone`. Never tried with a real microphone |
 | WEB-7 | Built | `web-theme::two states never look the same, for who sees fewer colours too`, `web-theme::nothing rests on colour in monochrome`, `tui-words::themes_are_chosen`, `look::what_means_something_else_looks_different` |
 | WEB-8 | Built | `web-theme::text and marks can be read in every theme and mode`, `web-theme::every colour is a token of theme.css`, `look::all_text_can_be_read`, `tui-words::signs_say_what_colours_say` |
