@@ -2195,6 +2195,24 @@ pub struct AgentSetLimitsParams {
     pub team_daily: Option<DailyBudget>,
 }
 
+/// `agent/update` parameters. What is absent stays. Its session is opened again for it, so the agent must not be working, and
+/// what it left running in the background ends.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentUpdateParams {
+    /// Agent to change.
+    pub name: String,
+    /// What it is for. The agent sees this too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Its own instructions, in place of the earlier ones. Empty: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// All credentials its shell commands may use, by name, in place of the earlier ones. Naming one it did not have needs the
+    /// administer scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<Vec<String>>,
+}
+
 /// Who leads an agent, and how far that goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentLead {
@@ -3336,6 +3354,7 @@ methods! {
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
     AgentSetLead = "agent/set_lead", Some(Scope::ManageConfig), AgentSetLeadParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
+    AgentUpdate = "agent/update", Some(Scope::ManageConfig), AgentUpdateParams => AgentInfo;
     AttachmentRead = "attachment/read", Some(Scope::ReadEvents), AttachmentReadParams => AttachmentReadResult;
     DictationGet = "dictation/get", Some(Scope::SendTurns), Empty => DictationGetResult;
     DictationTranscribe = "dictation/transcribe", Some(Scope::SendTurns), DictationTranscribeParams => DictationTranscribeResult;

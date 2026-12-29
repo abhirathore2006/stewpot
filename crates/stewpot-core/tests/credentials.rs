@@ -206,6 +206,48 @@ async fn only_an_administrator_with_a_sandbox_can_name_one_that_exists() {
     h.create(with).await.unwrap();
 }
 
+/// AON-8: an agent has credentials of its own, which can be changed later, like what it is for. The model gets that in place of
+/// what it was told before.
+#[tokio::test]
+async fn an_agent_gets_and_loses_credentials_of_its_own() {
+    let mut h = plain(vec![shell("true"), Message::assistant_text("a"), shell("true"), Message::assistant_text("b"), shell("true"), Message::assistant_text("c")], false);
+    let ws = h.dir.path().join("ws");
+    let call = |m: &'static str, p: Value| h.engine.handle(&h.client, m, p);
+    let made = call("agent/create", json!({"name": "baker", "description": "bread", "session": {"workspace": ws, "mode": "dangerous", "confirm_dangerous": true, "acknowledge_no_sandbox": true, "system_prompt": "Rye only."}})).await.unwrap();
+    let id = made["session_id"].as_str().unwrap().to_string();
+    call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    let mut limited = h.client.clone();
+    limited.scopes.retain(|s| *s != Scope::Administer);
+    let with = json!({"name": "baker", "credentials": ["forge"]});
+    assert!(h.engine.handle(&limited, "agent/update", with.clone()).await.unwrap_err().message.contains("administer"));
+    assert!(call("agent/update", json!({"name": "baker", "credentials": ["other"]})).await.unwrap_err().message.contains("no credential named"));
+    assert!(h.start(&id).await.is_none());
+    h.finish(&id, &[]).await;
+
+    let call = |m: &'static str, p: Value| h.engine.handle(&h.client, m, p);
+    let now = call("agent/update", with).await.unwrap();
+    assert_eq!((&now["spec"]["session"]["credentials"], &now["spec"]["description"], &now["session_id"]), (&json!(["forge"]), &json!("bread"), &json!(id)));
+    let last = h.engine.handle(&h.client, "events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap()["events"].as_array().unwrap().len();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.unwrap();
+    assert!(h.start(&id).await.is_some());
+    h.finish(&id, &[]).await;
+
+    let call = |m: &'static str, p: Value| h.engine.handle(&h.client, m, p);
+    call("agent/update", json!({"name": "baker", "credentials": [], "description": "cakes", "instructions": ""})).await.unwrap();
+    let last = h.engine.handle(&h.client, "events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap()["events"].as_array().unwrap().len();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.unwrap();
+    assert!(h.start(&id).await.is_none());
+    let events = h.finish(&id, &[]).await;
+    assert!(!events.is_empty());
+    let seen = h.model.1.lock().unwrap().iter().map(|r| r.system.clone()).collect::<Vec<_>>();
+    assert!(seen[0].contains("bread") && seen[0].contains("Rye only.") && !seen[0].contains("forge"));
+    assert!(seen[2].contains("bread") && seen[2].contains("Rye only.") && seen[2].contains("forge"));
+    let last = seen.last().unwrap();
+    assert!(last.contains("cakes") && !last.contains("bread") && !last.contains("Rye") && !last.contains("forge"), "{last}");
+    let all = h.engine.handle(&h.client, "events/read", json!({"session_id": id, "from_seq": 1, "limit": 500})).await.unwrap().to_string();
+    assert!(all.contains("credentials: forge") && all.contains("credentials: none"), "who changed what is in the log");
+}
+
 #[tokio::test]
 async fn a_session_that_names_none_gets_none() {
     let mut h = plain(vec![shell("true")], false);

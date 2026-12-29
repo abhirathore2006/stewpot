@@ -250,6 +250,9 @@ pub enum EventKind {
         /// True when this event records a resume rather than a creation.
         #[serde(default)]
         resumed: bool,
+        /// The system prompt counts in place of the earlier one, which a resume otherwise keeps.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_prompt: bool,
         /// The administrator has telemetry of this session sent (TEL-10).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         telemetry: Option<ManagedTelemetry>,

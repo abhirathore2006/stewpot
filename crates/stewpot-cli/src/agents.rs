@@ -29,6 +29,23 @@ pub enum AgentCmd {
         #[arg(long, requires = "lead")]
         destructive: bool,
     },
+    /// Change what an agent is for, its instructions or its credentials. What you leave out stays.
+    Update {
+        /// Agent.
+        name: String,
+        /// What it is for.
+        #[arg(long)]
+        description: Option<String>,
+        /// Its own instructions, in place of the earlier ones. Empty for none.
+        #[arg(long)]
+        instructions: Option<String>,
+        /// All stored credentials its shell commands may use, in place of the earlier ones. May be repeated.
+        #[arg(long = "credential", value_name = "NAME")]
+        credentials: Vec<String>,
+        /// Take all its credentials away.
+        #[arg(long, conflicts_with = "credentials")]
+        no_credentials: bool,
+    },
     /// Set an agent's limits. What you leave out is lifted.
     Limits {
         /// Agent.
@@ -202,6 +219,10 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         }
         AgentCmd::Lead { name, lead, destructive } => {
             ("agent/set_lead", json!({"name": name, "lead": lead.map(|l| json!({"agent": l, "destructive": destructive}))}))
+        }
+        AgentCmd::Update { name, description, instructions, credentials, no_credentials } => {
+            let credentials = (no_credentials || !credentials.is_empty()).then_some(credentials);
+            ("agent/update", json!({"name": name, "description": description, "instructions": instructions, "credentials": credentials}))
         }
         AgentCmd::Limits { name, daily_cost, daily_tokens, daily_actions, team_daily_cost, team_daily_tokens, team_daily_actions, peers, hears } => {
             let budget = |cost: Option<f64>, tokens: Option<u64>, actions: Option<u64>| (cost.is_some() || tokens.is_some() || actions.is_some()).then(|| json!({"max_cost_usd": cost, "max_tokens": tokens, "max_actions": actions}));

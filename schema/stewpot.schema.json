@@ -333,6 +333,43 @@
       ],
       "type": "object"
     },
+    "AgentUpdateParams": {
+      "description": "`agent/update` parameters. What is absent stays. Its session is opened again for it, so the agent must not be working, and\nwhat it left running in the background ends.",
+      "properties": {
+        "credentials": {
+          "description": "All credentials its shell commands may use, by name, in place of the earlier ones. Naming one it did not have needs the\nadminister scope.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "What it is for. The agent sees this too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instructions": {
+          "description": "Its own instructions, in place of the earlier ones. Empty: none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Agent to change.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "ApprovalDecision": {
       "description": "An answer to an approval request (POL-9).",
       "oneOf": [
@@ -3719,6 +3756,10 @@
             "model": {
               "description": "Main model.",
               "type": "string"
+            },
+            "new_prompt": {
+              "description": "The system prompt counts in place of the earlier one, which a resume otherwise keeps.",
+              "type": "boolean"
             },
             "owner": {
               "default": "",
@@ -15302,6 +15343,17 @@
         "$ref": "#/$defs/TeamListResult"
       },
       "scope": "read_events"
+    },
+    "agent/update": {
+      "about": "Change what an agent is for, its instructions and its credentials.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/AgentUpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentInfo"
+      },
+      "scope": "manage_config"
     },
     "approval/list": {
       "about": "Open approval requests of all sessions this client may see.",

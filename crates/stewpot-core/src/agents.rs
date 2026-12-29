@@ -20,6 +20,7 @@ use stewpot_protocol::{
 };
 
 use crate::engine::ClientCtx;
+use crate::eventlog::EventMeta;
 use crate::ids::{new_id, now};
 use crate::runtime::Runtime;
 use crate::session::{lock, ApprovalAnswer, OpenApproval, Session, SessionMeta};
@@ -175,6 +176,18 @@ fn may_set_lead(client: &ClientCtx) -> Result<(), RpcError> {
     }
 }
 
+/// What the agent is told about itself, with its own instructions.
+fn prompt_of(spec: &AgentSpec) -> String {
+    let mut about = format!("You are {}, a long-running agent with a name. Messages may reach you at any time from the user and from other agents.", spec.name);
+    if !spec.description.trim().is_empty() {
+        about.push_str(&format!(" Your job: {}", spec.description.trim()));
+    }
+    match spec.session.system_prompt.as_deref().filter(|p| !p.trim().is_empty()) {
+        Some(p) => format!("{about}\n\n{p}"),
+        None => about,
+    }
+}
+
 pub(crate) async fn create(rt: &Arc<Runtime>, client: &ClientCtx, mut spec: AgentSpec) -> Result<AgentInfo, RpcError> {
     let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
     if spec.name.is_empty() || spec.name.len() > MAX_NAME || !spec.name.chars().all(ok) {
@@ -191,14 +204,7 @@ pub(crate) async fn create(rt: &Arc<Runtime>, client: &ClientCtx, mut spec: Agen
     spec.session.agent = Some(spec.name.clone());
     let mut params = spec.session.clone();
     params.idempotency_key = None;
-    let mut about = format!("You are {}, a long-running agent with a name. Messages may reach you at any time from the user and from other agents.", spec.name);
-    if !spec.description.trim().is_empty() {
-        about.push_str(&format!(" Your job: {}", spec.description.trim()));
-    }
-    params.system_prompt = Some(match params.system_prompt {
-        Some(p) => format!("{about}\n\n{p}"),
-        None => about,
-    });
+    params.system_prompt = Some(prompt_of(&spec));
     let s = crate::extras::call(rt, client, "session/create", serde_json::to_value(params).map_err(|e| RpcError::internal(e.to_string()))?).await?;
     let s: SessionInfo = serde_json::from_value(s).map_err(|e| RpcError::internal(e.to_string()))?;
     let record = Record { owner: client.owner.clone(), spec, state: AgentState::Active, session_id: s.session_id, created_at: now() };
@@ -251,6 +257,57 @@ pub(crate) fn set_limits(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_proto
         (all[i].spec.peers, all[i].spec.hears, all[i].spec.daily, all[i].spec.team_daily) = (p.peers, p.hears, p.daily, p.team_daily);
         Ok(all[i].clone())
     })?;
+    Ok(info(rt, &r))
+}
+
+/// Change what an agent is for, its instructions and its credentials (AON-8, CLD-13).
+pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_protocol::AgentUpdateParams) -> Result<AgentInfo, RpcError> {
+    let r = find(rt, client, &p.name)?;
+    let had = &r.spec.session.credentials;
+    if let Some(c) = p.credentials.as_ref().filter(|c| c.iter().any(|n| !had.contains(n))) {
+        crate::credentials::check(rt, client, c)?;
+    }
+    let mut spec = r.spec.clone();
+    spec.description = p.description.unwrap_or(spec.description);
+    spec.session.system_prompt = p.instructions.map_or(spec.session.system_prompt, |i| Some(i).filter(|i| !i.trim().is_empty()));
+    spec.session.credentials = p.credentials.unwrap_or(spec.session.credentials);
+    if spec == r.spec {
+        return Ok(info(rt, &r));
+    }
+    // Opened here, so that no other process works in it meanwhile.
+    let was_open = rt.live(&r.session_id).is_some();
+    let s = crate::dispatch::live_session(rt, client, &r.session_id).await?;
+    if lock(&s.turn).is_some() || s.works_below() {
+        return Err(RpcError::conflict(format!("{} is working. Wait until it is done, or pause it first", p.name)));
+    }
+    // It was open in this mode already, so nothing new is allowed by opening it in the same one.
+    let dangerous = was_open && client.has(Scope::ChangeMode) && lock(&s.live).policy.mode() == policy::Mode::Dangerous;
+    let mut what = vec![];
+    {
+        let mut m = lock(&s.meta);
+        if m.params.credentials != spec.session.credentials {
+            what.push(format!("credentials: {}", if spec.session.credentials.is_empty() { "none".into() } else { spec.session.credentials.join(", ") }));
+            // What was allowed for one that it does not have any more is forgotten.
+            m.session_approved.retain(|a| !a.starts_with(crate::credentials::APPROVED));
+        }
+        if spec.description != r.spec.description || spec.session.system_prompt != r.spec.session.system_prompt {
+            what.push("what the agent is for, and its instructions".into());
+        }
+        (m.params.credentials, m.params.system_prompt, m.new_prompt) = (spec.session.credentials.clone(), Some(prompt_of(&spec)), true);
+    }
+    s.try_save_meta().map_err(|e| RpcError::internal(format!("could not save the session: {e}")))?;
+    s.emit(EventKind::ConfigChanged { what: what.join("; "), origin: stewpot_protocol::Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
+    drop(s);
+    let r = change(rt, |all| {
+        let i = position(all, &client.owner, &p.name)?;
+        // Lead and limits can have been changed meanwhile.
+        (all[i].spec.description, all[i].spec.session) = (spec.description, spec.session);
+        Ok(all[i].clone())
+    })?;
+    crate::extras::call(rt, client, "session/close", json!({"session_id": r.session_id})).await?;
+    if was_open && r.state != AgentState::Stopped {
+        crate::extras::call(rt, client, "session/resume", json!({"session_id": r.session_id, "confirm_dangerous": dangerous})).await?;
+    }
     Ok(info(rt, &r))
 }
 

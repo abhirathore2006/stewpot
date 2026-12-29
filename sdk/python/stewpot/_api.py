@@ -209,6 +209,19 @@ class Agents:
         """
         return cast(TeamListResult, await self._client.request("agent/team", {}))
 
+    async def update(
+        self,
+        name: str,
+        *,
+        credentials: Optional[List[str]] = None,
+        description: Optional[str] = None,
+        instructions: Optional[str] = None,
+    ) -> AgentInfo:
+        """Change what an agent is for, its instructions and its credentials.
+        `agent/update`, needs the `manage_config` scope.
+        """
+        return cast(AgentInfo, await self._client.request("agent/update", {"name": name, **_given({"credentials": credentials, "description": description, "instructions": instructions})}))
+
 
 class Approvals:
     """``client.approvals``"""
@@ -1904,6 +1917,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "agent/set_limits": ("agents.set_limits", None),
     "agent/stop": ("agents.stop", None),
     "agent/team": ("agents.team", None),
+    "agent/update": ("agents.update", None),
     "approval/list": ("approvals.list", None),
     "approval/preview": ("approvals.preview", "approvals.preview"),
     "approval/respond": ("approvals.respond", "approvals.respond"),

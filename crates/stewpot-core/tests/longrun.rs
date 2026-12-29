@@ -2379,6 +2379,23 @@ async fn a_team_shares_its_tool_calls_and_cost() {
     assert_eq!(told["notifications"].as_array().unwrap().iter().filter(|n| n["agent"] == "eve").count(), 2, "{told}");
 }
 
+/// CLD-13: what an agent is for changes between two pieces of work, not in one.
+#[tokio::test]
+async fn an_agent_that_works_is_not_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.call("turn/send", json!({"session_id": a, "text": "do core__shell {\"command\": \"sleep 20\"}"})).await.unwrap();
+    let id = a.clone();
+    h.until(20, move |e| e.session_id.0 == id && matches!(&e.kind, EventKind::ToolStarted { .. })).await;
+    let change = json!({"name": "ann", "description": "tea"});
+    assert!(h.call("agent/update", change.clone()).await.unwrap_err().message.contains("is working"));
+    assert_ne!(h.call("agent/get", json!({"name": "ann"})).await.unwrap()["spec"]["description"], "tea");
+    h.call("turn/interrupt", json!({"session_id": a})).await.unwrap();
+    h.until_idle(&a).await;
+    assert_eq!(h.call("agent/update", change).await.unwrap()["spec"]["description"], "tea");
+}
+
 #[tokio::test]
 async fn an_agent_has_so_many_tool_calls_a_day() {
     let dir = tempfile::tempdir().unwrap();

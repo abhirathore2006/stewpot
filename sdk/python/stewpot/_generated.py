@@ -166,6 +166,27 @@ class AgentStateParams(_AgentStateParamsOptional):
     name: str
 
 
+class _AgentUpdateParamsOptional(TypedDict, total=False):
+    #: All credentials its shell commands may use, by name, in place of the earlier ones. Naming one it did not have needs the
+    #: administer scope.
+    credentials: Optional[List[str]]
+
+    #: What it is for. The agent sees this too.
+    description: Optional[str]
+
+    #: Its own instructions, in place of the earlier ones. Empty: none.
+    instructions: Optional[str]
+
+
+class AgentUpdateParams(_AgentUpdateParamsOptional):
+    """`agent/update` parameters. What is absent stays. Its session is opened again for it, so the agent must not be working, and
+    what it left running in the background ends.
+    """
+
+    #: Agent to change.
+    name: str
+
+
 # An answer to an approval request (POL-9).
 ApprovalDecision = Literal[
     "allow_once",  # Allow this call only.
@@ -1889,6 +1910,9 @@ class _EventSessionStartedOptional(TypedDict, total=False):
 
     #: Agent it belongs to.
     agent: Optional[str]
+
+    #: The system prompt counts in place of the earlier one, which a resume otherwise keeps.
+    new_prompt: bool
 
     #: Who owns the session.
     owner: str
@@ -7735,6 +7759,7 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/set_limits": MethodSpec("AgentSetLimitsParams", "AgentInfo", "manage_config"),
     "agent/stop": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/team": MethodSpec("Empty", "TeamListResult", "read_events"),
+    "agent/update": MethodSpec("AgentUpdateParams", "AgentInfo", "manage_config"),
     "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
     "approval/preview": MethodSpec("ApprovalPreviewParams", "ApprovalPreviewResult", "answer_approvals"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
@@ -7925,6 +7950,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["agent/team"], params: Optional[Empty] = None
     ) -> TeamListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/update"], params: AgentUpdateParams
+    ) -> AgentInfo: ...
 
     @overload
     async def request(

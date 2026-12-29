@@ -89,6 +89,12 @@ impl Agents<'_> {
     pub async fn team(&self) -> Result<p::TeamListResult, Error> {
         self.client.ask("agent/team", json!({})).await
     }
+
+    /// Change what an agent is for, its instructions and its credentials.
+    /// `agent/update`, needs the `manage_config` scope.
+    pub async fn update(&self, params: p::AgentUpdateParams) -> Result<p::AgentInfo, Error> {
+        self.client.ask("agent/update", serde_json::to_value(params)?).await
+    }
 }
 
 /// `client.approvals()`
@@ -1951,6 +1957,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("agent/set_limits", "agents.set_limits", None),
     ("agent/stop", "agents.stop", None),
     ("agent/team", "agents.team", None),
+    ("agent/update", "agents.update", None),
     ("approval/list", "approvals.list", None),
     ("approval/preview", "approvals.preview", Some("approvals.preview")),
     ("approval/respond", "approvals.respond", Some("approvals.respond")),

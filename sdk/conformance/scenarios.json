@@ -249,6 +249,7 @@
         {"do": "client.agents.list", "get": {"agents": [{"spec": {"name": "gardener"}}, {"spec": {"name": "cook"}}]}},
         {"do": "client.agents.set_lead", "with": {"name": "cook", "lead": {"agent": "gardener"}}, "get": {"spec": {"lead": {"agent": "gardener"}}}},
         {"do": "client.agents.set_limits", "with": {"name": "cook", "daily": {"max_tokens": 1000}, "team_daily": {"max_actions": 50}, "hears": ["baker"]}, "get": {"spec": {"hears": ["baker"], "daily": {"max_tokens": 1000}, "team_daily": {"max_actions": 50}}, "team_today": {"output_tokens": 0}}},
+        {"do": "client.agents.update", "with": {"name": "cook", "description": "bakes the plums", "instructions": "Use little sugar."}, "get": {"state": "active", "spec": {"description": "bakes the plums", "hears": ["baker"], "session": {"system_prompt": "Use little sugar."}}}},
         {"do": "client.agents.team", "get": {"members": [{"name": "gardener"}, {"name": "cook"}]}},
         {"do": "client.agents.pause", "with": "cook", "get": {"state": "paused"}},
         {"do": "client.agents.resume", "with": {"name": "cook"}, "get": {"state": "active"}},

@@ -503,6 +503,7 @@ async fn of_agents(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value
             let r: AgentSetLeadParams = params(p)?;
             ok(crate::agents::lead(rt, client, &r.name, r.lead)?)
         }
+        "agent/update" => ok(crate::agents::update(rt, client, params(p)?).await?),
         "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
         "artifact/list" => {
             let r: ArtifactListParams = params(p)?;
@@ -755,6 +756,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
         kept_closed: false,
         asked_at: None,
         settings_seen: None,
+        new_prompt: false,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -991,6 +993,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         kept_closed: false,
         asked_at: None,
         settings_seen: None,
+        new_prompt: false,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));

@@ -118,6 +118,24 @@ export interface AgentStateParams {
   team?: boolean;
 }
 
+/**
+ * `agent/update` parameters. What is absent stays. Its session is opened again for it, so the agent must not be working, and
+ * what it left running in the background ends.
+ */
+export interface AgentUpdateParams {
+  /** Agent to change. */
+  name: string;
+  /**
+   * All credentials its shell commands may use, by name, in place of the earlier ones. Naming one it did not have needs the
+   * administer scope.
+   */
+  credentials?: string[] | null;
+  /** What it is for. The agent sees this too. */
+  description?: string | null;
+  /** Its own instructions, in place of the earlier ones. Empty: none. */
+  instructions?: string | null;
+}
+
 /** An answer to an approval request (POL-9). */
 export type ApprovalDecision =
   | "allow_once" // Allow this call only.
@@ -1417,6 +1435,8 @@ export interface EventSessionStarted extends EventBase {
   after_untrusted?: AfterUntrusted | null;
   /** Agent it belongs to. */
   agent?: string | null;
+  /** The system prompt counts in place of the earlier one, which a resume otherwise keeps. */
+  new_prompt?: boolean;
   /** Who owns the session. */
   owner?: string;
   /** Parent link for forks and subagents. */
@@ -5724,6 +5744,7 @@ export interface Methods {
   "agent/set_limits": { params: AgentSetLimitsParams; result: AgentInfo };
   "agent/stop": { params: AgentStateParams; result: AgentInfo };
   "agent/team": { params: Empty; result: TeamListResult };
+  "agent/update": { params: AgentUpdateParams; result: AgentInfo };
   "approval/list": { params: Empty; result: ApprovalListResult };
   "approval/preview": { params: ApprovalPreviewParams; result: ApprovalPreviewResult };
   "approval/respond": { params: ApprovalRespondParams & IdempotencyKey; result: Empty };
@@ -5862,6 +5883,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/set_limits": "manage_config",
   "agent/stop": "send_turns",
   "agent/team": "read_events",
+  "agent/update": "manage_config",
   "approval/list": "read_events",
   "approval/preview": "answer_approvals",
   "approval/respond": "answer_approvals",

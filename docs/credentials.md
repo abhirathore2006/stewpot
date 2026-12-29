@@ -11,6 +11,8 @@ stewpot credentials remove github-api
 
 stewpot run --credential github-git "Pull, fix the tests, push"
 stewpot agents create builder --credential github-api
+stewpot agents update builder --credential github-api --credential github-git   # all it may use from now on
+stewpot agents update builder --no-credentials
 ```
 
 `add` asks for the value without showing it, or reads it from a pipe. It is never an argument. The

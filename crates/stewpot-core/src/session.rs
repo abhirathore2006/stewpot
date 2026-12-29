@@ -132,6 +132,9 @@ pub struct SessionMeta {
     /// The rules and flags of the settings when it was last opened, each with a short hash of what it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_seen: Option<BTreeMap<String, String>>,
+    /// Its instructions were changed, so the model gets the new system prompt when it is opened next.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_prompt: bool,
 }
 
 /// Longest title of a session, in characters.
@@ -1406,6 +1409,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             budgets: meta.params.budgets.clone(),
             parent: meta.parent.clone(),
             resumed,
+            new_prompt: resumed && std::mem::take(&mut lock(&session.meta).new_prompt),
             sandbox: sandbox_name,
             after_untrusted: Some(session.cfg.after_untrusted),
             telemetry: session.telemetry.iter().find_map(|t| t.managed()),

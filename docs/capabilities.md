@@ -23,7 +23,7 @@ code and its tests on 27 December 2026.
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 24 | 1 | 2 | 1 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
@@ -46,14 +46,14 @@ code and its tests on 27 December 2026.
 | [Feature flags and releases](#feature-flags-and-releases) | 5 | 2 | 5 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
-| [Always-on agents (cloud)](#always-on-agents-cloud) | 5 | 0 | 2 | 0 |
+| [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
 | [Orchestration (cloud)](#orchestration-cloud) | 3 | 0 | 3 | 0 |
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 1 | 0 | 5 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 3 | 0 | 1 | 2 |
-| **All 527** | **440** | **16** | **49** | **22** |
+| **All 527** | **442** | **16** | **47** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -455,7 +455,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | AON-5 | Built | `longrun::an_unanswered_request_ends_as_a_no`, `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log` |
 | AON-6 | Built | `longrun::schedule_crud_and_run_now`, `incoming::limits_hold_and_unwatched_auto_runs_need_a_sandbox` |
 | AON-7 | Built | Tokens and cost in a day: `longrun::a_daily_budget_covers_subagents_and_restarts`. Tool calls: `longrun::an_agent_has_so_many_tool_calls_a_day` |
-| AON-8 | Partial | Own rules, and the cause of each turn is logged: `longrun::turns_no_client_sent_name_their_cause`. No credentials of its own |
+| AON-8 | Built | Own rules, and the cause of each turn is logged: `longrun::turns_no_client_sent_name_their_cause`. Credentials of its own, given and taken away at any time: `credentials::an_agent_gets_and_loses_credentials_of_its_own` |
 | AON-9 | Built | `longrun::pausing_everything_stops_running_work_and_outlives_a_restart` |
 | AON-10 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it` |
 | AON-11 | Missing |  |
@@ -839,7 +839,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#always-on-agen
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-13 | Partial | `longrun::a_paused_agent_keeps_its_messages_and_works_again_when_resumed`. No credentials of its own, and most settings are fixed once it exists |
+| CLD-13 | Built | `longrun::a_paused_agent_keeps_its_messages_and_works_again_when_resumed`. Its job, instructions and credentials can be changed: `credentials::an_agent_gets_and_loses_credentials_of_its_own`, `longrun::an_agent_that_works_is_not_changed`. Its folder is fixed |
 | CLD-10 | Built | `longrun::schedule_crud_and_run_now`, `tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`, `remote::schedules_and_requests_of_the_other_computer` |
 | CLD-11 | Built | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::what_was_saved_is_worked_on_once_after_a_crash` |
 | CLD-9 | Built | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::a_subagent_that_waits_for_the_user_goes_on_after_a_restart`, `longrun::a_subagent_that_went_on_goes_on_after_a_crash_too`, `longrun::a_lead_hears_of_a_subagent_that_does_not_go_on`, `longrun::one_that_waits_for_those_below_goes_on_after_a_crash`, `longrun::giving_up_leaves_nobody_behind`, `longrun::work_below_an_idle_or_closed_session_goes_on`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. A request of a script ends with the script, which cannot go on in the middle |

@@ -77,6 +77,20 @@ const setLimits = (name) => async () => {
   refresh(true);
 };
 
+const setJob = (name) => async () => {
+  const { spec } = await call('agent/get', { name });
+  await ask({
+    title: `What ${name} is for`, action: 'Save',
+    fields: [
+      el('label', null, 'What is it for?', el('textarea', { name: 'description', rows: 3 }, spec.description || '')),
+      el('label', null, 'Its instructions', el('textarea', { name: 'instructions', rows: 6 }, spec.session.system_prompt || '')),
+      el('p', { class: 'small quiet' }, `It reads both from its next answer on. ${spec.session.credentials?.length ? `It may use these credentials: ${spec.session.credentials.join(', ')}. ` : ''}What it runs in the background ends.`),
+    ],
+    work: async (f) => { await call('agent/update', { name, description: f.description, instructions: f.instructions }); toast('Saved'); },
+  });
+  refresh(true);
+};
+
 /** Who leads an agent: that one is asked first when it needs permission. */
 const setLead = (m, members) => async () => {
   // Everybody it leads, over any number of steps, cannot lead it.
@@ -137,7 +151,7 @@ const team = {
         el('div', { class: 'row' },
           may('send_turns') && button(step[0], set(m, step[1], false), '', `p${m.name}`),
           leads && may('send_turns') && button(`${step[0]} team`, set(m, step[1], true), '', `t${m.name}`),
-          may('manage_config') && iconButton('more', `More for ${m.name}`, (e) => menu(e.currentTarget, { label: `More for ${m.name}`, rows: [{ label: 'Daily limits', icon: 'schedules', on: setLimits(m.name) }, { label: 'Who leads it', icon: 'team', on: setLead(m, members) }, m.state !== 'stopped' && { label: 'Stop', icon: 'stop', on: stopAgent(m, leads) }, { label: 'Delete', icon: 'trash', cls: 'bad', on: deleteAgent(m) }].filter(Boolean) })))));
+          may('manage_config') && iconButton('more', `More for ${m.name}`, (e) => menu(e.currentTarget, { label: `More for ${m.name}`, rows: [knows('agent/update') && { label: 'What it is for', icon: 'edit', on: setJob(m.name) }, { label: 'Daily limits', icon: 'schedules', on: setLimits(m.name) }, { label: 'Who leads it', icon: 'team', on: setLead(m, members) }, m.state !== 'stopped' && { label: 'Stop', icon: 'stop', on: stopAgent(m, leads) }, { label: 'Delete', icon: 'trash', cls: 'bad', on: deleteAgent(m) }].filter(Boolean) })))));
       li.firstChild.style.setProperty('--depth', Math.min(depth, 4));
       return li;
     };

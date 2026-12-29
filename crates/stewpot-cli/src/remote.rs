@@ -226,7 +226,7 @@ fn repeatable(method: &str) -> bool {
         || matches!(
             method,
             "session/resume" | "session/close" | "session/set_model" | "session/set_limits" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set"
-                | "schedule/update" | "agent/set_lead" | "agent/set_limits" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish" | "review/uncomment" | "inbox/seen" | "dictation/get"
+                | "schedule/update" | "agent/set_lead" | "agent/set_limits" | "agent/update" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish" | "review/uncomment" | "inbox/seen" | "dictation/get"
         )
 }
 

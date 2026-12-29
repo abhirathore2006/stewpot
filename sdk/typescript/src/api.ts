@@ -181,6 +181,14 @@ export class Agents {
   async team(): Promise<TeamListResult> {
     return this.client.request("agent/team", {});
   }
+
+  /**
+   * Change what an agent is for, its instructions and its credentials.
+   * `agent/update`, needs the `manage_config` scope.
+   */
+  async update(params: Methods["agent/update"]["params"] | string): Promise<AgentInfo> {
+    return this.client.request("agent/update", (typeof params === "string" ? { name: params } : params) as Methods["agent/update"]["params"]);
+  }
 }
 
 /** `client.approvals` */
@@ -1779,6 +1787,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "agent/set_limits": { client: "agents.setLimits" },
   "agent/stop": { client: "agents.stop" },
   "agent/team": { client: "agents.team" },
+  "agent/update": { client: "agents.update" },
   "approval/list": { client: "approvals.list" },
   "approval/preview": { client: "approvals.preview", session: "approvals.preview" },
   "approval/respond": { client: "approvals.respond", session: "approvals.respond" },

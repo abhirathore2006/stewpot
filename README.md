@@ -229,6 +229,7 @@ review, nothing new starts. [The work board](docs/work-board.md), also in the we
 stewpot agents add-task "design the parser"                       # prints its ID, such as t1
 stewpot agents add-task "build it" --after t1 --for builder       # builder is told when t1 is done
 stewpot agents tasks
+stewpot agents update builder --instructions "Keep changes small."    # what you leave out stays
 stewpot agents limits builder --daily-cost 5 --peer planner
 stewpot agents limits planner --team-daily-cost 20                 # planner and all it leads, together
 ```

@@ -145,8 +145,8 @@ pub fn assemble(events: &[Event]) -> Assembled {
         }
         match &e.kind {
             EventKind::ConfigLoaded { server: Some(c), .. } => servers.push(crate::servers::for_context(c)),
-            EventKind::SessionStarted { system_prompt, resumed, .. } => {
-                if !resumed || out.system.is_empty() {
+            EventKind::SessionStarted { system_prompt, resumed, new_prompt, .. } => {
+                if !resumed || *new_prompt || out.system.is_empty() {
                     out.system = system_prompt.clone();
                 }
             }

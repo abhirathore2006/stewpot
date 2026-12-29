@@ -121,6 +121,15 @@ Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`,
 
 Returns `TeamListResult`: `members`.
 
+**`client.agents.update`**: Change what an agent is for, its instructions and its credentials. Needs `manage_config`.
+
+- `name`, text: Agent to change.
+- `credentials`, list of text, may be left out: All credentials its shell commands may use, by name, in place of the earlier ones. Naming one it did not have needs the administer scope.
+- `description`, text, may be left out: What it is for. The agent sees this too.
+- `instructions`, text, may be left out: Its own instructions, in place of the earlier ones. Empty: none.
+
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
+
 ## approvals
 
 ```ts
