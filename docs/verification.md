@@ -183,3 +183,27 @@ The parser for commands was compared with the program: 210 commands, their optio
 | Sessions, SDKs, lists that are locked, who may own the file | **Read only**, in `admin.rs` | |
 | The file at its place in `/etc`, Windows | **Not tried**, needs administrator rights | |
 
+## checks.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Suggestions, `checks`, `checks run` with one that fails, a session with one that fails, `--skip-check` | Ran | As written |
+| Defaults, limits | Read the constants in `checks.rs` | As written |
+| `before`, untrusted content, where checks run, what the administrator locks | **Read only** | |
+
+## backup.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Backup, restore into an empty home, a second restore | Ran, and compared the list of sessions | As written |
+| What is in it | Listed the file; read `FILES` and `SECRETS` in `backup.rs` | As written |
+| Docker Compose, `--with-secrets`, `--replace`, another user name | **Not tried** | |
+
+## network.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Lists, `network show`, `network check` for five hosts, a wrong entry | Ran | As written |
+| A command cannot reach a host that `only` leaves out, although `sandbox.network` is `["*"]` | Ran a request to a real host | Refused, with the event |
+| All other rows of "What asks the lists" | **Read only**, taken over from the earlier text | |
+

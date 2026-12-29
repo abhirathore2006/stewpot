@@ -1,87 +1,94 @@
-# Network control
+# Control network access
 
-Two lists say which hosts Stewpot and everything it runs may reach. They can stand in [your settings](settings.md) and in the
-administrator's, and both hold:
+Two lists say which hosts Stewpot and all that it runs may reach. They can be in [your settings](settings.md) and in [those of the administrator](administrator.md). Both hold.
 
-```toml
-[network]
-only = ["*.corp.example", "api.anthropic.com", "10.20.0.0/16"]  # nothing else; without it, every host
-block = ["files.corp.example", "169.254.0.0/16"]                # never these
-```
+## Set the lists
 
-A block wins over everything. A host has to be on each `only` list there is, so your own can take away from the administrator's
-and never add to it. An empty `only` allows nothing outside this computer. A project's configuration cannot have these lists,
-and no rule, plugin, credential or option opens what they close.
+1. Add them to `config.toml`.
 
-```sh
-stewpot network show                       # the lists that hold here, and whose they are
-stewpot network check https://example.com  # whether it may be reached, and which setting decides; connects to nothing
-```
+   ```toml
+   [network]
+   only = ["*.example.com", "api.anthropic.com", "10.20.0.0/16"]   # nothing else
+   block = ["files.example.com"]                                   # never these
+   ```
 
-## How an entry is written
+   > **Caution:** with `only`, name all that you use: the model provider, the database or bucket, the telemetry collector, MCP servers and the hosts where you sign in to them. For a ChatGPT sign-in
+   > also `auth.openai.com`. For notifications in browsers also `*.push.services.mozilla.com`, `fcm.googleapis.com` and `web.push.apple.com`.
 
-| | |
+2. Look for mistakes, and see the lists.
+
+   ```sh
+   stewpot config check
+   stewpot network show
+   ```
+
+   ```text
+   network.only     you            *.example.com, api.anthropic.com, 10.20.0.0/16
+   network.block    you            files.example.com
+   ```
+
+3. Ask about an address. This looks the name up and connects to nothing.
+
+   ```sh
+   stewpot network check files.example.com
+   ```
+
+   The answer says whether it may be reached, and names the setting that decides.
+
+> **Note:** these lists only close hosts. For commands of agents, [`sandbox.network`](permissions.md#what-is-always-closed) has to open a host as well.
+
+## How the lists work
+
+- Without `only`, each host is allowed. An empty `only` allows none outside this computer.
+- `block` counts more than `only`. A host has to be on each `only` list that there is.
+- `only` leaves this computer open. To close it, add `localhost` to `block`.
+- A project cannot have these lists. No rule, plugin, credential or option opens what they close.
+- The name is judged first, then each address that it leads to, and each redirect again.
+- A host written as an address is refused if the administrator blocks names and has no `only` list.
+
+| Entry | Meaning |
 | --- | --- |
-| `api.example.com` | This host, in any letter case and with or without a dot at the end |
+| `api.example.com` | This host |
 | `*.example.com` | `example.com` and everything in it |
-| `192.0.2.1`, `10.0.0.0/8`, `2001:db8::/32` | An address or a range, also for every name that leads to it |
+| `192.0.2.1`, `10.0.0.0/8`, `2001:db8::/32` | An address or a range, also for each name that leads to it |
 | `localhost` | This computer |
-| `*` | Every host |
+| `*` | Each host |
 
-Without `https://`, port or path. Names outside ASCII are written as `xn--…`. An entry that could never fit is a mistake, and
-`stewpot config check` names it.
+Write no `https://`, port or path. Write names outside ASCII as `xn--…`.
 
-**The name is judged first, then every address it leads to,** in the same lookup that the connection uses, so a name whose
-address changes in between gains nothing. Each redirect is judged again. A host written as an address is refused if the
-administrator blocks names and has no `only` list: nobody could say which name it stands for.
+## What asks the lists
 
-**This computer is not "outside".** `only` leaves it open, as local collectors, models and MCP servers need no way out. Block
-`localhost` to close it.
-
-## What asks
-
-| | |
+| What | When |
 | --- | --- |
-| Commands, tools and hooks in the sandbox, and local MCP servers | Through the proxy of the sandbox. `sandbox.network` has to open the host as well. A tool that you made of a command (`[tools.NAME]`) reaches of those only the hosts that its own `capabilities.network` names |
+| Commands, tools, hooks, local MCP servers and local external agents | Through the proxy of the sandbox. A tool made of a command (`[tools.NAME]`) reaches only hosts that its own `capabilities.network` names too |
 | Credentials for commands | Before a key is added |
-| Model providers, and signing in to them | Each request |
-| [Pushes, pull requests and their checks](review.md#push-and-open-a-pull-request) | Before `git` or `gh` starts. They look the name up again themselves, and `gh` follows redirects to where GitHub keeps logs; the usual hosts for that are checked too |
-| The server for [dictation](dictation.md) | Each request |
-| Remote MCP servers, and signing in to them | Each request |
-| [External agents](external-agents.md) on this computer | Through the proxy of the sandbox. Neither the hosts Stewpot knows an agent needs nor `sandbox.network` opens what a list closes |
-| External agents on other computers (A2A) | Each request |
-| Webhooks and other notifications, Web Push, answers to A2A callers | Each request |
-| Telemetry | Each request |
-| Storage in a database or a bucket | Each connection |
-| `--remote` and `stewpot connect` | Each connection |
+| Model providers, sign-ins, remote MCP servers, remote agents, dictation, webhooks, notifications, telemetry | Each request |
+| Pushes, pull requests and their checks | Before `git` or `gh` starts. They look the name up again themselves |
+| Postgres, S3, `--remote` and `stewpot connect` | Each connection |
 
-If the administrator set a list, commands, hooks, local servers and external agents run only in a sandbox, since nothing else can
-hold them to it. Without one they do not start, and `sandbox = { off = true }` for a server, hook or agent does not count.
+When the administrator set a list, commands, hooks, local servers and external agents run only in a sandbox. Without one they do not start.
 
-## What has to stay reachable
+## See what was refused
 
-Nothing is always open: an exception nobody wrote down would be a way out. With `only`, name what you use:
+The session shows it, and its log has an event `network.refused` with the setting:
 
-- the model provider: `api.anthropic.com`, `api.openai.com`, or your own gateway; for a ChatGPT sign-in also `auth.openai.com`
-- the database or bucket, the collector, and the MCP servers with the hosts where people sign in to them
-- the push services of browsers, if you use notifications there: `*.push.services.mozilla.com`, `fcm.googleapis.com`, `web.push.apple.com`
+```text
+A command could not reach api.anthropic.com: closed by network.only.
+```
 
-`stewpot config check new.toml` says before you put the file in place which of the models, storage and telemetry that are set up
-on this computer it would cut off. Later, whatever fails says the host and the setting, such as `api.example.com is not on the
-administrator's list of allowed hosts, network.only`.
+When `sandbox.network` opens no host at all, there is no proxy, and an attempt is not noticed.
 
-**If a settings file is there and cannot be used, nothing outside this computer is reached.** No session starts either.
+## Limits
 
-## Refusals are kept
+- The lists hold the installed Stewpot and what runs in its sandbox, not other programs. For those, use a firewall.
+- With a proxy (`HTTPS_PROXY`) for model providers and MCP servers, the proxy looks names up. Then only names can be judged, and the proxy itself has to be allowed.
+- The window of the desktop app, and programs that use an SDK to connect to a Stewpot, are not covered.
+- When `config.toml` is there and cannot be used, nothing outside this computer is reached.
 
-A host that a command asked for and did not get is an event in the session, `network.refused`, with the setting: `network.only`,
-`network.block …`, `deny`, or `sandbox.network`. Refusals of Stewpot's own connections are in the log of the program. If the
-sandbox opens no host at all, there is no proxy and so nobody to notice an attempt.
+## If something goes wrong
 
-## What it does not do
-
-- It holds the program you installed and what runs in its sandbox, not other programs. That is what a firewall is for.
-- **With a proxy** (`HTTPS_PROXY`) for model providers and MCP servers, the proxy looks names up. Then only names can be judged:
-  the proxy itself must be allowed, and a host that only an address range would allow or block is refused.
-- The desktop app's own window, and programs that use the SDKs to connect to a Stewpot, are not covered.
-- A new file counts from the next session a running service starts, for the whole service from then on.
+| Message | Cause | Action |
+| --- | --- | --- |
+| `… is not on your list of allowed hosts, network.only` | `only` does not name it | Add the host, if it should be reached |
+| `… is blocked by your setting network.block` | `block` names it | Remove the entry, if it should be reached |
+| `[network] "…" is not a host: write only the host, …` | An entry with `https://` or a path | Write only the host |
