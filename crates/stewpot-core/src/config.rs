@@ -93,6 +93,12 @@ pub struct StorageToml {
     /// Folder for the own copies of projects that sessions and subagents work in.
     #[serde(default)]
     pub copies: Option<String>,
+    /// Encrypt new sessions, each with a key of its own that is deleted with the session.
+    #[serde(default)]
+    pub encrypt: Option<bool>,
+    /// Folder for the keys of encrypted sessions. In the data folder when absent.
+    #[serde(default)]
+    pub keys: Option<String>,
     /// Days to keep the scratchpad of a closed session.
     #[serde(default)]
     pub scratch_retention_days: Option<u32>,
@@ -213,6 +219,8 @@ impl StorageToml {
             scratch: user.scratch.or(system.scratch),
             memory: user.memory.or(system.memory),
             copies: user.copies.or(system.copies),
+            encrypt: user.encrypt.or(system.encrypt),
+            keys: user.keys.or(system.keys),
             scratch_retention_days: user.scratch_retention_days.or(system.scratch_retention_days),
             sessions_retention_days: user.sessions_retention_days.or(system.sessions_retention_days),
             scratch_max: user.scratch_max.or(system.scratch_max),
@@ -256,7 +264,7 @@ impl StorageToml {
         if objects {
             let mut at = self.s3.clone().ok_or("storage.large is \"s3\", but there is no [storage.s3] that says where")?;
             (at.keys_file, at.ca_file) = (path("s3.keys_file", &at.keys_file)?, path("s3.ca_file", &at.ca_file)?);
-            cfg.store = Some(std::sync::Arc::new(crate::store::SplitStore::new(cfg.open_store(), backends()?.s3(&at)?)));
+            cfg.store = Some(std::sync::Arc::new(crate::store::SplitStore::new(cfg.plain_store(), backends()?.s3(&at)?)));
         }
         match self.scratch.as_deref() {
             None => {}
@@ -268,6 +276,11 @@ impl StorageToml {
         }
         if let Some(v) = &self.copies {
             cfg.copies_dir = folder("copies", v)?;
+        }
+        // In memory nothing is left to be read.
+        cfg.encrypt_sessions = self.encrypt.unwrap_or_default() && !temporary;
+        if let Some(v) = &self.keys {
+            cfg.keys_dir = Some(folder("keys", v)?);
         }
         if let Some(d) = self.scratch_retention_days {
             cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
@@ -1888,6 +1901,12 @@ mod tests {
         let mut cfg = crate::EngineConfig::from_home();
         let bad = StorageToml { scratch: Some("here".into()), ..Default::default() };
         assert!(bad.apply(&mut cfg).unwrap_err().contains("not an absolute path"));
+        let sealed = StorageToml { encrypt: Some(true), keys: Some("~/keys".into()), ..Default::default() };
+        sealed.apply(&mut cfg).unwrap();
+        assert!(cfg.encrypt_sessions && cfg.keys_dir == Some(cfg.home.join("keys")));
+        // Nothing is left of what was only in memory.
+        StorageToml { sessions: Some(TEMPORARY.into()), ..sealed }.apply(&mut cfg).unwrap();
+        assert!(!cfg.encrypt_sessions);
         let mem = StorageToml { sessions: Some(TEMPORARY.into()), ..Default::default() };
         mem.apply(&mut cfg).unwrap();
         assert_eq!(cfg.store.unwrap().name(), "memory");

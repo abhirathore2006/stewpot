@@ -51,9 +51,9 @@ code and its tests on 27 December 2026.
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
-| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 4 | 0 | 4 | 3 |
+| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **446** | **16** | **46** | **19** |
+| **All 527** | **447** | **16** | **45** | **19** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -910,7 +910,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-24 | Built | `credentials::an_agent_gets_and_loses_credentials_of_its_own`. Description, instructions and credentials; not its model, rules and limits |
 | CLD-25 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::missed_runs_fire_once_after_a_restart`. No session has run that long |
 | CLD-26 | Built | In layers, for one agent too, and undone: `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it`. Earlier sessions: `longrun::earlier_sessions_can_be_searched`. For a time only: `memory::what_is_over_is_gone`. The same is not kept twice: `memory::the_same_is_kept_once`. By meaning: `longrun::memory_is_found_by_what_it_means`, `openai::says_what_texts_mean` |
-| CLD-27 | Partial | Old sessions: `longrun::old_sessions_are_deleted_only_when_the_configuration_says_so`. Nothing is encrypted |
+| CLD-27 | Built | Old sessions: `longrun::old_sessions_are_deleted_only_when_the_configuration_says_so`. Each encrypted session has a key that goes with it: `longrun::an_encrypted_session_goes_on_and_is_gone_for_good`, `sealed::nothing_can_be_read_without_the_key`. Not scratchpads, memory and artifacts |
 | CLD-49 | Partial | Others can call Stewpot: `a2a::updates_are_pushed_in_order_and_until_the_task_ends`. It cannot call them |
 
 ## Suggested later (cloud)
@@ -1062,6 +1062,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | web-files | [crates/stewpot-server/tests/attach.test.mjs](../crates/stewpot-server/tests/attach.test.mjs) |
 | attempts | [crates/stewpot-core/tests/attempts.rs](../crates/stewpot-core/tests/attempts.rs) |
 | attempts-list | [crates/stewpot-core/src/attempts.rs](../crates/stewpot-core/src/attempts.rs) |
+| sealed | [crates/stewpot-core/src/store/sealed.rs](../crates/stewpot-core/src/store/sealed.rs) |
 | attempts-start | [crates/stewpot-core/src/copies/start.rs](../crates/stewpot-core/src/copies/start.rs) |
 | cli-attempts | [crates/stewpot-cli/src/attempts.rs](../crates/stewpot-cli/src/attempts.rs) |
 | web-logic | [crates/stewpot-server/tests/logic.test.mjs](../crates/stewpot-server/tests/logic.test.mjs) |

@@ -19,11 +19,13 @@ pub mod conformance;
 mod file;
 mod mem;
 pub(crate) mod moving;
+mod sealed;
 mod split;
 
 pub use file::FileStore;
 pub use mem::MemStore;
 pub use moving::{check, move_to, Checked, Moved, Options};
+pub use sealed::SealedStore;
 pub use split::{Objects, SplitStore};
 
 /// Address published artifacts are served on. Belongs to this machine, not to the state.

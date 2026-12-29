@@ -90,6 +90,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("storage.scratch", Kind::Plain),
     ("storage.memory", Kind::Plain),
     ("storage.copies", Kind::Plain),
+    ("storage.encrypt", Kind::Plain),
+    ("storage.keys", Kind::Plain),
     ("storage.scratch_retention_days", Kind::Plain),
     ("storage.sessions_retention_days", Kind::Plain),
     ("storage.scratch_max", Kind::Ordered),

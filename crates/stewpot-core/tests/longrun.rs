@@ -2520,6 +2520,61 @@ async fn an_agent_remembers_for_itself_and_the_user_can_correct_it() {
     assert_eq!(h.call("memory/list", list).await.unwrap()["entries"].as_array().unwrap().len(), 1);
 }
 
+/// Files below a folder that have this in them.
+fn with_text(dir: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
+    let all = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path());
+    all.flat_map(|p| if p.is_dir() { with_text(&p, text) } else { vec![p].into_iter().filter(|p| String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains(text)).collect() }).collect()
+}
+
+/// CLD-27: with the setting nothing of a session is on the disk as it was said, and its key goes with it.
+#[tokio::test]
+async fn an_encrypted_session_goes_on_and_is_gone_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |on: bool| {
+        let mut cfg = engine_cfg(dir.path(), obedient("a secret answer"), false);
+        cfg.encrypt_sessions = on;
+        let mut h = harness_at(&dir.path().join("other"), obedient("ok"), false);
+        h.engine = Engine::new(cfg).unwrap();
+        h
+    };
+    std::fs::create_dir_all(dir.path().join("other")).unwrap();
+    let mut h = open(false);
+    let old = h.create(json!({})).await;
+    h.turn(&old, "an earlier plan").await;
+    h.engine.shutdown().await;
+    drop(h);
+    let data = dir.path().join("data");
+    assert!(!with_text(&data, "an earlier plan").is_empty());
+
+    let mut h = open(true);
+    let id = h.create(json!({"name": "hidden name"})).await;
+    h.turn(&id, "a hidden plan").await;
+    let fork = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    h.engine.shutdown().await;
+    drop(h);
+    for text in ["hidden plan", "hidden name", "secret answer"] {
+        assert_eq!(with_text(&data.join("sessions"), text).iter().filter(|p| !p.starts_with(data.join("sessions").join(&old))).collect::<Vec<_>>(), Vec::<&std::path::PathBuf>::new(), "{text}");
+    }
+    assert_eq!(with_text(&data, "hidden plan"), Vec::<std::path::PathBuf>::new());
+
+    // Both go on after a restart, also with the setting off again.
+    let mut h = open(false);
+    for s in [&id, &old] {
+        let last = h.call("session/resume", json!({"session_id": s})).await.unwrap()["last_seq"].as_u64().unwrap();
+        h.call("events/subscribe", json!({"session_id": s, "from_seq": last + 1})).await.unwrap();
+    }
+    h.turn(&old, "and on").await;
+    h.turn(&id, "a hidden wish").await;
+    let read = h.call("events/read", json!({"session_id": id})).await.unwrap().to_string();
+    assert!(read.contains("a hidden plan") && read.contains("a hidden wish") && with_text(&data, "hidden wish").is_empty());
+    let keys = || std::fs::read_dir(data.join("session-keys")).unwrap().count();
+    assert_eq!(keys(), 2);
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    h.call("session/delete", json!({"session_id": id})).await.unwrap();
+    assert_eq!(keys(), 1);
+    assert!(h.call("events/read", json!({"session_id": fork})).await.unwrap().to_string().contains("a hidden plan"));
+}
+
 /// CLD-24: of an agent that is changed often, the newest versions stay.
 #[tokio::test]
 async fn an_agent_keeps_so_many_versions() {

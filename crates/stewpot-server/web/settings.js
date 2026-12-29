@@ -155,6 +155,8 @@ max_turns = 50` },
   storage: [
     { key: 'storage.sessions_retention_days', name: 'Delete sessions after, in days without use', about: 'Without it they stay until you delete them. Named agents and open tasks keep theirs.', words: 'retention history', on: 'Never', line: `[storage]
 sessions_retention_days = 90` },
+    { key: 'storage.encrypt', name: 'Encrypt new sessions', about: 'Each gets a key of its own, which is deleted with the session. What is left of it elsewhere can then not be read.', words: 'encryption key delete privacy', on: 'Off', line: `[storage]
+encrypt = true` },
     { key: 'storage.scratch_max', name: 'Most room for one scratch folder', words: 'disk', line: `[storage]
 scratch_max = "2 GB"` },
     { key: 'storage', name: 'Where sessions are kept', about: 'In files on this computer unless the file names a database or a bucket.', words: 'postgres s3 disk', on: 'Files on this computer', line: `[storage]

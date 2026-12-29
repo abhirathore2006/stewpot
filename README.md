@@ -531,6 +531,7 @@ sessions = "/mnt/big-disk/stewpot"
 scratch = "temporary"        # the system's temporary folder
 scratch_retention_days = 7   # after a session is closed; default 14. Also for folders of language servers
 sessions_retention_days = 90 # delete sessions not used for so long. Without this line none is deleted
+encrypt = true               # new sessions, each with a key that is deleted with it; see docs/storage.md
 scratch_max = "5 GB"         # in one scratchpad; this and the next two are the defaults
 scratch_max_files = 200000   # files, folders and links in one
 scratch_total_max = "20 GB"  # in all of them

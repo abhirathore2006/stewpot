@@ -35,6 +35,10 @@ pub struct EngineConfig {
     pub scratch_retention: std::time::Duration,
     /// How long a session without work is kept; for good without it.
     pub sessions_retention: Option<std::time::Duration>,
+    /// New sessions are encrypted, each with a key of its own (CLD-27).
+    pub encrypt_sessions: bool,
+    /// Folder for those keys. `session-keys` in the data folder when absent.
+    pub keys_dir: Option<PathBuf>,
     /// How long after the start old ones go. Whoever starts Stewpot to go on with one does so first.
     pub sessions_retention_wait: std::time::Duration,
     /// The most that scratchpads may hold.
@@ -139,6 +143,8 @@ impl EngineConfig {
             scratch_dir: scratch,
             scratch_retention: std::time::Duration::from_secs(14 * 24 * 3600),
             sessions_retention: None,
+            encrypt_sessions: false,
+            keys_dir: None,
             sessions_retention_wait: std::time::Duration::from_secs(60),
             scratch_limits: Default::default(),
             memory_dir: None,
@@ -176,8 +182,18 @@ impl EngineConfig {
 }
 
 impl EngineConfig {
-    /// The store: the one given, or files in the data folder.
+    /// The store: the one given, or files in the data folder. Sessions that are encrypted are read and written as such.
     pub fn open_store(&self) -> Arc<dyn crate::store::Store> {
+        Arc::new(crate::store::SealedStore::new(self.plain_store(), &self.session_keys_dir(), self.encrypt_sessions))
+    }
+
+    /// The folder with the keys of encrypted sessions.
+    pub fn session_keys_dir(&self) -> PathBuf {
+        self.keys_dir.clone().unwrap_or_else(|| self.data_dir.join("session-keys"))
+    }
+
+    /// The store as it is, without what encrypts.
+    pub(crate) fn plain_store(&self) -> Arc<dyn crate::store::Store> {
         self.store.clone().unwrap_or_else(|| Arc::new(crate::store::FileStore::new(&self.data_dir)))
     }
 

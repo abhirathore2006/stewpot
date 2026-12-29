@@ -90,6 +90,12 @@ fn show(common: &Common) -> Result<ExitCode> {
     let cfg = setup::engine_config(common)?;
     let store = cfg.open_store();
     println!("sessions, records and artifacts: {}", clean(&store.place()));
+    let keys = cfg.session_keys_dir();
+    match (cfg.encrypt_sessions, keys.is_dir()) {
+        (true, _) => println!("               new sessions are encrypted; their keys are in {}", keys.display()),
+        (false, true) => println!("               new sessions are not encrypted; keys of earlier ones are in {}", keys.display()),
+        (false, false) => {}
+    }
     println!("memory:        {}", cfg.memory_root().display());
     println!("scratchpads:   {}", cfg.scratch_dir.display());
     let pads = stewpot_core::scratch::Quota::new(&cfg.scratch_dir, cfg.scratch_limits).all(None);

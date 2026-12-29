@@ -50,6 +50,8 @@ To start with a new, empty database instead of moving, write `state = "postgres"
 | `storage.state` | `files` (default) or `postgres` |
 | `storage.large` | `state` (default: with everything else) or `s3` |
 | `storage.sessions` | Folder for files; `~/.stewpot` by default |
+| `storage.encrypt` | `true` [encrypts new sessions](#encrypted-sessions); off by default |
+| `storage.keys` | Folder for the keys of encrypted sessions; `~/.stewpot/session-keys` by default |
 | `storage.postgres` | `host`, `database`, `user`; optional `port` (5432), `schema` (`stewpot`), `password_file`, `ca_file` |
 | `storage.s3` | `url`, `bucket`; optional `region` (`us-east-1`), `prefix` (`stewpot`), `keys_file`, `ca_file` |
 
@@ -66,6 +68,33 @@ transaction mode shares connections, and with them the locks, so it must not be 
 
 **What S3 needs:** a bucket that exists, and keys that may read, write, delete and list in it. Addresses have the form
 `host/bucket/key`. Do not turn on rules that delete old objects.
+
+## Encrypted sessions
+
+```toml
+[storage]
+encrypt = true
+```
+
+Each new session is then encrypted with a key of its own (AES-256-GCM) before it goes to the disk, the database or the bucket. **When
+you delete the session, its key is deleted too.** Whatever is left of it elsewhere can then no longer be read: in a backup of the
+database, in an old version of an object, or in a part of the disk that was not written over. The same happens to sessions that
+[are deleted by age](../README.md#where-things-are-kept-and-resuming).
+
+The keys are small files in `~/.stewpot/session-keys`, and never go to the database or the bucket.
+
+- **Without its key a session is lost.** If you copy `~/.stewpot` by hand, take the keys along. `stewpot backup` does not need
+  them: it writes the sessions as they are, readable, and restoring encrypts them again if the setting is on.
+- **A copy of the keys undoes the deletion.** If a backup program saves the folder with the keys, a deleted session can be read with
+  that backup. Name another folder with `keys`, one that is not backed up, or take the folder out of the backup. Exports and
+  `stewpot backup` files that you made keep what they have.
+- **It does not protect from somebody who can read your files,** because the keys are on the same computer. The encryption of the
+  whole disk (FileVault, LUKS, BitLocker) does.
+- **Encrypted are** the log of a session, its description, its checkpoints and its attachments. **Not encrypted are** scratchpads, memory,
+  artifacts, tasks, messages between agents, notifications, and the copies of project files that Stewpot compares with to see what a
+  command changed.
+- Sessions from before stay as they are, and can be used side by side. `stewpot storage move` to another place encrypts them on the
+  way. If you turn the setting off, encrypted sessions go on being encrypted.
 
 ## Commands
 
@@ -104,8 +133,8 @@ rest of that file stays as it is.
 - Every event is a round trip to the database, so keep it close. With 1 ms you will not notice; with 100 ms you will.
 - One service at a time works with a database schema. A second one does not start its scheduler.
 - Postgres takes a record of up to about 1 GB, and it goes over the wire whole. Use `large = "s3"` for big artifacts.
-- What is stored is not encrypted by Stewpot. Whoever runs the database or the bucket can read it. See the
-  [threat model](threat-model.md).
+- Without `encrypt`, whoever runs the database or the bucket can read what is stored. With it they can still read what
+  [is not encrypted](#encrypted-sessions). See the [threat model](threat-model.md).
 - `stewpot backup` works with every kind of storage and holds the large things as well. `stewpot restore` writes to the
   storage that the restored `config.toml` names, which must be empty; `--replace` can move only files aside.
 
