@@ -242,8 +242,8 @@ pub struct OpenApproval {
     pub action: policy::Action,
     /// Its effect.
     pub effect: stewpot_protocol::Effect,
-    /// What the tool declares it may do.
-    pub capabilities: stewpot_protocol::CapabilityDecl,
+    /// The tool, with what it declares it may do.
+    pub spec: ToolSpec,
     /// What it could do with untrusted content, if anything (SEC-5).
     pub risk: Option<String>,
     /// It is for the user, and no other agent may allow it.
@@ -548,12 +548,13 @@ impl Session {
         Some((std::time::Duration::from_secs(max.saturating_sub(age(&meta).unwrap_or(max))), max))
     }
 
-    /// What a tool declares, as the policy checks it. Commands can also write in the folders that the user opened for them,
-    /// as in their sandbox.
-    pub(crate) fn capabilities(&self, decl: &stewpot_protocol::CapabilityDecl) -> policy::Capabilities {
+    /// What a tool declares, as the policy checks it. The agent's commands can also write in the folders that the user
+    /// opened for them, as in their sandbox. A tool that somebody made of a command says itself where it writes.
+    pub(crate) fn capabilities(&self, spec: &ToolSpec) -> policy::Capabilities {
+        let decl = &spec.capabilities;
         let mut may = crate::tool::policy_capabilities(decl, &self.env);
-        if decl.exec.allowed && decl.fs_write.iter().any(|s| s == "workspace") {
-            may.fs_write.extend(self.cfg.write_roots.iter().map(|w| expand_path_scope(w, &self.env)));
+        if spec.kind == ToolKind::Builtin && decl.exec.allowed && decl.fs_write.iter().any(|s| s == "workspace") {
+            may.fs_write.extend(opened_for_commands(&self.cfg, &self.env).iter().map(|p| policy::PathPattern::Under(crate::paths::to_policy_path(p))));
         }
         may
     }
@@ -860,6 +861,15 @@ pub fn origin_to_policy(o: Origin) -> policy::Origin {
     }
 }
 
+/// The folders of `[sandbox] write`, where they really are, as the paths of a call are written too.
+pub(crate) fn opened_for_commands(cfg: &LoadedConfig, env: &PlanEnv) -> Vec<PathBuf> {
+    let at = |w: &String| match expand_path_scope(w, env) {
+        policy::PathPattern::Under(p) => Some(PathBuf::from(p)),
+        _ => None,
+    };
+    cfg.write_roots.iter().filter_map(at).filter(|p| p.has_root()).map(|p| normalize(&p)).collect()
+}
+
 /// The sandbox of one call, narrowed to the tool's declaration (SBX-3, SBX-4).
 pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::Rule], pads: Vec<crate::scratch::Pad>, spec: &ToolSpec) -> SandboxProfile {
     let decl = &spec.capabilities;
@@ -869,12 +879,8 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
             write_roots.push(PathBuf::from(p));
         }
     }
-    for extra in &cfg.write_roots {
-        if let policy::PathPattern::Under(p) = expand_path_scope(extra, env) {
-            if decl.fs_write.iter().any(|s| s == "workspace") {
-                write_roots.push(PathBuf::from(p));
-            }
-        }
+    if spec.kind == ToolKind::Builtin && decl.fs_write.iter().any(|s| s == "workspace") {
+        write_roots.extend(opened_for_commands(cfg, env));
     }
     // The name of a shared scratchpad that this session does not have is no folder.
     write_roots.retain(|w| w.is_absolute());
@@ -925,6 +931,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     let mut profile = SandboxProfile {
         read_roots: vec![],
         write_roots,
+        fixed: vec![],
         deny_paths,
         denied: crate::denied::Denied::new(deny_rules),
         network,
@@ -1704,6 +1711,7 @@ mod tests {
         assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["scratch"], &[], false), ("/scratch".into(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["workspace"], &[], false).0, "/ws /more");
+        assert_eq!(of_kind(ToolKind::Command, &cfg, &["workspace"], &[], true).0, "/ws", "what the user opened is for the agent's commands");
         // Of the hosts it names, those that the settings open. A command can reach all of these.
         assert_eq!(of(&cfg, &[], &["a.example", "c.example"], false).1, hosts(&["a.example"]));
         assert_eq!(of(&cfg, &[], &[], true).1, hosts(&["a.example", "b.example"]));

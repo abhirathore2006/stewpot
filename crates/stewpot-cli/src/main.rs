@@ -57,9 +57,9 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use stewpot_protocol::{ContextItemState, Mode, PluginInfo, PluginSetting, PluginSettingKind, Scope};
 
-/// One pot for every agent.
+/// Let it stew. You hold the lid.
 #[derive(Parser)]
-#[command(name = "stewpot", version, about = "Stewpot: one pot for every agent", propagate_version = true)]
+#[command(name = "stewpot", version, about = "Stewpot runs AI agents, and you decide what they may do. Let it stew. You hold the lid.", propagate_version = true)]
 struct Cli {
     #[command(flatten)]
     common: Common,

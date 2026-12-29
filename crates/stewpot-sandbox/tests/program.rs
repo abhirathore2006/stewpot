@@ -33,6 +33,7 @@ fn sh(script: &str, cwd: &Path) -> CommandSpec {
 
 fn profile(write: &[&Path]) -> SandboxProfile {
     SandboxProfile {
+        fixed: vec![],
         credentials: None,
         exceptions: vec![],
         refused: None,

@@ -5,9 +5,14 @@ use std::path::{Component, Path, PathBuf};
 
 /// Lexically clean a path (drop `.`, apply `..`), then resolve symlinks in the
 /// longest prefix that exists, so a link cannot move a path outside a checked root. A link to
-/// something that is not there yet leads there too: a write would make it.
+/// something that is not there yet leads there too: a write would make it. One that begins nowhere, such as `.` or
+/// `../x`, begins in the current folder.
 pub fn normalize(p: &Path) -> PathBuf {
-    follow(p, 0)
+    // Before anything is cleaned: `.` would be nothing then, and `../x` would be `x`.
+    match (p.has_root(), std::env::current_dir()) {
+        (false, Ok(here)) => follow(&here.join(p), 0),
+        _ => follow(p, 0),
+    }
 }
 
 /// As many links in a row as systems follow.

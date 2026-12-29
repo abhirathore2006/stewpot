@@ -816,14 +816,14 @@ fn decide(rt: &Runtime, lead: &Session, request_id: &str, approve: bool, reason:
     if approve {
         let (action, effect, caps) = {
             let open = lock(&s.approvals);
-            let OpenApproval { action, effect, capabilities, risk, only_person, .. } = open.get(request_id).ok_or_else(gone)?;
+            let OpenApproval { action, effect, spec, risk, only_person, .. } = open.get(request_id).ok_or_else(gone)?;
             if crate::untrusted::barred(lead, &s, risk.as_deref()) {
                 return Err("You or that agent have read untrusted content, and this call could do harm with it, so only the user can approve it.".into());
             }
             if *only_person {
                 return Err("This request is for the user, so only the user can approve it.".into());
             }
-            (action.clone(), *effect, lead.capabilities(capabilities))
+            (action.clone(), *effect, lead.capabilities(spec))
         };
         if for_the_user(&action, effect) && !authority.destructive {
             return Err("Destructive actions and publishing are for the user to decide.".into());

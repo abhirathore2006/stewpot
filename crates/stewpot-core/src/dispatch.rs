@@ -1649,7 +1649,7 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     validate_input(&spec.input_schema, &p.input).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     let plan = tool.plan(&p.input, &s.env).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     let action = to_action("explain", &spec.name, &plan, &spec.capabilities);
-    let caps = s.capabilities(&spec.capabilities);
+    let caps = s.capabilities(&spec);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let risk = crate::untrusted::risk(rt, &s, &spec, &action, effect);
     let taken = risk.as_ref().and_then(|_| crate::untrusted::taken(&s, &spec, &action, &p.input));

@@ -454,14 +454,15 @@ impl Tool for CommandTool {
         // One of a plugin that says itself what it may use has a sandbox of its own.
         if !self.own_place {
             let caps = &self.def.capabilities;
-            let written = crate::confine::writes(&ctx.env, &caps.fs_write).map_err(ToolError::Failed)?;
-            for w in &mut ctx.profile.write_roots {
-                // Where it was found just now, and not where a link leads that is put there next.
-                *w = written.iter().find(|(p, _)| p == w).map_or(w.clone(), |(_, real)| real.clone());
-            }
+            let written = crate::confine::writes(&ctx.env, &ctx.opened, &caps.fs_write).map_err(ToolError::Failed)?;
+            crate::confine::settle(&mut ctx.profile.write_roots, &written, &ctx.env.scratchpads()).map_err(ToolError::Failed)?;
+            ctx.profile.fixed = written.iter().map(|w| w.1.clone()).collect();
             let made = crate::confine::Made { command: &self.def.command, mine: self.mine, projects: self.projects, cwd: &cwd };
             if !caps.fs_read.is_empty() {
-                ctx.profile.read_roots = crate::confine::reads(&ctx.env, &self.spec().capabilities, &written, &made).map_err(ToolError::Failed)?.unwrap_or_default();
+                if let Some((open, fixed)) = crate::confine::reads(&ctx.env, &ctx.opened, &self.spec().capabilities, &written, &made).map_err(ToolError::Failed)? {
+                    ctx.profile.read_roots = open;
+                    ctx.profile.fixed.extend(fixed);
+                }
             }
         }
         let closed = !ctx.profile.read_roots.is_empty() && ctx.sandbox.is_enforcing();

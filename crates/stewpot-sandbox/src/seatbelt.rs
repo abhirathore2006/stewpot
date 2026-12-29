@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
 
-use crate::paths::{canonicalize_lossy, rule_forms};
+use crate::paths::{canonicalize_lossy, place, rule_forms};
 use crate::proxy::ProxyPool;
 use crate::search::{find, Budget};
 
@@ -243,8 +243,10 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
             rules.push(subpath(Path::new(s))?);
         }
         for r in profile.read_roots.iter().chain(&profile.write_roots) {
-            for f in rule_forms(r)? {
-                rules.push(subpath(&f)?);
+            let at = place(profile, r)?;
+            rules.push(subpath(&at)?);
+            if at != *r {
+                rules.push(subpath(r)?);
             }
         }
         // Of a server (`refused`), somebody else may have named the program, so that opens nothing.
@@ -266,7 +268,7 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
     if !profile.write_roots.is_empty() {
         let mut rules = Vec::new();
         for w in &profile.write_roots {
-            rules.push(subpath(&canonicalize_lossy(w)?)?);
+            rules.push(subpath(&place(profile, w)?)?);
         }
         p.push_str(&format!("(allow file-write*\n  {})\n", rules.join("\n  ")));
     }
@@ -445,6 +447,7 @@ mod tests {
 
     fn profile(network: NetworkAccess) -> SandboxProfile {
         SandboxProfile {
+            fixed: vec![],
             credentials: None,
             exceptions: vec![],
             refused: None,
@@ -493,6 +496,28 @@ mod tests {
         assert!(!h.contains("allow network"));
         let h = build_profile(&profile(NetworkAccess::Hosts(vec![])), &cmd("/bin/true"), Some(1)).unwrap();
         assert!(!h.contains("allow network"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_leads_elsewhere_since_it_was_checked_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("elsewhere")).unwrap();
+        std::fs::create_dir(root.join("out")).unwrap();
+        let mut p = profile(NetworkAccess::None);
+        (p.read_roots, p.write_roots, p.fixed) = (vec![root.join("elsewhere")], vec![root.join("out")], vec![root.join("out")]);
+        assert!(build_profile(&p, &cmd("/bin/true"), None).is_ok());
+        std::fs::remove_dir(root.join("out")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", root.join("out")).unwrap();
+        let other = SandboxProfile { read_roots: vec![root.join("out")], write_roots: vec![], ..p.clone() };
+        let bwrap = crate::bubblewrap::BubblewrapSandbox::with_program("bwrap");
+        for p in [&p, &other, &SandboxProfile { read_roots: vec![], ..p.clone() }] {
+            let all = [build_profile(p, &cmd("/bin/true"), None).err(), bwrap.build_args(&cmd("/bin/true"), p).err(), crate::program::Places::of(p).err()];
+            assert!(all.iter().all(|e| e.as_ref().is_some_and(|e| e.0.contains("when it was checked"))), "{all:?}");
+        }
+        p.fixed.clear();
+        assert!(build_profile(&p, &cmd("/bin/true"), None).is_ok(), "a link of the user's own is followed");
     }
 
     #[test]

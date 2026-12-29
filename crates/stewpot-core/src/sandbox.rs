@@ -72,6 +72,9 @@ pub struct SandboxProfile {
     pub read_roots: Vec<PathBuf>,
     /// Writable roots (SBX-3: the workspace and the scratch root by default).
     pub write_roots: Vec<PathBuf>,
+    /// Those of the roots that were followed to where they lead. If one leads elsewhere by now, somebody put a link
+    /// there after it was checked, and nothing is run.
+    pub fixed: Vec<PathBuf>,
     /// Paths neither readable nor writable, from the deny list (POL-5).
     pub deny_paths: Vec<PathBuf>,
     /// Denied patterns of paths and hosts. Nothing else here opens what they close.
@@ -600,6 +603,7 @@ mod tests {
         use crate::reach::{By, Network};
         let blocks = |by| Network::default().with(by, None, &["evil.test".into()]).unwrap();
         let mut p = SandboxProfile {
+            fixed: vec![],
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

@@ -530,6 +530,7 @@ impl<'r> Repo<'r> {
             _ => None,
         };
         let profile = SandboxProfile {
+            fixed: vec![],
             read_roots: vec![],
             write_roots: [tmp.clone()].into_iter().chain(write.iter().cloned()).collect(),
             deny_paths: self.rules.iter().filter_map(under).collect(),

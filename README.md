@@ -2,8 +2,8 @@
 
 # stewpot
 
-**One pot for every agent.** An agent harness and SDK. Tools, skills and permissions go in;
-safe, steady work comes out.
+**Let it stew. You hold the lid.** An open-source agent harness that runs on your computer,
+checks every tool call and lets you undo changes.
 
 Stewpot is an embeddable, SDK-first runtime for coding and general-purpose AI agents, written
 in Rust, with SDKs for TypeScript, Python and Rust. Every tool call goes through one policy

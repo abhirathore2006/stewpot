@@ -814,6 +814,7 @@ mod tests {
             None => HostPattern::Exact(h.to_string()),
         };
         let profile = SandboxProfile {
+            fixed: vec![],
             read_roots: vec![],
             write_roots: vec![],
             deny_paths: vec![],

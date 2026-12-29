@@ -242,6 +242,8 @@ pub struct ToolContext {
     pub shown: Option<(String, Value)>,
     /// How its programs start, for a part of a plugin that says what it may use, or why they cannot.
     pub confined: Option<Result<crate::confine::PartRun, String>>,
+    /// The folders that the user opened for the agent's commands, which can therefore make links there.
+    pub opened: Vec<PathBuf>,
 }
 
 /// Whether a call may read or write `p` at all, whatever was approved.

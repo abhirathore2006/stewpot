@@ -4730,6 +4730,7 @@ fn plain_ctx() -> ToolContext {
         reached: None,
         read_roots: vec![],
         write_roots: vec![],
+        fixed: vec![],
         deny_paths: vec![],
         denied: Default::default(),
         network: NetworkAccess::None,
@@ -4753,6 +4754,7 @@ fn plain_ctx() -> ToolContext {
         mask: None,
         shown: None,
         confined: None,
+        opened: vec![],
     }
 }
 

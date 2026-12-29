@@ -359,6 +359,62 @@ fn a_command_writes_where_the_user_opened_a_folder() {
     }
 }
 
+/// `.` is this folder and not all of them, and `..` the one above.
+#[test]
+fn trust_is_given_to_the_folder_that_is_meant() {
+    for (arg, listed, here, beside) in [(".", "/ws/in", true, false), ("..", "/ws", true, true), ("../other", "/ws/other", false, true), ("later", "/ws/in/later", false, false)] {
+        let f = Fixture::new(json!({}));
+        for d in ["in/.stewpot", "other/.stewpot"] {
+            std::fs::create_dir_all(f.ws().join(d)).unwrap();
+            std::fs::write(f.ws().join(d).join("config.toml"), "[checks.mine]\nrun = \"true\"\n").unwrap();
+        }
+        let run = |dir: &str, args: &[&str]| String::from_utf8_lossy(&f.cmd().args(args).current_dir(f.ws().join(dir)).output().unwrap().stdout).replace('\\', "/");
+        run("in", &["trust", arg]);
+        let list = run("in", &["trust", "--list"]);
+        assert!(list.trim_end().ends_with(listed) && list.lines().count() == 1, "{arg}: {list}");
+        let loads = |dir: &str| run(dir, &["checks"]).contains("mine");
+        assert_eq!((loads("in"), loads("other")), (here, beside), "{arg}");
+        // What an earlier version wrote for `.` trusts nothing, and goes with the next change.
+        std::fs::write(f.dir.path().join("data/trusted.json"), "[\"\"]").unwrap();
+        assert!(!loads("in") && !loads("other") && run("in", &["trust", "--list"]).is_empty(), "{arg}");
+    }
+}
+
+/// The sandbox, the policy and checks take `[sandbox] write` the same way: for commands, also through a link of the user's,
+/// and not for a tool that somebody made of a command.
+#[cfg(unix)]
+#[test]
+fn what_the_user_opened_is_for_commands_and_checks() {
+    let f = Fixture::new(json!({}));
+    for d in ["data", "far", "ws/part"] {
+        std::fs::create_dir_all(f.dir.path().join(d)).unwrap();
+    }
+    std::os::unix::fs::symlink("far", f.dir.path().join("way")).unwrap();
+    let at = |d: &str| f.dir.path().join(d).display().to_string();
+    let config = format!(
+        "[sandbox]\nwrite = [{:?}, {:?}]\n[checks.copy]\nrun = \"cp README.md '{}/checked'\"\n[tools.put]\ndescription = \"d\"\ncommand = [\"cp\", \"README.md\", \"{{to}}\"]\npaths = {{ to = \"write\" }}\n\
+         [tools.put.input_schema]\ntype = \"object\"\nproperties = {{ to = {{ type = \"string\" }} }}\n[tools.put.capabilities]\nfs_write = [\"workspace\"]\n",
+        at("way"),
+        at("far/*.log"),
+        at("way")
+    );
+    std::fs::write(f.dir.path().join("data/config.toml"), config).unwrap();
+    let call = |id: &str, name: &str, input: Value| json!({"tool_calls": [{"id": id, "name": name, "input": input}]});
+    let steps = json!([call("c1", "core.shell", json!({"command": format!("cp README.md {}/ran", at("way"))})), call("c2", "cmd.put", json!({"to": at("way/tool")})), call("c3", "cmd.put", json!({"to": "part/tool"})), {"text": "hi"}]);
+    std::fs::write(f.dir.path().join("script.json"), json!({ "steps": steps }).to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let out = f.cmd().args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let said = run(&["run", "--approve-all", "--json", "go"]);
+    let there = ["far/ran", "far/tool", "ws/part/tool"].map(|p| f.dir.path().join(p).exists());
+    assert_eq!(there, [true, false, true], "{said}");
+    let said = run(&["checks", "run"]);
+    assert!(f.dir.path().join("far/checked").exists(), "{said}");
+    let said = run(&["config", "show"]);
+    assert!(said.contains("is a pattern; name the folder"), "{said}");
+}
+
 /// Such a tool works in a working tree of Git too, whose repository is elsewhere. The user's own settings of Git are declared.
 #[cfg(unix)]
 #[test]

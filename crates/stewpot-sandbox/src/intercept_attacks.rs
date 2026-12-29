@@ -155,6 +155,7 @@ fn command_denied(rules: Vec<CredentialRule>, network: NetworkAccess, denied: st
     let gate = Arc::new(FakeGate { rules, refuse: AtomicBool::new(false), uses: Default::default() });
     let access = CredentialAccess::new(gate.clone());
     let profile = SandboxProfile {
+        fixed: vec![],
         read_roots: vec![],
         write_roots: vec![],
         deny_paths: vec![],

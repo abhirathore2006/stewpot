@@ -101,7 +101,7 @@ In `[tools.NAME.capabilities]`:
 
 With `fs_read`, the sandbox opens these and nothing else:
 
-- what `fs_read` and `fs_write` name: `workspace`, `scratch`, a folder below one of them, `~/…` or a full path. Of a pattern such as `workspace/docs/*.md`,
+- what `fs_read` and `fs_write` name (the folders of `[sandbox] write` are for the agent's own commands, so name one here if the tool needs it): `workspace`, `scratch`, a folder below one of them, `~/…` or a full path. Of a pattern such as `workspace/docs/*.md`,
   the folder that it begins in is opened, so all of `workspace/docs`. One that begins in no folder, such as `*.md`, is an error;
 - the program, what is installed with it, the folders on your `PATH`, and in your own `config.toml` also files that `command` names by their full path.
   Of a program in the project, only the file and the folder that it is in, and not that folder if it is the project itself;
@@ -112,8 +112,8 @@ With `fs_read`, the sandbox opens these and nothing else:
 
 `deny` rules close files also where `fs_read` names them. `fs_read = ["/"]` takes the limit away again.
 
-A place in `fs_read` or `fs_write` that is a link out of the project, out of the scratchpad or out of another folder that the tool can write is refused,
-because the agent could have made that link. The call ends with an error. Name the place that the link leads to instead.
+A place in `fs_read` or `fs_write` that is a link out of the project, out of the scratchpad, out of a folder of `[sandbox] write` or out of
+another folder that the tool can write is refused, because the agent could have made that link. The call ends with an error. Name the place that the link leads to instead.
 
 Tools of plugins have the same limits. One whose manifest has version 2 says what it needs in [`permissions`](hooks-and-plugins.md) instead.
 

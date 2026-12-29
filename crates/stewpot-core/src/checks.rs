@@ -550,6 +550,7 @@ impl Place<'_> {
             mask: Some(self.mask.clone()),
             shown: None,
             confined,
+            opened: self.opened.clone(),
         };
         let line = if let Some(p) = &c.program { (p.part.command.clone(), p.args.clone()) } else if cfg!(windows) { ("cmd".into(), vec!["/C".into(), c.def.run.clone()]) } else { ("/bin/sh".into(), vec!["-c".into(), c.def.run.clone()]) };
         let mut vars = if self.vars.is_empty() { BTreeMap::new() } else { crate::sandbox::allowlisted_env(&[]) };
@@ -641,7 +642,8 @@ fn place<'a>(rt: &'a Runtime, s: &Arc<Session>) -> Place<'a> {
     }
     let (policy, deny) = { let live = lock(&s.live); (live.policy.clone(), live.deny_rules.clone()) };
     let parts = Parts { owner: lock(&s.meta).owner.clone(), deny, allow: s.cfg.sandbox_allow.clone(), closed: s.has_untrusted() && s.cfg.after_untrusted != AfterUntrusted::Off };
-    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened: vec![], session: Some(s.clone()), parts }
+    let opened = profile.write_roots.clone();
+    Place { rt, env: s.env.clone(), policy, profile, mask: s.mask.clone(), closed, refused, vars: BTreeMap::new(), opened, session: Some(s.clone()), parts }
 }
 
 /// How much of the turn's time is left.
@@ -991,7 +993,8 @@ impl crate::Engine {
         let profile = crate::session::profile(&cfg, &env, &deny, vec![], &shell());
         let parts = Parts { owner: owner.into(), deny, allow: cfg.sandbox_allow.clone(), closed: false };
         let mask = Arc::new(Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
-        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![], session: None, parts };
+        let opened = profile.write_roots.clone();
+        let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened, session: None, parts };
         let ran = place.run_all(&wanted, &|| None, cancel).await;
         Ok(ran.into_iter().map(|r| {
             r.reached.iter().for_each(|x| x.release());

@@ -1991,6 +1991,7 @@ mod tests {
         let all = rules(vec![], &place("/c/1/p", &["/w/p"]), Path::new("/w/p"));
         let profile = |write: &[&str], deny: &[&str]| {
             let mut p = SandboxProfile {
+                fixed: vec![],
                 read_roots: vec![],
                 write_roots: write.iter().map(PathBuf::from).collect(),
                 denied: Default::default(),

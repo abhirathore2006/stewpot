@@ -614,14 +614,28 @@ pub(crate) struct Made<'a> {
 
 /// Where a tool made of a command can write: each place as it is written, and where that is. An error if a link that
 /// the agent or the project can make leads out of a folder of theirs.
-pub(crate) fn writes(env: &crate::tool::PlanEnv, scopes: &[String]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+pub(crate) fn writes(env: &crate::tool::PlanEnv, opened: &[PathBuf], scopes: &[String]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     // What begins nowhere opens nothing for writing.
-    let named = scopes.iter().filter_map(|s| match crate::tool::named_by(s, env) {
+    let named: Vec<_> = scopes.iter().filter_map(|s| match crate::tool::named_by(s, env) {
         Ok(crate::tool::Named::At(p)) => Some((s, p)),
         _ => None,
-    });
-    let ground = Ground::new(&env.home, [env.workspace.clone()].into_iter().chain(env.scratchpads()));
-    named.map(|(s, p)| ground.real(&p).map(|real| (p, real)).ok_or_else(|| leads_out(s))).collect()
+    }).collect();
+    let own = named.iter().map(|(_, p)| p.clone());
+    let ground = Ground::new(&env.home, [env.workspace.clone()].into_iter().chain(env.scratchpads()).chain(opened.iter().cloned()).chain(own));
+    named.into_iter().map(|(s, p)| ground.real(&p).map(|real| (p, real)).ok_or_else(|| leads_out(s))).collect()
+}
+
+/// Have the sandbox open the places that [`writes`] found just now. An error if the policy was asked about another one:
+/// somebody put a link there since.
+pub(crate) fn settle(roots: &mut [PathBuf], written: &[(PathBuf, PathBuf)], pads: &[PathBuf]) -> Result<(), String> {
+    for w in roots {
+        match written.iter().find(|(p, real)| p == w || crate::paths::normalize(real) == *w) {
+            Some((_, real)) => *w = real.clone(),
+            None if pads.contains(w) => {}
+            None => return Err(format!("{} leads somewhere else than when the call was allowed, so nothing was run", w.display())),
+        }
+    }
+    Ok(())
 }
 
 fn leads_out(scope: &str) -> String {
@@ -629,12 +643,13 @@ fn leads_out(scope: &str) -> String {
 }
 
 /// The files that a tool with `fs_read` can open (SBX-4): what it names there and in `fs_write`, its program with what
-/// belongs to it, and what the system has. `None`: it asks for everything that no rule closes.
-pub(crate) fn reads(env: &crate::tool::PlanEnv, decl: &stewpot_protocol::CapabilityDecl, written: &[(PathBuf, PathBuf)], t: &Made) -> Result<Option<Vec<PathBuf>>, String> {
+/// belongs to it, and what the system has. `None`: it asks for everything that no rule closes. The second list has those
+/// of them that were followed to where they lead, which must still be there when the program starts.
+pub(crate) fn reads(env: &crate::tool::PlanEnv, opened: &[PathBuf], decl: &stewpot_protocol::CapabilityDecl, written: &[(PathBuf, PathBuf)], t: &Made) -> Result<Option<(Vec<PathBuf>, Vec<PathBuf>)>, String> {
     let own: Vec<PathBuf> = t.projects.then(|| crate::paths::normalize(&env.workspace)).into_iter().collect();
     // Others can write in all of these, so a link there opens nothing that is elsewhere.
     let theirs = || [env.workspace.clone()].into_iter().chain(env.scratchpads());
-    let ground = Ground::new(&env.home, theirs().chain(written.iter().map(|w| w.1.clone())));
+    let ground = Ground::new(&env.home, theirs().chain(opened.iter().cloned()).chain(written.iter().map(|w| w.1.clone())));
     let mut asked: Vec<PathBuf> = written.iter().map(|w| w.1.clone()).collect();
     for s in &decl.fs_read {
         match crate::tool::named_by(s, env)? {
@@ -646,6 +661,7 @@ pub(crate) fn reads(env: &crate::tool::PlanEnv, decl: &stewpot_protocol::Capabil
     if decl.fs_write.iter().any(|s| s == "/" || s == "*") {
         return Ok(None);
     }
+    let mut fixed = asked.clone();
     if decl.fs_read.iter().chain(&decl.fs_write).any(|s| s == "scratch") {
         asked.extend(env.shared.joined.iter().map(|s| s.1.clone()));
     }
@@ -655,7 +671,9 @@ pub(crate) fn reads(env: &crate::tool::PlanEnv, decl: &stewpot_protocol::Capabil
     }
     // Its temporary files. This is also why the list is never empty, which would open everything.
     let temp = env.scratch.join("tmp");
-    let mut open = BTreeSet::from([ground.real(&temp).ok_or_else(|| leads_out("the folder for temporary files"))?]);
+    let temp = ground.real(&temp).ok_or_else(|| leads_out("the folder for temporary files"))?;
+    fixed.push(temp.clone());
+    let mut open = BTreeSet::from([temp]);
     if asked.iter().any(|p| env.workspace.starts_with(p)) {
         // Of a working tree, the repository is somewhere else, and a copy has the older objects where it is from.
         open.extend(crate::copies::git::place(&env.workspace).map(|(_, common)| common));
@@ -675,7 +693,7 @@ pub(crate) fn reads(env: &crate::tool::PlanEnv, decl: &stewpot_protocol::Capabil
     if t.mine {
         for a in t.command.iter().skip(1) {
             // Of the project, the file alone and not all that is around it.
-            let file = ground.real(Path::new(a)).filter(|f| Path::new(a).is_absolute() && f.is_file() && theirs().any(|t| f.starts_with(t)));
+            let file = ground.real(value(a)).filter(|f| value(a).is_absolute() && f.is_file() && theirs().any(|t| f.starts_with(t)));
             open.extend(file.or_else(|| named(a, &ground)));
         }
     }
@@ -683,7 +701,7 @@ pub(crate) fn reads(env: &crate::tool::PlanEnv, decl: &stewpot_protocol::Capabil
         // Often a link to a place that is not shown otherwise.
         open.extend(std::fs::canonicalize("/etc/resolv.conf"));
     }
-    Ok(Some(open.into_iter().collect()))
+    Ok(Some((open.into_iter().collect(), fixed)))
 }
 
 /// What a program's folder holds beside `bin`.
@@ -777,10 +795,15 @@ fn first_line(file: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(text.split(|c| *c == b'\n').next()?).into_owned())
 }
 
+/// The path in an argument, which can stand behind an option as in `--config=/a/b`.
+fn value(arg: &str) -> &Path {
+    Path::new(arg.split_once('=').filter(|(k, _)| k.starts_with('-')).map_or(arg, |(_, v)| v))
+}
+
 /// What a path among the arguments of the user's own server opens for reading: a folder, or a file
 /// with the project around it, as `node ~/x/dist/index.js` needs `~/x/node_modules`.
 fn named(arg: &str, ground: &Ground) -> Option<PathBuf> {
-    let p = Path::new(arg.split_once('=').filter(|(k, _)| k.starts_with('-')).map_or(arg, |(_, v)| v));
+    let p = value(arg);
     let p = ground.real(p.is_absolute().then_some(p)?).filter(|p| p.exists())?;
     if p.is_dir() {
         return Some(p);
@@ -1202,6 +1225,7 @@ fn profile(around: &Around, grant: &SandboxGrant, mut own: Vec<(PathBuf, bool)>,
         n => NetworkAccess::Hosts(n.clone()),
     };
     let mut profile = SandboxProfile {
+        fixed: vec![],
         read_roots,
         write_roots,
         deny_paths: deny.into_iter().map(|d| d.0).collect(),
@@ -1804,10 +1828,29 @@ mod tests {
     }
 
     /// SBX-4: neither a link that the agent makes, nor a pattern, nor where a program lies opens more than is declared.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_comes_after_the_answer_of_the_policy_opens_nothing() {
+        let h = Home::new();
+        ["proj/out/x", "secret/x", "pad/x"].iter().for_each(|f| h.put(f, ""));
+        let at = |p: &str| h.root.join(p);
+        let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared: Default::default(), home: h.root.clone(), project: None };
+        let settled = |scope: &str, allowed: &str| {
+            let mut roots = vec![at(allowed), at("pad")];
+            settle(&mut roots, &writes(&env, &[], &[scope.to_string()])?, &[at("pad")]).map(|_| roots)
+        };
+        let full = at("proj/out").display().to_string();
+        for scope in ["workspace/out", &full] {
+            assert_eq!(settled(scope, "proj/out"), Ok(vec![at("proj/out"), at("pad")]), "{scope}");
+            // It was a link when the policy was asked, and is a folder again.
+            assert!(settled(scope, "secret").unwrap_err().contains("when the call was allowed"), "{scope}");
+        }
+    }
+
     #[test]
     fn a_tool_with_declared_files_opens_no_others() {
         let h = Home::new();
-        for f in ["proj/README.md", "proj/docs/plan.md", "proj/check.sh", "proj/tools/run.sh", "proj/tools/lib/x", "proj/package.json", "scratch/tmp/x", "pad/x", "out/x", "secret/x"] {
+        for f in ["proj/README.md", "proj/docs/plan.md", "proj/check.sh", "proj/tools/run.sh", "proj/tools/lib/x", "proj/package.json", "scratch/tmp/x", "pad/x", "out/x", "open/in/x", "secret/x"] {
             h.put(f, "");
         }
         let at = |p: &str| h.root.join(p);
@@ -1817,10 +1860,10 @@ mod tests {
         let look = |read: &[&str], write: &[&str], command: &[&str], cwd: &str, projects: bool| {
             let (read, write, command, cwd) = (list(read), list(write), list(command), at(cwd));
             let decl = stewpot_protocol::CapabilityDecl { fs_read: read, fs_write: write, ..crate::tool::Tool::spec(&crate::tools::ReadTool).capabilities };
-            let written = writes(&env, &decl.fs_write)?;
-            reads(&env, &decl, &written, &Made { command: &command, mine: !projects, projects, cwd: &cwd })
+            let written = writes(&env, &[at("open")], &decl.fs_write)?;
+            reads(&env, &[at("open")], &decl, &written, &Made { command: &command, mine: !projects, projects, cwd: &cwd })
         };
-        let opens = |r: &Result<Option<Vec<PathBuf>>, String>, p: &str| r.as_ref().unwrap().as_ref().unwrap().iter().any(|o| at(p).starts_with(o));
+        let opens = |r: &Result<Option<(Vec<PathBuf>, Vec<PathBuf>)>, String>, p: &str| r.as_ref().unwrap().as_ref().unwrap().0.iter().any(|o| at(p).starts_with(o));
         let (docs, full) = (["workspace/docs"], at("proj/docs").display().to_string());
         let forms = ["workspace/docs", "workspace/docs/*.md", &full, &format!("{full}/*.md")];
         for form in forms {
@@ -1837,6 +1880,8 @@ mod tests {
             assert_eq!(["proj/check.sh", "proj/README.md"].map(|p| opens(&r, p)), [true, false]);
             let r = look(&docs, &[], &["/bin/sh", &at("proj/check.sh").display().to_string()], "proj/docs", projects);
             assert_eq!(["proj/check.sh", "proj/README.md"].map(|p| opens(&r, p)), [!projects, false]);
+            let r = look(&docs, &[], &["/bin/sh", &format!("--rcfile={}", at("proj/check.sh").display())], "proj/docs", projects);
+            assert_eq!(["proj/check.sh", "proj/README.md"].map(|p| opens(&r, p)), [!projects, false]);
         }
         let r = look(&["workspace", "shared:team"], &["~/out"], &["/bin/echo"], "proj", false);
         assert_eq!(["pad/x", "out/x", "secret/x"].map(|p| opens(&r, p)), [true, true, false]);
@@ -1851,6 +1896,14 @@ mod tests {
                 assert!(look(&["workspace", form], &[], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"), "{form}");
             }
             assert!(look(&["workspace", "~/out/data"], &["~/out"], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"));
+            assert!(look(&["workspace"], &["~/out", "~/out/data"], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"));
+            // The agent's commands can make links in what the user opened for them.
+            assert!(look(&["workspace", "~/open/in"], &["~/open/in"], &["/bin/echo"], "proj", false).is_ok());
+            std::fs::rename(at("open/in"), at("open/before")).unwrap();
+            h.link("../secret", "open/in");
+            for (read, write) in [("~/open/in", "scratch"), ("workspace", "~/open/in")] {
+                assert!(look(&["workspace", read], &[write], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"), "{read} {write}");
+            }
             assert!(look(&[], &["workspace/docs"], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"));
             std::fs::rename(at("scratch/tmp"), at("scratch/before")).unwrap();
             h.link("../secret", "scratch/tmp");

@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use stewpot_core::sandbox::{CommandSpec, NetworkAccess, Sandbox, SandboxError, SandboxProfile};
 
-use crate::paths::canonicalize_lossy;
+use crate::paths::{canonicalize_lossy, place};
 use crate::proxy::ProxyPool;
 use crate::search::{find, Budget};
 
@@ -112,7 +112,7 @@ impl BubblewrapSandbox {
         } else {
             let mut roots: Vec<String> = SYSTEM_READ_PATHS.iter().map(|s| s.to_string()).collect();
             for r in &profile.read_roots {
-                roots.push(path_string(&canonicalize_lossy(r)?)?);
+                roots.push(path_string(&place(profile, r)?)?);
             }
             for r in roots {
                 a.extend(["--ro-bind-try".to_string(), r.clone(), r]);
@@ -122,7 +122,7 @@ impl BubblewrapSandbox {
 
         let mut write_roots = Vec::new();
         for w in &profile.write_roots {
-            let w = canonicalize_lossy(w)?;
+            let w = place(profile, w)?;
             if !w.exists() {
                 return Err(SandboxError(format!("write root does not exist: {}", w.display())));
             }
@@ -337,6 +337,7 @@ mod tests {
 
     fn profile(network: NetworkAccess) -> SandboxProfile {
         SandboxProfile {
+            fixed: vec![],
             credentials: None,
             exceptions: vec![],
             refused: None,
