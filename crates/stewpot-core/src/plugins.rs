@@ -2175,13 +2175,14 @@ impl crate::Engine {
 /// The memory of an owner outside a session: for a workspace and, if given, a named agent.
 pub(crate) fn store_for(rt: &Arc<crate::runtime::Runtime>, owner: &str, workspace: &Path, agent: Option<&str>) -> Result<Arc<dyn MemoryStore>, String> {
     let model = crate::memory_meaning::chosen(rt)?;
+    let mask = || Arc::new(rt.mask_in(Some(&workspace.display().to_string())));
     if let Some(m) = &rt.cfg.memory {
-        return Ok(crate::memory_meaning::with(rt, model, m.clone()));
+        return Ok(crate::memory_meaning::with(rt, model, mask, m.clone()));
     }
     let files = FileMemoryStore::new(&rt.cfg.memory_root(), owner, &crate::paths::normalize(workspace), None).with_agent(agent);
     Ok(match crate::plugin_memory::chosen(rt)? {
         Some(plugin) => Arc::new(crate::plugin_memory::OfProgram::new(rt, owner, &plugin, files)),
-        None => crate::memory_meaning::with(rt, model, Arc::new(files)),
+        None => crate::memory_meaning::with(rt, model, mask, Arc::new(files)),
     })
 }
 

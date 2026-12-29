@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use stewpot_protocol::MaskPlace;
 
 use crate::interfaces::{MemoryEntry, MemoryStore};
+use crate::masking::Masker;
 use crate::memory::{MAX_ENTRY_BYTES, SCOPES};
 use crate::runtime::Runtime;
 use crate::session::lock;
@@ -52,14 +53,16 @@ pub(crate) struct ByMeaning {
     store: Arc<dyn MemoryStore>,
     rt: Weak<Runtime>,
     model: String,
+    /// What must not leave: as the model of the conversation has it, with what the project hides.
+    mask: Arc<Masker>,
     /// Why the model did not help the last time.
     problem: Mutex<Option<String>>,
 }
 
 /// `store`, searched by meaning if there is a model for it. The program of a plugin searches its own way.
-pub(crate) fn with(rt: &Arc<Runtime>, model: Option<String>, store: Arc<dyn MemoryStore>) -> Arc<dyn MemoryStore> {
+pub(crate) fn with(rt: &Arc<Runtime>, model: Option<String>, mask: impl FnOnce() -> Arc<Masker>, store: Arc<dyn MemoryStore>) -> Arc<dyn MemoryStore> {
     match model {
-        Some(model) if store.kept_by().is_none() => Arc::new(ByMeaning { store, rt: Arc::downgrade(rt), model, problem: Default::default() }),
+        Some(model) if store.kept_by().is_none() => Arc::new(ByMeaning { store, rt: Arc::downgrade(rt), model, mask: mask(), problem: Default::default() }),
         _ => store,
     }
 }
@@ -128,10 +131,12 @@ impl ByMeaning {
             return Ok(vec![]);
         }
         // Files can be edited by hand, so what must not leave is looked for again.
-        let (mask, known) = (rt.mask(), rt.cfg.secrets.known_values());
+        let known = rt.cfg.secrets.known_values();
         let leaves = |t: &str| {
-            let end = (0..=t.len().min(MAX_ENTRY_BYTES)).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0);
-            mask.at(MaskPlace::Model).text(&crate::memory::scrub_secrets(&t[..end], &known).0).into_owned()
+            let mut t = self.mask.at(MaskPlace::Model).text(&crate::memory::scrub_secrets(t, &known).0).into_owned();
+            // Cut last: half a secret looks like none.
+            t.truncate((0..=t.len().min(MAX_ENTRY_BYTES)).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0));
+            t
         };
         let texts: Vec<String> = std::iter::once(leaves(query)).chain(all.iter().map(|e| leaves(&e.text))).collect();
         let numbers = self.numbers(&rt, &texts).await?;

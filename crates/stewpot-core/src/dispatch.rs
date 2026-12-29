@@ -1518,7 +1518,8 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     let taken = risk.as_ref().and_then(|_| crate::untrusted::taken(&s, &spec, &action, &p.input));
     let care = crate::untrusted::care(&s, risk.as_deref(), taken.as_ref());
     let pol = lock(&s.live).policy.clone().with_care(care);
-    let mut asks: Vec<_> = crate::schedule::verdict(&s, lock(&s.live).policy.mode(), &spec, &p.input).into_iter().collect();
+    // Not locked while it is asked, as it looks there itself.
+    let mut asks: Vec<_> = crate::schedule::verdict(&s, pol.mode(), &spec, &p.input).into_iter().collect();
     if let Some(why) = plan.person.filter(|_| pol.mode() != stewpot_policy::Mode::Dangerous) {
         asks.push(stewpot_policy::HookVerdict { name: spec.name.clone(), outcome: stewpot_policy::HookOutcome::Ask(why) });
     }

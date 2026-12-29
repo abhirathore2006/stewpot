@@ -415,7 +415,7 @@ async fn it_can_be_turned_off() {
     // The project says otherwise, and is trusted.
     std::fs::create_dir_all(h.ws.join(".stewpot")).unwrap();
     std::fs::write(h.ws.join(".stewpot/config.toml"), "no_push = false\n").unwrap();
-    h.call("workspace/trust", json!({"path": h.ws})).await.ok();
+    stewpot_core::config::Trust::new(&h.root.join("data")).trust(&h.ws).unwrap();
     h.refused_locally(&id, "no_push").await;
     assert!(h.push(&h.params(&id)).await.unwrap_err().message.contains("no_push"));
     assert!(h.checks(&id).await.unwrap_err().message.contains("no_push"));

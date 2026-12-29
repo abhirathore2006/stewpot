@@ -1145,6 +1145,11 @@ async fn other_rules_are_tried_on_calls_that_were_made() {
     assert!(mode["mode"] == "manual" && !mode.to_string().contains("no-env"), "{mode}");
     assert_eq!(h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap(), before);
 
+    // The question of a schedule looks at the session's rules itself, which must not be held then.
+    let plan = json!({"session_id": now, "tool": "core.schedule", "input": {"name": "n", "when": "every:1h", "prompt": "x"}});
+    let r = h.call("policy/explain", plan).await.unwrap().to_string();
+    assert!(r.contains("only you can approve a schedule"), "{r}");
+
     // A client only sees what its own sessions did.
     let mut limited = h.client.clone();
     limited.sessions = Some([SessionId(now.clone())].into());

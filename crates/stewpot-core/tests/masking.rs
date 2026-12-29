@@ -378,7 +378,6 @@ async fn an_old_session_goes_on_without_sending_what_it_holds() {
 #[tokio::test]
 async fn nobody_goes_below_the_layer_above() {
     let mut h = harness("[masking.kinds]\nemail = \"hide\"\n");
-    h.call("project/trust", json!({"path": h.ws("")})).await.ok();
     std::fs::write(h.dir.path().join("data/trusted.json"), json!([h.ws("").canonicalize().unwrap()]).to_string()).unwrap();
     std::fs::write(h.ws(".stewpot/config.toml"), "[masking.kinds]\nemail = \"report\"\ncredentials = \"off\"\ncard = \"hide\"\n").unwrap();
     let id = h.open(json!({"config_sources": [{"kind": "user"}, {"kind": "project"}]})).await.unwrap();

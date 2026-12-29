@@ -1745,7 +1745,7 @@ fn memory_for_a_time_is_added_in_the_terminal() {
     };
     assert!(go(&["add", "The old door is locked"]).0);
     assert!(!go(&["list"]).1.contains("until"));
-    assert!(go(&["add", "the old door is locked.", "--days", "14"]).0);
+    assert!(go(&["add", "The old door is locked.", "--days", "14"]).0);
     let (_, said) = go(&["list"]);
     let day = stewpot_core::ids::in_days(14).unwrap();
     assert!(said.matches("door").count() == 1 && said.contains(&format!(", until {}", &day[..10])), "{said}");

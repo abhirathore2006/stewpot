@@ -936,12 +936,19 @@ pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::Po
     let mut cfg = s.cfg.clone();
     // For a copy each rule is there again, with something behind its name.
     let tags: Vec<String> = meta.copy.iter().flat_map(|c| c.of.iter().chain([&c.path])).map(|f| crate::copies::tag(&crate::paths::to_policy_path(Path::new(f)))).collect();
+    // A copy of a copy has one behind the other.
+    let only_tags = |mut rest: &str| {
+        while let Some(r) = tags.iter().find_map(|t| rest.strip_prefix(t.as_str())) {
+            rest = r;
+        }
+        rest.is_empty()
+    };
     for id in &p.without {
         if deny.iter().chain(&cfg.allow).any(|r| r.id == *id && r.layer == policy::Layer::System) {
             return Err(RpcError::invalid_params(format!("the rule {id} is built in or the administrator's: nobody can take it away")));
         }
         let had = deny.len() + cfg.allow.len() + meta.params.allow.len();
-        deny.retain(|r| r.id != *id && !(r.layer != policy::Layer::System && r.id.strip_prefix(id.as_str()).is_some_and(|rest| tags.iter().any(|t| t == rest))));
+        deny.retain(|r| r.id != *id && !(r.layer != policy::Layer::System && r.id.strip_prefix(id.as_str()).is_some_and(only_tags)));
         cfg.allow.retain(|r| r.id != *id);
         meta.params.allow.retain(|r| r.id != *id);
         if had == deny.len() + cfg.allow.len() + meta.params.allow.len() {
@@ -1293,7 +1300,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             Some(by) => Arc::new(crate::memory::Narrowed { store, by }),
             None => store,
         };
-        crate::memory_meaning::with(rt, model, store)
+        crate::memory_meaning::with(rt, model, || mask.clone(), store)
     };
     let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), store_of, &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &closed, &mut cfg).await;
     custom.extend(eco.custom);

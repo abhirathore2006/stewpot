@@ -467,7 +467,6 @@ async fn what_cannot_be_compared_is_not_accepted_unseen() {
 #[tokio::test]
 async fn the_queue_pauses_when_the_projects_settings_change() {
     let h = harness("");
-    h.call("project/trust", json!({"workspace": h.ws()})).await.ok();
     h.set(json!({"on": true})).await;
     stewpot_core::config::Trust::new(&h.dir.path().join("data")).trust(&h.ws()).unwrap();
     let a = h.task("a", "", json!({})).await;

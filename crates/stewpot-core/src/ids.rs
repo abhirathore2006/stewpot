@@ -34,9 +34,14 @@ pub fn in_days(days: u32) -> Option<String> {
     at_second(time::OffsetDateTime::now_utc().unix_timestamp() + i64::from(days) * 86_400)
 }
 
-/// Whether a time is over. A date alone, as a person writes it, is its first moment. What is no time is never over.
+/// A time, or the first moment of a date alone, as a person writes it.
+pub fn moment(s: &str) -> Option<time::OffsetDateTime> {
+    parse_time(s).or_else(|| parse_time(&format!("{s}T00:00:00Z")))
+}
+
+/// Whether a time is over. What is no time is never over.
 pub fn is_past(s: &str) -> bool {
-    parse_time(s).or_else(|| parse_time(&format!("{s}T00:00:00Z"))).is_some_and(|t| t <= time::OffsetDateTime::now_utc())
+    moment(s).is_some_and(|t| t <= time::OffsetDateTime::now_utc())
 }
 
 /// SHA-256 of bytes, lowercase hex.

@@ -147,7 +147,7 @@ impl OfProgram {
             let said = line(&i.origin, MAX_ORIGIN);
             let origin = if said.trim().is_empty() { self.mark() } else { format!("{}; {}", said.trim(), self.mark()) };
             let at = time::OffsetDateTime::parse(&i.created_at, &time::format_description::well_known::Rfc3339).map_or(String::new(), |_| i.created_at.clone());
-            let expires_at = i.expires_at.filter(|t| crate::ids::parse_time(t).is_some());
+            let expires_at = i.expires_at.filter(|t| crate::ids::moment(t).is_some());
             Some(MemoryEntry { id: i.id, scope: scope.into(), text: text.into(), origin, created_at: at, expires_at }).filter(|e| !e.is_over())
         };
         Ok(all.iter().filter_map(|i| Item::deserialize(i).ok()).filter_map(fits).take(most).collect())

@@ -279,6 +279,8 @@ impl MemoryStore for FileMemoryStore {
         }
         let _g = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         let (file, old) = self.files(scope, id)?;
+        // The first version of one that is over does not come back.
+        Self::clear(&self.scope_dir(scope)?);
         if Self::read_entry(&old, scope).is_none() {
             return Ok(false);
         }
@@ -336,7 +338,8 @@ pub(crate) fn lasts(days: Option<u32>) -> Result<Option<String>, String> {
 /// Save something new. What says the same as an entry that is there does not become a second one: the user's words take
 /// its place, and what agents say makes it last as long as they ask. Gives the entry, and whether it was there.
 pub(crate) async fn add(store: &dyn MemoryStore, mut new: MemoryEntry) -> anyhow::Result<(MemoryEntry, bool)> {
-    let same = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', '!']).to_lowercase();
+    // No more than a full stop may differ: `git branch -d` is not `-D`, and `git add .` is not `git add`.
+    let same = |t: &str| t.trim().strip_suffix('.').filter(|r| r.ends_with(char::is_alphanumeric)).unwrap_or(t.trim()).to_string();
     let (text, user) = (same(&new.text), new.origin == "user");
     // Origins are not mixed: what was saved after untrusted content was read neither gains nor takes away trust.
     let odd = |o: &str| crate::untrusted::in_memory(o) || of_external(o);
@@ -351,8 +354,8 @@ pub(crate) async fn add(store: &dyn MemoryStore, mut new: MemoryEntry) -> anyhow
         store.write(new.clone()).await?;
         return Ok((new, true));
     }
-    let until = |e: &MemoryEntry| e.expires_at.as_deref().and_then(crate::ids::parse_time);
-    let longer = old.expires_at.is_some() && (new.expires_at.is_none() || until(&new) > until(&old));
+    let until = |e: &MemoryEntry| e.expires_at.as_deref().and_then(crate::ids::moment);
+    let longer = until(&old).is_some_and(|o| new.expires_at.is_none() || until(&new).is_some_and(|n| n > o));
     if longer {
         old.expires_at = new.expires_at;
         store.write(old.clone()).await?;
@@ -814,6 +817,10 @@ mod tests {
         s.write(until("over", None)).await.unwrap();
         s.write(until("over", Some("2020-01-01".into()))).await.unwrap();
         s.write(until("undone", Some("2020-01-01T00:00:00Z".into()))).await.unwrap();
+        assert!(!s.undo("user", "over").await.unwrap(), "not for good again");
+        s.write(until("over", None)).await.unwrap();
+        s.write(until("over", Some("2020-01-01".into()))).await.unwrap();
+        s.write(until("undone", Some("2020-01-01T00:00:00Z".into()))).await.unwrap();
         let folder = s.scope_dir("user").unwrap();
         std::fs::rename(folder.join("undone.md"), folder.join(".old/undone.md")).unwrap();
         assert_eq!((s.list("user").await.unwrap().len(), s.search("tea", 9).await.unwrap().len()), (3, 3));
@@ -836,7 +843,7 @@ mod tests {
         assert!(crate::untrusted::in_memory(dark));
         assert!(!add(&s, new("1", "Use cargo nextest", "agent", Some(3))).await.unwrap().1);
         // Said again it lasts longer, and never shorter.
-        let (e, there) = add(&s, new("2", " use  cargo nextest.", "agent", Some(9))).await.unwrap();
+        let (e, there) = add(&s, new("2", " Use cargo nextest.", "agent", Some(9))).await.unwrap();
         assert!(there && e.id == "1" && e.expires_at == lasts(Some(9)).unwrap() && e.text == "Use cargo nextest");
         assert_eq!(add(&s, new("3", "Use cargo nextest", "agent", Some(1))).await.unwrap().0.expires_at, e.expires_at);
         assert_eq!(add(&s, new("4", "Use cargo nextest", "agent", None)).await.unwrap().0.expires_at, None);
@@ -848,7 +855,14 @@ mod tests {
             assert!(!add(&s, new(id, "Use cargo nextest", origin, None)).await.unwrap().1, "{origin}");
         }
         // The user's word takes the place of an agent's.
-        let (e, _) = add(&s, new("9", "use cargo nextest", "user", Some(2))).await.unwrap();
+        let (e, _) = add(&s, new("9", "Use cargo nextest", "user", Some(2))).await.unwrap();
         assert_eq!((e.id.as_str(), e.origin.as_str(), s.get("project", "1").unwrap()), ("1", "user", e.clone()));
+        // What only looks alike is something else.
+        for (i, text) in ["git branch -d", "git branch -D", "git add", "git add ."].into_iter().enumerate() {
+            assert!(!add(&s, new(&format!("g{i}"), text, "agent", None)).await.unwrap().1, "{text}");
+        }
+        // A date that a person wrote counts, and is not made shorter.
+        s.write(MemoryEntry { expires_at: Some("2999-01-01".into()), ..new("h", "by hand", "agent", None) }).await.unwrap();
+        assert_eq!(add(&s, new("i", "by hand", "agent", Some(1))).await.unwrap().0.expires_at.as_deref(), Some("2999-01-01"));
     }
 }

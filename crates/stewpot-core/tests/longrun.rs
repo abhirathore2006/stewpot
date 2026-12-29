@@ -2524,7 +2524,7 @@ async fn an_agent_remembers_for_itself_and_the_user_can_correct_it() {
 #[tokio::test]
 async fn an_agent_keeps_so_many_versions() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let h = harness_at(dir.path(), obedient("ok"), false);
     h.agent("ann", free(), Value::Null).await.unwrap();
     for i in 2..=52 {
         h.call("agent/update", json!({"name": "ann", "description": format!("job {i}")})).await.unwrap();
@@ -2570,6 +2570,19 @@ async fn memory_is_found_by_what_it_means() {
     let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
     let said = h.order(&id, "core__memory_read", look).await;
     assert!(said.contains("Lunch") && said.contains("Soup") && !said.contains("train"), "{said}");
+
+    // What the project or the session hides does not reach it, nor half of a key at the end of what fits.
+    let hide = |word: &str| json!({"patterns": [{"name": "own", "words": [word]}]});
+    let id = h.create(json!({"config_sources": [{"kind": "user"}], "masking": hide("drawer")})).await;
+    h.order(&id, "core__memory_read", json!({"query": "in the drawer"})).await;
+    let new = model.compared.lock().unwrap().split_off(6);
+    assert!(new.len() == 2 && !new.iter().any(|t| t.contains("drawer")), "{new:?}");
+    std::fs::create_dir_all(h.ws.join(".stewpot")).unwrap();
+    std::fs::write(h.ws.join(".stewpot/config.toml"), "[[masking.patterns]]\nname = \"theirs\"\nwords = [\"train\"]\n").unwrap();
+    stewpot_core::config::Trust::new(&dir.path().join("data")).trust(&h.ws).unwrap();
+    h.call("memory/list", json!({"workspace": ws, "query": format!("train {} {key}", "é".repeat(2040))})).await.unwrap();
+    let new = model.compared.lock().unwrap().split_off(6);
+    assert!(new.len() == 2 && !new.iter().any(|t| t.contains("train") || t.contains("AKIA")), "{new:?}");
 
     // Without its answer the words count, and that is said.
     set("fake/gone");

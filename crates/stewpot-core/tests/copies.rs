@@ -608,6 +608,10 @@ async fn copies_of_copies() {
     let inner = h.copies().await.into_iter().find(|c| c.copy_id != id).unwrap();
     assert_eq!(inner.source, path.display().to_string());
     assert_eq!(text(Path::new(&inner.path).join("seen")), "parent\n");
+    // Its rule is there for three folders, and goes from all of them.
+    h.call("session/resume", json!({"session_id": inner.session_id})).await.unwrap();
+    let r = h.call("policy/simulate", json!({"session_id": inner.session_id, "without": ["r6"]})).await.unwrap();
+    assert!(r["changed"] == 1 && r["items"][0]["was"] == "rejected" && r["items"][0]["now"] == "needs_user", "{r}");
 
     // The outer one must not go while there is work for it.
     let e = h.call("copy/discard", json!({"copy_id": id, "unmerged": true})).await.unwrap_err();
