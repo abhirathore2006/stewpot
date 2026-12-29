@@ -1,38 +1,66 @@
 # Replay
 
-A replay sends the requests of a recorded session to a model again, with the changes you name, and shows how the runs differ. It
-answers whether another model would have done it too, whether a new instruction helps, and what a stricter mode would have refused:
+A replay sends the requests of a recorded session to a model again, with the changes you name, and compares the two runs.
 
-```sh
-stewpot replay last --model anthropic/claude-haiku-5-5
-stewpot replay <id> --instructions shorter.md     # adds to the system prompt
-stewpot replay <id> --mode auto                   # tries the policy of that mode
-stewpot replay <id> --request "Do it without new dependencies"
-stewpot replay <id> --preview                     # only says what it may cost
-```
+**Applies to:** the terminal, the web app and the desktop app. The terminal interface has no command for it. It has not been tried on Windows.
 
-The recorded session and your project stay as they are. The replay is a session of its own, in an own copy of the project. One
-replay is one try: the same model can do something else the next time. To know which of two is better, [measure](evaluation.md).
+It answers whether another model would have done it too, whether a new instruction helps, and what a stricter mode would have refused. One replay is one try. To know which of two is better, [measure](evaluation.md).
 
-In the web app and the desktop app, open the session and choose **Details**, then **Run it again**. You see what the first run took and where the
-new one stops before anything is sent. At the end of the new session both runs stand next to each other.
+## Replay a session
 
-## What runs again, and what comes from the record
+1. See what it may cost. Nothing is sent.
 
-| | By default | With `--record-only` |
+   ```sh
+   stewpot replay last --preview
+   ```
+
+   ```text
+   1 turns. The recorded run took 709 tokens, cost unknown.
+   This one stops at 1000000 tokens or $1 (if the price of the model is known), apart from a call that has begun.
+   ```
+
+2. Run it, with one change.
+
+   ```sh
+   stewpot replay last --model anthropic/claude-haiku-5-5
+   ```
+
+   | Option | What it changes |
+   | --- | --- |
+   | `--model MODEL` | The model |
+   | `--mode MODE` | The mode: `plan`, `manual` or `auto` |
+   | `--instructions FILE` | Adds the text of the file to the system prompt |
+   | `--request TEXT` | The first request |
+   | `--current-prompt` | Takes the instructions, skills and memory of now, not the recorded ones |
+
+3. Read the report.
+
+   ```text
+   recorded  fake/fake-model  1 turns, 2 steps, 2 calls (0 refused, 0 failed), 709 tokens, cost unknown, 0.1 s
+   replayed  fake/fake-model  1 turns, 2 steps, 2 calls (0 refused, 0 failed), 1198 tokens, cost unknown, 0.1 s
+   2 calls are the same in both. 2 ran, 0 were answered from the record.
+   The last answer is the same.
+   ```
+
+   It also names the first call that differs. The recorded time includes the time that a person took to answer. `--json` gives all of it.
+
+4. The report ends with the command that deletes the copy in which the replay worked. Before that, `stewpot copies diff` shows how its files differ from the project.
+
+In the web app and the desktop app, open the session and choose **Details**, then **Run it again**.
+
+The recorded session and your project stay as they are. The replay is a session of its own in an [own copy](copies.md) of the project. You can go on with it, and it stays confined.
+
+## What runs again
+
+| Part | By default | With `--record-only` |
 | --- | --- | --- |
 | The model, and every decision of the policy | Again | Again |
 | Reading, searching and editing files, commands, and code mode | Again, in the copy, in the sandbox and **without network** | From the record |
 | Everything else: MCP servers, messages, schedules, memory, subagents, skills, artifacts, tools of clients and plugins | From the record | From the record |
 
-What comes from the record never runs. There is no option to change that, so a replay sends no message twice, makes no second
-schedule and calls no server. Hooks do not run, nor does anything of a plugin, and commands get no [credentials](credentials.md). If the sandbox does not work on
-the computer, only `--record-only` does.
+What comes from the record never runs, and there is no option to change that. So a replay sends no message twice, makes no second schedule and calls no server. Hooks and plugins do not run, and commands get no [credentials](credentials.md). Without a working sandbox, only `--record-only` works.
 
-A call gets the recorded result when tool and input are the same. Equal calls get their results in the recorded order. When they
-run out, a call that only reads gets the last one again. For any other call the model is told that the record has no answer, and
-the report names it. The further the new run gets from the old one, the more often that happens. A replay says most about
-work on files, and little about work with servers.
+A call gets the recorded result when tool and input are the same. When the record has no answer, the model is told so, and the report names the call. A replay therefore says most about work on files, and little about work with servers.
 
 ## Where it starts
 
@@ -51,28 +79,23 @@ work on files, and little about work with servers.
 
 ## What it may cost
 
-Before anything is sent, `stewpot replay` says what the recorded run took and where this one stops: at one US dollar and at a million
-tokens, or at three times the recorded tokens if that is more. `--max-cost` and `--max-tokens` change that. A call to a model that
-has begun is not cut off, so one call can go over. If Stewpot does not know the price of the model, only the limit on tokens holds.
-What the reviewer of auto mode costs counts toward both.
+> **Caution:** A replay calls a model and costs money. It stops at 1 US dollar, and at a million tokens or three times the recorded tokens if that is more. A call that has begun is not cut off. If Stewpot does not know the price of the model, only the limit on tokens holds.
 
-Ctrl-C stops the turn, and you still get the report on what was done.
-
-## The report
-
-It has turns, steps, calls, refusals, tokens, cost and time of both runs, how many calls are the same, the first call that differs, and
-both last answers. `--json` gives all of it. The recorded time includes the time a person took to answer.
-
-`stewpot copies diff <id>` shows how the replay's files differ from the project as it is now, which has what the recorded
-session did if you kept it. The copy stays until you discard it. You can bring its files back like those of
-[any copy](copies.md), and you can go on with the replay's session. It stays confined: the same things run and the same do not.
-
-Clients use `session/replay`, with `preview` for the cost. The report is the event `replay.finished`, the last of the replay.
+`--max-cost` and `--max-tokens` change the limits. What the reviewer of auto mode costs counts toward both. Ctrl-C stops the turn, and you still get the report.
 
 ## Limits
 
-- A replay does not go on by itself after Stewpot was restarted.
+- A replay does not go on after Stewpot was restarted.
 - Long outputs that the recorded session kept in its scratchpad are not in the replay's.
-- Builds that need the network fail in the copy, because dependencies are not copied.
-- The web app has no field for more deny rules. The terminal interface has no command for a replay; use `stewpot replay`.
-- Not tried on Windows.
+- Builds that need the network fail in the copy.
+
+## If something goes wrong
+
+| Message | Cause | Do this |
+| --- | --- | --- |
+| `no provider for model …` | The model of the record is not set up any more | Name another one with `--model` |
+| `a replay does not run in dangerous mode` | `--mode dangerous` | Choose another mode |
+
+## For programs
+
+Use `session/replay`, with `preview` for the cost. `deny` adds deny rules. The report is the event `replay.finished`.

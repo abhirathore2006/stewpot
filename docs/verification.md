@@ -501,6 +501,33 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Times of the tries, Web Push limits | Read `notifications.rs`, `push.rs`, `webhook.rs` | As written |
 | A real phone, the push services, steps on iPhone and Android, channels of plugins | **Not tried** | |
 
+## artifacts.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `list`, `get`, `publish`, `--public`, `unpublish`, `delete`; the headers of a page; `404` afterwards | Ran them with a scripted model and the service on this computer | As written |
+| Only you publish; a version stays as published; links; the same address as the web app is refused | Read `longrun::artifacts_are_shared_by_id_and_published_one_version_at_a_time`, `cli::published_pages_never_share_the_web_apps_address` | As written |
+| Limits | Read `artifacts.rs` | 8 MiB, 50, 2,000 |
+| A proxy, the web app's list of artifacts | **Not tried** | |
+
+## replay.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `--preview`, a replay, the report, `--mode dangerous`, a model that is not there | Ran them with a scripted model | Output as shown |
+| Nothing leaves the copy; from the record alone; limits | Read `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::from_the_record_alone_nothing_runs`, `replay::it_says_what_it_may_cost_and_stops_there` | As written |
+| What starts from where, untrusted content | Taken over from the earlier page, **not compared line by line** with `replay.rs` | |
+| Real models, the web app's pages | **Not tried** | |
+
+## evaluation.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `--dry-run`, `run`, `-o`, `--min-pass`, `compare`, `from-session`, a folder that is not trusted, end codes 0 and 1 | Ran them with a scripted model | Output as shown |
+| Worse results, changed tasks; what the agent cannot see or change; nobody is asked | Read `eval::a_worse_result_fails_and_a_changed_task_is_not_compared`, `eval::an_agent_cannot_see_or_change_what_it_is_checked_with`, `eval::nobody_answers_for_a_person` | As written |
+| Limits | Read `evaluation.rs`, `evaluation/service.rs` | 5 suggested checks, 5% |
+| End code 2, `suite.toml`, the web app's pages, real models | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -509,7 +536,6 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Group | Pages |
 | --- | --- |
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
-| Agents and automation | artifacts, replay, evaluation |
 | SDKs | . `sdk-reference` is generated |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
