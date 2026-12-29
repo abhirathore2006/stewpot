@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
-| [Stability](#stability) | 10 | 0 | 2 | 0 |
+| [Stability](#stability) | 11 | 0 | 1 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 9 | 2 | 2 | 0 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **464** | **16** | **39** | **8** |
+| **All 527** | **465** | **16** | **38** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -777,7 +777,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-2 | Built | `context::crash_mid_call_reports_unknown`, `longrun::a_crashed_turn_is_continued_a_few_times` |
 | STB-3 | Built | `rewind::a_command_is_undone_whole_and_the_rewind_too`, `rewind::hooks_and_background_tasks_and_subagents_are_covered`, `rewind::work_of_others_is_never_lost`, `rewind::what_is_not_covered_is_said`. Large files, folders made by tools and things outside the project are left out and named: [rewind.md](rewind.md) |
 | STB-4 | Built | `engine::repeated_identical_calls_are_stuck`, `engine::edits_that_undo_each_other_are_stuck`, `loops::a_failure_no_change_helps_against_is_found`, `loops::the_same_error_from_different_attempts_is_found`; what must pass: `loops::asking_until_something_is_done_is_no_loop`, `loops::tests_that_run_again_after_a_change_are_no_loop`. Edits by shell commands are not seen, nor loops over several turns |
-| STB-5 | Partial | With a hook of your own: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. No ready-made check |
+| STB-5 | Built | A command named in the settings, with `when = "edit"`: `checks::a_check_can_run_after_each_edit`. It counts only in a trusted project, `checks::an_untrusted_project_brings_no_checks`, and runs in the sandbox, `cli::a_check_cannot_leave_the_sandbox`. New errors of language servers: `lsp::new_errors_go_to_the_agent` |
 | STB-6 | Built | `engine::an_interrupt_ends_a_running_command`, `live-output::an_interrupt_gives_what_was_kept_back`. Before this list was written, programs a command had started went on |
 | STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `external-agents::what_it_wrote_twice_is_no_change_by_somebody_else`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
 | STB-8 | Built | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. One that dies later: `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`, `broker::a_server_that_cannot_be_started_again_is_told_and_so_is_its_return` |

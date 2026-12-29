@@ -48,6 +48,17 @@ timeout = 900
 | `before` | `true` runs it also before the first change of a session, see [below](#what-failed-before) |
 | `enabled` | `false` turns it off |
 
+To tell the agent at once when an edit breaks something, and not only at the end, use a quick command with `when = "edit"`:
+
+```toml
+[checks.types]
+run = "cargo check -q"
+files = ["*.rs", "Cargo.toml"]
+when = "edit"
+```
+
+[Language servers](language-servers.md) do that without a command: the agent gets the errors that are new after its change.
+
 `[checks] rounds = 3` says how often in a row an agent goes on without fewer checks failing.
 
 ## What happens
