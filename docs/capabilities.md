@@ -19,7 +19,7 @@ code and its tests on 27 December 2026.
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 28 | 2 | 3 | 0 |
-| [MCP](#mcp) | 30 | 0 | 2 | 1 |
+| [MCP](#mcp) | 31 | 0 | 1 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **457** | **16** | **43** | **11** |
+| **All 527** | **458** | **16** | **42** | **11** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -350,7 +350,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-26 | Built | `broker::owners_and_configurations_are_isolated`, `broker-keys::hash_covers_process_config_only` |
 | MCP-27 | Built | `mcp-client::wrapped_tools_map_annotations_by_trust`, `invariants::rules_match_mcp_servers_and_tools` |
 | MCP-28 | Built | `broker::per_session_instances_are_separate_processes`, `broker-keys::session_placeholders` |
-| MCP-29 | Partial | A limit and one queue in order of arrival: `broker::concurrency_limit_queues_calls`. One session with many calls still delays the others |
+| MCP-29 | Built | `broker::concurrency_limit_queues_calls`, `mcp-fair::places_go_round_the_sessions`, `mcp-fair::who_has_fewer_calls_under_way_is_next` |
 | MCP-30 | Built | `broker::owners_and_configurations_are_isolated`, `broker::crashed_server_is_marked_and_restarted`, `broker::sessions_hear_of_a_crash_and_when_it_runs_again`, `broker::a_server_that_does_not_answer_is_ended_and_started_again`, `broker::a_server_elsewhere_that_is_gone_is_told_after_a_call`, `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`. A server elsewhere that goes away between calls is noticed by the next one: [mcp.md](mcp.md#when-a-server-ends) |
 | MCP-31 | Partial | Every Stewpot process has a broker of its own. Servers are not shared between processes |
 | MCP-32 | Built | `config::sdk_sessions_load_nothing_by_default` |
@@ -1046,6 +1046,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | mcp-client | [crates/stewpot-mcp/tests/client.rs](../crates/stewpot-mcp/tests/client.rs) |
 | mcp-sign-in | [crates/stewpot-mcp/tests/sign_in.rs](../crates/stewpot-mcp/tests/sign_in.rs) |
 | mcp-questions | [crates/stewpot-mcp/src/questions.rs](../crates/stewpot-mcp/src/questions.rs) |
+| mcp-fair | [crates/stewpot-mcp/src/fair.rs](../crates/stewpot-mcp/src/fair.rs) |
 | mcp-tools | [crates/stewpot-mcp/src/tools.rs](../crates/stewpot-mcp/src/tools.rs) |
 | bubblewrap | [crates/stewpot-sandbox/tests/bubblewrap_linux.rs](../crates/stewpot-sandbox/tests/bubblewrap_linux.rs) |
 | denied | [crates/stewpot-sandbox/tests/denied.rs](../crates/stewpot-sandbox/tests/denied.rs) |

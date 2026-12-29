@@ -10,7 +10,7 @@
 //! backoff after a crash (MCP-23). One connection serves every session: the client
 //! allocates a fresh JSON-RPC ID for every request on the connection, so IDs from
 //! concurrent sessions never collide, and each response is delivered only to the
-//! caller waiting on that ID (MCP-24). A FIFO semaphore per instance caps
+//! caller waiting on that ID (MCP-24). A queue per instance, which goes round the sessions, caps
 //! concurrent calls and queues the rest fairly (MCP-29). The session's own policy
 //! pipeline and tool filter still apply, because every session gets its own
 //! wrapped tools (MCP-27).
@@ -29,11 +29,12 @@ use stewpot_core::interfaces::{McpConnector, ServerNotice, ServerWatch, SkillSer
 use stewpot_core::questions::{Answer, AskUser, Question};
 use stewpot_core::tool::Tool;
 use stewpot_protocol::{McpServerInfo, McpServerSpec, SessionId};
-use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{CallOptions, ClientOptions, McpClient};
 use crate::error::McpError;
+use crate::fair::{Place, Places};
 use crate::tools::{wrap_tools, CallTarget, RemoteTool, WrapOptions};
 
 /// Placeholders whose presence forces a per-session instance (MCP-28).
@@ -208,7 +209,7 @@ struct Instance {
     calls: AtomicUsize,
     /// Its lock is the last one taken.
     heard: Mutex<Heard>,
-    semaphore: Arc<Semaphore>,
+    places: Arc<Places>,
     start_lock: tokio::sync::Mutex<()>,
     st: Mutex<InstState>,
 }
@@ -614,7 +615,7 @@ impl SessionHandle {
         let deadline = tokio::time::Instant::now() + timeout;
         let cancel = opts.cancel.clone().unwrap_or_default();
         let permit = tokio::select! {
-            p = inst.semaphore.clone().acquire_owned() => p.map_err(|_| McpError::Unavailable { server: inst.name.clone(), reason: "closed".into() })?,
+            p = inst.places.get(&self.session) => p,
             _ = tokio::time::sleep_until(deadline) => return Err(McpError::Timeout),
             _ = cancel.cancelled() => return Err(McpError::Cancelled),
         };
@@ -644,7 +645,7 @@ impl SessionHandle {
         }
         // Held until the call ends, but not while the user thinks.
         let place = Arc::new(Mutex::new(Some(permit)));
-        let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), semaphore: inst.semaphore.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
+        let ask = opts.ask.map(|ask| Arc::new(Yielding { ask, place: place.clone(), places: inst.places.clone(), session: self.session.clone(), cancel: cancel.clone() }) as Arc<dyn AskUser>);
         let mut busy = Busy::new(inst);
         let opts = CallOptions { timeout: Some(remaining), cancel: Some(cancel), traceparent: opts.traceparent, ask, progress: opts.progress };
         let r = match what {
@@ -710,8 +711,9 @@ impl Drop for Busy {
 /// Gives the call's place at the server to others while the user is asked.
 struct Yielding {
     ask: Arc<dyn AskUser>,
-    place: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
-    semaphore: Arc<Semaphore>,
+    place: Arc<Mutex<Option<Place>>>,
+    places: Arc<Places>,
+    session: SessionId,
     cancel: CancellationToken,
 }
 
@@ -721,7 +723,7 @@ impl AskUser for Yielding {
         lock(&self.place).take();
         let answer = self.ask.ask(q).await;
         let again = tokio::select! {
-            p = self.semaphore.clone().acquire_owned() => p.ok(),
+            p = self.places.get(&self.session) => Some(p),
             _ = self.cancel.cancelled() => return Answer::Stopped,
         };
         *lock(&self.place) = again;
@@ -854,7 +856,7 @@ impl McpBroker {
                         watch: self.inner.watch.clone(),
                         calls: AtomicUsize::new(0),
                         heard: Default::default(),
-                        semaphore: Arc::new(Semaphore::new(self.inner.config.max_concurrency.max(1))),
+                        places: Places::new(self.inner.config.max_concurrency.max(1)),
                         start_lock: tokio::sync::Mutex::new(()),
                         st: Mutex::new(InstState {
                             client: None,

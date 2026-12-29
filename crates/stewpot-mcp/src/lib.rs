@@ -20,6 +20,7 @@ pub mod broker;
 pub mod client;
 pub mod error;
 mod extensions;
+mod fair;
 mod headers;
 mod jsonrpc;
 mod questions;
