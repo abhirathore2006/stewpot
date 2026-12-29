@@ -10,13 +10,14 @@ use async_trait::async_trait;
 use stewpot_core::evaluation::{self, Outcome, Plan, Variant};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderErrorKind, ProviderRegistry};
 use stewpot_core::sandbox::{CommandSpec, NoSandbox, Sandbox, SandboxError, SandboxProfile};
-use stewpot_core::EngineConfig;
+use serde_json::{json, Value};
+use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
 use tokio_util::sync::CancellationToken;
 
 /// Answers at once, for 30 cents. The model `down` never answers, and `slow` takes a minute.
 /// `breaks` answers, and then the log of its session is gone. `acts` runs a command first, and
-/// `acts-slow` then takes a minute. Reviews cost 5 cents.
+/// `acts-slow` then takes a minute. `fixes` tests, changes a file and tests again. Reviews cost 5 cents.
 #[derive(Default)]
 struct Costs {
     logs: std::sync::OnceLock<std::path::PathBuf>,
@@ -44,6 +45,12 @@ impl ModelProvider for Costs {
         if req.model.starts_with("acts") && first {
             let c = ContentBlock::ToolUse { id: "c1".into(), name: "core__shell".into(), input: serde_json::json!({"command": "rm -rf a; echo x > a"}) };
             return paid(Message { role: Role::Assistant, content: vec![c] }, StopReason::ToolUse, 0.3);
+        }
+        let steps = ["sh check.sh", "sh test-that-is-not-there.sh", "cat a", "echo new > a", "sh check.sh 2>&1 | tail -3"];
+        if let Some(c) = steps.get(req.messages.iter().filter(|m| m.role == Role::Assistant).count()).filter(|_| req.model == "fixes") {
+            let id = format!("c{}", req.messages.len());
+            let c = ContentBlock::ToolUse { id, name: "core__shell".into(), input: serde_json::json!({"command": c}) };
+            return paid(Message { role: Role::Assistant, content: vec![c] }, StopReason::ToolUse, 0.01);
         }
         if req.model == "acts-slow" {
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -238,4 +245,133 @@ async fn a_plugin_does_not_get_in() {
     plan.attempts = 1;
     let r = evaluation::run(cfg, plan, CancellationToken::new(), |_| {}).await.unwrap();
     assert!(r.complete && r.attempts[0].figures.calls == 1 && !hooked.exists(), "{:?}", r.attempts);
+}
+
+fn client(owner: &str) -> (ClientCtx, tokio::sync::mpsc::UnboundedReceiver<Notification>) {
+    let (outbound, rx) = tokio::sync::mpsc::unbounded_channel();
+    let capabilities = ClientCapabilities { approvals: true, client_tools: false, ui_formats: vec![] };
+    (ClientCtx { client_id: owner.into(), owner: owner.into(), scopes: Scope::ALL.to_vec(), sessions: None, agent: None, capabilities, outbound }, rx)
+}
+
+async fn over(engine: &Engine, who: &ClientCtx, run: &Value) -> Value {
+    for _ in 0..600 {
+        let r = engine.handle(who, "evaluation/get", json!({"run": run})).await.unwrap();
+        if r["info"]["running"] == false {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("it does not end");
+}
+
+/// CLD-56: a client starts a measurement as `stewpot eval` does. It says first what it may cost, only takes tasks that the user
+/// trusts, and one owner sees nothing of another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_measures_and_sees_the_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, plan, model) = setup(dir.path());
+    let engine = Engine::new(cfg.clone()).unwrap();
+    let ((me, _a), (other, _b)) = (client("me"), client("other"));
+    let suite = plan.suite.folder.display().to_string();
+    let start = |more: Value| {
+        let mut p = json!({"folder": suite, "attempts": 2});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        engine.handle(&me, "evaluation/start", p)
+    };
+    let e = start(json!({"preview": true})).await.unwrap_err();
+    assert!(e.message.contains("not trusted"), "{e}");
+    stewpot_core::config::Trust::new(&cfg.data_dir).trust(&plan.suite.folder).unwrap();
+    let r = start(json!({"preview": true, "models": ["fake/m", "fake/slow"]})).await.unwrap();
+    assert_eq!((&r["runs"], &r["max_cost_usd"], &r["max_tokens"], r.get("run")), (&json!(8), &json!(3.2), &json!(8_000_000), None));
+    assert_eq!(r["tasks"][0], json!({"name": "one", "request": "x", "checks": ["a is there"]}));
+    assert_eq!(model.most.load(Ordering::SeqCst), 0, "a preview asks no model");
+    for (bad, why) in [(json!({"attempts": 0}), "1 to 100"), (json!({"max_cost_usd": 0}), "more than zero"), (json!({"tasks": ["three"]}), "no task three"), (json!({"folder": "suite"}), "whole path")] {
+        let e = start(bad).await.unwrap_err();
+        assert!(e.message.contains(why), "{e}");
+    }
+    let limited = ClientCtx { sessions: Some(vec![]), ..me.clone() };
+    assert!(engine.handle(&limited, "evaluation/list", json!({})).await.unwrap_err().message.contains("limited to some sessions"));
+
+    let run = start(json!({"tasks": ["one"]})).await.unwrap()["run"].clone();
+    let r = over(&engine, &me, &run).await;
+    let sum = &r["summary"][0];
+    assert_eq!((&r["info"]["complete"], &r["info"]["done"], &sum["passed"], &sum["judged"], &r["pass_untouched"]), (&json!(true), &json!(2), &json!(2), &json!(2), &json!(["one"])), "{r}");
+    assert_eq!(r["attempts"][0]["checks"], json!([{"name": "a is there", "passed": true}]));
+
+    // One at a time, and it can be stopped.
+    let slow = start(json!({"models": ["fake/slow"]})).await.unwrap()["run"].clone();
+    let of = json!({"run": slow});
+    assert!(start(json!({})).await.unwrap_err().message.contains("is running"));
+    assert!(engine.handle(&me, "evaluation/delete", of.clone()).await.unwrap_err().message.contains("stop it first"));
+    for m in ["evaluation/get", "evaluation/stop", "evaluation/delete"] {
+        assert!(engine.handle(&other, m, of.clone()).await.is_err(), "{m}");
+    }
+    assert_eq!(engine.handle(&other, "evaluation/list", json!({})).await.unwrap()["runs"], json!([]));
+    engine.handle(&me, "evaluation/stop", of.clone()).await.unwrap();
+    assert_eq!(over(&engine, &me, &slow).await["info"]["complete"], false);
+
+    // After a restart they are still there, until they are deleted.
+    engine.shutdown().await;
+    drop(engine);
+    let engine = Engine::new(cfg.clone()).unwrap();
+    let list = |who| engine.handle(who, "evaluation/list", json!({}));
+    let ids = |r: Value| r["runs"].as_array().unwrap().iter().map(|r| r["run"].clone()).collect::<Vec<_>>();
+    assert_eq!(ids(list(&me).await.unwrap()), [slow.clone(), run.clone()]);
+    assert_eq!(ids(list(&other).await.unwrap()), Vec::<Value>::new());
+    assert!(engine.handle(&other, "evaluation/get", json!({"run": run})).await.is_err());
+    for bad in ["../evals", "..", ""] {
+        assert!(engine.handle(&me, "evaluation/delete", json!({"run": bad})).await.is_err(), "{bad}");
+        assert!(engine.handle(&me, "evaluation/delete", json!({"task": bad})).await.is_err(), "{bad}");
+    }
+    engine.handle(&me, "evaluation/delete", of).await.unwrap();
+    assert_eq!(ids(list(&me).await.unwrap()), [run]);
+    engine.shutdown().await;
+}
+
+/// CLD-56: a session becomes a task, with checks from what its commands did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_becomes_a_task_with_checks_from_its_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _, _) = setup(dir.path());
+    let ws = std::fs::canonicalize(dir.path()).unwrap().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("a"), "old\n").unwrap();
+    std::fs::write(ws.join("check.sh"), "grep -q new a\n").unwrap();
+    let engine = Engine::new(cfg.clone()).unwrap();
+    let (me, mut rx) = client("me");
+    let all = json!([{"id": "all", "match": "tool", "tool": "core.shell"}]);
+    let s = engine.handle(&me, "session/create", json!({"workspace": ws, "model": "fake/fixes", "allow": all})).await.unwrap()["session_id"].clone();
+    engine.handle(&me, "events/subscribe", json!({"session_id": s})).await.unwrap();
+    engine.handle(&me, "turn/send", json!({"session_id": s, "text": format!("Fix {}/a", ws.display())})).await.unwrap();
+    while !rx.recv().await.unwrap().params.to_string().contains("\"turn.finished\"") {}
+
+    let add = |more: Value| {
+        let mut p = json!({"session_id": s});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        engine.handle(&me, "evaluation/add_task", p)
+    };
+    let r = add(json!({"preview": true})).await.unwrap();
+    assert_eq!((&r["name"], &r["request"], &r["more_requests"]), (&json!("fix-a"), &json!("Fix ./a"), &json!(0)));
+    assert_eq!(r["checks"], json!([{"command": "sh check.sh", "unchanged": false, "absent": false}]), "what only shows or changes something is no check, nor what failed at last");
+    assert_eq!(engine.handle(&me, "evaluation/list", json!({})).await.unwrap()["tasks"], json!([]), "a preview makes nothing");
+    for (bad, why) in [(json!({"checks": []}), "needs a check"), (json!({"name": "../x"}), "a name has"), (json!({"checks": [{"file": "../x"}]}), "not a path inside"), (json!({"checks": [{}]}), "needs either")] {
+        let e = add(bad).await.unwrap_err();
+        assert!(e.message.contains(why), "{e}");
+    }
+    let made = add(json!({"checks": [{"command": "sh check.sh"}, {"file": "a", "contains": "new"}]})).await.unwrap();
+    assert_eq!(made["left_out"], json!([]));
+    assert!(add(json!({"name": "fix-a"})).await.unwrap_err().message.contains("already"));
+    let sessions = engine.handle(&me, "session/list", json!({})).await.unwrap();
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1, "what it took to make it is gone: {sessions}");
+    assert_eq!(engine.handle(&me, "copy/list", json!({})).await.unwrap()["copies"], json!([]));
+
+    // It begins as the project was, and the same work passes. Nobody has to trust a folder for it.
+    let run = engine.handle(&me, "evaluation/start", json!({"models": ["fake/fixes", "fake/m"], "attempts": 1})).await.unwrap()["run"].clone();
+    let r = over(&engine, &me, &run).await;
+    assert_eq!((&r["pass_untouched"], &r["summary"][0]["passed"], &r["summary"][2]["passed"], &r["summary"][2]["judged"]), (&json!([]), &json!(1), &json!(0), &json!(1)), "{r}");
+    let (other, _b) = client("other");
+    assert_eq!(engine.handle(&other, "evaluation/list", json!({})).await.unwrap()["tasks"], json!([]));
+    engine.handle(&me, "evaluation/delete", json!({"task": "fix-a"})).await.unwrap();
+    assert!(engine.handle(&me, "evaluation/start", json!({})).await.is_err());
+    engine.shutdown().await;
 }

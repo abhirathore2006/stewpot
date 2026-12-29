@@ -269,7 +269,8 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
         client.untrusted().forget(UntrustedForgetParams { workspace: workspace.into(), files }).await?;
     }
     // -- attempts
-    let who = AttemptSpec { model: models.default.expect("a usual model"), ..Default::default() };
+    let usual = models.default.expect("a usual model");
+    let who = AttemptSpec { model: usual.clone(), ..Default::default() };
     let session_params = SessionCreateParams { workspace: workspace.into(), ..Default::default() };
     let task = AttemptStartParams { session: session_params, text: "Say hello".into(), attachments: vec![], attempts: vec![who.clone(), who] };
     let attempts_id = client.attempts().start(task).await?.attempts_id;
@@ -281,6 +282,14 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
         client.sessions().close(&session_id).await?;
         client.copies().discard(CopyDiscardParams { copy_id: a.session.copy.expect("a copy").copy_id, unmerged: true }).await?;
     }
+    // -- evaluations
+    let check = EvaluationCheck { command: Some("test ! -e hello.tmp".into()), ..Default::default() };
+    let test = session.evaluations().add_task(args::EvaluationsAddTask { name: Some("says-hello".into()), checks: Some(vec![check]), ..Default::default() }).await?;
+    let start = EvaluationStartParams { tasks: vec![test.name.clone()], models: vec![usual], attempts: Some(5), preview: true, ..Default::default() };
+    let plan = client.evaluations().start(start).await?;
+    said.push(format!("{} runs, at most ${}", plan.runs, plan.max_cost_usd));
+    // Without `preview` it begins, and `client.evaluations().get(run)` has the results so far.
+    client.evaluations().delete(EvaluationDeleteParams { task: Some(test.name), run: None }).await?;
     // --
     session.interrupt().await?;
     session.delete().await?;

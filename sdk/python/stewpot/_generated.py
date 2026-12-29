@@ -1909,6 +1909,329 @@ class ErrorData(_ErrorDataOptional):
     retryable: bool
 
 
+class _EvaluationAddTaskParamsOptional(TypedDict, total=False):
+    #: What has to hold afterwards. Without it, what a preview suggests.
+    checks: Optional[List[EvaluationCheck]]
+
+    #: Name of the task: letters, digits, `-` and `_`. Without one, it is made from the request.
+    name: Optional[str]
+
+    #: Only say what it would be, with checks that are suggested by the commands that worked in the session.
+    preview: bool
+
+    #: What the agent is told. Without it, the first request of the session.
+    request: Optional[str]
+
+
+class EvaluationAddTaskParams(_EvaluationAddTaskParamsOptional):
+    """`evaluation/add_task` parameters: a task from a recorded session."""
+
+    #: The session.
+    session_id: SessionId
+
+
+class EvaluationAddTaskResult(TypedDict):
+    """`evaluation/add_task` result."""
+
+    #: Name of the task.
+    name: str
+
+    #: What the agent is told.
+    request: str
+
+    #: Requests of the session after the first, which are not in the task.
+    more_requests: int
+
+    #: What has to hold afterwards.
+    checks: List[EvaluationCheck]
+
+    #: Files that are not as they were then, or not in the task.
+    left_out: List[LeftOut]
+
+
+class EvaluationAttempt(TypedDict):
+    """One attempt at one task."""
+
+    #: Task.
+    task: str
+
+    #: Variant.
+    variant: str
+
+    #: Which attempt, from 1.
+    attempt: int
+
+    #: What became of it.
+    outcome: EvaluationOutcome
+
+    #: Why the agent stopped, or what went wrong.
+    reason: str
+
+    #: The checks.
+    checks: List[EvaluationChecked]
+
+    #: What it took.
+    figures: RunFigures
+
+
+class EvaluationCheck(TypedDict, total=False):
+    """One condition on what an agent left behind: a command that exits with 0, or something about a file."""
+
+    #: The file is not there.
+    absent: bool
+
+    #: Command, run in the folder without network.
+    command: Optional[str]
+
+    #: The file has this text in it.
+    contains: Optional[str]
+
+    #: File that has to be there, below the folder.
+    file: Optional[str]
+
+    #: The file is as it was at the start.
+    unchanged: bool
+
+
+class _EvaluationCheckedOptional(TypedDict, total=False):
+    #: Why not.
+    detail: str
+
+
+class EvaluationChecked(_EvaluationCheckedOptional):
+    """How one check went."""
+
+    #: The check.
+    name: str
+
+    #: Whether it holds.
+    passed: bool
+
+
+class EvaluationDeleteParams(TypedDict, total=False):
+    """`evaluation/delete` parameters: a measurement or a task made with `evaluation/add_task`."""
+
+    #: A measurement that is over, with its logs.
+    run: Optional[str]
+
+    #: Name of a task.
+    task: Optional[str]
+
+
+class _EvaluationInfoOptional(TypedDict, total=False):
+    #: What went wrong with all of it.
+    problem: Optional[str]
+
+
+class EvaluationInfo(_EvaluationInfoOptional):
+    """A measurement."""
+
+    #: Its ID.
+    run: str
+
+    #: When it began, RFC 3339.
+    started: str
+
+    #: It goes on.
+    running: bool
+
+    #: Every attempt was judged.
+    complete: bool
+
+    #: Names of the tasks.
+    tasks: List[str]
+
+    #: What is compared.
+    variants: List[EvaluationVariant]
+
+    #: Attempts that are over.
+    done: int
+
+    #: Attempts in all.
+    runs: int
+
+
+class EvaluationListParams(TypedDict):
+    """`evaluation/list` parameters."""
+
+
+class _EvaluationListResultOptional(TypedDict, total=False):
+    #: Why the tasks cannot be used.
+    problem: Optional[str]
+
+
+class EvaluationListResult(_EvaluationListResultOptional):
+    """`evaluation/list` result."""
+
+    #: The tasks made with `evaluation/add_task`.
+    tasks: List[EvaluationTask]
+
+    #: Measurements, newest first.
+    runs: List[EvaluationInfo]
+
+
+# What became of an attempt.
+EvaluationOutcome = Literal[
+    "passed",  # Every check held.
+    "failed",  # One did not.
+    "error",  # The model could not be reached, or this computer failed.
+    "interrupted",  # Stopped by the user.
+    "not_run",  # Not begun.
+]
+
+
+class EvaluationRef(TypedDict):
+    """Names a measurement."""
+
+    #: Its ID.
+    run: str
+
+
+class EvaluationResults(TypedDict):
+    """`evaluation/get` result."""
+
+    #: The measurement.
+    info: EvaluationInfo
+
+    #: Tasks whose checks held before an agent did anything. To pass them says little.
+    pass_untouched: List[str]
+
+    #: Each variant over all tasks, and then in each.
+    summary: List[EvaluationSummary]
+
+    #: Every attempt that is over.
+    attempts: List[EvaluationAttempt]
+
+
+class EvaluationSpread(TypedDict):
+    """Middle, least and most."""
+
+    #: The middle one.
+    median: float
+
+    #: The least.
+    min: float
+
+    #: The most.
+    max: float
+
+
+class EvaluationStartParams(TypedDict, total=False):
+    """`evaluation/start` parameters."""
+
+    #: Attempts for each task and model, 1 to 100. Without it, 3.
+    attempts: Optional[int]
+
+    #: Folder with tasks, which the user has to trust. Without one, the tasks made with `evaluation/add_task`.
+    folder: Optional[str]
+
+    #: Most to spend in all, in US dollars, where the price of a model is known. Without it, 5.
+    max_cost_usd: Optional[float]
+
+    #: Compare these models. Without any, what the folder's `suite.toml` says, or else the usual model.
+    models: List[str]
+
+    #: Only say what would run, and what it may cost.
+    preview: bool
+
+    #: Only these tasks.
+    tasks: List[str]
+
+
+class _EvaluationStartResultOptional(TypedDict, total=False):
+    #: ID of the measurement, for `evaluation/get`. Not for a preview.
+    run: Optional[str]
+
+
+class EvaluationStartResult(_EvaluationStartResultOptional):
+    """`evaluation/start` result."""
+
+    #: The tasks.
+    tasks: List[EvaluationTask]
+
+    #: What is compared.
+    variants: List[EvaluationVariant]
+
+    #: Attempts for each task and variant.
+    attempts: int
+
+    #: Runs of an agent in all.
+    runs: int
+
+    #: It begins nothing more at this many US dollars.
+    max_cost_usd: float
+
+    #: The most tokens, apart from calls that have begun.
+    max_tokens: int
+
+
+class _EvaluationSummaryOptional(TypedDict, total=False):
+    #: US dollars of one attempt, when the price is known.
+    cost_usd: Optional[EvaluationSpread]
+
+    #: The task. Without one, all.
+    task: Optional[str]
+
+
+class EvaluationSummary(_EvaluationSummaryOptional):
+    """The attempts of one variant summed up."""
+
+    #: The variant.
+    variant: str
+
+    #: Attempts where every check held.
+    passed: int
+
+    #: Attempts that were judged.
+    judged: int
+
+    #: Attempts that say nothing, because the model or this computer failed.
+    errors: int
+
+    #: Attempts that were not finished or not begun.
+    missing: int
+
+    #: The least that the true pass rate is, with 95% confidence.
+    rate_from: float
+
+    #: The most that it is.
+    rate_to: float
+
+    #: Tokens of one attempt.
+    tokens: EvaluationSpread
+
+    #: Seconds of one attempt.
+    seconds: EvaluationSpread
+
+    #: Calls that needed a person and were refused.
+    needed_person: int
+
+
+class EvaluationTask(TypedDict):
+    """A task."""
+
+    #: Its name, which is that of its folder.
+    name: str
+
+    #: What the agent is told.
+    request: str
+
+    #: What is looked at afterwards, in words.
+    checks: List[str]
+
+
+class _EvaluationVariantOptional(TypedDict, total=False):
+    #: Its model.
+    model: Optional[str]
+
+
+class EvaluationVariant(_EvaluationVariantOptional):
+    """One way of working that is measured."""
+
+    #: Name in results.
+    name: str
+
+
 class _EventBaseOptional(TypedDict, total=False):
     #: Tool call it belongs to.
     call_id: Optional[str]
@@ -8318,6 +8641,12 @@ METHODS: Dict[str, MethodSpec] = {
     "copy/list": MethodSpec("CopyListParams", "CopyListResult", "read_events"),
     "dictation/get": MethodSpec("Empty", "DictationGetResult", "send_turns"),
     "dictation/transcribe": MethodSpec("DictationTranscribeParams", "DictationTranscribeResult", "send_turns"),
+    "evaluation/add_task": MethodSpec("EvaluationAddTaskParams", "EvaluationAddTaskResult", "send_turns"),
+    "evaluation/delete": MethodSpec("EvaluationDeleteParams", "Empty", "manage_config"),
+    "evaluation/get": MethodSpec("EvaluationRef", "EvaluationResults", "read_events"),
+    "evaluation/list": MethodSpec("EvaluationListParams", "EvaluationListResult", "read_events"),
+    "evaluation/start": MethodSpec("EvaluationStartParams", "EvaluationStartResult", "send_turns"),
+    "evaluation/stop": MethodSpec("EvaluationRef", "Empty", "send_turns"),
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "external_agent/list": MethodSpec("Empty", "ExternalListResult", "read_events"),
@@ -8651,6 +8980,36 @@ class TypedRequests:
     async def request(
         self, method: Literal["dictation/transcribe"], params: DictationTranscribeParams
     ) -> DictationTranscribeResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/add_task"], params: EvaluationAddTaskParams
+    ) -> EvaluationAddTaskResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/delete"], params: Optional[EvaluationDeleteParams] = None
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/get"], params: EvaluationRef
+    ) -> EvaluationResults: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/list"], params: Optional[EvaluationListParams] = None
+    ) -> EvaluationListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/start"], params: Optional[EvaluationStartParams] = None
+    ) -> EvaluationStartResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/stop"], params: EvaluationRef
+    ) -> Empty: ...
 
     @overload
     async def request(

@@ -1410,6 +1410,235 @@ export interface ErrorData {
   retry_after_ms?: number | null;
 }
 
+/** `evaluation/add_task` parameters: a task from a recorded session. */
+export interface EvaluationAddTaskParams {
+  /** The session. */
+  session_id: SessionId;
+  /** What has to hold afterwards. Without it, what a preview suggests. */
+  checks?: EvaluationCheck[] | null;
+  /** Name of the task: letters, digits, `-` and `_`. Without one, it is made from the request. */
+  name?: string | null;
+  /** Only say what it would be, with checks that are suggested by the commands that worked in the session. */
+  preview?: boolean;
+  /** What the agent is told. Without it, the first request of the session. */
+  request?: string | null;
+}
+
+/** `evaluation/add_task` result. */
+export interface EvaluationAddTaskResult {
+  /** Name of the task. */
+  name: string;
+  /** What the agent is told. */
+  request: string;
+  /** Requests of the session after the first, which are not in the task. */
+  more_requests: number;
+  /** What has to hold afterwards. */
+  checks: EvaluationCheck[];
+  /** Files that are not as they were then, or not in the task. */
+  left_out: LeftOut[];
+}
+
+/** One attempt at one task. */
+export interface EvaluationAttempt {
+  /** Task. */
+  task: string;
+  /** Variant. */
+  variant: string;
+  /** Which attempt, from 1. */
+  attempt: number;
+  /** What became of it. */
+  outcome: EvaluationOutcome;
+  /** Why the agent stopped, or what went wrong. */
+  reason: string;
+  /** The checks. */
+  checks: EvaluationChecked[];
+  /** What it took. */
+  figures: RunFigures;
+}
+
+/** One condition on what an agent left behind: a command that exits with 0, or something about a file. */
+export interface EvaluationCheck {
+  /** The file is not there. */
+  absent?: boolean;
+  /** Command, run in the folder without network. */
+  command?: string | null;
+  /** The file has this text in it. */
+  contains?: string | null;
+  /** File that has to be there, below the folder. */
+  file?: string | null;
+  /** The file is as it was at the start. */
+  unchanged?: boolean;
+}
+
+/** How one check went. */
+export interface EvaluationChecked {
+  /** The check. */
+  name: string;
+  /** Whether it holds. */
+  passed: boolean;
+  /** Why not. */
+  detail?: string;
+}
+
+/** `evaluation/delete` parameters: a measurement or a task made with `evaluation/add_task`. */
+export interface EvaluationDeleteParams {
+  /** A measurement that is over, with its logs. */
+  run?: string | null;
+  /** Name of a task. */
+  task?: string | null;
+}
+
+/** A measurement. */
+export interface EvaluationInfo {
+  /** Its ID. */
+  run: string;
+  /** When it began, RFC 3339. */
+  started: string;
+  /** It goes on. */
+  running: boolean;
+  /** Every attempt was judged. */
+  complete: boolean;
+  /** Names of the tasks. */
+  tasks: string[];
+  /** What is compared. */
+  variants: EvaluationVariant[];
+  /** Attempts that are over. */
+  done: number;
+  /** Attempts in all. */
+  runs: number;
+  /** What went wrong with all of it. */
+  problem?: string | null;
+}
+
+/** `evaluation/list` parameters. */
+export type EvaluationListParams = Record<string, never>;
+
+/** `evaluation/list` result. */
+export interface EvaluationListResult {
+  /** The tasks made with `evaluation/add_task`. */
+  tasks: EvaluationTask[];
+  /** Measurements, newest first. */
+  runs: EvaluationInfo[];
+  /** Why the tasks cannot be used. */
+  problem?: string | null;
+}
+
+/** What became of an attempt. */
+export type EvaluationOutcome =
+  | "passed" // Every check held.
+  | "failed" // One did not.
+  | "error" // The model could not be reached, or this computer failed.
+  | "interrupted" // Stopped by the user.
+  | "not_run"; // Not begun.
+
+/** Names a measurement. */
+export interface EvaluationRef {
+  /** Its ID. */
+  run: string;
+}
+
+/** `evaluation/get` result. */
+export interface EvaluationResults {
+  /** The measurement. */
+  info: EvaluationInfo;
+  /** Tasks whose checks held before an agent did anything. To pass them says little. */
+  pass_untouched: string[];
+  /** Each variant over all tasks, and then in each. */
+  summary: EvaluationSummary[];
+  /** Every attempt that is over. */
+  attempts: EvaluationAttempt[];
+}
+
+/** Middle, least and most. */
+export interface EvaluationSpread {
+  /** The middle one. */
+  median: number;
+  /** The least. */
+  min: number;
+  /** The most. */
+  max: number;
+}
+
+/** `evaluation/start` parameters. */
+export interface EvaluationStartParams {
+  /** Attempts for each task and model, 1 to 100. Without it, 3. */
+  attempts?: number | null;
+  /** Folder with tasks, which the user has to trust. Without one, the tasks made with `evaluation/add_task`. */
+  folder?: string | null;
+  /** Most to spend in all, in US dollars, where the price of a model is known. Without it, 5. */
+  max_cost_usd?: number | null;
+  /** Compare these models. Without any, what the folder's `suite.toml` says, or else the usual model. */
+  models?: string[];
+  /** Only say what would run, and what it may cost. */
+  preview?: boolean;
+  /** Only these tasks. */
+  tasks?: string[];
+}
+
+/** `evaluation/start` result. */
+export interface EvaluationStartResult {
+  /** The tasks. */
+  tasks: EvaluationTask[];
+  /** What is compared. */
+  variants: EvaluationVariant[];
+  /** Attempts for each task and variant. */
+  attempts: number;
+  /** Runs of an agent in all. */
+  runs: number;
+  /** It begins nothing more at this many US dollars. */
+  max_cost_usd: number;
+  /** The most tokens, apart from calls that have begun. */
+  max_tokens: number;
+  /** ID of the measurement, for `evaluation/get`. Not for a preview. */
+  run?: string | null;
+}
+
+/** The attempts of one variant summed up. */
+export interface EvaluationSummary {
+  /** The variant. */
+  variant: string;
+  /** Attempts where every check held. */
+  passed: number;
+  /** Attempts that were judged. */
+  judged: number;
+  /** Attempts that say nothing, because the model or this computer failed. */
+  errors: number;
+  /** Attempts that were not finished or not begun. */
+  missing: number;
+  /** The least that the true pass rate is, with 95% confidence. */
+  rate_from: number;
+  /** The most that it is. */
+  rate_to: number;
+  /** Tokens of one attempt. */
+  tokens: EvaluationSpread;
+  /** Seconds of one attempt. */
+  seconds: EvaluationSpread;
+  /** Calls that needed a person and were refused. */
+  needed_person: number;
+  /** US dollars of one attempt, when the price is known. */
+  cost_usd?: EvaluationSpread | null;
+  /** The task. Without one, all. */
+  task?: string | null;
+}
+
+/** A task. */
+export interface EvaluationTask {
+  /** Its name, which is that of its folder. */
+  name: string;
+  /** What the agent is told. */
+  request: string;
+  /** What is looked at afterwards, in words. */
+  checks: string[];
+}
+
+/** One way of working that is measured. */
+export interface EvaluationVariant {
+  /** Name in results. */
+  name: string;
+  /** Its model. */
+  model?: string | null;
+}
+
 /** Fields every `Event` carries. */
 export interface EventBase {
   /** Session the event belongs to. */
@@ -6169,6 +6398,12 @@ export interface Methods {
   "copy/list": { params: CopyListParams; result: CopyListResult };
   "dictation/get": { params: Empty; result: DictationGetResult };
   "dictation/transcribe": { params: DictationTranscribeParams; result: DictationTranscribeResult };
+  "evaluation/add_task": { params: EvaluationAddTaskParams & IdempotencyKey; result: EvaluationAddTaskResult };
+  "evaluation/delete": { params: EvaluationDeleteParams & IdempotencyKey; result: Empty };
+  "evaluation/get": { params: EvaluationRef; result: EvaluationResults };
+  "evaluation/list": { params: EvaluationListParams; result: EvaluationListResult };
+  "evaluation/start": { params: EvaluationStartParams & IdempotencyKey; result: EvaluationStartResult };
+  "evaluation/stop": { params: EvaluationRef; result: Empty };
   "events/read": { params: EventsReadParams; result: EventsReadResult };
   "events/subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "external_agent/list": { params: Empty; result: ExternalListResult };
@@ -6318,6 +6553,12 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "copy/list": "read_events",
   "dictation/get": "send_turns",
   "dictation/transcribe": "send_turns",
+  "evaluation/add_task": "send_turns",
+  "evaluation/delete": "manage_config",
+  "evaluation/get": "read_events",
+  "evaluation/list": "read_events",
+  "evaluation/start": "send_turns",
+  "evaluation/stop": "send_turns",
   "events/read": "read_events",
   "events/subscribe": "read_events",
   "external_agent/list": "read_events",

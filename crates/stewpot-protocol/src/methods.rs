@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
+use crate::evaluations::*;
 use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
 use crate::changes::{ChangeListParams, ChangeListResult};
 use crate::commands::{CommandListParams, CommandListResult};
@@ -97,6 +98,7 @@ pub const KEYED: &[&str] = &[
     "message/send", "task/start_team", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove", "board/set", "board/move_task", "board/edit_task",
     "copy/apply", "copy/discard", "snapshot/create", "snapshot/restore", "snapshot/delete", "untrusted/forget", "review/comment", "review/send", "attempt/start",
+    "evaluation/start", "evaluation/add_task", "evaluation/delete",
 ];
 
 /// Look up a method by name.
@@ -3619,6 +3621,12 @@ methods! {
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
     SessionTrace = "session/trace", Some(Scope::ReadEvents), SessionRef => SessionTraceResult;
+    EvaluationStart = "evaluation/start", Some(Scope::SendTurns), EvaluationStartParams => EvaluationStartResult;
+    EvaluationList = "evaluation/list", Some(Scope::ReadEvents), EvaluationListParams => EvaluationListResult;
+    EvaluationGet = "evaluation/get", Some(Scope::ReadEvents), EvaluationRef => EvaluationResults;
+    EvaluationStop = "evaluation/stop", Some(Scope::SendTurns), EvaluationRef => Empty;
+    EvaluationAddTask = "evaluation/add_task", Some(Scope::SendTurns), EvaluationAddTaskParams => EvaluationAddTaskResult;
+    EvaluationDelete = "evaluation/delete", Some(Scope::ManageConfig), EvaluationDeleteParams => Empty;
     CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;

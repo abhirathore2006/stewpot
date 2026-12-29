@@ -266,6 +266,26 @@
       ]
     },
     {
+      "name": "a session becomes a task to measure models with",
+      "files": {"notes.txt": "one\n"},
+      "model": [
+        {"text": "Looked."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true}, "get": {"state": "idle"}, "keep": {"session": "session_id"}},
+        {"do": "session.send", "with": "Look at the notes"},
+        {"wait": "turn.finished", "get": {"result": "Looked."}},
+        {"do": "session.evaluations.add_task", "with": {"preview": true}, "get": {"name": "look-at-the-notes", "request": "Look at the notes", "checks": []}},
+        {"do": "client.evaluations.add_task", "with": {"session_id": "$session", "name": "notes", "checks": [{"file": "notes.txt", "contains": "one"}]}, "get": {"name": "notes"}},
+        {"do": "client.evaluations.list", "get": {"tasks": [{"name": "notes", "request": "Look at the notes"}], "runs": []}},
+        {"do": "client.evaluations.start", "with": {"models": ["fake/fake-model"], "attempts": 2, "preview": true}, "get": {"runs": 2, "attempts": 2, "tasks": [{"name": "notes"}]}},
+        {"do": "client.evaluations.get", "with": "none", "fails": "not_found"},
+        {"do": "client.evaluations.stop", "with": "none", "fails": "not_found"},
+        {"do": "client.evaluations.delete", "with": {"task": "notes"}},
+        {"do": "client.evaluations.delete", "with": {"task": "notes"}, "fails": "not_found"}
+      ]
+    },
+    {
       "name": "agents with names, their messages and shared tasks",
       "files": {"README.md": "# Plums\n\nThey are ripe.\n"},
       "model": [

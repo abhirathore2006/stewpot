@@ -29,7 +29,7 @@ struct Web {
 }
 
 /// The scripts of the app, in the order in which the page loads them.
-const SCRIPTS: [(&str, &str); 24] = [
+const SCRIPTS: [(&str, &str); 25] = [
     ("/logic.js", include_str!("../web/logic.js")),
     ("/base.js", include_str!("../web/base.js")),
     ("/link.js", include_str!("../web/link.js")),
@@ -49,6 +49,7 @@ const SCRIPTS: [(&str, &str); 24] = [
     ("/board.js", include_str!("../web/board.js")),
     ("/attempts.js", include_str!("../web/attempts.js")),
     ("/agents.js", include_str!("../web/agents.js")),
+    ("/measure.js", include_str!("../web/measure.js")),
     ("/schedules.js", include_str!("../web/schedules.js")),
     ("/themes.js", include_str!("../web/themes.js")),
     ("/settings.js", include_str!("../web/settings.js")),
@@ -485,7 +486,7 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
     for m in ["approval/preview", "settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "snapshot/list", "snapshot/create", "snapshot/diff", "snapshot/restore", "snapshot/delete", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget",
-        "session/set_model", "session/set_reviewer", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "change/list", "task/list", "session/fork", "session/ask", "attachment/read", "dictation/get", "dictation/transcribe"] {
+        "session/set_model", "session/set_reviewer", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "evaluation/start", "evaluation/get", "evaluation/stop", "evaluation/add_task", "evaluation/delete", "telemetry/get", "change/list", "task/list", "session/fork", "session/ask", "attachment/read", "dictation/get", "dictation/transcribe"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder, media types, and what a page in a frame asks for by the names of MCP Apps.

@@ -3826,6 +3826,673 @@
       ],
       "type": "object"
     },
+    "EvaluationAddTaskParams": {
+      "description": "`evaluation/add_task` parameters: a task from a recorded session.",
+      "properties": {
+        "checks": {
+          "default": null,
+          "description": "What has to hold afterwards. Without it, what a preview suggests.",
+          "items": {
+            "$ref": "#/$defs/EvaluationCheck"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "description": "Name of the task: letters, digits, `-` and `_`. Without one, it is made from the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "default": false,
+          "description": "Only say what it would be, with checks that are suggested by the commands that worked in the session.",
+          "type": "boolean"
+        },
+        "request": {
+          "default": null,
+          "description": "What the agent is told. Without it, the first request of the session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "EvaluationAddTaskResult": {
+      "description": "`evaluation/add_task` result.",
+      "properties": {
+        "checks": {
+          "description": "What has to hold afterwards.",
+          "items": {
+            "$ref": "#/$defs/EvaluationCheck"
+          },
+          "type": "array"
+        },
+        "left_out": {
+          "description": "Files that are not as they were then, or not in the task.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "more_requests": {
+          "description": "Requests of the session after the first, which are not in the task.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Name of the task.",
+          "type": "string"
+        },
+        "request": {
+          "description": "What the agent is told.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "request",
+        "more_requests",
+        "checks",
+        "left_out"
+      ],
+      "type": "object"
+    },
+    "EvaluationAttempt": {
+      "description": "One attempt at one task.",
+      "properties": {
+        "attempt": {
+          "description": "Which attempt, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checks": {
+          "description": "The checks.",
+          "items": {
+            "$ref": "#/$defs/EvaluationChecked"
+          },
+          "type": "array"
+        },
+        "figures": {
+          "$ref": "#/$defs/RunFigures",
+          "description": "What it took."
+        },
+        "outcome": {
+          "$ref": "#/$defs/EvaluationOutcome",
+          "description": "What became of it."
+        },
+        "reason": {
+          "description": "Why the agent stopped, or what went wrong.",
+          "type": "string"
+        },
+        "task": {
+          "description": "Task.",
+          "type": "string"
+        },
+        "variant": {
+          "description": "Variant.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "variant",
+        "attempt",
+        "outcome",
+        "reason",
+        "checks",
+        "figures"
+      ],
+      "type": "object"
+    },
+    "EvaluationCheck": {
+      "description": "One condition on what an agent left behind: a command that exits with 0, or something about a file.",
+      "properties": {
+        "absent": {
+          "default": false,
+          "description": "The file is not there.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "Command, run in the folder without network.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contains": {
+          "description": "The file has this text in it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "File that has to be there, below the folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unchanged": {
+          "default": false,
+          "description": "The file is as it was at the start.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "EvaluationChecked": {
+      "description": "How one check went.",
+      "properties": {
+        "detail": {
+          "description": "Why not.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The check.",
+          "type": "string"
+        },
+        "passed": {
+          "description": "Whether it holds.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "type": "object"
+    },
+    "EvaluationDeleteParams": {
+      "description": "`evaluation/delete` parameters: a measurement or a task made with `evaluation/add_task`.",
+      "properties": {
+        "run": {
+          "default": null,
+          "description": "A measurement that is over, with its logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task": {
+          "default": null,
+          "description": "Name of a task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EvaluationInfo": {
+      "description": "A measurement.",
+      "properties": {
+        "complete": {
+          "description": "Every attempt was judged.",
+          "type": "boolean"
+        },
+        "done": {
+          "description": "Attempts that are over.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "problem": {
+          "description": "What went wrong with all of it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "description": "Its ID.",
+          "type": "string"
+        },
+        "running": {
+          "description": "It goes on.",
+          "type": "boolean"
+        },
+        "runs": {
+          "description": "Attempts in all.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started": {
+          "description": "When it began, RFC 3339.",
+          "type": "string"
+        },
+        "tasks": {
+          "description": "Names of the tasks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "variants": {
+          "description": "What is compared.",
+          "items": {
+            "$ref": "#/$defs/EvaluationVariant"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "run",
+        "started",
+        "running",
+        "complete",
+        "tasks",
+        "variants",
+        "done",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "EvaluationListParams": {
+      "description": "`evaluation/list` parameters.",
+      "type": "object"
+    },
+    "EvaluationListResult": {
+      "description": "`evaluation/list` result.",
+      "properties": {
+        "problem": {
+          "description": "Why the tasks cannot be used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Measurements, newest first.",
+          "items": {
+            "$ref": "#/$defs/EvaluationInfo"
+          },
+          "type": "array"
+        },
+        "tasks": {
+          "description": "The tasks made with `evaluation/add_task`.",
+          "items": {
+            "$ref": "#/$defs/EvaluationTask"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "EvaluationOutcome": {
+      "description": "What became of an attempt.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "Every check held.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "One did not.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The model could not be reached, or this computer failed.",
+          "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "Stopped by the user.",
+          "type": "string"
+        },
+        {
+          "const": "not_run",
+          "description": "Not begun.",
+          "type": "string"
+        }
+      ]
+    },
+    "EvaluationRef": {
+      "description": "Names a measurement.",
+      "properties": {
+        "run": {
+          "description": "Its ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "EvaluationResults": {
+      "description": "`evaluation/get` result.",
+      "properties": {
+        "attempts": {
+          "description": "Every attempt that is over.",
+          "items": {
+            "$ref": "#/$defs/EvaluationAttempt"
+          },
+          "type": "array"
+        },
+        "info": {
+          "$ref": "#/$defs/EvaluationInfo",
+          "description": "The measurement."
+        },
+        "pass_untouched": {
+          "description": "Tasks whose checks held before an agent did anything. To pass them says little.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Each variant over all tasks, and then in each.",
+          "items": {
+            "$ref": "#/$defs/EvaluationSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "info",
+        "pass_untouched",
+        "summary",
+        "attempts"
+      ],
+      "type": "object"
+    },
+    "EvaluationSpread": {
+      "description": "Middle, least and most.",
+      "properties": {
+        "max": {
+          "description": "The most.",
+          "format": "double",
+          "type": "number"
+        },
+        "median": {
+          "description": "The middle one.",
+          "format": "double",
+          "type": "number"
+        },
+        "min": {
+          "description": "The least.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "median",
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    "EvaluationStartParams": {
+      "description": "`evaluation/start` parameters.",
+      "properties": {
+        "attempts": {
+          "default": null,
+          "description": "Attempts for each task and model, 1 to 100. Without it, 3.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "folder": {
+          "default": null,
+          "description": "Folder with tasks, which the user has to trust. Without one, the tasks made with `evaluation/add_task`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_cost_usd": {
+          "default": null,
+          "description": "Most to spend in all, in US dollars, where the price of a model is known. Without it, 5.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "models": {
+          "default": [],
+          "description": "Compare these models. Without any, what the folder's `suite.toml` says, or else the usual model.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "default": false,
+          "description": "Only say what would run, and what it may cost.",
+          "type": "boolean"
+        },
+        "tasks": {
+          "default": [],
+          "description": "Only these tasks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "EvaluationStartResult": {
+      "description": "`evaluation/start` result.",
+      "properties": {
+        "attempts": {
+          "description": "Attempts for each task and variant.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_cost_usd": {
+          "description": "It begins nothing more at this many US dollars.",
+          "format": "double",
+          "type": "number"
+        },
+        "max_tokens": {
+          "description": "The most tokens, apart from calls that have begun.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "description": "ID of the measurement, for `evaluation/get`. Not for a preview.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Runs of an agent in all.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tasks": {
+          "description": "The tasks.",
+          "items": {
+            "$ref": "#/$defs/EvaluationTask"
+          },
+          "type": "array"
+        },
+        "variants": {
+          "description": "What is compared.",
+          "items": {
+            "$ref": "#/$defs/EvaluationVariant"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks",
+        "variants",
+        "attempts",
+        "runs",
+        "max_cost_usd",
+        "max_tokens"
+      ],
+      "type": "object"
+    },
+    "EvaluationSummary": {
+      "description": "The attempts of one variant summed up.",
+      "properties": {
+        "cost_usd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvaluationSpread"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "US dollars of one attempt, when the price is known."
+        },
+        "errors": {
+          "description": "Attempts that say nothing, because the model or this computer failed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "judged": {
+          "description": "Attempts that were judged.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missing": {
+          "description": "Attempts that were not finished or not begun.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needed_person": {
+          "description": "Calls that needed a person and were refused.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passed": {
+          "description": "Attempts where every check held.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rate_from": {
+          "description": "The least that the true pass rate is, with 95% confidence.",
+          "format": "double",
+          "type": "number"
+        },
+        "rate_to": {
+          "description": "The most that it is.",
+          "format": "double",
+          "type": "number"
+        },
+        "seconds": {
+          "$ref": "#/$defs/EvaluationSpread",
+          "description": "Seconds of one attempt."
+        },
+        "task": {
+          "description": "The task. Without one, all.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "$ref": "#/$defs/EvaluationSpread",
+          "description": "Tokens of one attempt."
+        },
+        "variant": {
+          "description": "The variant.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variant",
+        "passed",
+        "judged",
+        "errors",
+        "missing",
+        "rate_from",
+        "rate_to",
+        "tokens",
+        "seconds",
+        "needed_person"
+      ],
+      "type": "object"
+    },
+    "EvaluationTask": {
+      "description": "A task.",
+      "properties": {
+        "checks": {
+          "description": "What is looked at afterwards, in words.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its name, which is that of its folder.",
+          "type": "string"
+        },
+        "request": {
+          "description": "What the agent is told.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "request",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "EvaluationVariant": {
+      "description": "One way of working that is measured.",
+      "properties": {
+        "model": {
+          "description": "Its model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name in results.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "Event": {
       "description": "The envelope every event carries.",
       "oneOf": [
@@ -16777,6 +17444,78 @@
       },
       "result": {
         "$ref": "#/$defs/DictationTranscribeResult"
+      },
+      "scope": "send_turns"
+    },
+    "evaluation/add_task": {
+      "about": "Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.",
+      "flag": null,
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/EvaluationAddTaskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EvaluationAddTaskResult"
+      },
+      "scope": "send_turns"
+    },
+    "evaluation/delete": {
+      "about": "Delete a measurement with its logs, or a task made from a session.",
+      "flag": null,
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/EvaluationDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "evaluation/get": {
+      "about": "The results of a measurement so far: how often each model did each task, and what it took.",
+      "flag": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/EvaluationRef"
+      },
+      "result": {
+        "$ref": "#/$defs/EvaluationResults"
+      },
+      "scope": "read_events"
+    },
+    "evaluation/list": {
+      "about": "The tasks made from sessions, and the measurements, newest first.",
+      "flag": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/EvaluationListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EvaluationListResult"
+      },
+      "scope": "read_events"
+    },
+    "evaluation/start": {
+      "about": "Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.",
+      "flag": null,
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/EvaluationStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EvaluationStartResult"
+      },
+      "scope": "send_turns"
+    },
+    "evaluation/stop": {
+      "about": "Stop a measurement. What is done so far is kept.",
+      "flag": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/EvaluationRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
       },
       "scope": "send_turns"
     },

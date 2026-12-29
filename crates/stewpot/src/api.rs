@@ -491,6 +491,65 @@ impl Dictation<'_> {
     }
 }
 
+/// `client.evaluations()`
+#[derive(Clone, Copy, Debug)]
+pub struct Evaluations<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Evaluations<'_> {
+    /// Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
+    /// `evaluation/add_task`, needs the `send_turns` scope.
+    pub async fn add_task(&self, params: p::EvaluationAddTaskParams) -> Result<p::EvaluationAddTaskResult, Error> {
+        self.client.ask("evaluation/add_task", serde_json::to_value(params)?).await
+    }
+
+    /// Delete a measurement with its logs, or a task made from a session.
+    /// `evaluation/delete`, needs the `manage_config` scope.
+    pub async fn delete(&self, params: p::EvaluationDeleteParams) -> Result<(), Error> {
+        self.client.ask("evaluation/delete", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
+    }
+
+    /// The results of a measurement so far: how often each model did each task, and what it took.
+    /// `evaluation/get`, needs the `read_events` scope.
+    pub async fn get(&self, run: impl Into<String>) -> Result<p::EvaluationResults, Error> {
+        self.client.ask("evaluation/get", json!({"run": Into::<String>::into(run)})).await
+    }
+
+    /// The tasks made from sessions, and the measurements, newest first.
+    /// `evaluation/list`, needs the `read_events` scope.
+    pub async fn list(&self) -> Result<p::EvaluationListResult, Error> {
+        self.client.ask("evaluation/list", json!({})).await
+    }
+
+    /// Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.
+    /// `evaluation/start`, needs the `send_turns` scope.
+    pub async fn start(&self, params: p::EvaluationStartParams) -> Result<p::EvaluationStartResult, Error> {
+        self.client.ask("evaluation/start", serde_json::to_value(params)?).await
+    }
+
+    /// Stop a measurement. What is done so far is kept.
+    /// `evaluation/stop`, needs the `send_turns` scope.
+    pub async fn stop(&self, run: impl Into<String>) -> Result<(), Error> {
+        self.client.ask("evaluation/stop", json!({"run": Into::<String>::into(run)})).await.map(|_: p::Empty| ())
+    }
+}
+
+/// `session.evaluations()`
+#[derive(Clone, Copy, Debug)]
+pub struct SessionEvaluations<'a> {
+    client: &'a Client,
+    id: &'a p::SessionId,
+}
+
+impl SessionEvaluations<'_> {
+    /// Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
+    /// `evaluation/add_task`, needs the `send_turns` scope.
+    pub async fn add_task(&self, params: args::EvaluationsAddTask) -> Result<p::EvaluationAddTaskResult, Error> {
+        self.client.ask("evaluation/add_task", with_session(self.id, &params)?).await
+    }
+}
+
 /// `client.external_agents()`
 #[derive(Clone, Copy, Debug)]
 pub struct ExternalAgents<'a> {
@@ -1527,6 +1586,11 @@ impl Client {
         Dictation { client: self }
     }
 
+    /// The functions about evaluations.
+    pub fn evaluations(&self) -> Evaluations<'_> {
+        Evaluations { client: self }
+    }
+
     /// The functions about external agents.
     pub fn external_agents(&self) -> ExternalAgents<'_> {
         ExternalAgents { client: self }
@@ -1709,6 +1773,11 @@ impl Session {
         SessionContext { client: self.client(), id: self.id() }
     }
 
+    /// The functions about evaluations of this session.
+    pub fn evaluations(&self) -> SessionEvaluations<'_> {
+        SessionEvaluations { client: self.client(), id: self.id() }
+    }
+
     /// The functions about files of this session.
     pub fn files(&self) -> SessionFiles<'_> {
         SessionFiles { client: self.client(), id: self.id() }
@@ -1855,6 +1924,23 @@ pub mod args {
         pub seqs: Vec<u64>,
         /// What holds for them from now on.
         pub state: p::ContextItemState,
+    }
+
+    /// Parameters of `session.evaluations().add_task`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct EvaluationsAddTask {
+        /// What has to hold afterwards. Without it, what a preview suggests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub checks: Option<Vec<p::EvaluationCheck>>,
+        /// Name of the task: letters, digits, `-` and `_`. Without one, it is made from the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        /// Only say what it would be, with checks that are suggested by the commands that worked in the session.
+        #[serde(default)]
+        pub preview: bool,
+        /// What the agent is told. Without it, the first request of the session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub request: Option<String>,
     }
 
     /// Parameters of `session.files().list`.
@@ -2131,6 +2217,12 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("copy/list", "copies.list", None),
     ("dictation/get", "dictation.get", None),
     ("dictation/transcribe", "dictation.transcribe", None),
+    ("evaluation/add_task", "evaluations.add_task", Some("evaluations.add_task")),
+    ("evaluation/delete", "evaluations.delete", None),
+    ("evaluation/get", "evaluations.get", None),
+    ("evaluation/list", "evaluations.list", None),
+    ("evaluation/start", "evaluations.start", None),
+    ("evaluation/stop", "evaluations.stop", None),
     ("external_agent/list", "external_agents.list", None),
     ("file/find", "files.find", Some("files.find")),
     ("file/list", "files.list", Some("files.list")),

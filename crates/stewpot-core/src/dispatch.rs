@@ -39,7 +39,7 @@ fn is_wider(method: &str) -> bool {
         "shared_task/list", "shared_task/add", "shared_task/release", "shared_task/remove", "board/list", "board/get",
         "board/set", "board/move_task", "board/edit_task", "untrusted/list", "untrusted/forget",
     ];
-    const GROUPS: [&str; 5] = ["schedule/", "notification/", "artifact/", "memory/", "snapshot/"];
+    const GROUPS: [&str; 6] = ["evaluation/", "schedule/", "notification/", "artifact/", "memory/", "snapshot/"];
     METHODS.contains(&method) || GROUPS.iter().any(|g| method.starts_with(g))
 }
 
@@ -56,6 +56,32 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "tool" | "hook" | "panel" | "program" | "mode" | "policy" | "mcp" | "guardrails" | "masking" | "untrusted" | "file" | "scratch" => Box::pin(of_tools(rt, client, method, p)).await,
         "config" | "settings" | "change" | "plugin" | "telemetry" | "flags" | "command" | "theme" | "dictation" | "model" | "context" | "usage" | "external_agent" => Box::pin(of_setup(rt, client, method, p)).await,
         "timer" | "schedule" | "inbox" | "notification" | "agent" | "shared_task" | "board" | "artifact" | "memory" => Box::pin(of_agents(rt, client, method, p)).await,
+        "evaluation" => Box::pin(of_evaluation(rt, client, method, p)).await,
+        _ => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}"))),
+    }
+}
+
+/// For a method that needs others. The rights for them are those of the first one.
+pub(crate) fn again(rt: Arc<Runtime>, client: ClientCtx, method: &'static str, p: Value) -> futures::future::BoxFuture<'static, Result<Value, RpcError>> {
+    Box::pin(async move { dispatch(&rt, &client, method, p).await })
+}
+
+/// Measuring agents on tasks.
+async fn of_evaluation(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    use crate::evaluation::service;
+    match method {
+        "evaluation/start" => ok(service::start(rt, client, params(p)?).await?),
+        "evaluation/list" => ok(service::list(rt, client).await?),
+        "evaluation/get" => ok(service::get(rt, client, params(p)?)?),
+        "evaluation/stop" => {
+            service::stop(rt, client, params(p)?)?;
+            ok(Empty {})
+        }
+        "evaluation/add_task" => ok(service::add_task(rt, client, params(p)?).await?),
+        "evaluation/delete" => {
+            service::delete(rt, client, params(p)?)?;
+            ok(Empty {})
+        }
         _ => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}"))),
     }
 }

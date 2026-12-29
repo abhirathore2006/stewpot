@@ -198,6 +198,12 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
     await client.sessions.close(a.session.session_id);
     await client.copies.discard({ copy_id: a.session.copy!.copy_id, unmerged: true });
   }
+  // -- evaluations
+  const test = await session.evaluations.addTask({ name: "says-hello", checks: [{ command: "test ! -e hello.tmp" }] });
+  const plan = await client.evaluations.start({ tasks: [test.name], models: [usual!], attempts: 5, preview: true });
+  console.log(`${plan.runs} runs, at most $${plan.max_cost_usd}`);
+  // Without `preview` it begins, and `client.evaluations.get(run)` has the results so far.
+  await client.evaluations.delete({ task: test.name });
   // --
   await session.interrupt();
   await session.delete();

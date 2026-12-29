@@ -65,6 +65,8 @@ pub struct Runtime {
     pub(crate) clients: crate::client_parts::ClientParts,
     /// Pull requests and their checks, as they were seen last.
     pub(crate) pulls: crate::review::Pulls,
+    /// Measurements that clients began (CLD-56).
+    pub(crate) evaluations: crate::evaluation::service::Running,
 }
 
 /// Where the folders of `private_folder` are, in the data folder.
@@ -133,6 +135,7 @@ impl Runtime {
             programs: Default::default(),
             clients: Default::default(),
             pulls: Default::default(),
+            evaluations: Default::default(),
         });
         for t in &rt.cfg.telemetry {
             t.started(crate::programs::Asker::new(&rt));
@@ -313,6 +316,7 @@ impl Runtime {
             let _ = s.log.sync();
             s.save_meta();
         }
+        crate::evaluation::service::close(self).await;
         futures::future::join_all(sessions.iter().map(|s| async move { tokio::join!(crate::external_agents::close(s), crate::lsp::close(s)) })).await;
         sessions.iter().for_each(|s| crate::external_agents::shut(self, s));
         if let Some(mcp) = &self.cfg.mcp {
