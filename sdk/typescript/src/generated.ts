@@ -5272,6 +5272,8 @@ export interface SnapshotDiffParams {
 export interface SnapshotDiffResult {
   /** The snapshot. */
   snapshot: SnapshotInfo;
+  /** Names how all files are in the snapshot and in the folder now. Give it back as `seen` when going back. */
+  state: string;
   /** What going back to it would change in the folder, with diffs from now to the snapshot. */
   changes: CopyChange[];
   /** What stays as it is, as snapshots do not have it. */
@@ -5320,6 +5322,8 @@ export interface SnapshotRestoreParams {
   snapshot_id: string;
   /** Only these files. Empty means all. */
   files?: string[];
+  /** The `state` of the diff that somebody looked at. If a file changed since, nothing is done. */
+  seen?: string | null;
 }
 
 /** `snapshot/restore` result. */
@@ -6032,11 +6036,11 @@ export interface Methods {
   "shared_task/list": { params: SharedTaskListParams; result: SharedTaskListResult };
   "shared_task/release": { params: SharedTaskRef & IdempotencyKey; result: SharedTask };
   "shared_task/remove": { params: SharedTaskRef & IdempotencyKey; result: Empty };
-  "snapshot/create": { params: SnapshotCreateParams; result: SnapshotInfo };
-  "snapshot/delete": { params: SnapshotRef; result: Empty };
+  "snapshot/create": { params: SnapshotCreateParams & IdempotencyKey; result: SnapshotInfo };
+  "snapshot/delete": { params: SnapshotRef & IdempotencyKey; result: Empty };
   "snapshot/diff": { params: SnapshotDiffParams; result: SnapshotDiffResult };
   "snapshot/list": { params: SnapshotListParams; result: SnapshotListResult };
-  "snapshot/restore": { params: SnapshotRestoreParams; result: SnapshotRestoreResult };
+  "snapshot/restore": { params: SnapshotRestoreParams & IdempotencyKey; result: SnapshotRestoreResult };
   "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };

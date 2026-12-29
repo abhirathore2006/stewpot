@@ -134,7 +134,7 @@ pub async fn snapshots(common: &Common, cmd: Option<SnapshotsCmd>) -> Result<Exi
                 return Ok(ExitCode::SUCCESS);
             }
             println!();
-            let r: SnapshotRestoreResult = serde_json::from_value(b.call("snapshot/restore", json!({"snapshot_id": id, "files": file})).await?)?;
+            let r: SnapshotRestoreResult = serde_json::from_value(b.call("snapshot/restore", json!({"snapshot_id": id, "files": file, "seen": r.state})).await?)?;
             r.changes.iter().for_each(|c| println!("{}", happens(c, false)));
             if let Some(u) = &r.undo {
                 println!("Undo this with: stewpot snapshots restore {u}");

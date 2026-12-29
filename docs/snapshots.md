@@ -22,7 +22,8 @@ To take back only what one session did, together with its conversation, [go back
 - Files get their earlier content, those that are gone come back, and **those that were not there then are removed**.
 - The folder as it is now is kept as a snapshot first. Going back to that one undoes it. The newest five of these stay for each
   folder; snapshots that you take stay until you delete them, at most 100 for a folder.
-- It is refused while a session works in the folder, above it or below it.
+- It is refused while a session works in the folder, above it or below it, and if a file changed since you looked at the
+  differences. Of sessions in another Stewpot process, those count that run a call at that moment.
 - A file that somebody changes at that very moment is left as it is, and named.
 - A file that had [untrusted content](untrusted-content.md) in it when the snapshot was taken is marked again when it comes back.
 

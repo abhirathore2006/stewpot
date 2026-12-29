@@ -1618,17 +1618,17 @@ class Snapshots:
     def __init__(self, client: Caller) -> None:
         self._client = client
 
-    async def create(self, workspace: str, *, name: Optional[str] = None) -> SnapshotInfo:
+    async def create(self, workspace: str, *, name: Optional[str] = None, idempotency_key: Optional[str] = None) -> SnapshotInfo:
         """Keep the files of a folder as they are now.
         `snapshot/create`, needs the `send_turns` scope.
         """
-        return cast(SnapshotInfo, await self._client.request("snapshot/create", {"workspace": workspace, **_given({"name": name})}))
+        return cast(SnapshotInfo, await self._client.request("snapshot/create", {"workspace": workspace, **_given({"name": name, "idempotency_key": idempotency_key})}))
 
-    async def delete(self, snapshot_id: str) -> None:
+    async def delete(self, snapshot_id: str, *, idempotency_key: Optional[str] = None) -> None:
         """Delete a snapshot.
         `snapshot/delete`, needs the `manage_config` scope.
         """
-        await self._client.request("snapshot/delete", {"snapshot_id": snapshot_id})
+        await self._client.request("snapshot/delete", {"snapshot_id": snapshot_id, **_given({"idempotency_key": idempotency_key})})
 
     async def diff(self, snapshot_id: str, *, files: Optional[List[str]] = None) -> SnapshotDiffResult:
         """What going back to a snapshot would change.
@@ -1642,11 +1642,18 @@ class Snapshots:
         """
         return cast(SnapshotListResult, await self._client.request("snapshot/list", _given({"workspace": workspace})))
 
-    async def restore(self, snapshot_id: str, *, files: Optional[List[str]] = None) -> SnapshotRestoreResult:
+    async def restore(
+        self,
+        snapshot_id: str,
+        *,
+        files: Optional[List[str]] = None,
+        seen: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> SnapshotRestoreResult:
         """Go back to a snapshot. The present is kept as a snapshot too.
         `snapshot/restore`, needs the `answer_approvals` scope.
         """
-        return cast(SnapshotRestoreResult, await self._client.request("snapshot/restore", {"snapshot_id": snapshot_id, **_given({"files": files})}))
+        return cast(SnapshotRestoreResult, await self._client.request("snapshot/restore", {"snapshot_id": snapshot_id, **_given({"files": files, "seen": seen, "idempotency_key": idempotency_key})}))
 
 
 class Tasks:

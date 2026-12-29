@@ -1729,12 +1729,14 @@ client.snapshots().delete(&kept.snapshot_id).await?;
 
 - `workspace`, text: The folder, as an absolute path.
 - `name`, text, may be left out: What to call it, such as `before the move`.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `SnapshotInfo`: `snapshot_id`, `workspace`, `created_at`, `files`, `bytes`, `before_restore`, `name`.
 
 **`client.snapshots.delete`**: Delete a snapshot. Needs `manage_config`.
 
 - `snapshot_id`, text: Snapshot ID.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns nothing.
 
@@ -1743,7 +1745,7 @@ Returns nothing.
 - `snapshot_id`, text: Snapshot ID.
 - `files`, list of text, may be left out: Only these files. Empty means all.
 
-Returns `SnapshotDiffResult`: `snapshot`, `changes`, `left_out`.
+Returns `SnapshotDiffResult`: `snapshot`, `state`, `changes`, `left_out`.
 
 **`client.snapshots.list`**: The snapshots of a folder, or of all. Needs `read_events`.
 
@@ -1755,6 +1757,8 @@ Returns `SnapshotListResult`: `snapshots`.
 
 - `snapshot_id`, text: Snapshot ID.
 - `files`, list of text, may be left out: Only these files. Empty means all.
+- `seen`, text, may be left out: The `state` of the diff that somebody looked at. If a file changed since, nothing is done.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `SnapshotRestoreResult`: `files`, `changes`, `left_out`, `undo`.
 

@@ -244,15 +244,13 @@ const snapshot = (id) => {
     draw: (d) => {
       const s = d.snapshot, can = d.changes.filter((c) => !c.conflict), take = () => can.filter((c) => !chosen.has(c.path));
       const restore = async () => {
-        const now = await call('snapshot/diff', { snapshot_id: id });
-        if (JSON.stringify(now.changes) !== JSON.stringify(d.changes)) { await refresh(true); throw new Error('Something changed since this was shown. Look at it again first.'); }
         const go = take(), key = onceKey();
         const group = (title, action) => { const l = go.filter((c) => c.action === action); return l.length > 0 && el('div', null, el('h3', null, `${title}: ${plural(l.length, 'file')}`), pathList(l.map((c) => c.path), title)); };
         let r;
         const f = await ask({
           title: `Put back ${plural(go.length, 'file')}?`, action: 'Put back', danger: true,
           body: [el('p', { class: 'wrap' }, `In ${short(s.workspace)}. The files as they are now are kept as a snapshot too, so you can undo this.`), group('Come back', 'create'), group('Get their earlier content', 'replace'), group('Were not there then, and are removed', 'remove')],
-          work: async () => { r = await call('snapshot/restore', { snapshot_id: id, files: go.length === d.changes.length ? [] : go.map((c) => c.path), idempotency_key: key }); },
+          work: async () => { r = await call('snapshot/restore', { snapshot_id: id, files: go.length === d.changes.length ? [] : go.map((c) => c.path), seen: d.state, idempotency_key: key }); },
         });
         if (!f) return;
         toast(`Put back ${plural(r.files.length, 'file')}`);

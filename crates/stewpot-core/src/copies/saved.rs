@@ -128,6 +128,9 @@ impl Snapshots {
                 to.make_dir(d)?;
             }
             let (mut files, lost) = copy_all(&from, &to, &all.files, &self.dir)?;
+            if there(&folder)? != files.len() {
+                return Err(say("some names in this folder differ only in case or accents, and the disk with Stewpot's data takes them for the same"));
+            }
             // How the files of the project look, so that those which stay so are not read again.
             for (p, m) in &all.files {
                 files.entry(p.clone()).and_modify(|k| k.sig = m.sig);
@@ -171,6 +174,27 @@ impl Snapshots {
     }
 }
 
+/// How many files and links are in a folder and those below it.
+fn there(folder: &Path) -> io::Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(folder)? {
+        let e = e?;
+        n += if e.file_type()?.is_dir() { there(&e.path())? } else { 1 };
+    }
+    Ok(n)
+}
+
+/// Names what somebody looked at: how these files are in the snapshot and in the folder.
+fn seen_as(items: &[Item]) -> io::Result<String> {
+    let all: Vec<_> = items.iter().map(|i| (&i.path, &i.mine, &i.theirs)).collect();
+    Ok(crate::ids::sha256_hex(&serde_json::to_vec(&all)?))
+}
+
+/// The folder is where it was. If a link leads elsewhere now, the rules would be about other paths than the files.
+fn in_place(root: &Path) -> io::Result<()> {
+    if normalize(root) == root { Ok(()) } else { Err(say(format!("{} is a link now, or is in one, so this snapshot cannot be used with it", root.display()))) }
+}
+
 /// The rules of the user, the administrator and the project about the files of a folder.
 fn closed_in(rt: &Runtime, workspace: &Path) -> io::Result<Closed> {
     let rules = rules_for_project(rt, &workspace.display().to_string(), &[ConfigSource::User, ConfigSource::Project], &[]).map_err(say)?;
@@ -212,26 +236,55 @@ pub(crate) async fn differences(rt: &Arc<Runtime>, client: &ClientCtx, id: &str,
     let s = visible(rt, client, id)?;
     let rt = rt.clone();
     let done = aside(move || {
+        in_place(Path::new(&s.workspace))?;
         let (root, closed) = (PathBuf::from(&s.workspace), closed_in(&rt, Path::new(&s.workspace))?);
         let (was, theirs, mine) = (rt.saved.files(&s.id)?, Root::open(&root)?, Root::open(&rt.saved.at(&s.id, "files"))?);
         let (now, skipped) = look(&theirs, &[&was], &|p| closed.reading(&shown(&root, p)))?;
-        let items = Wanted { files, overwrite: vec![] }.pick(rt.saved.differing(&s, &was, &now, &skipped, &closed), &root)?;
+        let items = rt.saved.differing(&s, &was, &now, &skipped, &closed);
+        let state = seen_as(&items)?;
+        let items = Wanted { files, overwrite: vec![] }.pick(items, &root)?;
         // What a rule closes by now is not shown out of the snapshot either.
         let (open, shut): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| !closed.reading(&shown(&root, &i.path)));
-        let mut all = changes(&open, Some((&mine, &theirs)), &rt.mask());
-        all.extend(changes(&shut, None, &rt.mask()));
+        let mask = rt.mask_in(Some(&s.workspace));
+        let mut all = changes(&open, Some((&mine, &theirs)), &mask);
+        all.extend(changes(&shut, None, &mask));
         all.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok::<_, io::Error>(SnapshotDiffResult { snapshot: s.info(), changes: all, left_out: short(left_out(&root, &skipped)) })
+        Ok::<_, io::Error>(SnapshotDiffResult { snapshot: s.info(), state, changes: all, left_out: short(left_out(&root, &skipped)) })
     });
     done.await.map_err(RpcError::internal)?.map_err(failed)
 }
 
-/// Nobody works in the folder, above it or below it.
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// The sessions here that work in the folder, above it or below it.
+fn near(rt: &Runtime, folder: &Path) -> Vec<Arc<crate::session::Session>> {
+    lock(&rt.sessions).values().filter(|s| overlap(&s.env.workspace, folder)).cloned().collect()
+}
+
+fn working(id: &SessionId) -> String {
+    format!("session {id} is working in this folder; wait for it or stop it first")
+}
+
 async fn quiet(rt: &Runtime, folder: &Path) -> Result<(), RpcError> {
-    let all: Vec<_> = lock(&rt.sessions).values().cloned().collect();
-    for s in all.into_iter().filter(|s| s.env.workspace.starts_with(folder) || folder.starts_with(&s.env.workspace)) {
+    for s in near(rt, folder) {
         if s.at_work().await || !lock(&s.around_tasks).is_empty() {
-            return Err(RpcError::conflict(format!("session {} is working in this folder; wait for it or stop it first", s.id)));
+            return Err(RpcError::conflict(working(&s.id)));
+        }
+    }
+    Ok(())
+}
+
+/// The same just before the first file is written, as a copy takes time. In another process, what runs a call counts.
+fn still_quiet(rt: &Runtime, folder: &Path) -> io::Result<()> {
+    if let Some(s) = near(rt, folder).iter().find(|s| lock(&s.turn).is_some()) {
+        return Err(say(working(&s.id)));
+    }
+    let known: BTreeSet<PathBuf> = rt.all_meta().into_iter().map(|m| PathBuf::from(m.workspace)).filter(|w| overlap(w, folder) && w.is_dir()).collect();
+    for w in &known {
+        if let Some(id) = rt.shared(w)?.other_at_work(&SessionId(String::new()), &[]) {
+            return Err(say(working(&id)));
         }
     }
     Ok(())
@@ -243,11 +296,12 @@ pub(crate) async fn restore(rt: &Arc<Runtime>, client: &ClientCtx, p: SnapshotRe
     quiet(rt, &root).await?;
     let rt = rt.clone();
     let done = aside(move || {
+        in_place(&root)?;
         let _one = lock(&rt.saved.one);
         let closed = closed_in(&rt, &root)?;
         let was = rt.saved.files(&s.id)?;
         let (undo, now) = rt.saved.take(&rt, &s.owner, &root, s.name.clone(), true, &closed)?;
-        let done = put_back(&rt, &s, &was, &now, &undo, &closed, p.files);
+        let done = put_back(&rt, &s, &was, &now, &undo, &closed, p);
         let kept = matches!(&done, Ok((items, _)) if items.iter().any(|i| i.conflict.is_none()));
         if !kept {
             // Nothing to undo.
@@ -256,24 +310,36 @@ pub(crate) async fn restore(rt: &Arc<Runtime>, client: &ClientCtx, p: SnapshotRe
         let (items, left) = done?;
         let old: Vec<Saved> = rt.saved.all(&s.owner, Some(&s.workspace)).into_iter().filter(|o| o.before && o.id != s.id).collect();
         for o in &old[..old.len().saturating_sub(BEFORE_KEPT)] {
-            rt.saved.remove(&o.id)?;
+            if let Err(e) = rt.saved.remove(&o.id) {
+                tracing::error!("could not delete the old snapshot {}: {e}", o.id);
+            }
         }
         let files = items.iter().filter(|i| i.conflict.is_none()).map(|i| i.path.clone()).collect();
-        Ok::<_, io::Error>(SnapshotRestoreResult { files, changes: changes(&items, None, &rt.mask()), left_out: short(left), undo: kept.then_some(undo.id) })
+        Ok::<_, io::Error>(SnapshotRestoreResult { files, changes: changes(&items, None, &rt.mask_in(Some(&s.workspace))), left_out: short(left), undo: kept.then_some(undo.id) })
     });
     done.await.map_err(RpcError::internal)?.map_err(failed)
 }
 
 /// Once the first file is written, what does not work is said of its file. An error means that nothing changed.
-fn put_back(rt: &Runtime, s: &Saved, was: &Files, now: &Files, undo: &Saved, closed: &Closed, files: Vec<String>) -> io::Result<(Vec<Item>, Vec<LeftOut>)> {
+fn put_back(rt: &Runtime, s: &Saved, was: &Files, now: &Files, undo: &Saved, closed: &Closed, p: SnapshotRestoreParams) -> io::Result<(Vec<Item>, Vec<LeftOut>)> {
     let root = Path::new(&s.workspace);
     let (mine, theirs) = (Root::open(&rt.saved.at(&s.id, "files"))?, Root::open(root)?);
-    let mut items = Wanted { files, overwrite: vec![] }.pick(rt.saved.differing(s, was, now, &undo.skipped, closed), root)?;
+    let items = rt.saved.differing(s, was, now, &undo.skipped, closed);
+    if p.seen.is_some_and(|seen| seen_as(&items).ok() != Some(seen)) {
+        return Err(say("files changed since this was looked at; look again first"));
+    }
+    let mut items = Wanted { files: p.files, overwrite: vec![] }.pick(items, root)?;
     let shared = rt.shared(root)?;
     let paths: Vec<String> = items.iter().map(|i| i.path.clone()).collect();
     let busy = || say("a session is writing these files; try again");
     let _held = shared.hold(&paths, PATIENCE)?.ok_or_else(busy)?;
     let _one_at_a_time = shared.turn_to_record().ok_or_else(busy)?;
+    still_quiet(rt, root)?;
+    // Before the files are there: a mark too many does no harm.
+    let marked: Vec<PathBuf> = items.iter().filter(|i| i.conflict.is_none() && s.untrusted.contains(&i.path)).map(|i| root.join(&i.path)).collect();
+    if !marked.is_empty() {
+        crate::untrusted::try_add_files(&*rt.store, &s.owner, root, marked)?;
+    }
     // What goes makes room first, such as a file where there was a folder.
     items.sort_by_key(|i| i.mine != State::Absent);
     for i in items.iter_mut().filter(|i| i.conflict.is_none()) {
@@ -284,10 +350,6 @@ fn put_back(rt: &Runtime, s: &Saved, was: &Files, now: &Files, undo: &Saved, clo
         i.conflict = done.err().map(|e| (format!("it could not be put back: {e}"), false));
     }
     items.sort_by(|a, b| a.path.cmp(&b.path));
-    let marked = items.iter().filter(|i| i.conflict.is_none() && s.untrusted.contains(&i.path)).map(|i| root.join(&i.path)).collect::<Vec<_>>();
-    if !marked.is_empty() {
-        crate::untrusted::add_files(&*rt.store, &s.owner, root, marked);
-    }
     Ok((items, left_out(root, &undo.skipped)))
 }
 

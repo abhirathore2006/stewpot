@@ -13895,10 +13895,15 @@
         "snapshot": {
           "$ref": "#/$defs/SnapshotInfo",
           "description": "The snapshot."
+        },
+        "state": {
+          "description": "Names how all files are in the snapshot and in the folder now. Give it back as `seen` when going back.",
+          "type": "string"
         }
       },
       "required": [
         "snapshot",
+        "state",
         "changes"
       ],
       "type": "object"
@@ -14002,6 +14007,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "seen": {
+          "description": "The `state` of the diff that somebody looked at. If a file changed since, nothing is done.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "snapshot_id": {
           "description": "Snapshot ID.",
@@ -17025,7 +17037,7 @@
     },
     "snapshot/create": {
       "about": "Keep the files of a folder as they are now.",
-      "keyed": false,
+      "keyed": true,
       "params": {
         "$ref": "#/$defs/SnapshotCreateParams"
       },
@@ -17036,7 +17048,7 @@
     },
     "snapshot/delete": {
       "about": "Delete a snapshot.",
-      "keyed": false,
+      "keyed": true,
       "params": {
         "$ref": "#/$defs/SnapshotRef"
       },
@@ -17069,7 +17081,7 @@
     },
     "snapshot/restore": {
       "about": "Go back to a snapshot. The present is kept as a snapshot too.",
-      "keyed": false,
+      "keyed": true,
       "params": {
         "$ref": "#/$defs/SnapshotRestoreParams"
       },

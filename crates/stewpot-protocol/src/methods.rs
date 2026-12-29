@@ -95,7 +95,7 @@ pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
     "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove", "board/set", "board/move_task", "board/edit_task",
-    "copy/apply", "copy/discard", "untrusted/forget", "review/comment", "review/send", "attempt/start",
+    "copy/apply", "copy/discard", "snapshot/create", "snapshot/restore", "snapshot/delete", "untrusted/forget", "review/comment", "review/send", "attempt/start",
 ];
 
 /// Look up a method by name.
@@ -952,6 +952,8 @@ pub struct SnapshotDiffParams {
 pub struct SnapshotDiffResult {
     /// The snapshot.
     pub snapshot: SnapshotInfo,
+    /// Names how all files are in the snapshot and in the folder now. Give it back as `seen` when going back.
+    pub state: String,
     /// What going back to it would change in the folder, with diffs from now to the snapshot.
     pub changes: Vec<CopyChange>,
     /// What stays as it is, as snapshots do not have it.
@@ -967,6 +969,9 @@ pub struct SnapshotRestoreParams {
     /// Only these files. Empty means all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// The `state` of the diff that somebody looked at. If a file changed since, nothing is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
 }
 
 /// `snapshot/restore` result.

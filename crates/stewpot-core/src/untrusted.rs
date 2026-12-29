@@ -268,11 +268,17 @@ pub(crate) fn under(p: &str, root: &str) -> bool {
 
 /// Write down files below `root` that hold, or may hold, untrusted content.
 pub(crate) fn add_files(store: &dyn Store, owner: &str, root: &Path, files: impl IntoIterator<Item = PathBuf>) {
+    if let Err(e) = try_add_files(store, owner, root, files) {
+        tracing::error!("could not write down which files hold untrusted content: {e}");
+    }
+}
+
+pub(crate) fn try_add_files(store: &dyn Store, owner: &str, root: &Path, files: impl IntoIterator<Item = PathBuf>) -> io::Result<()> {
     let files: Vec<PathBuf> = files.into_iter().collect();
     let new: Vec<String> = files.iter().map(|p| to_policy_path(p)).collect();
     let known = Files::load(store);
     if new.iter().all(|p| known.holds(&p.to_lowercase())) {
-        return;
+        return Ok(());
     }
     let done = change(store, |all| {
         let mine = all.entry(owner.to_string()).or_default();
@@ -286,11 +292,9 @@ pub(crate) fn add_files(store: &dyn Store, owner: &str, root: &Path, files: impl
             mine.insert(root);
         }
     });
-    if let Err(e) = done {
-        tracing::error!("could not write down which files hold untrusted content: {e}");
-    }
     // Afterwards, so that one that starts meanwhile finds them on the list.
     crate::lsp::untrusted_in(&files);
+    done
 }
 
 /// The session changed these files, by their path in its folder.

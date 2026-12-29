@@ -895,6 +895,12 @@ async fn a_project_goes_back_to_a_snapshot() {
     assert_eq!(seen(&d.changes), all);
     assert!(d.changes[0].diff.as_ref().unwrap().contains("-two\n+one\n"), "{:?}", d.changes[0]);
 
+    // Somebody who saw something else is not taken at their word.
+    h.write("unseen", "x\n");
+    let e = h.call("snapshot/restore", json!({"snapshot_id": s.snapshot_id, "seen": d.state})).await.unwrap_err();
+    assert!(e.message.contains("files changed since this was looked at") && h.read("a").unwrap() == "two\n", "{}", e.message);
+    std::fs::remove_file(h.ws.join("unseen")).unwrap();
+
     // One file alone, then the rest.
     let r = h.restore(&s.snapshot_id, &["a"]).await.unwrap();
     assert_eq!((r.files, h.read("a").as_deref(), h.read("new/file").as_deref()), (vec!["a".to_string()], Some("one\n"), Some("new\n")));
@@ -979,6 +985,13 @@ async fn a_snapshot_keeps_to_the_rules() {
     for f in ["closed", "later", "kept"] {
         assert_eq!(h.read(f).unwrap(), "made-up two\n", "{f}");
     }
+    // Nor does a diff show what the project hides.
+    h.write(".stewpot/config.toml", "[[masking.patterns]]\nname = \"own\"\nwords = [\"made-up one\"]\n");
+    stewpot_core::config::Trust::new(&h.root.join("data")).trust(&h.ws).unwrap();
+    h.write("free", "changed\n");
+    let d = h.call("snapshot/diff", json!({"snapshot_id": s.snapshot_id, "files": ["free"]})).await.unwrap().to_string();
+    assert!(d.contains("-changed") && !d.contains("made-up one"), "{d}");
+    std::fs::remove_dir_all(h.ws.join(".stewpot")).unwrap();
     // Rules that cannot be read are not taken for none.
     put(&h.root.join("data/config.toml"), "[[deny]]\n");
     assert!(h.call("snapshot/create", json!({"workspace": h.ws})).await.is_err());
@@ -1023,4 +1036,24 @@ async fn a_snapshot_waits_for_sessions_and_keeps_marks() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(h.restore(&first, &[]).await.unwrap().files, ["page"]);
     assert!(h.call("untrusted/list", marked).await.unwrap().to_string().contains("page"));
+
+    // A call that runs in another process counts too.
+    h.write("page", "mine\n");
+    let mut other = at(dir.path());
+    let s = other.open(json!({})).await;
+    other.call("turn/send", json!({"session_id": s.session_id, "text": "do:\nsh sleep 3; echo x > made"})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(as_::<EventNotification>(other.rx.recv().await.unwrap().params).event.kind, EventKind::ToolStarted { .. }) {}
+    }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let e = h.restore(&first, &[]).await.unwrap_err();
+    assert!(e.message.contains("is working in this folder") && h.read("page").unwrap() == "mine\n", "{}", e.message);
+
+    // Where the folder was is a link now: the rules would be about other paths.
+    let away = h.root.join("away");
+    std::fs::rename(&h.ws, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &h.ws).unwrap();
+    for m in ["snapshot/diff", "snapshot/restore"] {
+        assert!(h.call(m, json!({"snapshot_id": first})).await.unwrap_err().message.contains("is a link now"), "{m}");
+    }
 }

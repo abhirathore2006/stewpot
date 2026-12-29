@@ -7121,6 +7121,9 @@ class SnapshotDiffResult(_SnapshotDiffResultOptional):
     #: The snapshot.
     snapshot: SnapshotInfo
 
+    #: Names how all files are in the snapshot and in the folder now. Give it back as `seen` when going back.
+    state: str
+
     #: What going back to it would change in the folder, with diffs from now to the snapshot.
     changes: List[CopyChange]
 
@@ -7176,6 +7179,9 @@ class SnapshotRef(TypedDict):
 class _SnapshotRestoreParamsOptional(TypedDict, total=False):
     #: Only these files. Empty means all.
     files: List[str]
+
+    #: The `state` of the diff that somebody looked at. If a file changed since, nothing is done.
+    seen: Optional[str]
 
 
 class SnapshotRestoreParams(_SnapshotRestoreParamsOptional):

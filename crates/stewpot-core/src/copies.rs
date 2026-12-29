@@ -1519,7 +1519,7 @@ pub(crate) async fn differences(rt: &Arc<Runtime>, client: &ClientCtx, id: &str,
         let now = now?;
         let items = Wanted { files, overwrite: vec![] }.pick(now.items, r.source())?;
         let (mine, theirs) = (Root::open(Path::new(&r.place.path))?, Root::open(r.source())?);
-        Ok::<_, io::Error>(CopyDiffResult { copy, changes: changes(&items, Some((&mine, &theirs)), &rt.mask()), left_out: short(now.left_out) })
+        Ok::<_, io::Error>(CopyDiffResult { copy, changes: changes(&items, Some((&mine, &theirs)), &rt.mask_in(Some(&r.project))), left_out: short(now.left_out) })
     });
     done.await.map_err(RpcError::internal)?.map_err(failed)
 }
@@ -1605,7 +1605,7 @@ pub(crate) async fn bring_back(rt: &Arc<Runtime>, client: &ClientCtx, p: CopyApp
     let done = aside(move || -> io::Result<CopyApplyResult> {
         let want = Wanted { files: p.files, overwrite: p.overwrite };
         let rules = rules_of(&rt, &r)?;
-        let mask = rt.mask();
+        let mask = rt.mask_in(Some(&r.project));
         let now = rt.copies.compare(&r, &rules)?;
         let items = want.pick(now.items, r.source())?;
         if p.preview {
