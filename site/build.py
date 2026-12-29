@@ -496,6 +496,8 @@ def main():
         for src, title in items:
             text = fix_links(made_here[f"docs/{src}"] if src in GENERATED else (docs / src).read_text(), f"docs/{src}")
             text = re.sub(r"^ *<!-- .*-->\n", "", text, flags=re.M)
+            # A quote that begins with Warning or Caution gets a colour of its own.
+            text = re.sub(r"^((?:> ?.*\n)+)", lambda m: m[0] if not (k := re.match(r"> \*\*(Warning|Caution)", m[0])) else f'<div class="{k[1].lower()}-box">\n\n' + m[0] + "\n</div>\n", text, flags=re.M)
             text = without_ids(text) if src == "sdk-reference.md" else text
             inside = sorted(set(re.findall(r"\b(?:" + "|".join(prefixes()) + r")-\d+\b|`[a-z0-9-]+::[a-z0-9_]{12,}`", text)))
             if inside:

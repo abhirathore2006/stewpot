@@ -49,6 +49,10 @@ html { font-family: system-ui, sans-serif; }
 .sidebar .part-title { font-family: var(--round); font-size: 1.4rem; color: var(--sidebar-non-existant); }
 :focus-visible { outline: 3px solid #ff6b2c; outline-offset: 2px; }
 
+.content blockquote { margin: 1.4rem 0; padding: .2rem 1.6rem; border-block: 0; border-inline-start: 4px solid var(--quote-border); border-radius: 4px; }
+.warning-box blockquote { border-color: #d62f1f; }
+.caution-box blockquote { border-color: #ff9a2c; }
+
 .pot { display: flex; align-items: center; gap: 1.6rem; margin: 2rem 0 1rem; }
 .pot img { width: 88px; height: 88px; flex: none; }
 .content .pot h1 { margin: 0; font-size: clamp(2.6rem, 7vw, 4rem); }
