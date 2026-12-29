@@ -44,6 +44,7 @@ async fn spawn_uses_a_clean_environment_and_the_cli_contract() {
         fake_model: Some(dir.path().join("model.json")),
         data_dir: Some(dir.path().join("data")),
         sandbox_program: Some("/opt/box".into()),
+        sandbox_container: Some("debian".into()),
     })
     .await
     .unwrap();
@@ -52,7 +53,7 @@ async fn spawn_uses_a_clean_environment_and_the_cli_contract() {
 
     let args = std::fs::read_to_string(format!("{}.args", out.display())).unwrap();
     let want = format!(
-        "serve --stdio --fake-model {} --data-dir {} --sandbox-program /opt/box --extra",
+        "serve --stdio --fake-model {} --data-dir {} --sandbox-program /opt/box --sandbox-container debian --extra",
         dir.path().join("model.json").display(),
         dir.path().join("data").display()
     );

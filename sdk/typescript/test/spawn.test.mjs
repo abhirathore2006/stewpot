@@ -35,6 +35,7 @@ test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", 
       fakeModel: script,
       dataDir: join(dir, "data"),
       sandboxProgram: "/opt/box",
+      sandboxContainer: "debian",
       args: ["--verbose"],
       env: { FAKE_CORE_RECORD: record, ANTHROPIC_API_KEY: "sk-test" },
       stderr: "ignore",
@@ -46,7 +47,7 @@ test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", 
     delete process.env.STEWPOT_TEST_SECRET;
   }
   const { argv, env } = JSON.parse(readFileSync(record, "utf8"));
-  assert.deepEqual(argv, ["serve", "--stdio", "--fake-model", script, "--data-dir", join(dir, "data"), "--sandbox-program", "/opt/box", "--verbose"]);
+  assert.deepEqual(argv, ["serve", "--stdio", "--fake-model", script, "--data-dir", join(dir, "data"), "--sandbox-program", "/opt/box", "--sandbox-container", "debian", "--verbose"]);
   assert.equal(env.STEWPOT_TEST_SECRET, undefined);
   assert.equal(env.ANTHROPIC_API_KEY, "sk-test");
   assert.equal(env.PATH, process.env.PATH);

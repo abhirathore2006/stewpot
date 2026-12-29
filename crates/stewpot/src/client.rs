@@ -41,6 +41,8 @@ pub struct SpawnOptions {
     pub data_dir: Option<PathBuf>,
     /// A program that confines the commands of agents, passed as `--sandbox-program`. See [`crate::sandbox_request`].
     pub sandbox_program: Option<PathBuf>,
+    /// A container image that each command of an agent runs in, passed as `--sandbox-container`.
+    pub sandbox_container: Option<String>,
 }
 
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>;
@@ -308,6 +310,9 @@ impl Client {
         }
         if let Some(p) = &opts.sandbox_program {
             cmd.arg("--sandbox-program").arg(p);
+        }
+        if let Some(i) = &opts.sandbox_container {
+            cmd.arg("--sandbox-container").arg(i);
         }
         cmd.args(&opts.args);
         cmd.env_clear();

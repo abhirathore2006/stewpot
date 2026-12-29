@@ -110,6 +110,23 @@ pub struct SandboxConfig {
     /// A program that confines commands in place of the sandbox of the system, with its whole path or from `~/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// A container for each command, in place of the sandbox of the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerToml>,
+}
+
+/// `[sandbox.container]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerToml {
+    /// The image that commands run in. It has to be on this computer already.
+    pub image: String,
+    /// `docker`, `podman`, or the whole path of one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// What runs the container in place of the usual runtime, such as `runsc` or `kata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 /// Where state is kept. Read from the user's and the system's config only. Folders may start

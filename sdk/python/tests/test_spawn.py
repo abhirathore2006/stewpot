@@ -39,7 +39,7 @@ class SpawnTests(unittest.IsolatedAsyncioTestCase):
         os.environ["STEWPOT_TEST_SECRET"] = "must-not-leak"
         try:
             client = await Stewpot.spawn(
-                binary=fake_binary(d), fake_model=script, data_dir=os.path.join(d, "data"), sandbox_program="/opt/box", args=["--verbose"],
+                binary=fake_binary(d), fake_model=script, data_dir=os.path.join(d, "data"), sandbox_program="/opt/box", sandbox_container="debian", args=["--verbose"],
                 env={"FAKE_CORE_RECORD": record, "ANTHROPIC_API_KEY": "sk-test"}, stderr=subprocess.DEVNULL)
             self.assertEqual(client.info["client_id"], "stdio")
             self.assertEqual(await client.request("session/list"), {"sessions": []})
@@ -49,7 +49,7 @@ class SpawnTests(unittest.IsolatedAsyncioTestCase):
         with open(record) as f:
             rec = json.load(f)
         self.assertEqual(rec["argv"], ["serve", "--stdio", "--fake-model", script, "--data-dir",
-                                       os.path.join(d, "data"), "--sandbox-program", "/opt/box", "--verbose"])
+                                       os.path.join(d, "data"), "--sandbox-program", "/opt/box", "--sandbox-container", "debian", "--verbose"])
         env = rec["env"]
         self.assertNotIn("STEWPOT_TEST_SECRET", env)
         self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-test")

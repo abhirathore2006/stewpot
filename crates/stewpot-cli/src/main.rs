@@ -83,6 +83,9 @@ pub struct Common {
     /// A program that confines the commands of agents, in place of the sandbox of the system.
     #[arg(long, global = true, env = "STEWPOT_SANDBOX_PROGRAM", value_name = "PROGRAM")]
     pub sandbox_program: Option<PathBuf>,
+    /// A container image that each command of an agent runs in, with Docker or Podman, in place of the sandbox of the system.
+    #[arg(long, global = true, env = "STEWPOT_SANDBOX_CONTAINER", value_name = "IMAGE")]
+    pub sandbox_container: Option<String>,
     /// Replace the model with a scripted fake (testing).
     #[arg(long, global = true, value_name = "SCRIPT.json")]
     pub fake_model: Option<PathBuf>,
@@ -1746,8 +1749,9 @@ fn doctor(common: &Common) -> Result<std::process::ExitCode> {
     println!("memory     {}", cfg.memory_root().display());
     println!();
     println!("{}", stewpot_sandbox::availability_report());
-    match setup::sandbox(&cfg, common.sandbox_program.as_deref()) {
+    match setup::sandbox(&cfg, common) {
         Ok(s) if s.name() == "program" => println!("Commands run in your own sandbox program instead. It was tried out, and held."),
+        Ok(s) if s.name() == "container" => println!("Commands run in containers instead. They were tried out, and held."),
         Ok(_) => {}
         Err(e) => println!("Nothing runs now: {e}"),
     }

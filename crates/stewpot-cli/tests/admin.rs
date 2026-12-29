@@ -389,8 +389,10 @@ fn no_other_way_gets_around_a_lock() {
         ("checks", "[checks.a]\nrun = \"true\"\n[admin]\nlocked = [\"checks.a\"]".into(), json!({"skip_checks": ["a"]}), Refused("locked the checks")),
         ("deny", "[[deny]]\nid = \"no\"\nmatch = \"tool\"\ntool = \"x.y\"".into(), json!({"deny": [], "allow": allow}), Is("policy/get", "/deny", json!("no"))),
     ];
-    let commands: [(&str, &str, &[&str], &str); 5] = [
+    let commands: [(&str, &str, &[&str], &str); 6] = [
         ("sandbox.program", "[admin]\nlocked = [\"sandbox.program\"]", &["--sandbox-program", "/nowhere", "run", "ping"], "locked sandbox.program"),
+        // The one lock covers the other choice too.
+        ("sandbox.container", "[admin]\nlocked = [\"sandbox.container\"]", &["--sandbox-program", "/nowhere", "run", "ping"], "locked sandbox.container"),
         ("storage.scratch", "[admin]\nlocked = [\"storage.scratch\"]", &["--scratch-dir", "/nowhere", "run", "ping"], "locked storage.scratch"),
         ("storage.copies", "[admin]\nlocked = [\"storage.copies\"]", &["run", "ping"], "locked storage.copies"),
         ("telemetry", "[admin]\nlocked = [\"telemetry\"]", &["telemetry", "send-to", "https://collector.example"], "locked telemetry"),

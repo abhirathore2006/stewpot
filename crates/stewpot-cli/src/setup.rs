@@ -44,25 +44,37 @@ pub fn engine_config(common: &Common) -> Result<EngineConfig> {
     Ok(cfg)
 }
 
-/// What confines the commands of agents: the program that the option, the user or the administrator names, or else the
-/// sandbox of the system. One that does not hold is an error: nothing else takes its place unasked.
-pub fn sandbox(cfg: &EngineConfig, option: Option<&std::path::Path>) -> Result<Arc<dyn stewpot_core::sandbox::Sandbox>> {
+/// What confines the commands of agents: the program or container that the options, the user or the administrator name, or
+/// else the sandbox of the system. One that does not hold is an error: nothing else takes its place unasked.
+pub fn sandbox(cfg: &EngineConfig, common: &Common) -> Result<Arc<dyn stewpot_core::sandbox::Sandbox>> {
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
-    if option.is_some() && admin.locked("sandbox.program") {
-        bail!("the administrator of this computer locked sandbox.program, so --sandbox-program cannot be used");
+    let theirs = (admin.cfg.sandbox.program.clone(), admin.cfg.sandbox.container.clone());
+    // It is one choice, so who may not make the one cannot get around it with the other.
+    let locked = ["sandbox.program", "sandbox.container"].into_iter().find(|k| admin.locked(k));
+    let users = stewpot_core::config::user_file(&cfg.data_dir, &admin).map_err(anyhow::Error::msg)?.sandbox;
+    let options = (common.sandbox_program.clone(), common.sandbox_container.clone());
+    if let (Some(key), true) = (locked, options.0.is_some() || options.1.is_some()) {
+        bail!("the administrator of this computer locked {key}, so --sandbox-{} cannot be used", if options.0.is_some() { "program" } else { "container" });
     }
-    let theirs = admin.cfg.sandbox.program.clone();
-    let users = || stewpot_core::config::user_file(&cfg.data_dir, &admin).map(|f| f.sandbox.program).map_err(anyhow::Error::msg);
-    let (program, administrators) = match option {
-        Some(p) => (Some(std::path::absolute(p)?), false),
-        None => match users()? {
-            Some(p) => (Some(p.into()), false),
-            None => (theirs.map(std::path::PathBuf::from), true),
-        },
+    let (program, container, administrators) = match (options, (users.program, users.container)) {
+        ((None, None), users) if locked.is_none() && (users.0.is_some() || users.1.is_some()) => (users.0.map(std::path::PathBuf::from), users.1, false),
+        ((None, None), _) => (theirs.0.map(std::path::PathBuf::from), theirs.1, true),
+        ((program, image), users) => {
+            // How containers are run here stays as it was set.
+            let set = users.1.or(theirs.1);
+            let container = image.map(|image| stewpot_core::config::ContainerToml { image, program: set.as_ref().and_then(|c| c.program.clone()), runtime: set.and_then(|c| c.runtime) });
+            (program.map(std::path::absolute).transpose()?, container, false)
+        }
     };
-    let Some(program) = program else { return Ok(stewpot_sandbox::detect()) };
-    let program = program.strip_prefix("~").map(|p| cfg.home.join(p)).unwrap_or(program);
-    Ok(Arc::new(stewpot_sandbox::ProgramSandbox::open(&program, administrators).map_err(anyhow::Error::msg)?))
+    Ok(match (program, container) {
+        (Some(_), Some(_)) => bail!("commands can run in a sandbox program or in a container, so name only one of the two"),
+        (Some(program), None) => {
+            let program = program.strip_prefix("~").map(|p| cfg.home.join(p)).unwrap_or(program);
+            Arc::new(stewpot_sandbox::ProgramSandbox::open(&program, administrators).map_err(anyhow::Error::msg)?)
+        }
+        (None, Some(c)) => Arc::new(stewpot_sandbox::ContainerSandbox::open(stewpot_sandbox::Container { image: c.image, program: c.program, runtime: c.runtime }).map_err(anyhow::Error::msg)?),
+        (None, None) => stewpot_sandbox::detect(),
+    })
 }
 
 /// Model providers from the environment, or the fake when scripted.
@@ -181,7 +193,7 @@ pub fn engine(common: &Common) -> Result<Engine> {
 pub fn config_for_evaluation(common: &Common) -> Result<EngineConfig> {
     let mut cfg = engine_config(common)?;
     cfg.providers = providers(common)?;
-    cfg.sandbox = sandbox(&cfg, common.sandbox_program.as_deref())?;
+    cfg.sandbox = sandbox(&cfg, common)?;
     let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
     cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins, credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
@@ -204,7 +216,7 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
         cfg.shutdown_grace = std::time::Duration::from_secs(20);
     }
     cfg.providers = providers(common)?;
-    cfg.sandbox = sandbox(&cfg, common.sandbox_program.as_deref())?;
+    cfg.sandbox = sandbox(&cfg, common)?;
     if sandbox_required() && !cfg.sandbox.is_enforcing() {
         cfg.refuse_without_sandbox = stewpot_sandbox::problem();
     }
@@ -330,7 +342,7 @@ impl Backend {
 
 /// Why commands are not confined, if they are not.
 pub fn sandbox_problem(common: &Common) -> Result<Option<String>> {
-    let sandbox = sandbox(&engine_config(common)?, common.sandbox_program.as_deref())?;
+    let sandbox = sandbox(&engine_config(common)?, common)?;
     Ok(if sandbox.is_enforcing() { None } else { stewpot_sandbox::problem() })
 }
 

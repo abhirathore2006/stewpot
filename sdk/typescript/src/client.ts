@@ -71,6 +71,8 @@ export interface SpawnOptions extends ClientOptions {
   dataDir?: string;
   /** A program that confines the commands of agents, with its whole path: passed as `--sandbox-program`. See `sandboxRequest`. */
   sandboxProgram?: string;
+  /** A container image that each command of an agent runs in, with Docker or Podman. */
+  sandboxContainer?: string;
   /** Working directory of the core. */
   cwd?: string;
   /** Where the core's log output goes. Defaults to this process's stderr. */
@@ -183,6 +185,7 @@ export class Stewpot extends ClientApi {
     if (opts.fakeModel) args.push("--fake-model", opts.fakeModel);
     if (opts.dataDir) args.push("--data-dir", opts.dataDir);
     if (opts.sandboxProgram) args.push("--sandbox-program", resolve(opts.sandboxProgram));
+    if (opts.sandboxContainer) args.push("--sandbox-container", opts.sandboxContainer);
     args.push(...(opts.args ?? []));
     const transport = StdioTransport.spawn({
       binary: opts.binary ?? "stewpot",

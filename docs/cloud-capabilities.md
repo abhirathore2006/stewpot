@@ -127,7 +127,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-28 | **Chat and email:** Slack first; approvals need an explicit choice, not free text | Missing |
 | CLD-6 | **Snapshots of a whole workspace** | Built. `stewpot snapshots` keeps all files of a folder and goes back to them, see [snapshots.md](snapshots.md) |
 | CLD-27 | **Retention rules and encrypted deletion** | Built. Sessions are deleted after a number of days if you say so, and encrypted ones lose their key with that, see [storage.md](storage.md#encrypted-sessions) |
-| CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Missing |
+| CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Built |
 | CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked, and the audit log as logs with `--audit-log` |
 | CLD-24 | **Agent versions and rollback** | Built. Each change of what an agent is for, its instructions or its credentials is a version; `stewpot agents versions` and `rollback`, `agent/versions`, and the menu of an agent in the web app. Its model, rules and limits have no versions |
 | CLD-25 | **Sessions that last for weeks** | Partial |

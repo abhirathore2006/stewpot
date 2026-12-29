@@ -115,7 +115,7 @@ limited = ["mode", "storage.scratch_max"]
   `agents`, `external_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
   `sandbox.allow` it covers what a server, hook, setup command or part of a plugin says about itself too. A new session that asks for something else is refused
   with the reason; flags and budgets it asks for do not count instead.
-  `sandbox.program` that is locked without a value leaves only [the sandbox of the system](sandbox.md).
+  `sandbox.program` or `sandbox.container` that is locked without a value leaves only [the sandbox of the system](sandbox.md); locking one covers both.
   `dictation` that is locked without a value [forbids it](dictation.md#choose-who-does-it).
 - **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
   and `storage.scratch_total_max`.
