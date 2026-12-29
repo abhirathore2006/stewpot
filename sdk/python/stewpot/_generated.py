@@ -1407,6 +1407,41 @@ class ContextGetResult(_ContextGetResultOptional):
     open: bool
 
 
+class _ContextItemOptional(TypedDict, total=False):
+    #: The text goes on.
+    cut: bool
+
+    #: Which one, such as the tool.
+    name: Optional[str]
+
+
+class ContextItem(_ContextItemOptional):
+    """One part of a context, with its text."""
+
+    #: The event that brought it. Zero for the system prompt, and for what Stewpot adds to make the request whole.
+    seq: int
+
+    #: What it is. Of an answer with calls, the answer.
+    kind: ContextPartKind
+
+    #: Its text, as the model gets it. Of a part that is left out, what it would be.
+    text: str
+
+    #: Estimated tokens, also of pictures and thinking, which are not in the text.
+    tokens: int
+
+    #: Whether it is pinned or left out.
+    state: ContextItemState
+
+
+# What the user decided about a part of a context.
+ContextItemState = Literal[
+    "normal",  # Nothing.
+    "pinned",  # It stays word for word when the conversation is summarised.
+    "left_out",  # The model does not get it, only that something was left out.
+]
+
+
 class _ContextPartOptional(TypedDict, total=False):
     #: Which one: the file of instructions, the tool, or the MCP server of the tools.
     name: Optional[str]
@@ -1437,6 +1472,46 @@ ContextPartKind = Literal[
     "calls",  # The calls it made.
     "results",  # What tools gave back.
 ]
+
+
+class _ContextReadParamsOptional(TypedDict, total=False):
+    #: The context as it was after this event, which is what a request made then held. Without it, the next request.
+    at: Optional[int]
+
+    #: Only this part, with its whole text. Without it, all parts, each with the beginning of its text.
+    seq: Optional[int]
+
+
+class ContextReadParams(_ContextReadParamsOptional):
+    """`context/read` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+
+class _ContextReadResultOptional(TypedDict, total=False):
+    #: Older parts that are not listed, because there are too many.
+    earlier: int
+
+
+class ContextReadResult(_ContextReadResultOptional):
+    """`context/read` result: what the next request to the model would hold, part by part. The descriptions of tools are not in it."""
+
+    #: The parts, in the order they are sent.
+    items: List[ContextItem]
+
+
+class ContextSetParams(TypedDict):
+    """`context/set` parameters."""
+
+    #: Session.
+    session_id: SessionId
+
+    #: The parts, by the events that brought them.
+    seqs: List[int]
+
+    #: What holds for them from now on.
+    state: ContextItemState
 
 
 class _CopyApplyParamsOptional(TypedDict, total=False):
@@ -2362,6 +2437,18 @@ class EventContextCompacted(EventBase):
     through_seq: int
 
 
+class EventContextChanged(EventBase):
+    """The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on."""
+
+    type: Literal["context.changed"]
+
+    #: The events that brought the parts.
+    seqs: List[int]
+
+    #: What holds for them now.
+    state: ContextItemState
+
+
 class _EventCheckpointCreatedOptional(TypedDict, total=False):
     #: How many more files were captured than `files` names.
     more: int
@@ -2869,6 +2956,7 @@ Event = Union[
     "EventHookRequested",
     "EventSkillLoaded",
     "EventContextCompacted",
+    "EventContextChanged",
     "EventCheckpointCreated",
     "EventCheckpointRestored",
     "EventWorkspaceConflict",
@@ -7534,6 +7622,7 @@ EVENT_TYPES: Tuple[str, ...] = (
     "hook.requested",
     "skill.loaded",
     "context.compacted",
+    "context.changed",
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
@@ -7593,6 +7682,7 @@ EventType = Literal[
     "hook.requested",
     "skill.loaded",
     "context.compacted",
+    "context.changed",
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
@@ -7668,6 +7758,8 @@ METHODS: Dict[str, MethodSpec] = {
     "config/explain": MethodSpec("SessionRef", "ConfigExplainResult", "manage_config"),
     "config/get": MethodSpec("SessionRef", "ConfigGetResult", "manage_config"),
     "context/get": MethodSpec("SessionRef", "ContextGetResult", "read_events"),
+    "context/read": MethodSpec("ContextReadParams", "ContextReadResult", "read_events"),
+    "context/set": MethodSpec("ContextSetParams", "ContextGetResult", "send_turns"),
     "copy/apply": MethodSpec("CopyApplyParams", "CopyApplyResult", "answer_approvals"),
     "copy/diff": MethodSpec("CopyDiffParams", "CopyDiffResult", "read_events"),
     "copy/discard": MethodSpec("CopyDiscardParams", "Empty", "manage_config"),
@@ -7947,6 +8039,16 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["context/get"], params: SessionRef
+    ) -> ContextGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["context/read"], params: ContextReadParams
+    ) -> ContextReadResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["context/set"], params: ContextSetParams
     ) -> ContextGetResult: ...
 
     @overload

@@ -1026,6 +1026,30 @@ export interface ContextGetResult {
   last_call?: number | null;
 }
 
+/** One part of a context, with its text. */
+export interface ContextItem {
+  /** The event that brought it. Zero for the system prompt, and for what Stewpot adds to make the request whole. */
+  seq: number;
+  /** What it is. Of an answer with calls, the answer. */
+  kind: ContextPartKind;
+  /** Its text, as the model gets it. Of a part that is left out, what it would be. */
+  text: string;
+  /** Estimated tokens, also of pictures and thinking, which are not in the text. */
+  tokens: number;
+  /** Whether it is pinned or left out. */
+  state: ContextItemState;
+  /** The text goes on. */
+  cut?: boolean;
+  /** Which one, such as the tool. */
+  name?: string | null;
+}
+
+/** What the user decided about a part of a context. */
+export type ContextItemState =
+  | "normal" // Nothing.
+  | "pinned" // It stays word for word when the conversation is summarised.
+  | "left_out"; // The model does not get it, only that something was left out.
+
 /** One part of a context. */
 export interface ContextPart {
   /** What it is. */
@@ -1049,6 +1073,34 @@ export type ContextPartKind =
   | "thinking" // What it thought.
   | "calls" // The calls it made.
   | "results"; // What tools gave back.
+
+/** `context/read` parameters. */
+export interface ContextReadParams {
+  /** Session. */
+  session_id: SessionId;
+  /** The context as it was after this event, which is what a request made then held. Without it, the next request. */
+  at?: number | null;
+  /** Only this part, with its whole text. Without it, all parts, each with the beginning of its text. */
+  seq?: number | null;
+}
+
+/** `context/read` result: what the next request to the model would hold, part by part. The descriptions of tools are not in it. */
+export interface ContextReadResult {
+  /** The parts, in the order they are sent. */
+  items: ContextItem[];
+  /** Older parts that are not listed, because there are too many. */
+  earlier?: number;
+}
+
+/** `context/set` parameters. */
+export interface ContextSetParams {
+  /** Session. */
+  session_id: SessionId;
+  /** The parts, by the events that brought them. */
+  seqs: number[];
+  /** What holds for them from now on. */
+  state: ContextItemState;
+}
 
 /** `copy/apply` parameters. */
 export interface CopyApplyParams {
@@ -1737,6 +1789,15 @@ export interface EventContextCompacted extends EventBase {
   through_seq: number;
 }
 
+/** The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on. */
+export interface EventContextChanged extends EventBase {
+  type: "context.changed";
+  /** The events that brought the parts. */
+  seqs: number[];
+  /** What holds for them now. */
+  state: ContextItemState;
+}
+
 /**
  * The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
  * that names its files this comes before the change; for a command, a hook or a server's tool
@@ -2110,6 +2171,7 @@ export type Event =
   | EventHookRequested
   | EventSkillLoaded
   | EventContextCompacted
+  | EventContextChanged
   | EventCheckpointCreated
   | EventCheckpointRestored
   | EventWorkspaceConflict
@@ -5610,6 +5672,7 @@ export const EVENT_TYPES = [
   "hook.requested",
   "skill.loaded",
   "context.compacted",
+  "context.changed",
   "checkpoint.created",
   "checkpoint.restored",
   "workspace.conflict",
@@ -5684,6 +5747,8 @@ export interface Methods {
   "config/explain": { params: SessionRef; result: ConfigExplainResult };
   "config/get": { params: SessionRef; result: ConfigGetResult };
   "context/get": { params: SessionRef; result: ContextGetResult };
+  "context/read": { params: ContextReadParams; result: ContextReadResult };
+  "context/set": { params: ContextSetParams; result: ContextGetResult };
   "copy/apply": { params: CopyApplyParams & IdempotencyKey; result: CopyApplyResult };
   "copy/diff": { params: CopyDiffParams; result: CopyDiffResult };
   "copy/discard": { params: CopyDiscardParams & IdempotencyKey; result: Empty };
@@ -5820,6 +5885,8 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "config/explain": "manage_config",
   "config/get": "manage_config",
   "context/get": "read_events",
+  "context/read": "read_events",
+  "context/set": "send_turns",
   "copy/apply": "answer_approvals",
   "copy/diff": "read_events",
   "copy/discard": "manage_config",

@@ -29,9 +29,22 @@ A limit on use is set for a session with [budgets](settings.md), or for a named 
 A session's **Details** in the web app, and `stewpot context SESSION`, show the parts of the next request to the model by size:
 Stewpot's own words with skills and memory, each file of instructions, descriptions of tools by server, messages, answers, and
 calls and results by tool. Sizes are estimates of four characters a token, next to what the provider counted at the last call.
-Contents are not shown. An external agent keeps its own context and does not tell.
+An external agent keeps its own context and does not tell.
 
-Not built: choosing parts to keep or leave out.
+**Look inside** in the web app, and `stewpot context SESSION --parts`, show the parts themselves in the order they are sent, each
+with its number, its size and the beginning of its text. `--part NUMBER` shows all of one. You choose about messages, answers and
+results:
+
+- **Pin** (`--pin 12,15`): when the conversation is summarised, the part stays word for word. All that is pinned can fill a
+  quarter of the room there is before a summary, so that there is no summary after every step.
+- **Leave out** (`--leave-out 14`): the model gets a note that something was left out instead. A summary that was already
+  written can still mention it. Calls stay, because their results refer to them.
+- **Take back** (`--restore 14`).
+
+It counts from the next request to the model on. The log keeps everything, and says who chose what. The descriptions of tools and
+Stewpot's own words cannot be chosen here.
+
+`--parts --at EVENT` shows the context as it was at an earlier event of the session, whose numbers `stewpot events` prints.
 
 ## Inbox
 
@@ -49,5 +62,5 @@ The inbox needs no setting. [Notifications](notifications.md) tell you on a phon
 
 ## For programs
 
-`usage/get`, `context/get` and `inbox/list` need the scope to read events, and show only sessions of the same owner that the
-client may see. `inbox/seen` needs the scope to send turns.
+`usage/get`, `context/get`, `context/read` and `inbox/list` need the scope to read events, and show only sessions of the same owner that the
+client may see. `inbox/seen` and `context/set` need the scope to send turns.

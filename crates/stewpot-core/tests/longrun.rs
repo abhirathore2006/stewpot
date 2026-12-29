@@ -4026,7 +4026,7 @@ fn copy_without_locks(from: &std::path::Path, to: &std::path::Path) {
         let (path, target) = (e.path(), to.join(e.file_name()));
         if path.is_dir() {
             copy_without_locks(&path, &target);
-        } else if path.extension().is_none_or(|x| x != "lock") {
+        } else if path.extension().is_none_or(|x| x != "lock") && from.file_name().is_none_or(|n| n != "locks") {
             std::fs::copy(&path, &target).unwrap();
         }
     }

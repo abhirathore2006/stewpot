@@ -440,6 +440,8 @@ async fn of_setup(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
         "model/list" => ok(crate::models::list(rt).await),
         "usage/get" => ok(crate::usage::get(rt, client, params(p)?).await?),
         "context/get" => ok(crate::usage::context(rt, client, &params::<SessionRef>(p)?.session_id)?),
+        "context/read" => ok(crate::usage::read_context(rt, client, params(p)?)?),
+        "context/set" => ok(crate::usage::set_context(rt, client, params(p)?).await?),
         "external_agent/list" => ok(ExternalListResult { agents: crate::external_agents::list(rt).map_err(RpcError::conflict)? }),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
     }

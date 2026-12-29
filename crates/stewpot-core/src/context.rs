@@ -1,7 +1,9 @@
 //! Context assembly: the model's view of a session is a pure function of its
 //! event log (CTX-1, P-4).
 
-use stewpot_protocol::{Attachment, ContentBlock, Event, EventKind, Message, Provenance, Role, StopReason, ToolOutcome};
+use std::collections::HashMap;
+
+use stewpot_protocol::{Attachment, ContentBlock, ContextItemState, Event, EventKind, Message, Provenance, Role, StopReason, ToolOutcome};
 
 use crate::attachments::{of_event, told};
 
@@ -12,23 +14,67 @@ pub struct Assembled {
     pub system: String,
     /// Conversation.
     pub messages: Vec<Message>,
+    /// The event that brought each block of each message; zero for what is added to make the request whole.
+    pub from: Vec<Vec<u64>>,
 }
 
-fn push_user(msgs: &mut Vec<Message>, block: ContentBlock) {
-    match msgs.last_mut() {
-        Some(m) if m.role == Role::User => m.content.push(block),
-        _ => msgs.push(Message { role: Role::User, content: vec![block] }),
+/// The conversation as it grows, with the events its blocks come from.
+#[derive(Default)]
+struct Said {
+    msgs: Vec<Message>,
+    from: Vec<Vec<u64>>,
+}
+
+impl Said {
+    fn user(&mut self, seq: u64, block: ContentBlock) {
+        match (self.msgs.last_mut(), self.from.last_mut()) {
+            (Some(m), Some(f)) if m.role == Role::User => {
+                m.content.push(block);
+                f.push(seq);
+            }
+            _ => self.push(seq, Message { role: Role::User, content: vec![block] }),
+        }
+    }
+
+    fn push(&mut self, seq: u64, m: Message) {
+        self.from.push(vec![seq; m.content.len()]);
+        self.msgs.push(m);
     }
 }
 
 /// A message and its files, which are filled in for the model that is asked.
-fn push_said(msgs: &mut Vec<Message>, text: String, files: &[Attachment]) {
+fn said(text: String, files: &[Attachment]) -> Vec<ContentBlock> {
     // An empty text is refused by some, and says nothing next to a file.
-    if !text.is_empty() || files.is_empty() {
-        push_user(msgs, ContentBlock::text(text));
+    let words = (!text.is_empty() || files.is_empty()).then(|| ContentBlock::text(text));
+    words.into_iter().chain(files.iter().zip(1..).map(|(a, number)| ContentBlock::Attached { attachment: a.clone(), number })).collect()
+}
+
+/// What the user decided about parts of the context, by the event that brought each (CTX-1).
+pub(crate) fn decided(events: &[Event]) -> HashMap<u64, ContextItemState> {
+    let mut all = HashMap::new();
+    for e in events {
+        if let EventKind::ContextChanged { seqs, state } = &e.kind {
+            all.extend(seqs.iter().map(|s| (*s, *state)));
+        }
     }
-    let numbered = files.iter().zip(1..).map(|(a, number)| ContentBlock::Attached { attachment: a.clone(), number });
-    numbered.for_each(|b| push_user(msgs, b));
+    all
+}
+
+/// What the model gets instead of a part that the user left out.
+const LEFT_OUT: &str = "[The user left this out of your context.]";
+
+/// A message of the model without its words. Its calls stay, since results refer to them, and so does the thinking before a
+/// call, which some providers want back.
+fn without_words(m: &Message) -> Message {
+    let calls = !m.tool_uses().is_empty();
+    let stays = |b: &&ContentBlock| calls && matches!(b, ContentBlock::ToolUse { .. } | ContentBlock::Thinking { .. });
+    let content: Vec<_> = m.content.iter().filter(stays).cloned().collect();
+    Message { role: m.role, content: if content.is_empty() { vec![ContentBlock::text(LEFT_OUT)] } else { content } }
+}
+
+/// What a summary does not replace: a part that the user pinned, as text.
+fn kept(what: &str, text: &str) -> ContentBlock {
+    ContentBlock::text(format!("[The user keeps this in your context, word for word: {what}]\n{text}"))
 }
 
 /// The files that came after the model last spoke. They stay when the conversation is summed up: it has
@@ -77,20 +123,17 @@ pub(crate) const STOPPED: &str = "Outcome unknown: the harness stopped before th
 pub fn assemble(events: &[Event]) -> Assembled {
     let refused = refused(events);
     let mut out = Assembled::default();
-    let mut msgs: Vec<Message> = vec![];
+    let mut msgs = Said::default();
+    let decided = decided(events);
+    let of = |seq: u64| decided.get(&seq).copied().unwrap_or_default();
+    // What is pinned so far. Every summary is followed by it.
+    let mut pinned: Vec<(u64, ContentBlock)> = vec![];
     // Tool calls the model made that have not been answered yet, in order.
     let mut open_calls: Vec<String> = vec![];
 
-    let close_open = |msgs: &mut Vec<Message>, open: &mut Vec<String>| {
+    let close_open = |msgs: &mut Said, open: &mut Vec<String>| {
         for id in open.drain(..) {
-            push_user(
-                msgs,
-                ContentBlock::ToolResult {
-                    tool_use_id: id,
-                    content: STOPPED.into(),
-                    is_error: true,
-                },
-            );
+            msgs.user(0, ContentBlock::ToolResult { tool_use_id: id, content: STOPPED.into(), is_error: true });
         }
     };
 
@@ -98,7 +141,7 @@ pub fn assemble(events: &[Event]) -> Assembled {
     let mut servers: Vec<String> = vec![];
     for e in events {
         if open_calls.is_empty() {
-            servers.drain(..).for_each(|t| push_user(&mut msgs, ContentBlock::text(t)));
+            servers.drain(..).for_each(|t| msgs.user(0, ContentBlock::text(t)));
         }
         match &e.kind {
             EventKind::ConfigLoaded { server: Some(c), .. } => servers.push(crate::servers::for_context(c)),
@@ -112,7 +155,14 @@ pub fn assemble(events: &[Event]) -> Assembled {
             EventKind::TurnStarted { .. } if e.turn_id.as_deref().is_some_and(|t| refused.contains(t)) => {}
             EventKind::TurnStarted { text, attachments, .. } => {
                 close_open(&mut msgs, &mut open_calls);
-                push_said(&mut msgs, text.clone(), attachments);
+                if of(e.seq) == ContextItemState::LeftOut {
+                    msgs.user(e.seq, ContentBlock::text(LEFT_OUT));
+                    continue;
+                }
+                if of(e.seq) == ContextItemState::Pinned {
+                    pinned.push((e.seq, kept("a message to you", text)));
+                }
+                said(text.clone(), attachments).into_iter().for_each(|b| msgs.user(e.seq, b));
             }
             EventKind::InputAdded { text, attachments } => {
                 close_open(&mut msgs, &mut open_calls);
@@ -122,16 +172,26 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 } else {
                     text.clone()
                 };
-                push_said(&mut msgs, t, attachments);
+                if of(e.seq) == ContextItemState::LeftOut {
+                    msgs.user(e.seq, ContentBlock::text(LEFT_OUT));
+                    continue;
+                }
+                if of(e.seq) == ContextItemState::Pinned {
+                    pinned.push((e.seq, kept("a message to you", &t)));
+                }
+                said(t, attachments).into_iter().for_each(|b| msgs.user(e.seq, b));
             }
             // It thought until its limit and said nothing: nothing to go on from, and some APIs refuse it.
             EventKind::ModelMessage { message, stop_reason: StopReason::MaxTokens, .. } if message.content.iter().all(|b| matches!(b, ContentBlock::Thinking { .. })) => {}
             EventKind::ModelMessage { message, .. } => {
                 close_open(&mut msgs, &mut open_calls);
                 open_calls = message.tool_uses().iter().map(|(id, _, _)| id.to_string()).collect();
-                msgs.push(message.clone());
+                if of(e.seq) == ContextItemState::Pinned && !message.text().trim().is_empty() {
+                    pinned.push((e.seq, kept("an answer of yours", &message.text())));
+                }
+                msgs.push(e.seq, if of(e.seq) == ContextItemState::LeftOut { without_words(message) } else { message.clone() });
             }
-            EventKind::ToolFinished { outcome, output, .. } => {
+            EventKind::ToolFinished { tool, outcome, output, .. } => {
                 let Some(id) = e.call_id.clone() else { continue };
                 if let Some(pos) = open_calls.iter().position(|c| *c == id) {
                     open_calls.remove(pos);
@@ -143,19 +203,22 @@ pub fn assemble(events: &[Event]) -> Assembled {
                         Provenance::Web => label_untrusted("web", output),
                         _ => output.clone(),
                     };
-                    push_user(&mut msgs, ContentBlock::ToolResult { tool_use_id: id, content, is_error });
+                    if of(e.seq) == ContextItemState::Pinned {
+                        pinned.push((e.seq, kept(&format!("a result of {tool}"), &content)));
+                    }
+                    let content = if of(e.seq) == ContextItemState::LeftOut { LEFT_OUT.into() } else { content };
+                    msgs.user(e.seq, ContentBlock::ToolResult { tool_use_id: id, content, is_error });
                 }
             }
             EventKind::ContextCompacted { summary, through_seq, .. } => {
                 // Everything up to through_seq is replaced by the summary (CTX-3: the log keeps the originals).
                 let _ = through_seq;
                 close_open(&mut msgs, &mut open_calls);
-                let unread = unread_files(&msgs);
-                msgs.clear();
-                msgs.push(Message::user_text(format!(
-                    "Summary of the conversation so far (earlier turns were compacted):\n\n{summary}"
-                )));
-                unread.into_iter().for_each(|b| push_user(&mut msgs, b));
+                let unread = unread_files(&msgs.msgs);
+                msgs = Said::default();
+                msgs.push(e.seq, Message::user_text(format!("Summary of the conversation so far (earlier turns were compacted):\n\n{summary}")));
+                pinned.iter().for_each(|(seq, b)| msgs.user(*seq, b.clone()));
+                unread.into_iter().for_each(|b| msgs.user(e.seq, b));
             }
             EventKind::CheckpointRestored { checkpoint_id, files, conflicts, .. } => {
                 close_open(&mut msgs, &mut open_calls);
@@ -167,24 +230,25 @@ pub fn assemble(events: &[Event]) -> Assembled {
                 if !conflicts.is_empty() {
                     text.push_str(&format!(". Left as they are, because someone else changed them: {}", names(conflicts)));
                 }
-                push_user(&mut msgs, ContentBlock::text(format!("[{text}]")));
+                msgs.user(e.seq, ContentBlock::text(format!("[{text}]")));
             }
             k => {
                 if let Some(t) = crate::checks::for_context(k).or_else(|| crate::instructions::for_context(k)) {
                     close_open(&mut msgs, &mut open_calls);
-                    push_user(&mut msgs, ContentBlock::text(t));
+                    msgs.user(e.seq, ContentBlock::text(t));
                 }
             }
         }
     }
     // A trailing assistant message with unanswered calls means a crash mid-call (STB-2).
     close_open(&mut msgs, &mut open_calls);
-    servers.drain(..).for_each(|t| push_user(&mut msgs, ContentBlock::text(t)));
+    servers.drain(..).for_each(|t| msgs.user(0, ContentBlock::text(t)));
     // Providers require the conversation to start with a user message.
-    if msgs.first().is_some_and(|m| m.role == Role::Assistant) {
-        msgs.insert(0, Message::user_text("(continuing)"));
+    if msgs.msgs.first().is_some_and(|m| m.role == Role::Assistant) {
+        msgs.msgs.insert(0, Message::user_text("(continuing)"));
+        msgs.from.insert(0, vec![0]);
     }
-    out.messages = msgs;
+    (out.messages, out.from) = (msgs.msgs, msgs.from);
     out
 }
 
@@ -259,9 +323,11 @@ pub fn by_user(events: &[Event]) -> Vec<String> {
 /// Every instruction this session was given, kept through compaction: turn texts, including a
 /// subagent's task, and trusted input. Never tool output. For the reviewer use [`by_user`].
 pub fn user_requests(events: &[Event]) -> Vec<String> {
-    let refused = refused(events);
+    let (refused, decided) = (refused(events), decided(events));
     events
         .iter()
+        // What they left out is not said to the model in another way, and what they pinned stays anyway.
+        .filter(|e| decided.get(&e.seq).is_none_or(|d| *d == ContextItemState::Normal))
         .filter(|e| e.turn_id.as_deref().is_none_or(|t| !refused.contains(t)))
         .filter_map(|e| match &e.kind {
             EventKind::TurnStarted { text, .. } => Some(told(text, of_event(e))),

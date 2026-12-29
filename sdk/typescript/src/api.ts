@@ -20,6 +20,7 @@ import type {
   ConfigExplainResult,
   ConfigGetResult,
   ContextGetResult,
+  ContextReadResult,
   CopyApplyResult,
   CopyDiffResult,
   CopyListResult,
@@ -505,6 +506,22 @@ export class Context {
   async get(params: Methods["context/get"]["params"] | string): Promise<ContextGetResult> {
     return this.client.request("context/get", (typeof params === "string" ? { session_id: params } : params) as Methods["context/get"]["params"]);
   }
+
+  /**
+   * What the next request of a session would hold, part by part with its text.
+   * `context/read`, needs the `read_events` scope.
+   */
+  async read(params: Methods["context/read"]["params"] | string): Promise<ContextReadResult> {
+    return this.client.request("context/read", (typeof params === "string" ? { session_id: params } : params) as Methods["context/read"]["params"]);
+  }
+
+  /**
+   * Pin parts of a context, so that no summary replaces them, or leave them out.
+   * `context/set`, needs the `send_turns` scope.
+   */
+  async set(params: Methods["context/set"]["params"]): Promise<ContextGetResult> {
+    return this.client.request("context/set", params);
+  }
 }
 
 /** `session.context` */
@@ -520,6 +537,22 @@ export class SessionContext {
    */
   async get(): Promise<ContextGetResult> {
     return this.client.request("context/get", { session_id: this.id });
+  }
+
+  /**
+   * What the next request of a session would hold, part by part with its text.
+   * `context/read`, needs the `read_events` scope.
+   */
+  async read(params: Omit<Methods["context/read"]["params"], "session_id"> = {}): Promise<ContextReadResult> {
+    return this.client.request("context/read", { ...params, session_id: this.id });
+  }
+
+  /**
+   * Pin parts of a context, so that no summary replaces them, or leave them out.
+   * `context/set`, needs the `send_turns` scope.
+   */
+  async set(params: Omit<Methods["context/set"]["params"], "session_id">): Promise<ContextGetResult> {
+    return this.client.request("context/set", { ...params, session_id: this.id });
   }
 }
 
@@ -1769,6 +1802,8 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "config/explain": { client: "config.explain", session: "config.explain" },
   "config/get": { client: "config.get", session: "config.get" },
   "context/get": { client: "context.get", session: "context.get" },
+  "context/read": { client: "context.read", session: "context.read" },
+  "context/set": { client: "context.set", session: "context.set" },
   "copy/apply": { client: "copies.apply" },
   "copy/diff": { client: "copies.diff" },
   "copy/discard": { client: "copies.discard" },

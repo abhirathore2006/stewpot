@@ -21,7 +21,7 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 27 | 2 | 4 | 0 |
 | [MCP](#mcp) | 21 | 0 | 3 | 9 |
 | [Other harnesses' files](#other-harnesses-files) | 8 | 1 | 3 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 24 | 2 | 3 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 24 | 1 | 2 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
@@ -52,8 +52,8 @@ code and its tests on 27 December 2026.
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 1 | 0 | 5 | 5 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 527** | **435** | **16** | **54** | **22** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 3 | 0 | 1 | 2 |
+| **All 527** | **437** | **16** | **52** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -387,7 +387,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-4 | Built | `openai::streams_text_with_usage` |
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
-| CTX-1 | Partial | `engine::recorded_session_replays_deterministically`. The context is shown by size, not by content: `longrun::a_context_is_shown_by_size_and_not_by_content` |
+| CTX-1 | Built | `engine::recorded_session_replays_deterministically`, `engine::parts_of_a_context_are_read_and_left_out`. Also as it was at an earlier event |
 | CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The strategy cannot be replaced |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
@@ -922,7 +922,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | CLD-55 | Built | `copies::work_in_a_copy_comes_back_on_purpose` `cli::own_copies_from_the_command_line` `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser` `attempts::attempts_are_seen_side_by_side` `cli::attempts_are_made_compared_kept_and_thrown_away`. The comparison is not in the terminal interface |
 | CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
 | CLD-57 | Missing |  |
-| CLD-58 | Partial | `longrun::a_context_is_shown_by_size_and_not_by_content`. Sizes, not contents, and no part can be pinned or left out |
+| CLD-58 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content`, `engine::parts_of_a_context_are_read_and_left_out`, `engine::an_answer_that_is_left_out_keeps_its_calls`, `engine::what_is_pinned_outlives_every_summary`, `cli::the_parts_of_a_context_are_chosen_in_the_terminal` |
 | CLD-59 | Missing |  |
 | CLD-60 | Built | `cli::hooks_of_a_project_are_approved_by_hand`, `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 

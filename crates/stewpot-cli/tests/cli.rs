@@ -1657,6 +1657,32 @@ fn a_side_question_from_the_command_line() {
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no question"), "{o:?}");
 }
 
+/// CLD-58: the parts of a context are listed, read, pinned and left out. What a file holds does not steer the terminal.
+#[test]
+fn the_parts_of_a_context_are_chosen_in_the_terminal() {
+    let f = Fixture::new(json!({"steps": [{"text": "Blue \u{1b}[31mplums."}]}));
+    assert!(f.cmd().args(["run", "which colour?"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap().status.success());
+    let go = |args: &[&str]| {
+        let o = f.cmd().arg("context").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let id = f.cmd().args(["sessions", "--json"]).current_dir(f.ws()).output().unwrap();
+    let id = serde_json::from_slice::<Value>(&id.stdout).unwrap()[0]["session_id"].as_str().unwrap().to_string();
+    let (ok, said) = go(&[&id, "--parts"]);
+    assert!(ok && said.contains("which colour?") && said.contains("plums.") && !said.contains('\u{1b}'), "{said}");
+    let number = |what: &str| said.lines().find(|l| l.contains(what)).unwrap().split_whitespace().next().unwrap().to_string();
+    let (question, answer) = (number("messages to the agent"), number("answers"));
+    let (ok, whole) = go(&[&id, "--part", &answer]);
+    assert!(ok && whole.starts_with("Blue") && whole.lines().count() == 1, "{whole}");
+    assert!(go(&[&id, "--pin", &answer, "--leave-out", &question]).0);
+    let (_, said) = go(&[&id, "--parts"]);
+    assert!(said.contains("answers  pinned") && said.contains("messages to the agent  left out"), "{said}");
+    assert!(go(&[&id, "--restore", &format!("{answer},{question}")]).0);
+    let (_, said) = go(&[&id, "--parts"]);
+    assert!(!said.contains("pinned") && !said.contains("left out"), "{said}");
+    assert!(!go(&[&id, "--pin", "1"]).0);
+}
+
 /// Without `~/.stewpot`, somebody who sets the variables of the convention gets its folders: settings and skills
 /// apart from the rest, which only the user can read (CFG-14).
 #[test]

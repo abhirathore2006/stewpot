@@ -850,6 +850,7 @@ impl App {
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
                 self.note(&format!("Summarised earlier messages to make room: {} to {} tokens.", count(*before_tokens), count(*after_tokens)));
             }
+            EventKind::ContextChanged { seqs, state } => self.note(&crate::usage::changed(seqs, *state)),
             EventKind::Error { message, .. } => self.error(message),
             EventKind::HookRan { hook, outcome, message, .. } if message.is_some() || matches!(outcome.as_str(), "reject" | "failed" | "narrow") => {
                 let why = message.as_deref().map(|m| format!(". {}", fit(&clean(m), 200))).unwrap_or_default();

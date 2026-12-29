@@ -897,6 +897,7 @@ impl Client {
             EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
                 line(t.dim(&format!("compacted context {before_tokens} → {after_tokens} tokens")))
             }
+            EventKind::ContextChanged { seqs, state } => line(t.dim(&format!("  {}", crate::usage::changed(seqs, *state)))),
             EventKind::Error { message, .. } => line(t.red(&format!("error: {}", clean(message)))),
             EventKind::HookRan { hook, outcome, message, .. } if outcome != "continue" || message.is_some() => {
                 let why = message.as_deref().map(|m| format!(" ({})", clean(m))).unwrap_or_default();

@@ -386,6 +386,18 @@ impl Context<'_> {
     pub async fn get(&self, session_id: &p::SessionId) -> Result<p::ContextGetResult, Error> {
         self.client.ask("context/get", json!({"session_id": session_id})).await
     }
+
+    /// What the next request of a session would hold, part by part with its text.
+    /// `context/read`, needs the `read_events` scope.
+    pub async fn read(&self, params: p::ContextReadParams) -> Result<p::ContextReadResult, Error> {
+        self.client.ask("context/read", serde_json::to_value(params)?).await
+    }
+
+    /// Pin parts of a context, so that no summary replaces them, or leave them out.
+    /// `context/set`, needs the `send_turns` scope.
+    pub async fn set(&self, params: p::ContextSetParams) -> Result<p::ContextGetResult, Error> {
+        self.client.ask("context/set", serde_json::to_value(params)?).await
+    }
 }
 
 /// `session.context()`
@@ -400,6 +412,18 @@ impl SessionContext<'_> {
     /// `context/get`, needs the `read_events` scope.
     pub async fn get(&self) -> Result<p::ContextGetResult, Error> {
         self.client.ask("context/get", json!({"session_id": self.id})).await
+    }
+
+    /// What the next request of a session would hold, part by part with its text.
+    /// `context/read`, needs the `read_events` scope.
+    pub async fn read(&self, params: args::ContextRead) -> Result<p::ContextReadResult, Error> {
+        self.client.ask("context/read", with_session(self.id, &params)?).await
+    }
+
+    /// Pin parts of a context, so that no summary replaces them, or leave them out.
+    /// `context/set`, needs the `send_turns` scope.
+    pub async fn set(&self, params: args::ContextSet) -> Result<p::ContextGetResult, Error> {
+        self.client.ask("context/set", with_session(self.id, &params)?).await
     }
 }
 
@@ -1722,6 +1746,26 @@ pub mod args {
         pub files: Vec<String>,
     }
 
+    /// Parameters of `session.context().read`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct ContextRead {
+        /// The context as it was after this event, which is what a request made then held. Without it, the next request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub at: Option<u64>,
+        /// Only this part, with its whole text. Without it, all parts, each with the beginning of its text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub seq: Option<u64>,
+    }
+
+    /// Parameters of `session.context().set`.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct ContextSet {
+        /// The parts, by the events that brought them.
+        pub seqs: Vec<u64>,
+        /// What holds for them from now on.
+        pub state: p::ContextItemState,
+    }
+
     /// Parameters of `session.files().list`.
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     pub struct FilesList {
@@ -1930,6 +1974,8 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("config/explain", "config.explain", Some("config.explain")),
     ("config/get", "config.get", Some("config.get")),
     ("context/get", "context.get", Some("context.get")),
+    ("context/read", "context.read", Some("context.read")),
+    ("context/set", "context.set", Some("context.set")),
     ("copy/apply", "copies.apply", None),
     ("copy/diff", "copies.diff", None),
     ("copy/discard", "copies.discard", None),

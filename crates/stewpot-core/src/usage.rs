@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use stewpot_protocol::{
-    ContentBlock, ContextGetResult, ContextPart, ContextPartKind as Part, Event, EventKind, Message, ModelCallPurpose, ParentKind, Role, RpcError, SessionId, Usage, UsageGetParams,
+    ContentBlock, ContextGetResult, ContextItem, ContextItemState, ContextPart, ContextPartKind as Part, ContextReadParams, ContextReadResult, ContextSetParams, Event, EventKind, MaskPlace, Message, ModelCallPurpose, ParentKind, Role, RpcError, SessionId, Usage, UsageGetParams,
     UsageGetResult, UsageRow, UsageSession,
 };
 use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::engine::ClientCtx;
+use crate::eventlog::EventMeta;
 use crate::ids::parse_time;
 use crate::provider::wire_name;
 use crate::runtime::Runtime;
@@ -242,12 +243,149 @@ impl Sizes {
     }
 }
 
-pub(crate) fn context(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<ContextGetResult, RpcError> {
+/// A session whose context is known, and its log.
+fn of_context(rt: &Runtime, client: &ClientCtx, id: &SessionId) -> Result<(SessionMeta, Vec<Event>), RpcError> {
     let meta = crate::dispatch::check_visible(rt, client, id)?;
     if let Some(a) = &meta.external_agent {
         return Err(RpcError::conflict(format!("the external agent {} keeps its own context, and does not show it", a.name.chars().take(NAME).collect::<String>())));
     }
     let events = rt.events(id).map_err(|e| RpcError::internal(e.to_string()))?;
+    Ok((meta, events))
+}
+
+/// How much of a part is shown in a list, in characters.
+const BEGINNING: usize = 500;
+/// How many parts are listed.
+const LISTED: usize = 1000;
+
+/// What the next request would hold, part by part (CTX-1).
+pub(crate) fn read_context(rt: &Arc<Runtime>, client: &ClientCtx, p: ContextReadParams) -> Result<ContextReadResult, RpcError> {
+    let (meta, mut events) = of_context(rt, client, &p.session_id)?;
+    if let Some(at) = p.at {
+        events.retain(|e| e.seq <= at);
+    }
+    let ctx = crate::context::assemble(&events);
+    let decided = crate::context::decided(&events);
+    let pdfs = rt.chain_for(&meta.model, &[]).is_some_and(|c| c.takes_pdfs());
+    let system = ContextItem { seq: 0, kind: Part::System, name: None, text: ctx.system.clone(), cut: false, tokens: ctx.system.len().div_ceil(4) as u64, state: ContextItemState::Normal };
+    let mut items = vec![system];
+    items.extend(parts(&ctx, pdfs));
+    if decided.values().any(|d| *d == ContextItemState::LeftOut) {
+        // What it would be, so that the user can take it back.
+        let all: Vec<Event> = events.iter().filter(|e| !matches!(e.kind, EventKind::ContextChanged { .. })).cloned().collect();
+        let whole: HashMap<u64, ContextItem> = parts(&crate::context::assemble(&all), pdfs).into_iter().map(|i| (i.seq, i)).collect();
+        for i in items.iter_mut().filter(|i| decided.get(&i.seq) == Some(&ContextItemState::LeftOut)) {
+            if let Some(w) = whole.get(&i.seq) {
+                *i = w.clone();
+            }
+        }
+    }
+    let live = rt.live(&p.session_id);
+    if let Some(seq) = p.seq {
+        items.retain(|i| i.seq == seq);
+        if items.is_empty() {
+            return Err(RpcError::not_found(format!("event {seq} brought nothing that the next request holds")));
+        }
+    }
+    let earlier = items.len().saturating_sub(LISTED + 1);
+    items.drain(1.min(items.len())..1.min(items.len()) + earlier);
+    for i in &mut items {
+        i.state = decided.get(&i.seq).copied().unwrap_or_default();
+        if let Some(s) = &live {
+            i.text = s.mask.at(MaskPlace::Model).text(&i.text).into_owned();
+        }
+        if let Some((at, _)) = i.text.char_indices().nth(BEGINNING).filter(|_| p.seq.is_none()) {
+            i.text.truncate(at);
+            i.cut = true;
+        }
+    }
+    Ok(ContextReadResult { items, earlier: earlier as u64 })
+}
+
+/// The messages of a context, one part for each event.
+fn parts(ctx: &crate::context::Assembled, pdfs: bool) -> Vec<ContextItem> {
+    let mut out: Vec<ContextItem> = vec![];
+    let mut tools: HashMap<&str, String> = HashMap::new();
+    for (m, b, seq) in ctx.messages.iter().zip(&ctx.from).flat_map(|(m, f)| m.content.iter().zip(f).map(move |(b, s)| (m, b, *s))) {
+        let (kind, name, text) = match b {
+            ContentBlock::Text { text } if m.role == Role::Assistant => (Part::Answers, None, text.clone()),
+            ContentBlock::Text { text } => (Part::Messages, None, text.clone()),
+            ContentBlock::Thinking { .. } => (Part::Thinking, None, String::new()),
+            ContentBlock::ToolUse { id, name, input } => {
+                let name = name.replace("__", ".").chars().take(NAME).collect::<String>();
+                tools.insert(id, name.clone());
+                (Part::Calls, Some(name.clone()), format!("{name} {input}"))
+            }
+            ContentBlock::ToolResult { tool_use_id, content, .. } => (Part::Results, tools.get(tool_use_id.as_str()).cloned(), content.clone()),
+            ContentBlock::Attached { attachment, .. } => (Part::Files, None, format!("[{}]", attachment.name)),
+            ContentBlock::Image { .. } | ContentBlock::Document { .. } => (Part::Files, None, String::new()),
+        };
+        let tokens = crate::context::chars(std::slice::from_ref(b), pdfs).div_ceil(4) as u64;
+        match out.last_mut().filter(|i| seq != 0 && i.seq == seq) {
+            Some(i) => {
+                i.tokens += tokens;
+                if !text.is_empty() {
+                    i.text = if i.text.is_empty() { text } else { format!("{}\n{text}", i.text) };
+                }
+                if i.kind == Part::Thinking {
+                    (i.kind, i.name) = (kind, name);
+                }
+            }
+            None => out.push(ContextItem { seq, kind, name, text, cut: false, tokens, state: ContextItemState::Normal }),
+        }
+    }
+    out
+}
+
+/// Pin parts of a context, leave them out, or take that back (CTX-1, CLD-58). The log keeps everything.
+pub(crate) async fn set_context(rt: &Arc<Runtime>, client: &ClientCtx, p: ContextSetParams) -> Result<ContextGetResult, RpcError> {
+    const MOST: usize = 200;
+    if p.seqs.is_empty() || p.seqs.len() > MOST {
+        return Err(RpcError::invalid_params(format!("name 1 to {MOST} parts")));
+    }
+    of_context(rt, client, &p.session_id)?;
+    let s = crate::dispatch::live_session(rt, client, &p.session_id).await?;
+    let (meta, mut events) = of_context(rt, client, &p.session_id)?;
+    let part = |e: &Event| matches!(e.kind, EventKind::TurnStarted { .. } | EventKind::InputAdded { .. } | EventKind::ModelMessage { .. } | EventKind::ToolFinished { .. });
+    if let Some(seq) = p.seqs.iter().find(|n| !events.iter().any(|e| e.seq == **n && part(e))) {
+        return Err(RpcError::invalid_params(format!("event {seq} is no message, answer or result, so it cannot be pinned or left out")));
+    }
+    let only_calls = |e: &Event| matches!(&e.kind, EventKind::ModelMessage { message, .. } if message.text().trim().is_empty());
+    if let Some(e) = events.iter().find(|e| p.state != ContextItemState::Normal && p.seqs.contains(&e.seq) && only_calls(e)) {
+        return Err(RpcError::invalid_params(format!("event {} has calls and no words. Calls stay as long as their results do: choose the results", e.seq)));
+    }
+    if p.state == ContextItemState::LeftOut {
+        let ctx = crate::context::assemble(&events);
+        if let Some(seq) = p.seqs.iter().find(|n| !ctx.from.iter().flatten().any(|f| f == *n)) {
+            return Err(RpcError::invalid_params(format!("event {seq} is not in the context any more, only the summary that replaced it")));
+        }
+    }
+    let kind = EventKind::ContextChanged { seqs: p.seqs, state: p.state };
+    if p.state == ContextItemState::Pinned {
+        // What is pinned comes back after every summary. If it filled the room, there would be one summary after the other.
+        let room = crate::agent::compact_at(&s, &meta.model) / 4;
+        let mut then = events.last().cloned().ok_or_else(|| RpcError::internal("the log is empty"))?;
+        then.kind = kind.clone();
+        events.push(then);
+        let decided = crate::context::decided(&events);
+        let text = |e: &Event| match &e.kind {
+            EventKind::TurnStarted { text, .. } | EventKind::InputAdded { text, .. } | EventKind::ToolFinished { output: text, .. } => text.len(),
+            EventKind::ModelMessage { message, .. } => message.text().len(),
+            _ => 0,
+        };
+        let all = events.iter().filter(|e| decided.get(&e.seq) == Some(&ContextItemState::Pinned)).map(text).sum::<usize>().div_ceil(4) as u64;
+        if all > room {
+            return Err(RpcError::invalid_params(format!("all that is pinned would be about {all} tokens, and {room} are the most, a quarter of what fits before a summary")));
+        }
+    }
+    // The next request starts differently, as it should.
+    lock(&s.live).cached = None;
+    s.emit(kind, EventMeta { client_id: Some(client.client_id.clone()), ..Default::default() });
+    context(rt, client, &p.session_id)
+}
+
+pub(crate) fn context(rt: &Arc<Runtime>, client: &ClientCtx, id: &SessionId) -> Result<ContextGetResult, RpcError> {
+    let (meta, events) = of_context(rt, client, id)?;
     let ctx = crate::context::assemble(&events);
     let live = rt.live(id);
     let mut sizes = Sizes::default();

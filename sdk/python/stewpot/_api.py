@@ -30,6 +30,8 @@ from ._generated import (
     ConfigExplainResult,
     ConfigGetResult,
     ContextGetResult,
+    ContextItemState,
+    ContextReadResult,
     CopyApplyResult,
     CopyDiffResult,
     CopyListResult,
@@ -560,6 +562,18 @@ class Context:
         """
         return cast(ContextGetResult, await self._client.request("context/get", {"session_id": session_id}))
 
+    async def read(self, session_id: SessionId, *, at: Optional[int] = None, seq: Optional[int] = None) -> ContextReadResult:
+        """What the next request of a session would hold, part by part with its text.
+        `context/read`, needs the `read_events` scope.
+        """
+        return cast(ContextReadResult, await self._client.request("context/read", {"session_id": session_id, **_given({"at": at, "seq": seq})}))
+
+    async def set(self, *, session_id: SessionId, seqs: List[int], state: ContextItemState) -> ContextGetResult:
+        """Pin parts of a context, so that no summary replaces them, or leave them out.
+        `context/set`, needs the `send_turns` scope.
+        """
+        return cast(ContextGetResult, await self._client.request("context/set", {"session_id": session_id, "seqs": seqs, "state": state}))
+
 
 class SessionContext:
     """``session.context``"""
@@ -573,6 +587,18 @@ class SessionContext:
         `context/get`, needs the `read_events` scope.
         """
         return cast(ContextGetResult, await self._client.request("context/get", {"session_id": self._id}))
+
+    async def read(self, *, at: Optional[int] = None, seq: Optional[int] = None) -> ContextReadResult:
+        """What the next request of a session would hold, part by part with its text.
+        `context/read`, needs the `read_events` scope.
+        """
+        return cast(ContextReadResult, await self._client.request("context/read", {"session_id": self._id, **_given({"at": at, "seq": seq})}))
+
+    async def set(self, *, seqs: List[int], state: ContextItemState) -> ContextGetResult:
+        """Pin parts of a context, so that no summary replaces them, or leave them out.
+        `context/set`, needs the `send_turns` scope.
+        """
+        return cast(ContextGetResult, await self._client.request("context/set", {"session_id": self._id, "seqs": seqs, "state": state}))
 
 
 class Copies:
@@ -1901,6 +1927,8 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "config/explain": ("config.explain", "config.explain"),
     "config/get": ("config.get", "config.get"),
     "context/get": ("context.get", "context.get"),
+    "context/read": ("context.read", "context.read"),
+    "context/set": ("context.set", "context.set"),
     "copy/apply": ("copies.apply", None),
     "copy/diff": ("copies.diff", None),
     "copy/discard": ("copies.discard", None),

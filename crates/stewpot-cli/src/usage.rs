@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{anyhow, Result};
 use clap::ValueEnum;
 use serde_json::json;
-use stewpot_protocol::{ContextGetResult, ContextPartKind, InboxKind, InboxListResult, ModelCallPurpose, Usage, UsageGetResult, UsageRow};
+use stewpot_protocol::{ContextGetResult, ContextItemState, ContextPartKind, ContextReadParams, ContextReadResult, ContextSetParams, InboxKind, InboxListResult, ModelCallPurpose, Usage, UsageGetResult, UsageRow};
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -145,8 +145,70 @@ pub async fn usage(common: &Common, a: UsageArgs) -> Result<()> {
     Ok(())
 }
 
-pub async fn context(common: &Common, session: &str, as_json: bool) -> Result<()> {
+fn part_words(kind: ContextPartKind) -> &'static str {
+    match kind {
+        ContextPartKind::System => "Stewpot's own words, skills and memory",
+        ContextPartKind::Instructions => "instructions",
+        ContextPartKind::Tools => "descriptions of tools",
+        ContextPartKind::Messages => "messages to the agent",
+        ContextPartKind::Files => "pictures and PDFs",
+        ContextPartKind::Answers => "answers",
+        ContextPartKind::Thinking => "thinking",
+        ContextPartKind::Calls => "calls of",
+        ContextPartKind::Results => "results of",
+    }
+}
+
+/// What the user did with parts of the context, in words.
+pub fn changed(seqs: &[u64], state: ContextItemState) -> String {
+    let parts = if seqs.len() == 1 { "One part of the context".into() } else { format!("{} parts of the context", seqs.len()) };
+    match state {
+        ContextItemState::Pinned => format!("{parts}: pinned, no summary replaces it."),
+        ContextItemState::LeftOut => format!("{parts}: left out, the model does not get it."),
+        ContextItemState::Normal => format!("{parts}: neither pinned nor left out any more."),
+    }
+}
+
+/// The parts of a context, or the whole text of one.
+pub async fn context_parts(common: &Common, session: &str, part: Option<u64>, at: Option<u64>, as_json: bool) -> Result<()> {
     let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    let raw = backend.call("context/read", json!(ContextReadParams { session_id: stewpot_protocol::SessionId(session.into()), seq: part, at })).await.map_err(|e| anyhow!(e.message))?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&raw)?);
+        return Ok(());
+    }
+    let r: ContextReadResult = serde_json::from_value(raw)?;
+    if part.is_some() {
+        // Lines stay, and nothing in them steers the terminal.
+        r.items.iter().flat_map(|i| i.text.lines()).for_each(|l| println!("{}", clean(l)));
+        return Ok(());
+    }
+    if r.earlier > 0 {
+        println!("{} older parts are not listed.", r.earlier);
+    }
+    for i in &r.items {
+        let state = match i.state {
+            ContextItemState::Normal => "",
+            ContextItemState::Pinned => "  pinned",
+            ContextItemState::LeftOut => "  left out",
+        };
+        let name = i.name.as_ref().map(|n| format!(" {}", clean(n))).unwrap_or_default();
+        let number = if i.seq == 0 { "-".into() } else { i.seq.to_string() };
+        println!("{number:>6}  {:>8}  {}{name}{state}", short(i.tokens), part_words(i.kind));
+        let start = clean(&i.text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect::<String>();
+        if !start.is_empty() {
+            println!("                  {start}");
+        }
+    }
+    Ok(())
+}
+
+/// Change what stays in a context, and show its parts by size.
+pub async fn context(common: &Common, session: &str, changes: [(Vec<u64>, ContextItemState); 3], as_json: bool) -> Result<()> {
+    let backend = setup::Backend::open(common, setup::Patience::Waiting).await?.0;
+    for (seqs, state) in changes.into_iter().filter(|(s, _)| !s.is_empty()) {
+        backend.call("context/set", json!(ContextSetParams { session_id: stewpot_protocol::SessionId(session.into()), seqs, state })).await.map_err(|e| anyhow!(e.message))?;
+    }
     let raw = backend.call("context/get", json!({"session_id": session})).await.map_err(|e| anyhow!(e.message))?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&raw)?);
@@ -154,17 +216,7 @@ pub async fn context(common: &Common, session: &str, as_json: bool) -> Result<()
     }
     let c: ContextGetResult = serde_json::from_value(raw)?;
     for p in &c.parts {
-        let what = match p.kind {
-            ContextPartKind::System => "Stewpot's own words, skills and memory",
-            ContextPartKind::Instructions => "instructions",
-            ContextPartKind::Tools => "descriptions of tools",
-            ContextPartKind::Messages => "messages to the agent",
-            ContextPartKind::Files => "pictures and PDFs",
-            ContextPartKind::Answers => "answers",
-            ContextPartKind::Thinking => "thinking",
-            ContextPartKind::Calls => "calls of",
-            ContextPartKind::Results => "results of",
-        };
+        let what = part_words(p.kind);
         println!("{:>8}  {:>3} %  {what}{}", short(p.tokens), p.tokens * 100 / c.tokens.max(1), p.name.as_ref().map(|n| format!(" {}", clean(n))).unwrap_or_default());
     }
     println!("\nabout {} tokens, estimated", short(c.tokens));

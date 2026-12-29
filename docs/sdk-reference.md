@@ -526,6 +526,22 @@ for p in session.context().get().await?.parts {
 
 Returns `ContextGetResult`: `parts`, `tokens`, `open`, `compact_at`, `last_call`.
 
+**`client.context.read`, `session.context.read`**: What the next request of a session would hold, part by part with its text. Needs `read_events`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `at`, integer, may be left out: The context as it was after this event, which is what a request made then held. Without it, the next request.
+- `seq`, integer, may be left out: Only this part, with its whole text. Without it, all parts, each with the beginning of its text.
+
+Returns `ContextReadResult`: `items`, `earlier`.
+
+**`client.context.set`, `session.context.set`**: Pin parts of a context, so that no summary replaces them, or leave them out. Needs `send_turns`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `seqs`, list of integer: The parts, by the events that brought them.
+- `state`, `ContextItemState`: What holds for them from now on. One of `normal`, `pinned`, `left_out`.
+
+Returns `ContextGetResult`: `parts`, `tokens`, `open`, `compact_at`, `last_call`.
+
 ## copies
 
 ```ts

@@ -130,6 +130,8 @@ pub fn about(method: &str) -> Option<&'static str> {
         "session/ask" => "Ask something on the side. The agent sees neither the question nor the answer.",
         "usage/get" => "Tokens and cost by day, folder, agent, model and purpose.",
         "context/get" => "What the next request of a session would hold, by size.",
+        "context/read" => "What the next request of a session would hold, part by part with its text.",
+        "context/set" => "Pin parts of a context, so that no summary replaces them, or leave them out.",
         "inbox/list" => "Sessions that wait for the user, failed or finished.",
         "inbox/seen" => "Say that the user has looked at sessions.",
         _ => return None,

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::content::{Message, StopReason, Usage};
 use crate::error::ErrorCode;
 use crate::flags::FlagState;
+use crate::methods::ContextItemState;
 use crate::tools::{FileChange, ToolOutcome, ToolSpec};
 use crate::types::{AfterUntrusted, Budgets, Effect, LeftOut, Mode, Origin, UntrustedSource, ParentRef, Provenance, SessionId};
 
@@ -616,6 +617,14 @@ pub enum EventKind {
         /// Last event the summary covers.
         through_seq: u64,
     },
+    /// The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on.
+    #[serde(rename = "context.changed")]
+    ContextChanged {
+        /// The events that brought the parts.
+        seqs: Vec<u64>,
+        /// What holds for them now.
+        state: ContextItemState,
+    },
     /// The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
     /// that names its files this comes before the change; for a command, a hook or a server's tool
     /// it comes after, with what turned out to have changed.
@@ -979,6 +988,7 @@ impl EventKind {
             EventKind::HookRequested { .. } => "hook.requested",
             EventKind::SkillLoaded { .. } => "skill.loaded",
             EventKind::ContextCompacted { .. } => "context.compacted",
+            EventKind::ContextChanged { .. } => "context.changed",
             EventKind::CheckpointCreated { .. } => "checkpoint.created",
             EventKind::CheckpointRestored { .. } => "checkpoint.restored",
             EventKind::WorkspaceConflict { .. } => "workspace.conflict",
@@ -1065,6 +1075,7 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "hook.requested",
     "skill.loaded",
     "context.compacted",
+    "context.changed",
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",

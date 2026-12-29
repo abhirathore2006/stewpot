@@ -54,7 +54,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use stewpot_protocol::{Mode, PluginInfo, PluginSetting, PluginSettingKind, Scope};
+use stewpot_protocol::{ContextItemState, Mode, PluginInfo, PluginSetting, PluginSettingKind, Scope};
 
 /// One pot for every agent.
 #[derive(Parser)]
@@ -172,10 +172,28 @@ enum Cmd {
     },
     /// Show what models were used for, and what it cost.
     Usage(usage::UsageArgs),
-    /// Show what fills the context of a session, by size.
+    /// Show what fills the context of a session, by size or part by part, and choose what stays in it.
     Context {
         /// Session ID.
         session: String,
+        /// List the parts, each with its number, size and beginning.
+        #[arg(long, conflicts_with_all = ["part", "pin", "leave_out", "restore"])]
+        parts: bool,
+        /// List them as they were at an earlier event of the session.
+        #[arg(long, value_name = "EVENT", requires = "parts")]
+        at: Option<u64>,
+        /// Show the whole text of one part.
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["pin", "leave_out", "restore"])]
+        part: Option<u64>,
+        /// Keep parts word for word when the conversation is summarised.
+        #[arg(long, value_name = "NUMBER", value_delimiter = ',')]
+        pin: Vec<u64>,
+        /// Do not give parts to the model any more.
+        #[arg(long, value_name = "NUMBER", value_delimiter = ',')]
+        leave_out: Vec<u64>,
+        /// Take back that parts are pinned or left out.
+        #[arg(long, value_name = "NUMBER", value_delimiter = ',')]
+        restore: Vec<u64>,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -965,7 +983,11 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         }
         Cmd::Inbox { seen, all_seen, json } => usage::inbox(&common, seen, all_seen, json).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Usage(a) => usage::usage(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
-        Cmd::Context { session, json } => usage::context(&common, &session, json).await.map(|_| std::process::ExitCode::SUCCESS),
+        Cmd::Context { session, parts, at, part, pin, leave_out, restore, json } => if parts || part.is_some() {
+            usage::context_parts(&common, &session, part, at, json).await
+        } else {
+            usage::context(&common, &session, [(pin, ContextItemState::Pinned), (leave_out, ContextItemState::LeftOut), (restore, ContextItemState::Normal)], json).await
+        }.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Review(a) => review::review(&common, a).await,
         Cmd::Btw { session, question } => run::btw(&common, session, question).await,
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,

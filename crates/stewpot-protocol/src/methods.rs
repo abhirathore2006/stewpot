@@ -3113,6 +3113,74 @@ pub struct ContextPart {
     pub count: u32,
 }
 
+/// `context/read` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextReadParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Only this part, with its whole text. Without it, all parts, each with the beginning of its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// The context as it was after this event, which is what a request made then held. Without it, the next request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+/// `context/read` result: what the next request to the model would hold, part by part. The descriptions of tools are not in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextReadResult {
+    /// The parts, in the order they are sent.
+    pub items: Vec<ContextItem>,
+    /// Older parts that are not listed, because there are too many.
+    #[serde(default)]
+    pub earlier: u64,
+}
+
+/// One part of a context, with its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextItem {
+    /// The event that brought it. Zero for the system prompt, and for what Stewpot adds to make the request whole.
+    pub seq: u64,
+    /// What it is. Of an answer with calls, the answer.
+    pub kind: ContextPartKind,
+    /// Which one, such as the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its text, as the model gets it. Of a part that is left out, what it would be.
+    pub text: String,
+    /// The text goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// Estimated tokens, also of pictures and thinking, which are not in the text.
+    pub tokens: u64,
+    /// Whether it is pinned or left out.
+    pub state: ContextItemState,
+}
+
+/// What the user decided about a part of a context.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextItemState {
+    /// Nothing.
+    #[default]
+    Normal,
+    /// It stays word for word when the conversation is summarised.
+    Pinned,
+    /// The model does not get it, only that something was left out.
+    LeftOut,
+}
+
+/// `context/set` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextSetParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// The parts, by the events that brought them.
+    pub seqs: Vec<u64>,
+    /// What holds for them from now on.
+    pub state: ContextItemState,
+}
+
 /// Kinds of parts of a context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -3305,6 +3373,8 @@ methods! {
     ExternalList = "external_agent/list", Some(Scope::ReadEvents), Empty => ExternalListResult;
     UsageGet = "usage/get", Some(Scope::ReadEvents), UsageGetParams => UsageGetResult;
     ContextGet = "context/get", Some(Scope::ReadEvents), SessionRef => ContextGetResult;
+    ContextRead = "context/read", Some(Scope::ReadEvents), ContextReadParams => ContextReadResult;
+    ContextSet = "context/set", Some(Scope::SendTurns), ContextSetParams => ContextGetResult;
     InboxList = "inbox/list", Some(Scope::ReadEvents), Empty => InboxListResult;
     InboxSeen = "inbox/seen", Some(Scope::SendTurns), InboxSeenParams => Empty;
     PanelList = "panel/list", Some(Scope::ReadEvents), PanelListParams => PanelListResult;

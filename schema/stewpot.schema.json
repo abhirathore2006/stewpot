@@ -2764,6 +2764,74 @@
       ],
       "type": "object"
     },
+    "ContextItem": {
+      "description": "One part of a context, with its text.",
+      "properties": {
+        "cut": {
+          "description": "The text goes on.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContextPartKind",
+          "description": "What it is. Of an answer with calls, the answer."
+        },
+        "name": {
+          "description": "Which one, such as the tool.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "The event that brought it. Zero for the system prompt, and for what Stewpot adds to make the request whole.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ContextItemState",
+          "description": "Whether it is pinned or left out."
+        },
+        "text": {
+          "description": "Its text, as the model gets it. Of a part that is left out, what it would be.",
+          "type": "string"
+        },
+        "tokens": {
+          "description": "Estimated tokens, also of pictures and thinking, which are not in the text.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "kind",
+        "text",
+        "tokens",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ContextItemState": {
+      "description": "What the user decided about a part of a context.",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "Nothing.",
+          "type": "string"
+        },
+        {
+          "const": "pinned",
+          "description": "It stays word for word when the conversation is summarised.",
+          "type": "string"
+        },
+        {
+          "const": "left_out",
+          "description": "The model does not get it, only that something was left out.",
+          "type": "string"
+        }
+      ]
+    },
     "ContextPart": {
       "description": "One part of a context.",
       "properties": {
@@ -2847,6 +2915,88 @@
           "type": "string"
         }
       ]
+    },
+    "ContextReadParams": {
+      "description": "`context/read` parameters.",
+      "properties": {
+        "at": {
+          "description": "The context as it was after this event, which is what a request made then held. Without it, the next request.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Only this part, with its whole text. Without it, all parts, each with the beginning of its text.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "ContextReadResult": {
+      "description": "`context/read` result: what the next request to the model would hold, part by part. The descriptions of tools are not in it.",
+      "properties": {
+        "earlier": {
+          "default": 0,
+          "description": "Older parts that are not listed, because there are too many.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "The parts, in the order they are sent.",
+          "items": {
+            "$ref": "#/$defs/ContextItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "ContextSetParams": {
+      "description": "`context/set` parameters.",
+      "properties": {
+        "seqs": {
+          "description": "The parts, by the events that brought them.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        },
+        "state": {
+          "$ref": "#/$defs/ContextItemState",
+          "description": "What holds for them from now on."
+        }
+      },
+      "required": [
+        "session_id",
+        "seqs",
+        "state"
+      ],
+      "type": "object"
     },
     "CopyApplyParams": {
       "description": "`copy/apply` parameters.",
@@ -4544,6 +4694,34 @@
             "after_tokens",
             "summary",
             "through_seq"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on.",
+          "properties": {
+            "seqs": {
+              "description": "The events that brought the parts.",
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "state": {
+              "$ref": "#/$defs/ContextItemState",
+              "description": "What holds for them now."
+            },
+            "type": {
+              "const": "context.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "seqs",
+            "state"
           ],
           "type": "object"
         },
@@ -14761,6 +14939,7 @@
     "hook.requested",
     "skill.loaded",
     "context.compacted",
+    "context.changed",
     "checkpoint.created",
     "checkpoint.restored",
     "workspace.conflict",
@@ -15376,6 +15555,28 @@
         "$ref": "#/$defs/ContextGetResult"
       },
       "scope": "read_events"
+    },
+    "context/read": {
+      "about": "What the next request of a session would hold, part by part with its text.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ContextReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ContextReadResult"
+      },
+      "scope": "read_events"
+    },
+    "context/set": {
+      "about": "Pin parts of a context, so that no summary replaces them, or leave them out.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ContextSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ContextGetResult"
+      },
+      "scope": "send_turns"
     },
     "copy/apply": {
       "about": "Bring the changes of a copy back into the folder, or only show what that would do.",

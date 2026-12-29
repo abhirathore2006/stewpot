@@ -68,6 +68,29 @@ function contextParts(c) {
     el('p', { class: 'small quiet' }, [`About ${tokens(c.tokens)}, estimated.`, c.last_call && `${tokens(c.last_call)} went in at the last call, as the provider counted.`, c.compact_at && `Earlier messages are summarised from about ${tokens(c.compact_at)} on.`, !c.open && 'The session is not open, so the descriptions of its tools are not in this.'].filter(Boolean).join(' '))];
 }
 
+/** The parts with their text. Each can be pinned, so that no summary replaces it, or left out. */
+async function contextDialog(id, changed) {
+  const list = el('ul', { class: 'list context-items' }), more = el('p', { class: 'small quiet' });
+  const STATE = { pinned: 'Pinned', left_out: 'Left out' }, CAN = ['messages', 'answers', 'results', 'files'];
+  const set = (i, state) => async () => { await call('context/set', { session_id: id, seqs: [i.seq], state }); await read(); changed(); };
+  const one = (i) => {
+    const text = el('p', { class: 'small clamp text' }, i.text), name = (PART_WORDS[i.kind] || (() => i.kind))(i.name || '');
+    const whole = async (e) => { const b = e.currentTarget; text.textContent = (await call('context/read', { session_id: id, seq: i.seq })).items.map((x) => x.text).join('\n'); text.classList.remove('clamp'); b?.remove(); };
+    return el('li', { class: 'entry' },
+      el('div', { class: 'wrap' }, el('p', null, name, el('span', { class: 'small quiet' }, ` ${tokens(i.tokens)}`), STATE[i.state] && el('strong', { class: 'small' }, ` ${STATE[i.state]}`)), i.text && text),
+      el('div', { class: 'row' }, i.cut && button('Show all', whole),
+        i.seq > 0 && CAN.includes(i.kind) && may('send_turns') && (i.state === 'normal' ? [button('Pin', set(i, 'pinned')), button('Leave out', set(i, 'left_out'))] : button(i.state === 'pinned' ? 'Unpin' : 'Take back', set(i, 'normal')))));
+  };
+  const read = async () => {
+    const r = await call('context/read', { session_id: id });
+    list.replaceChildren(...r.items.map(one));
+    more.textContent = r.earlier ? `${plural(r.earlier, 'older part')} not listed.` : '';
+  };
+  await read();
+  tell('What the model gets', el('p', { class: 'small quiet' }, 'In the order it is sent, from the next request on. What you pin stays word for word when earlier messages are summarised. What you leave out stays in the log. A summary that was already written can still mention it.'), more, list);
+  $('ask').classList.add('wide');
+}
+
 // ------------------------------------------------------------------ what ended while nobody looked
 let unseen = [];
 async function loadInbox() {

@@ -1175,6 +1175,114 @@ async fn a_model_that_is_full_goes_on_with_a_summary() {
     assert!((1000..16_000).contains(&at), "{at}");
 }
 
+/// The parts of a context whose text has these words, as `context/read` gives them.
+async fn part_with(h: &H, id: &str, words: &str) -> Value {
+    let all = h.call("context/read", json!({"session_id": id})).await.unwrap();
+    all["items"].as_array().unwrap().iter().find(|i| i["text"].as_str().unwrap().contains(words)).cloned().unwrap_or_else(|| panic!("{words}: {all}"))
+}
+
+/// CTX-1, CLD-58: what the model gets can be read part by part, and the user decides about each.
+#[tokio::test]
+async fn parts_of_a_context_are_read_and_left_out() {
+    let model = Scripted::new(vec![call("r", "core.read", json!({"path": "a.txt"})), Message::assistant_text("it is about plums"), Message::assistant_text("two"), Message::assistant_text("three")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"allow": [{"id": "r", "match": "tool", "tool": "core.read"}]})).await;
+    let ws = h.call("session/get", json!({"session_id": id})).await.unwrap()["workspace"].as_str().unwrap().to_string();
+    std::fs::write(std::path::Path::new(&ws).join("a.txt"), "PLUM ".repeat(400)).unwrap();
+    h.turn(&id, "read the file", None).await;
+    let result = part_with(&h, &id, "PLUM").await;
+    assert_eq!((&result["kind"], &result["name"], &result["state"], &result["cut"]), (&json!("results"), &json!("core.read"), &json!("normal"), &json!(true)));
+    assert_eq!(result["text"].as_str().unwrap().chars().count(), 500);
+    let seq = result["seq"].as_u64().unwrap();
+    let whole = h.call("context/read", json!({"session_id": id, "seq": seq})).await.unwrap();
+    assert!(whole["items"].as_array().unwrap().len() == 1 && whole["items"][0]["text"].as_str().unwrap().matches("PLUM").count() == 400);
+    let system = h.call("context/read", json!({"session_id": id})).await.unwrap()["items"][0].clone();
+    assert_eq!((&system["seq"], &system["kind"]), (&json!(0), &json!("system")));
+
+    let set = |seqs: Value, state: &str| json!({"session_id": id, "seqs": seqs, "state": state});
+    let before = h.call("context/get", json!({"session_id": id})).await.unwrap()["tokens"].as_u64().unwrap();
+    let said = part_with(&h, &id, "read the file").await["seq"].clone();
+    let after = h.call("context/set", set(json!([seq, said]), "left_out")).await.unwrap()["tokens"].as_u64().unwrap();
+    assert!(after + 400 < before, "{before} {after}");
+    h.turn(&id, "go on", None).await;
+    let sent = json!(model.seen.lock().unwrap().last().unwrap().messages).to_string();
+    // The call keeps a result, without which providers refuse the request.
+    assert!(!sent.contains("PLUM") && !sent.contains("read the file") && sent.contains("left this out") && sent.contains("tool_result") && sent.contains("about plums"), "{sent}");
+    // It is still shown, so that it can be taken back.
+    assert_eq!(part_with(&h, &id, "PLUM").await["state"], "left_out");
+    h.call("context/set", set(json!([seq, said]), "normal")).await.unwrap();
+    h.turn(&id, "go on", None).await;
+    let sent = json!(model.seen.lock().unwrap().last().unwrap().messages).to_string();
+    assert!(sent.contains("PLUM") && sent.contains("read the file"));
+
+    for (seqs, why) in [(json!([]), "name 1 to"), (json!([0]), "no message"), (json!([1]), "no message"), (json!([9999]), "no message")] {
+        let e = h.call("context/set", set(seqs, "left_out")).await.unwrap_err();
+        assert!(e.message.contains(why), "{}", e.message);
+    }
+    assert!(h.call("context/read", json!({"session_id": id, "seq": 9999})).await.is_err());
+    let only = part_with(&h, &id, "a.txt").await;
+    assert_eq!(only["kind"], "calls");
+    let e = h.call("context/set", set(json!([only["seq"]]), "left_out")).await.unwrap_err();
+    assert!(e.message.contains("choose the results"), "{}", e.message);
+}
+
+/// An answer that is left out keeps its calls, and one with words only leaves a note: no provider takes an empty message.
+#[tokio::test]
+async fn an_answer_that_is_left_out_keeps_its_calls() {
+    let mut first = call("r", "core.read", json!({"path": "none.txt"}));
+    first.content.insert(0, ContentBlock::text("WORDS before"));
+    let model = Scripted::new(vec![first, Message::assistant_text("LAST words"), Message::assistant_text("ok")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"allow": [{"id": "r", "match": "tool", "tool": "core.read"}]})).await;
+    h.turn(&id, "go", None).await;
+    let seqs = json!([part_with(&h, &id, "WORDS before").await["seq"], part_with(&h, &id, "LAST words").await["seq"]]);
+    h.call("context/set", json!({"session_id": id, "seqs": seqs, "state": "left_out"})).await.unwrap();
+    h.turn(&id, "go on", None).await;
+    let sent = model.seen.lock().unwrap().last().unwrap().messages.clone();
+    let text = json!(sent).to_string();
+    assert!(!text.contains("WORDS") && !text.contains("LAST words") && text.contains("none.txt"), "{text}");
+    assert!(sent.iter().all(|m| !m.content.is_empty()));
+}
+
+/// What is pinned stays word for word after every summary, and what is left out is not in the summary either.
+#[tokio::test]
+async fn what_is_pinned_outlives_every_summary() {
+    let long = |w: &str| Message::assistant_text(format!("{w} {}", "x".repeat(40_000)));
+    let model = Scripted::new(vec![Message::assistant_text("PINNED answer"), long("one"), Message::assistant_text("SUM 1"), long("two"), Message::assistant_text("SUM 2"), Message::assistant_text("end")]);
+    let mut h = harness(model.clone());
+    std::fs::create_dir_all(h._dir.path().join("data")).unwrap();
+    std::fs::write(h._dir.path().join("data/config.toml"), "compact_at = 9000\n").unwrap();
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.turn(&id, "FORGET this", None).await;
+    let (pin, out) = (part_with(&h, &id, "PINNED").await["seq"].clone(), part_with(&h, &id, "FORGET").await["seq"].clone());
+    h.call("context/set", json!({"session_id": id, "seqs": [pin], "state": "pinned"})).await.unwrap();
+    h.call("context/set", json!({"session_id": id, "seqs": [out], "state": "left_out"})).await.unwrap();
+    h.turn(&id, "a", None).await;
+    let big = part_with(&h, &id, "one xxx").await["seq"].clone();
+    // Too much of it would be summarised again and again.
+    let e = h.call("context/set", json!({"session_id": id, "seqs": [big], "state": "pinned"})).await.unwrap_err();
+    assert!(e.message.contains("a quarter"), "{}", e.message);
+    let mut summaries = 0;
+    for t in ["b", "c"] {
+        let events = h.turn(&id, t, None).await;
+        summaries += kinds(&events).iter().filter(|k| **k == "context.compacted").count();
+        let sent = json!(model.seen.lock().unwrap().last().unwrap().messages).to_string();
+        assert!(sent.contains("PINNED answer") && sent.contains("word for word") && !sent.contains("FORGET"), "{sent}");
+    }
+    assert_eq!(summaries, 2);
+    assert_eq!(part_with(&h, &id, "PINNED").await["state"], "pinned");
+    let e = h.call("context/set", json!({"session_id": id, "seqs": [big], "state": "left_out"})).await.unwrap_err();
+    assert!(e.message.contains("only the summary"), "{}", e.message);
+    // How it was before the first summary, and before anything was chosen.
+    let then = h.call("context/read", json!({"session_id": id, "at": big})).await.unwrap().to_string();
+    assert!(then.contains("one xxx") && then.contains("PINNED") && !then.contains("SUM"), "{then}");
+    let first = h.call("context/read", json!({"session_id": id, "at": pin})).await.unwrap().to_string();
+    assert!(first.contains("FORGET") && !first.contains("left_out") && !first.contains("one xxx"), "{first}");
+    // Taken back, the next request is without it.
+    h.call("context/set", json!({"session_id": id, "seqs": [pin], "state": "normal"})).await.unwrap();
+    assert!(!h.call("context/read", json!({"session_id": id})).await.unwrap().to_string().contains("PINNED"));
+}
+
 /// Where not even the instructions fit, it says so, and does not try for ever.
 #[tokio::test]
 async fn a_model_without_room_for_anything_ends_the_turn() {
