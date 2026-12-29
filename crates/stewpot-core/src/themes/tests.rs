@@ -69,7 +69,11 @@ fn what_is_left_out_comes_from_the_base() {
     // What has no role of its own follows one: here the side, which is no longer that of the base.
     assert_ne!(r.page["side-on"], format!("#{:06x}", sheet().of("dark", ThemeVision::Default)["side-on"]));
     assert_eq!(t.terminal()[..2], [dark["warning"], dark["success"]]);
-    assert_eq!((t.terminal()[6], t.terminal()[9]), (0x332c48, 0xece7f5));
+    assert_eq!((t.terminal()[6], t.terminal()[10]), (0x332c48, 0xece7f5));
+    // The brand is the main button of the theme, unless that cannot be read as text.
+    assert_eq!(t.terminal()[9], 0xc9b6ff);
+    let faint = parse(&DUSK.replace("accent = \"#c9b6ff\"\non_accent = \"#1e1a2b\"", "accent = \"#7a68b5\"\non_accent = \"#ffffff\"")).unwrap();
+    assert_eq!(faint.terminal()[9], faint.terminal()[0]);
 }
 
 #[test]
@@ -181,6 +185,15 @@ fn color_vision_stays_above_a_theme() {
     let t = parse(grey).unwrap();
     assert!(t.info.visions.contains(&ThemeVision::Default) && !t.info.visions.contains(&ThemeVision::BlueYellow), "{:?}", t.info.visions);
     assert!(!t.problems(ThemeVision::BlueYellow).is_empty());
+}
+
+/// The setting decides about states only: the buttons of a theme stay as they are.
+#[test]
+fn buttons_of_a_theme_stay_with_every_setting() {
+    let t = parse(DUSK).unwrap();
+    for (v, _) in VISIONS {
+        assert_eq!((t.page(v)["strong"], t.page(v)["side-button"]), (0xc9b6ff, t.colors()["on_side"]), "{v:?}");
+    }
 }
 
 /// The colors for who sees fewer of them are made for the dark side of the built-in themes.

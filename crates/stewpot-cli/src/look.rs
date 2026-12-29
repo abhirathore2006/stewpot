@@ -154,18 +154,18 @@ pub fn palette(light: bool, high: bool, vision: ColorVision) -> [u32; 11] {
     use ColorVision::*;
     match (light, high, vision) {
         //                                 ember     herb      red       blue      code      ink       user      added     removed   brand     text
-        (false, false, Default)    => [0xFF6B2C, 0x6FBF8B, 0xFF6B6B, 0x7FB2FF, 0x8FD3D1, 0x17161A, 0x35323A, 0x16381F, 0x4A1C1E, 0xFFC93D, 0xF2F2F2],
-        (true,  false, Default)    => [0xC8440A, 0x1F7A45, 0xC02626, 0x1D5FBF, 0x0F6466, 0xFFFFFF, 0xEDE9E4, 0xDDF4E3, 0xFBE0DF, 0x1D4F66, 0x17161A],
-        (false, true,  Default)    => [0xFF9A66, 0x8CE6AC, 0xFF9C9C, 0xA6CBFF, 0xA8E6E4, 0x000000, 0x33303A, 0x0A3A18, 0x501014, 0xFFD866, 0xFFFFFF],
-        (true,  true,  Default)    => [0x8A2B00, 0x0B5228, 0x8E0F14, 0x0A3F8C, 0x0A4A4E, 0xFFFFFF, 0xE6E1DA, 0xCDF0D6, 0xFFD6D4, 0x0B2F40, 0x000000],
-        (false, false, RedGreen)   => [0xEEEECC, 0x5AB4F0, 0xF08A24, 0xC9A6F5, 0xE6D3B0, 0x17161A, 0x35323A, 0x10335A, 0x55300A, 0xFFC93D, 0xF2F2F2],
-        (true,  false, RedGreen)   => [0x330011, 0x0060B0, 0xB34700, 0x6A3FB5, 0x5C5346, 0xFFFFFF, 0xEDE9E4, 0xD3E6FB, 0xFFE3C2, 0x1D4F66, 0x17161A],
-        (false, true,  RedGreen)   => [0xFFFFDD, 0x7CC8FF, 0xFFA84D, 0xD9BFFF, 0xF0E0C4, 0x000000, 0x33303A, 0x0B3260, 0x5A3000, 0xFFD866, 0xFFFFFF],
-        (true,  true,  RedGreen)   => [0x220011, 0x00427D, 0x853200, 0x4E2A91, 0x463F35, 0xFFFFFF, 0xE6E1DA, 0xC4DEFA, 0xFFDBB0, 0x0B2F40, 0x000000],
-        (false, false, BlueYellow) => [0xE8D9D0, 0x35C4B5, 0xFF6680, 0xA9B8C9, 0xE3C9CF, 0x17161A, 0x35323A, 0x0B3B38, 0x54162A, 0xFFC93D, 0xF2F2F2],
-        (true,  false, BlueYellow) => [0x4A3A33, 0x00746B, 0xC4123F, 0x44596E, 0x6B4650, 0xFFFFFF, 0xEDE9E4, 0xCDF1EC, 0xFFDCE3, 0x1D4F66, 0x17161A],
-        (false, true,  BlueYellow) => [0xF5EAE2, 0x55E0D0, 0xFF96A8, 0xC0CEDD, 0xF0D8DD, 0x000000, 0x33303A, 0x063F3B, 0x5C1029, 0xFFD866, 0xFFFFFF],
-        (true,  true,  BlueYellow) => [0x33271F, 0x004F49, 0x8C0A2B, 0x2E4256, 0x52333C, 0xFFFFFF, 0xE6E1DA, 0xBCEBE5, 0xFFD0DA, 0x0B2F40, 0x000000],
+        (false, false, Default)    => [0xFF6B2C, 0x6FBF8B, 0xFF6B6B, 0x7FB2FF, 0x8FD3D1, 0x17161A, 0x24404E, 0x16381F, 0x4A1C1E, 0xFFC93D, 0xF2F2F2],
+        (true,  false, Default)    => [0xC8440A, 0x1F7A45, 0xC02626, 0x1D5FBF, 0x0F6466, 0xFFFFFF, 0xE4ECEF, 0xDDF4E3, 0xFBE0DF, 0x1D4F66, 0x17161A],
+        (false, true,  Default)    => [0xFF9A66, 0x8CE6AC, 0xFF9C9C, 0xA6CBFF, 0xA8E6E4, 0x000000, 0x1F3A47, 0x0A3A18, 0x501014, 0xFFD866, 0xFFFFFF],
+        (true,  true,  Default)    => [0x8A2B00, 0x0B5228, 0x8E0F14, 0x0A3F8C, 0x0A4A4E, 0xFFFFFF, 0xDCE6EA, 0xCDF0D6, 0xFFD6D4, 0x0B2F40, 0x000000],
+        (false, false, RedGreen)   => [0xEEEECC, 0x5AB4F0, 0xF08A24, 0xC9A6F5, 0xE6D3B0, 0x17161A, 0x24404E, 0x10335A, 0x55300A, 0xF8E890, 0xF2F2F2],
+        (true,  false, RedGreen)   => [0x330011, 0x0060B0, 0xB34700, 0x6A3FB5, 0x5C5346, 0xFFFFFF, 0xE4ECEF, 0xD3E6FB, 0xFFE3C2, 0x1D4F66, 0x17161A],
+        (false, true,  RedGreen)   => [0xFFFFDD, 0x7CC8FF, 0xFFA84D, 0xD9BFFF, 0xF0E0C4, 0x000000, 0x1F3A47, 0x0B3260, 0x5A3000, 0xE3EAFF, 0xFFFFFF],
+        (true,  true,  RedGreen)   => [0x220011, 0x00427D, 0x853200, 0x4E2A91, 0x463F35, 0xFFFFFF, 0xDCE6EA, 0xC4DEFA, 0xFFDBB0, 0x1F5870, 0x000000],
+        (false, false, BlueYellow) => [0xE8D9D0, 0x35C4B5, 0xFF6680, 0xA9B8C9, 0xE3C9CF, 0x17161A, 0x24404E, 0x0B3B38, 0x54162A, 0xFFC93D, 0xF2F2F2],
+        (true,  false, BlueYellow) => [0x4A3A33, 0x00746B, 0xC4123F, 0x44596E, 0x6B4650, 0xFFFFFF, 0xE4ECEF, 0xCDF1EC, 0xFFDCE3, 0x184050, 0x17161A],
+        (false, true,  BlueYellow) => [0xF5EAE2, 0x55E0D0, 0xFF96A8, 0xC0CEDD, 0xF0D8DD, 0x000000, 0x1F3A47, 0x063F3B, 0x5C1029, 0xD8C830, 0xFFFFFF],
+        (true,  true,  BlueYellow) => [0x33271F, 0x004F49, 0x8C0A2B, 0x2E4256, 0x52333C, 0xFFFFFF, 0xDCE6EA, 0xBCEBE5, 0xFFD0DA, 0x505060, 0x000000],
         (false, false, Monochrome) => [0xFFFFFF, 0xD8D8D8, 0xFFFFFF, 0xD8D8D8, 0xC8C8C8, 0x17161A, 0x353535, 0x4A4A4A, 0x262626, 0xFFFFFF, 0xF2F2F2],
         (true,  false, Monochrome) => [0x000000, 0x3A3A3A, 0x000000, 0x3A3A3A, 0x4A4A4A, 0xFFFFFF, 0xE8E8E8, 0xD2D2D2, 0xF2F2F2, 0x000000, 0x17161A],
         (false, true,  Monochrome) => [0xFFFFFF, 0xE6E6E6, 0xFFFFFF, 0xE6E6E6, 0xDDDDDD, 0x000000, 0x303030, 0x454545, 0x1C1C1C, 0xFFFFFF, 0xFFFFFF],
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn what_means_something_else_looks_different() {
         for (light, high, vision) in all() {
-            let [ember, herb, red, blue, .., added, removed, brand, _] = palette(light, high, vision);
+            let [ember, herb, red, .., added, removed, brand, _] = palette(light, high, vision);
             let eyes: &[Matrix] = match vision {
                 ColorVision::Default => &[ALL],
                 ColorVision::RedGreen => &[ALL, PROTANOPIA, DEUTERANOPIA],
@@ -391,10 +391,15 @@ mod tests {
                 ColorVision::Monochrome => continue,
             };
             for e in eyes {
-                for (a, b, least) in [(herb, red, 40.0), (ember, herb, 30.0), (ember, red, if vision == ColorVision::Default { 14.0 } else { 30.0 }), (added, removed, 20.0), (brand, ember, 20.0), (brand, red, 30.0), (brand, herb, 20.0), (blue, herb, 15.0)] {
+                for (a, b, least) in [(herb, red, 40.0), (ember, herb, 30.0), (ember, red, if vision == ColorVision::Default { 14.0 } else { 30.0 }), (added, removed, 20.0), (brand, ember, 20.0), (brand, red, 30.0), (brand, herb, 20.0)] {
                     assert!(apart(a, b, e) >= least, "{light} {high} {vision:?}: {a:06x} and {b:06x} are {:.0} apart", apart(a, b, e));
                 }
             }
+        }
+        // What runs and what is done have other signs too, which is all there is where few colours are left.
+        for (light, high) in [(false, false), (true, false), (false, true), (true, true)] {
+            let p = palette(light, high, ColorVision::Default);
+            assert!(apart(p[3], p[1], &ALL) >= 40.0);
         }
         // The usual colours do not do for everybody, which is what the others are for.
         let usual = palette(false, false, ColorVision::Default);

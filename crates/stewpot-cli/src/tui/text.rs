@@ -82,7 +82,7 @@ pub struct Theme {
     pub high: bool,
     pub vision: ColorVision,
     /// Those of the user's own theme, in the order of [`palette`].
-    pub own: Option<[u32; 10]>,
+    pub own: Option<[u32; 11]>,
 }
 
 impl Theme {
