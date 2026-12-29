@@ -218,7 +218,18 @@ async fn rejected_permission_fails_the_tool_call() {
     assert_eq!(resp["result"]["stopReason"], "end_turn");
     let ups = updates(&notes);
     let failed = ups.iter().find(|u| u["sessionUpdate"] == "tool_call_update" && u["status"] == "failed").expect("failed update");
-    assert!(!failed.to_string().contains("hello stewpot"));
+    assert!(!failed.to_string().contains("hello stewpot") && failed.to_string().contains("rejected by the user"), "{failed}");
+}
+
+/// An editor that cannot ask is not a user who said no.
+#[tokio::test]
+async fn a_permission_that_nobody_gave_is_not_a_no_of_the_user() {
+    let mut ed = start(Scripted::new(vec![call("c1", "core.read", json!({"path": "README.md"})), Message::assistant_text("ok")]), true);
+    let sid = ed.init_and_new().await;
+    let gone = |m: &Value| (m["method"] == "session/request_permission").then(|| json!({"outcome": {"outcome": "cancelled"}}));
+    let (_, notes) = ed.request("session/prompt", json!({"sessionId": sid, "prompt": [{"type": "text", "text": "read"}]}), gone, |_| vec![]).await;
+    let all = json!(updates(&notes)).to_string();
+    assert!(all.contains("nobody answered") && !all.contains("rejected by the user"), "{all}");
 }
 
 #[tokio::test]

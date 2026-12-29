@@ -131,7 +131,7 @@ fn approving_shows_everything_and_ignores_stray_typing() {
     let now = Instant::now();
     assert_eq!(a.key(Key::Char('y'), now), None);
     assert_eq!(a.key(Key::Enter, now + Duration::from_millis(300)), None);
-    let yes = Action::Approve { session: "main".into(), request: "r-main".into(), decision: "allow_once" };
+    let yes = Action::Approve { session: "main".into(), request: "r-main".into(), decision: "allow_once", reason: None };
     assert_eq!(a.key(Key::Char('y'), later()), Some(yes));
 
     // Too tall for the panel: printed whole first.
@@ -143,6 +143,33 @@ fn approving_shows_everything_and_ignores_stray_typing() {
     assert!(!done(&mut a).contains("echo"), "printed once");
     // No needs no waiting.
     assert!(matches!(a.key(Key::Esc, Instant::now()), Some(Action::Approve { decision: "reject", .. })));
+}
+
+#[test]
+fn a_no_can_say_why() {
+    let mut a = app();
+    a.event(&approval("main", "core.shell", json!({"command": "make"})), true);
+    // Someone was typing when the question appeared.
+    assert_eq!(a.key(Key::Char('w'), Instant::now()), None);
+    assert!(!live(&a).contains("Why not"));
+    let t = later();
+    let write = |a: &mut App, words: &str| words.chars().for_each(|c| assert_eq!(a.key(Key::Char(c), t), None));
+    write(&mut a, "w");
+    assert!(live(&a).contains("Why not"));
+    write(&mut a, "yes");
+    assert_eq!(a.key(Key::Esc, t), None);
+    assert!(live(&a).contains("No, and say why"));
+    // Back from it, a key is for the choices again, and not at once.
+    assert_eq!(a.key(Key::Char('y'), t), None);
+    let t = t + Duration::from_secs(5);
+    assert_eq!(a.key(Key::Char('w'), t), None);
+    a.paste("use ninja");
+    write(&mut a, "!");
+    assert!(live(&a).contains("❯ use ninja!"));
+    assert_eq!(a.key(Key::Enter, t), Some(Action::Approve { session: "main".into(), request: "r-main".into(), decision: "reject", reason: Some("use ninja!".into()) }));
+    // It did not arrive, so it is there to be sent again.
+    a.delivered(false);
+    assert!(live(&a).contains("❯ use ninja!"));
 }
 
 #[test]

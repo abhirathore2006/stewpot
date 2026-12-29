@@ -1406,6 +1406,7 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
         all.extend(found.into_iter().map(|h| (eco, h)));
         not.extend(skipped);
     }
+    let found: Vec<_> = all.iter().map(|(_, h)| h.clone()).collect();
     let (ids, everything, on) = match cmd.unwrap_or(HooksCmd::List) {
         HooksCmd::List => (vec![], false, None),
         HooksCmd::Approve { ids, all } => (ids, all, Some(true)),
@@ -1416,7 +1417,6 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
             anyhow::bail!("{} is not trusted; run `stewpot trust` in it first", ws.display());
         }
         let chosen = chosen("hook", &ids, everything, all.iter().map(|(_, h)| h.id.clone()).collect())?;
-        let found: Vec<_> = all.iter().map(|(_, h)| h.clone()).collect();
         all.retain(|(_, h)| chosen.contains(&h.id));
         let engine = setup::engine_for_changes(cfg)?;
         engine.hooks_approve(&all.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>(), &found, on).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1424,7 +1424,7 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
         not.clear();
     }
     let approved = approvals.list();
-    let changed = approvals.changed(&all.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>());
+    let changed = approvals.changed(&found);
     if all.is_empty() && not.is_empty() {
         println!("no hooks of Claude Code, Codex or Cursor found for {}", ws.display());
     }

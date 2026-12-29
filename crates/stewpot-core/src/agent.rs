@@ -1908,6 +1908,16 @@ fn said_no(a: &ApprovalAnswer) -> Option<String> {
     }
 }
 
+/// Why something that was asked for does not happen. `None` when it was allowed.
+pub(crate) fn refusal(said: &Result<Option<ApprovalAnswer>, Postponed>) -> Option<String> {
+    match said {
+        Ok(Some(a)) if a.decision != ApprovalDecision::Reject => None,
+        Ok(Some(a)) => Some(said_no(a).unwrap_or_else(|| "rejected by the user".into())),
+        Ok(None) => Some("nobody answered".into()),
+        Err(Postponed) => Some("Stewpot stopped before anybody answered".into()),
+    }
+}
+
 /// The service stopped before anyone answered.
 pub(crate) struct Postponed;
 

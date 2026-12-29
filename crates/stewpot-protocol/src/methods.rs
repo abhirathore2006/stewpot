@@ -191,7 +191,7 @@ pub struct InitializeResult {
 pub enum ConfigSource {
     /// The user's config file.
     User,
-    /// Only what restricts in the computer's and the user's config files: their deny rules, and
+    /// Only what restricts in the computer's and the user's config files: their deny rules, the user's budgets, and
     /// having every call reviewed. For sessions nobody asked to load the rest into.
     UserLimits,
     /// The workspace's `.stewpot/` config, subject to project trust.

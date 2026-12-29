@@ -1128,6 +1128,14 @@ fn hooks_of_a_project_are_approved_by_hand() {
     // Approved again it counts, and one that lost its approval by hand is not a changed one.
     assert!(text(&["hooks", "approve", "--all"]).0 && run().contains("blocked by the hook"));
     assert!(text(&["hooks", "revoke", "--all"]).0 && text(&["hooks"]).1.contains("(not approved)"));
+    // Taking back a changed one ends what it was before, too.
+    assert!(text(&["hooks", "approve", "--all"]).0);
+    std::fs::write(ws.join(".claude/settings.json"), hooks.to_string()).unwrap();
+    assert!(text(&["hooks", "approve", "--all"]).0);
+    std::fs::write(ws.join(".claude/settings.json"), hooks.to_string().replace("exit 2", "exit 0")).unwrap();
+    assert!(text(&["hooks", "revoke", "--all"]).1.contains("(not approved)"));
+    std::fs::write(ws.join(".claude/settings.json"), hooks.to_string()).unwrap();
+    assert!(text(&["hooks"]).1.contains("(not approved)"));
 }
 
 /// XH-11: Cursor's hooks, in its own words: one refuses a command, one has the agent go on, twice at most.

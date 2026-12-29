@@ -1274,7 +1274,7 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
     let said = match give {
         Give::Comments(text) => {
             let sent = c.call("review/send", json!({"session_id": id, "text": text})).await?;
-            format!("sent {} comments", sent["sent"].as_array().map_or(0, Vec::len))
+            match sent["sent"].as_array().map_or(0, Vec::len) { 1 => "sent 1 comment".into(), n => format!("sent {n} comments") }
         }
         Give::Checks(text) => {
             let Backend::Local(engine, client) = &c.backend else { bail!("{}", crate::review::NOT_HERE) };

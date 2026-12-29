@@ -370,7 +370,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-6 | Built | `skills::discovery_precedence_dedupe_and_extras`, `import::rules_files_keep_fields_that_stewpot_does_not_use` |
 | XH-7 | Built | `aside::rules_for_some_files_are_given_when_the_agent_comes_to_one`, `path_rules::each_harness_reads_patterns_in_its_own_way` |
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
-| XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
+| XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`, `import::what_was_approved_is_known_by_its_place`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
 | XH-10 | Built | `import::claude_patterns`, `invariants::imported_config_cannot_add_allow_rules` |
 | XH-11 | Built | Claude Code and Codex: `import::reads_the_shared_hook_format`. Cursor: `cli::hooks_of_cursor_are_translated`, `cursor_hooks::a_hook_gets_the_calls_it_is_for_in_cursors_words`, `cursor_hooks::answers_are_read_as_cursor_means_them`, `cursor_hooks::what_cannot_be_translated_is_reported` |
 | XH-12 | Built | `ecosystem::skills_respect_trust_imports_and_flags`, `import::imports_claude_files_read_only` |
@@ -465,7 +465,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-4 | Built | `longrun::schedule_crud_and_run_now` for new sessions, `untrusted::a_schedule_is_never_less_strict_than_what_made_it` for a named one |
 | SCH-5 | Built | `longrun::schedule_crud_and_run_now` |
 | SCH-6 | Built | `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it` |
-| SCH-7 | Built | `longrun::a_run_of_a_schedule_stops_at_its_own_limit`, `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules` |
+| SCH-7 | Built | `longrun::a_run_of_a_schedule_stops_at_its_own_limit`, `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`, `config::the_users_limits_come_without_anything_that_loosens` |
 | SCH-8 | Built | `longrun::schedules_need_the_service` |
 | SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notification_an_hour` |
 | TMR-1 | Built | Every tool has one: `sandbox::timeout_kills_tree`. A call can ask for another, up to the configured longest: `command-limits::only_the_user_raises_a_limit`, `agent::a_command_gets_the_time_it_asks_for`, `engine::a_slow_tool_gets_the_time_a_call_asks_for` |

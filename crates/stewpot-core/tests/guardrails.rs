@@ -171,7 +171,7 @@ impl H {
             let e = n.params.get("event").cloned().unwrap_or(n.params);
             let done = e["type"] == "turn.finished";
             if e["type"] == "approval.requested" {
-                self.call("approval/respond", json!({"session_id": id, "request_id": e["request_id"], "decision": decision})).await.unwrap();
+                self.call("approval/respond", json!({"session_id": id, "request_id": e["request_id"], "decision": decision, "unanswered": decision == "reject"})).await.unwrap();
             }
             all.push(e);
             if done {
@@ -252,6 +252,7 @@ async fn a_request_is_refused_hidden_or_asked_about() {
         let e = h.answered(&id, "tell me of Blue Heron", vec![], answer).await;
         assert_eq!(asked(&e).len(), 1);
         assert_eq!((h.sent().contains("Blue Heron"), end(&e).0 == "end_turn"), (runs, runs), "{answer}");
+        assert_eq!(serde_json::to_string(&e).unwrap().contains("it was not let through: nobody answered"), !runs, "{e:?}");
     }
 
     let mut h = harness(&rule("names", "request", "report", HERON));

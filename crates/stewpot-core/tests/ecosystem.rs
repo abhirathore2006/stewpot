@@ -1131,7 +1131,7 @@ mod shared_hooks {
         skill(&h.ws.join(".agents/skills"), "shared", "Shared skill", "s");
         let ws = stewpot_core::paths::normalize(&h.ws);
         Trust::new(&h.data).trust(&h.ws).unwrap();
-        h.engine.hooks_approve(&stewpot_core::import::find_hooks("claude", &ws, &h.home).0, &[], true).unwrap();
+        h.engine.hooks_approve(&stewpot_core::import::find_hooks("claude", &ws, &h.home).0, &stewpot_core::import::find_hooks("claude", &ws, &h.home).0, true).unwrap();
         let servers = stewpot_core::import::find_servers("claude", &ws, &h.home).0;
         h.engine.servers_approve(&servers[..1], true).unwrap();
         let sources: Vec<Value> = [json!({"kind": "user"}), json!({"kind": "project"})].into_iter().chain(["agents", "claude", "codex", "cursor"].map(|e| json!({"kind": "import", "ecosystem": e}))).collect();

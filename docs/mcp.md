@@ -70,8 +70,8 @@ can be known, and which lines to write to allow it. They work from the next sess
 - Folders with keys, such as `~/.ssh` and `~/.aws`, open only when you name them or something in them. What your own `deny` rules
   close, and Stewpot's own folder, stay closed.
 - A server may use as much memory and as many processes as [one command](../README.md#what-one-command-may-use). It can run for days,
-  so its processor time counts for each call: from the start of the oldest call that it works on, or else of the last one, it may use
-  what one command may. Its start counts like a call. Each call also has its own time limit. When it ends, for whatever reason, everything it
+  so its processor time counts for each request: from the start of the oldest one that it works on, or else of the last one, it may use
+  what one command may. Its start counts too. Each call also has its own time limit. When it ends, for whatever reason, everything it
   started is ended as well.
 
 **Servers from elsewhere.** A project or a plugin cannot give its server more: a project's setting is left out, and the session says

@@ -312,12 +312,14 @@ pub struct FoundHook {
     pub file: PathBuf,
     /// Hash of the project, the declaration and the files it runs. Any change gives another one.
     pub id: String,
+    /// The project it was looked for in: an approval of one of the user's own is for one project too.
+    workspace: PathBuf,
 }
 
 impl FoundHook {
-    /// The file, the event and what it is for: what stays when somebody changes what it runs.
+    /// The project, the file, the event and what it is for: what stays when somebody changes what it runs.
     fn place(&self) -> String {
-        format!("{} {} {}", self.file.display(), self.def.event, self.def.matcher.as_deref().unwrap_or("*"))
+        json!([self.workspace, self.file, self.def.event, self.def.matcher]).to_string()
     }
 }
 
@@ -345,7 +347,7 @@ impl Approvals {
     /// Of the hooks that were found, those that take the place of an approved one which is not there any more.
     pub fn changed(&self, found: &[FoundHook]) -> BTreeSet<String> {
         let approved = self.list();
-        let gone: BTreeSet<String> = self.places().into_iter().filter(|(id, _)| approved.contains(id) && found.iter().all(|h| h.id != *id)).map(|(_, p)| p).collect();
+        let gone: BTreeSet<String> = self.gone(found).into_values().collect();
         found.iter().filter(|h| !approved.contains(&h.id) && gone.contains(&h.place())).map(|h| h.id.clone()).collect()
     }
 
@@ -353,14 +355,35 @@ impl Approvals {
         std::fs::read_to_string(&self.places).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
-    /// Remember where approved hooks stand. The ones that they replace are over, and so are those that are not approved
-    /// any more. `found` are all that are there now.
-    pub(crate) fn stand(&self, hooks: &[FoundHook], found: &[FoundHook]) -> std::io::Result<()> {
-        let (approved, mut all) = (self.list(), self.places());
-        let decided: BTreeSet<String> = hooks.iter().map(FoundHook::place).collect();
-        all.retain(|id, p| approved.contains(id) && (!decided.contains(p) || found.iter().any(|h| h.id == *id)));
-        all.extend(hooks.iter().filter(|h| approved.contains(&h.id)).map(|h| (h.id.clone(), h.place())));
-        let tmp = self.places.with_extension("json.tmp");
+    /// The approved ones that are not there any more, and where they stood.
+    fn gone(&self, found: &[FoundHook]) -> BTreeMap<String, String> {
+        let approved = self.list();
+        self.places().into_iter().filter(|(id, _)| approved.contains(id) && found.iter().all(|h| h.id != *id)).collect()
+    }
+
+    /// Those of [`Self::gone`] that stood where one of `hooks` does. Without them, nothing brings them back.
+    pub(crate) fn before(&self, hooks: &[FoundHook], found: &[FoundHook]) -> Vec<String> {
+        self.gone(found).into_iter().filter(|(_, p)| hooks.iter().any(|h| h.place() == *p)).map(|(id, _)| id).collect()
+    }
+
+    /// Remember where approved hooks stand. Each new one takes the place of one that is gone. `found` are all that are
+    /// there now.
+    pub(crate) fn stand(&self, found: &[FoundHook]) -> std::io::Result<()> {
+        let (approved, mut all, mut gone) = (self.list(), self.places(), self.gone(found));
+        let had = all.clone();
+        for h in found.iter().filter(|h| approved.contains(&h.id)) {
+            if all.insert(h.id.clone(), h.place()).is_none() {
+                if let Some(old) = gone.iter().find(|(_, p)| **p == h.place()).map(|(id, _)| id.clone()) {
+                    gone.remove(&old);
+                    all.remove(&old);
+                }
+            }
+        }
+        all.retain(|id, _| approved.contains(id));
+        if all == had {
+            return Ok(());
+        }
+        let tmp = self.places.with_extension(format!("{}.tmp", std::process::id()));
         std::fs::write(&tmp, serde_json::to_string_pretty(&all)?)?;
         std::fs::rename(tmp, &self.places)
     }
@@ -389,6 +412,10 @@ fn imported_hooks(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Plan
     let approved = approvals.list();
     let (found, not) = find_hooks(ecosystem, ws, &env.home);
     let changed = approvals.changed(&found);
+    // Those approved before places were kept get theirs here.
+    if let Err(e) = approvals.stand(&found) {
+        tracing::debug!("where approved hooks stand could not be written: {e}");
+    }
     for h in found {
         if approved.contains(&h.id) {
             let mut def = h.def;
@@ -451,7 +478,7 @@ pub fn find_hooks(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundHook>, V
                 // The script is what tells hooks apart in a log.
                 let script = def.extra.pinned.first().and_then(|(f, _)| f.file_name()).map(|n| n.to_string_lossy().into_owned());
                 let def = HookDef { name: script.unwrap_or(def.name), ..def };
-                found.push(FoundHook { def, file: file.clone(), id });
+                found.push(FoundHook { def, file: file.clone(), id, workspace: ws.into() });
             }
         }
     }
@@ -673,6 +700,57 @@ mod tests {
         assert_eq!(load().hooks.len(), 1);
         approvals.set(&[found[0].id.clone()], false).unwrap();
         assert!(load().hooks.is_empty());
+    }
+
+    /// A changed hook is told apart from a new one, in each project by itself.
+    #[test]
+    fn what_was_approved_is_known_by_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, home) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("home"));
+        [&a, &b, &home].iter().for_each(|d| std::fs::create_dir_all(d.join(".claude")).unwrap());
+        let write = |d: &Path, commands: &[&str]| {
+            let hooks: Vec<_> = commands.iter().map(|c| json!({"type": "command", "command": c})).collect();
+            std::fs::write(d.join(".claude/settings.json"), json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": hooks}]}}).to_string()).unwrap();
+        };
+        let approvals = Approvals::new(&dir.path().join("data"));
+        let find = |ws: &Path| find_hooks("claude", ws, &home).0;
+        let approve = |ws: &Path, at: usize| {
+            approvals.set(&[find(ws)[at].id.clone()], true).unwrap();
+            approvals.stand(&find(ws)).unwrap();
+        };
+        let changed = |ws: &Path| { let f = find(ws); let c = approvals.changed(&f); f.iter().map(|h| c.contains(&h.id)).collect::<Vec<_>>() };
+        // One of the user's own, approved for one project, is new in the other, and stays known in the first.
+        write(&home, &["one"]);
+        approve(&a, 0);
+        assert_eq!((changed(&a), changed(&b)), (vec![false], vec![false]));
+        approve(&b, 0);
+        write(&home, &["two"]);
+        assert_eq!((changed(&a), changed(&b)), (vec![true], vec![true]));
+
+        // Of two at one place, each has to be approved again.
+        std::fs::remove_file(home.join(".claude/settings.json")).unwrap();
+        write(&a, &["one", "two"]);
+        approve(&a, 0);
+        approve(&a, 1);
+        write(&a, &["one!", "two!"]);
+        assert_eq!(changed(&a), [true, true]);
+        approve(&a, 0);
+        assert_eq!(changed(&a), [false, true]);
+        approve(&a, 1);
+        assert_eq!(changed(&a), [false, false]);
+
+        // One that was approved before places were kept gets its own when it is loaded.
+        std::fs::remove_file(&approvals.places).unwrap();
+        let env = PlanEnv { workspace: a.clone(), scratch: "/s".into(), shared: Default::default(), home: home.clone(), project: None };
+        let load = || {
+            let mut out = LoadedConfig::default();
+            import(&mut out, "claude", &a, &env, &approvals);
+            out
+        };
+        assert_eq!(load().hooks.len(), 2);
+        write(&a, &["one?", "two!"]);
+        let out = load();
+        assert!(out.hooks.len() == 1 && out.skipped.iter().any(|s| s.note.as_ref().unwrap().starts_with(CHANGED)), "{:?}", out.skipped);
     }
 
     /// XH-9: a server waits for the user, and for the user again once it or its script is another.

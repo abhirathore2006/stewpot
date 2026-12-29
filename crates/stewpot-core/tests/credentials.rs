@@ -172,7 +172,7 @@ impl H {
             let e = self.next(id).await;
             if let EventKind::ApprovalRequested { request_id, .. } = &e.kind {
                 let a = answers.next().expect("asked too often");
-                self.call("approval/respond", json!({"session_id": id, "request_id": request_id, "decision": a})).await.unwrap();
+                self.call("approval/respond", json!({"session_id": id, "request_id": request_id, "decision": a, "reason": (*a == "reject").then_some("use the other one")})).await.unwrap();
             }
             let done = matches!(e.kind, EventKind::TurnFinished { .. });
             out.push(e);
@@ -324,12 +324,13 @@ async fn a_refusal_holds_for_the_command_and_the_next_one_asks_again() {
     let mut h = plain(vec![shell(&pause(1)), shell(&pause(1))], true);
     let id = h.create(json!({"credentials": ["forge"]})).await.unwrap();
     let gate = h.start(&id).await.unwrap();
-    let first = tokio::spawn(async move { (gate.open("id1", a_use()).await.is_err(), gate.open("id1", a_use()).await.is_err()) });
+    let first = tokio::spawn(async move { [gate.open("id1", a_use()).await.err().unwrap(), gate.open("id1", a_use()).await.err().unwrap()] });
     // Once: not for the next command.
     let mut gates = std::mem::replace(&mut h.gates, mpsc::unbounded_channel().1);
     let second = tokio::spawn(async move { gates.recv().await.unwrap().unwrap().open("id1", a_use()).await.is_ok() });
     let events = h.finish(&id, &["reject", "allow_once"]).await;
-    assert_eq!(first.await.unwrap(), (true, true));
+    let why = "the credential forge was not allowed: rejected by the user: use the other one";
+    assert_eq!(first.await.unwrap(), [why, why]);
     assert!(second.await.unwrap());
     assert_eq!((count(&events, "approval.requested"), count(&events, "credential.used")), (2, 1));
 }

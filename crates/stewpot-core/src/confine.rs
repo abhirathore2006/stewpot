@@ -325,7 +325,10 @@ pub fn any_server(around: &Around, allow: &[AllowToml], s: &Loaded, store: Store
     let mut p = p.clone();
     let ws = around.workspace.display().to_string();
     p.grant.read.iter_mut().chain(&mut p.grant.write).for_each(|f| *f = f.replace("${workspace}", &ws));
-    Ok(ServerRun { seal: s.seal.clone(), ..part(around, allow, &p, store)? })
+    let mut run = part(around, allow, &p, store)?;
+    // Of one call, as for the others.
+    run.limits.cpu_secs = around.limits.cpu_secs;
+    Ok(ServerRun { seal: s.seal.clone(), ..run })
 }
 
 /// A key of a plugin that Stewpot adds to its own requests to a server that is elsewhere. It is read for each
@@ -1677,6 +1680,21 @@ mod tests {
         assert_eq!((reads("proj/key"), reads(".ssh")), (false, true));
         // Shown as what it is, or not closed by default.
         assert!(!hidden(".ssh", ".ssh/id") && !hidden("", "") && !hidden("proj/x", "docs") && !hidden("proj/x", "proj"));
+    }
+
+    #[test]
+    fn a_server_has_processor_time_for_each_call_also_that_of_a_plugin() {
+        let h = Home::new();
+        let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &h.root.join("data"), owner: "me", workspace: &h.root.join("ws"), deny: &[], limits: ResourceLimits { cpu_secs: Some(60), ..Default::default() } };
+        let p = Part { plugin: "p".into(), what: "mcp_server", name: "s".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+        // A hook, a language server and the like have none: nobody counts their calls.
+        assert_eq!(part(&around, &[], &p, None).unwrap().limits.cpu_secs, None);
+        for part in [None, Some(p)] {
+            let spec = serde_json::from_value(serde_json::json!({"name": "s", "command": "true"})).unwrap();
+            let s = Loaded { spec, from: Whose::User, own: vec![], part, seal: None };
+            assert_eq!(any_server(&around, &[], &s, None).unwrap().limits.cpu_secs, Some(60));
+        }
     }
 
     struct Passes;

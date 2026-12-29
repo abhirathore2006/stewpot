@@ -111,10 +111,15 @@ impl crate::Engine {
         Ok(out)
     }
 
-    /// Approve hooks as they are now, or with `on` false take the approval back (XH-9).
+    /// Approve hooks as they are now, or with `on` false take the approval back (XH-9). `found` are all that were found.
     pub fn hooks_approve(&self, hooks: &[FoundHook], found: &[FoundHook], on: bool) -> Result<(), PluginError> {
         self.approve(hooks.iter().map(|h| (&h.id, new_hook(action(on), h))).collect(), on)?;
-        self.recorded(None, |dir| Approvals::new(dir).stand(hooks, found).map(|_| ((), vec![])).map_err(|e| err(e.to_string())))
+        self.recorded(None, |dir| {
+            let approvals = Approvals::new(dir);
+            // Whoever takes back a changed one does not want what it was before either.
+            let before = if on { vec![] } else { approvals.before(hooks, found) };
+            approvals.set(&before, false).and_then(|_| approvals.stand(found)).map(|_| ((), vec![])).map_err(|e| err(e.to_string()))
+        })
     }
 
     /// The same for MCP servers of other harnesses.

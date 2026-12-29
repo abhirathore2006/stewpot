@@ -302,7 +302,8 @@ impl Transport for StdioTransport {
         lock(&self.pending).insert(id, tx);
         let _guard = PendingGuard { pending: self.pending.clone(), id };
         // Not what only asks after work that goes on, which would begin its time anew.
-        let _call = (msg["method"] == "tools/call").then(|| self.calls.begin());
+        let asks = msg["method"].as_str().is_some_and(|m| m == "ping" || m.starts_with("tasks/"));
+        let _call = (!asks).then(|| self.calls.begin());
         if self.closed_tx.borrow().is_some() {
             return Err(McpError::Closed(self.close_message()));
         }
@@ -361,6 +362,26 @@ impl Transport for StdioTransport {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_request_has_its_own_processor_time_and_asking_after_work_has_none() {
+        // A second for each line that it reads.
+        let work = r#"while read line; do (ulimit -t 1; while :; do :; done) 2>/dev/null; id=${line##*\"id\":}; echo "{\"jsonrpc\":\"2.0\",\"id\":${id%%[,\}]*},\"result\":{}}"; done"#;
+        let spec: McpServerSpec = serde_json::from_value(serde_json::json!({"name": "a", "command": "/bin/sh", "args": ["-c", work]})).unwrap();
+        let limits = stewpot_core::sandbox::ResourceLimits { cpu_secs: Some(3), ..Default::default() };
+        for (method, lasts) in [("resources/read", true), ("tasks/get", false)] {
+            let t = StdioTransport::spawn(&spec, "/bin/sh", BTreeMap::new(), &ServerRun { limits: limits.clone(), ..Default::default() }).unwrap();
+            let mut all = Ok(Value::Null);
+            for id in 1..=6 {
+                all = t.request(id, serde_json::json!({"jsonrpc": "2.0", "method": method, "id": id})).await;
+                if all.is_err() {
+                    break;
+                }
+            }
+            assert_eq!(all.is_ok(), lasts, "{method}: {all:?}");
+            t.shutdown().await;
+        }
+    }
 
     #[tokio::test]
     async fn one_that_ends_before_it_is_written_to_still_says_why() {
