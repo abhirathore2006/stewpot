@@ -161,12 +161,13 @@ function newScreen() {
       drawPicks();
       const waits = open.approvals.length + open.questions.length;
       return el('div', { class: 'start-page' },
-        waits > 0 && el('section', null, el('h2', null, waits === 1 ? 'One thing needs you' : `${waits} things need you`), el('div', { class: 'tickets' }, open.questions.map((q) => questionTicket(q, refresh)), open.approvals.map((a) => approvalTicket(a, refresh)))),
         noModel(),
         may('send_turns') ? usualModel !== null && el('section', { class: 'start-box' }, el('h1', null, pot('resting'), 'What should be done?'),
           el('div', { class: 'picks' }, where, external.length > 0 && agent, ownLabel, costLabel, knows('attempt/start') && el('label', { class: 'check slim' }, manyBox, el('span', { title: 'Several models or agents do the same task at once, and you keep one.' }, 'Several attempts'))),
           who, box.node, el('p', { class: 'small quiet' }, count ? 'It keeps to the rules in your settings and those of the folder.' : 'It keeps to the rules in your settings and those of the folder. Sessions that you start with stewpot on the computer show up here too.'))
-          : empty('Choose a session', 'This browser may read sessions, but not start any.'));
+          : empty('Choose a session', 'This browser may read sessions, but not start any.'),
+        // After the box: who came here wants to start something, and the side shows what waits.
+        waits > 0 && el('section', null, el('h2', null, waits === 1 ? 'One thing needs you' : `${waits} things need you`), el('div', { class: 'tickets' }, open.questions.map((q) => questionTicket(q, refresh)), open.approvals.map((a) => approvalTicket(a, refresh)))));
     },
   };
 }

@@ -83,7 +83,7 @@ const Attach = (() => {
   /** A place for the files of one message, with a button to choose them. */
   function tray() {
     let files = [], going = [], adding = Promise.resolve(), reading = 0;
-    const list = el('ul', { class: 'files', 'aria-label': 'Files for this message', hidden: true });
+    const list = el('ul', { class: 'picked-files', 'aria-label': 'Files for this message', hidden: true });
     const input = el('input', { type: 'file', accept: TYPES, multiple: true, hidden: true, 'aria-label': 'Choose pictures or PDFs' });
     const add = iconButton('add', 'Add pictures or PDFs. You can also paste or drop them.', () => input.click());
     const node = el('div', { class: 'tray' }, list);

@@ -77,7 +77,7 @@ impl Rule {
             "https" => Rule { public: true, internal: allow_internal },
             // Without encryption only where the user allowed it, and never across the internet.
             "http" if allow_internal => Rule { public: false, internal: true },
-            "http" => return Err("the address must start with https://. Only on this computer or inside your network it may be http, when internal addresses are allowed".into()),
+            "http" => return Err("the address must start with https://. Only on this computer or inside your network it may be http; allow it with --allow-internal if you mean it".into()),
             _ => return Err("the address must be a web address that starts with https://".into()),
         };
         // An address in numbers is not looked up, so the resolver below never sees it.
@@ -354,7 +354,7 @@ mod tests {
         for u in ["https://169.254.169.254/latest", "http://169.254.169.254/latest", "https://0.0.0.0/", "http://1.1.1.1/", "ftp://1.1.1.1/", "file:///etc/passwd", "hello"] {
             assert!(Rule::of(u, true).is_err(), "{u}");
         }
-        assert!(Rule::of("http://example.com/", false).is_err());
+        assert!(Rule::of("http://example.com/", false).unwrap_err().contains("--allow-internal"));
         assert!(Rule::of("https://1.1.1.1/", false).is_ok());
     }
 

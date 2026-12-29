@@ -56,7 +56,10 @@ function sessionPanel(id, ctx) {
         body.setAttribute('aria-label', TABS[now]);
         const kept = document.activeElement?.closest?.('.tabs') === tabs;
         tabs.replaceChildren(...Object.entries(TABS).map(([k, t]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === now), 'aria-controls': 'panel-body', tabIndex: k === now ? 0 : -1, on: { click: () => { location.hash = sessionLink(id, k); } } }, t)));
-        if (kept) tabs.querySelector('[aria-selected=true]')?.focus();
+        const on = tabs.querySelector('[aria-selected=true]');
+        if (kept) on?.focus();
+        // Not all of them fit on a phone.
+        requestAnimationFrame(() => on?.scrollIntoView({ block: 'nearest', inline: 'center' }));
       }
       tab.show?.(rest || '');
     },

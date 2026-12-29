@@ -334,6 +334,8 @@ pub struct App {
     questions: VecDeque<Form>,
     /// The request answered last, until the answer has arrived.
     answered: Option<Answered>,
+    /// The user writes why not: `true` once the request has ended meanwhile, and they were told.
+    writing: Option<bool>,
     pick: Option<Pick>,
     /// Why the last side question has no answer. It is said by the log and by the call.
     unanswered: Option<String>,
@@ -485,6 +487,7 @@ impl App {
             asks: VecDeque::new(),
             questions: VecDeque::new(),
             answered: None,
+            writing: None,
             pick: None,
             unanswered: None,
             look: Look::default(),
@@ -1630,8 +1633,22 @@ impl App {
             self.full_output();
             return None;
         }
+        if self.writing.is_some() && self.asks.front().is_none_or(|a| a.why.is_none()) {
+            if self.asks.is_empty() && self.questions.is_empty() {
+                self.writing = None;
+            } else {
+                // The request ended while the user wrote why not. Those words answer no other one.
+                if self.writing == Some(false) {
+                    self.note("The request ended while you wrote, so your words were not sent. Press enter to answer the next one.");
+                }
+                self.writing = (!matches!(k, Key::Enter | Key::Esc)).then_some(true);
+                self.next(now);
+                return None;
+            }
+        }
         if let Some(a) = self.asks.front_mut() {
             if let Some(why) = &mut a.why {
+                self.writing = (!matches!(k, Key::Enter | Key::Esc)).then_some(false);
                 match k {
                     Key::Esc => {
                         a.why = None;
@@ -1670,6 +1687,7 @@ impl App {
                     }
                     if pick == 3 {
                         a.why = Some(Input::default());
+                        self.writing = Some(false);
                         return None;
                     }
                     let a = self.asks.pop_front()?;

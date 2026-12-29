@@ -839,10 +839,13 @@ fn a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions() {
     let said = ask(&mut c, "session/create", json!({"workspace": ws}));
     assert!(said.contains("close one first") && ids(&mut c).len() == 4, "{said} {:?}", ids(&mut c));
     ask(&mut c, "session/close", json!({"session_id": of_it}));
-    // Another agent as the user's model is not for it.
-    std::fs::write(p.at("data/config.toml"), "model = \"external/claude-code\"\n").unwrap();
+    // Another agent as the user's model is not for it. The user's budgets are.
+    std::fs::write(p.at("data/config.toml"), "model = \"external/claude-code\"\n[budgets]\nmax_tokens = 5000\n").unwrap();
+    let before = ids(&mut c);
     let said = ask(&mut c, "session/create", json!({"workspace": ws}));
     assert!(said.contains("fake/fake-model"), "{said}");
+    let new = ids(&mut c).into_iter().find(|s| before.iter().all(|b| b["session_id"] != s["session_id"])).unwrap();
+    assert_eq!(c.ok("config/get", json!({"session_id": new["session_id"]}))["budgets"]["max_tokens"], 5000);
     assert_eq!(ids(&mut c).iter().filter(|s| s["state"] != "closed").count(), 4);
     drop(c);
 

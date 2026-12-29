@@ -902,7 +902,12 @@ impl Running {
                 let sources = vec![stewpot_protocol::ConfigSource::UserLimits, stewpot_protocol::ConfigSource::Plugin { name: self.plugin.clone() }];
                 // The user's choice of a model holds here too. Another agent in its place would not be held as this one is.
                 let admin = rt.admin().map_err(RpcError::conflict)?;
-                let model = crate::config::user_file(&rt.cfg.data_dir, &admin).map_err(RpcError::conflict)?.model.or(admin.cfg.model);
+                let user = crate::config::user_file(&rt.cfg.data_dir, &admin).map_err(RpcError::conflict)?;
+                // The session has budgets already, so those of the settings would not count any more.
+                if let Some(b) = &user.budgets {
+                    budgets.tighten(b);
+                }
+                let model = user.model.or(admin.cfg.model);
                 let model = model.filter(|m| crate::external_agents::name_in(m).is_none());
                 let made = stewpot_protocol::SessionCreateParams {
                     workspace,
