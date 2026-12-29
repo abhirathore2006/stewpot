@@ -299,16 +299,13 @@ def command_reference():
     return "\n".join(out)
 
 
-# What counts when nobody sets it, as the code has it.
+# Defaults that the source has in no single place. The others are read from it, see `defaults` in names.py.
 DEFAULTS = {
-    "mode": "`manual`", "reviewer_model": "The model of the session", "review_all": "`false`", "after_untrusted": "`review`", "own_copy": "`false`", "no_push": "`false`",
-    "budgets.max_steps_per_turn": "200", "compact_at": "150000", "limits.processes": "1024, or 16 for each core if that is more; at most half of what the system allows", "limits.cpu": "2 hours for each core",
-    "limits.memory": "Three quarters of the memory; below 10.7 GB all of it, up to 8 GB", "limits.time": "10 minutes", "limits.subagents": "16", "limits.subagent_depth": "3",
-    "guardrails.max_tokens": "200000", "masking.patterns.action": "`hide`", "tools.NAME.capabilities.effect": "`mutating`", "tools.NAME.cwd": "`workspace`",
-    "storage.scratch_retention_days": "14", "storage.sessions_retention_days": "Never", "storage.scratch_max": "`\"5 GB\"`", "storage.scratch_max_files": "200000", "storage.scratch_total_max": "`\"20 GB\"`",
-    "storage.state": "`files`", "storage.large": "`state`", "storage.encrypt": "`false`", "storage.postgres.port": "5432", "storage.postgres.schema": "`stewpot`", "storage.s3.region": "`us-east-1`",
-    "storage.s3.prefix": "`stewpot`", "storage.sessions": "`~/.stewpot`", "storage.memory": "`~/.stewpot/memory`", "storage.scratch": "`~/.local/share/stewpot/scratch`", "storage.copies": "`~/.local/share/stewpot/copies`",
-    "sandbox.network": "None", "sandbox.write": "None", "network.only": "Every host", "network.block": "None", "telemetry.signals": "`traces`, `metrics`", "telemetry.encoding": "`json`",
+    "reviewer_model": "The model of the session", "review_all": "`false`", "own_copy": "`false`", "no_push": "`false`", "tools.NAME.cwd": "`workspace`",
+    "storage.state": "`files`", "storage.large": "`state`", "storage.encrypt": "`false`", "storage.sessions": "`~/.stewpot`", "storage.memory": "`~/.stewpot/memory`",
+    "storage.scratch": "`~/.local/share/stewpot/scratch`", "storage.copies": "`~/.local/share/stewpot/copies`", "sandbox.network": "None", "sandbox.write": "None",
+    "network.only": "Every host", "network.block": "None",
+    **names.defaults(),
 }
 # Where the type of a value says too little.
 SIZE, COUNT, TIME = "size such as `\"6 GB\"`, or `\"off\"`", "number, or `\"off\"`", "time such as `\"30m\"`"
@@ -465,8 +462,21 @@ def check_names(files):
                 bad.append(f"{where}: there is no setting {m[1]}")
             elif (m := re.fullmatch(r"([a-z_]+(?:\.[a-z_]+)+)(?: = .*)?", code)) and m[1].split(".")[0] in known and m[1] not in flags and m[1] not in events and not somewhere(m[1]):
                 bad.append(f"{where}: there is no setting {m[1]}")
+        # A table with a column of defaults says what the source has. Words are free there, the numbers are not.
+        for table in re.findall(r"((?:^\|.*\n)+)", plain, re.M):
+            head, _, *rows = [re.split(r"(?<!\\)\|", r.strip("|")) for r in table.splitlines()] + [[]]
+            if head[-1].strip() != "Default":
+                continue
+            for row in filter(None, rows):
+                keys_said = re.findall(r"`([a-z_.0-9]+)`", row[0])
+                # `max_tokens` alone is in two parts of the settings, and says too little.
+                named = [t[0] for t in names.settings_told() if len(keys_said) == 1 and "NAME" not in t[0] and f".{t[0]}".endswith(f".{keys_said[0]}")]
+                for key in [k for k in named if len(named) == 1 and k in names.defaults()]:
+                    said = re.sub(r"\b(two|three)\b", lambda m: {"two": "2", "three": "3"}[m[0].lower()], row[-1].replace(",", ""), flags=re.I)
+                    if missing := set(re.findall(r"\d+", names.defaults()[key])) - set(re.findall(r"\d+", said)):
+                        bad.append(f"{where}: the default of {key} is {names.defaults()[key]}, not {row[-1].strip()} ({', '.join(missing)})")
     if bad:
-        sys.exit("names that do not exist:\n  " + "\n  ".join(sorted(set(bad))))
+        sys.exit("names that do not exist, or defaults that differ:\n  " + "\n  ".join(sorted(set(bad))))
     print(f"{len(files)} pages name only what exists")
 
 
@@ -489,13 +499,14 @@ def name_neighbours(book, titles):
         f.write_text(re.sub(r'<a [^>]*class="mobile-nav-chapters.*?</a>', link, f.read_text(), flags=re.S))
 
 
-def with_contents(text):
-    """Put the list of the headings in front, for wide windows, where it stands beside the text."""
+def contents(text):
+    """The list of the headings, for wide windows, where it stands beside the text. It is put into the finished page, or
+    the search would find its words too."""
     found = [(html.escape(re.sub("[`*]", "", l[3:].strip()), quote=False), anchor) for l, anchor in anchors(text) if l.startswith("## ")]
     if len(found) < 2:
-        return text
+        return ""
     items = "".join(f'<li><a href="#{anchor}">{title}</a></li>' for title, anchor in found)
-    return f'<nav class="contents" aria-label="On this page"><p>On this page</p><ul>{items}</ul></nav>\n\n' + text
+    return f'<nav class="contents" aria-label="On this page"><p>On this page</p><ul>{items}</ul></nav>'
 
 
 def main():
@@ -544,7 +555,7 @@ def main():
     src_dir = OUT / "src"
     src_dir.mkdir(parents=True)
 
-    labels = dict(every)
+    labels, beside = dict(every), {}
 
     def write(src):
         """Write the page as it is on the site, and return its first sentence."""
@@ -564,7 +575,8 @@ def main():
             sys.exit(f"docs/{src}: the title {title!r} does not begin with its label {labels[src]!r}")
         if not first.endswith(".") or len(first) > 140 or re.match(r"(This|The) page\b", first):
             sys.exit(f"docs/{src}: a page begins with one sentence of at most 140 characters that says what the thing is, not with {first!r}")
-        (src_dir / src).write_text(with_contents(text))
+        (src_dir / src).write_text(text)
+        beside[src] = contents(text)
         return first
 
     summary = ["# Summary", "", "[Overview](index.md)", ""]
@@ -593,6 +605,9 @@ def main():
     if "--check" in sys.argv:
         return
     subprocess.run(["mdbook", "build", str(OUT)], check=True)
+    for src, nav in beside.items():
+        f = OUT / "book" / f"{src.removesuffix('.md')}.html"
+        f.write_text(f.read_text().replace("<main>", f"<main>\n{nav}", 1))
     name_neighbours(OUT / "book", {"index": "Overview", **{src.removesuffix(".md"): title for src, title in every}, **{f"about-{i.name}": i.title for _, items in PAGES for i in items if isinstance(i, Section)}})
     check_links(OUT / "book")
     if "--serve" in sys.argv:

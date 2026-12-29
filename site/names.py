@@ -292,3 +292,46 @@ if __name__ == "__main__":
 
     show(commands(), ["stewpot"])
     keys(settings(), [])
+
+
+CORE = "crates/stewpot-core/src/"
+# Where the source has a default: the file, and what stands around it. What is between is the default, as the page says it.
+WHERE = {
+    "mode": (CORE + "dispatch.rs", r"p\.mode\.unwrap_or\(Mode::(\w+)\)", "`{}`"),
+    "after_untrusted": ("crates/stewpot-protocol/src/types.rs", r"enum AfterUntrusted \{[^}]*#\[default\]\s+(\w+)", "`{}`"),
+    "budgets.max_steps_per_turn": (CORE + "agent.rs", r"DEFAULT_MAX_STEPS: u32 = ([\d_]+);", "{}"),
+    "compact_at": (CORE + "agent.rs", r"COMPACT_AT: u64 = ([\d_]+);", "{}"),
+    "limits.processes": (CORE + "limits.rs", r"\(cores \* (\d+)\)\.max\((\d+)\)\.min\(sys::user_processes\(\)\.map_or\(OFF, \|n\| \(n / 2\)", "{1}, or {0} for each core if that is more; at most half of what the system allows"),
+    "limits.cpu": (CORE + "limits.rs", r"cpu: Some\(cores \* (\d+) \* 3600\)", "{} hours for each core"),
+    "limits.memory": (CORE + "limits.rs", r"\(total / 4 \* 3\)\.max\(total\.min\((\d+) \* GB\)\)", "Three quarters of the memory; below 10.7 GB all of it, up to {} GB"),
+    "limits.time": (CORE + "limits.rs", r"const TIME: u64 = (\d+);", lambda secs: f"{int(secs) // 60} minutes"),
+    "limits.subagents": (CORE + "subagent.rs", r"const USUAL: u32 = (\d+);", "{}"),
+    "limits.subagent_depth": (CORE + "subagent.rs", r"const USUAL_DEPTH: usize = (\d+);", "{}"),
+    "guardrails.max_tokens": (CORE + "guardrails.rs", r"DEFAULT_TOKENS: u64 = ([\d_]+);", "{}"),
+    "masking.patterns.action": (CORE + "masking.rs", r"placed\(action\.unwrap_or\(MaskAction::(\w+)\)", "`{}`"),
+    "tools.NAME.capabilities.effect": (CORE + "declarative.rs", r"effect: c\.effect\.unwrap_or\(Effect::(\w+)\)", "`{}`"),
+    "storage.scratch_retention_days": (CORE + "engine.rs", r"scratch_retention: std::time::Duration::from_secs\((\d+) \* 24 \* 3600\)", "{}"),
+    "storage.sessions_retention_days": (CORE + "engine.rs", r"sessions_retention: None()", "Never"),
+    "storage.scratch_max": (CORE + "scratch.rs", r"Limits \{ bytes: Some\((\d+) << 30\)", '`"{} GB"`'),
+    "storage.scratch_max_files": (CORE + "scratch.rs", r"Limits \{ bytes: Some\(\d+ << 30\), files: Some\(([\d_]+)\)", "{}"),
+    "storage.scratch_total_max": (CORE + "scratch.rs", r"Limits \{ bytes: Some\(\d+ << 30\), files: [^,]+, total: Some\((\d+) << 30\)", '`"{} GB"`'),
+    "storage.postgres.port": ("crates/stewpot-storage/src/postgres.rs", r"at\.port\.unwrap_or\((\d+)\)", "{}"),
+    "storage.postgres.schema": ("crates/stewpot-storage/src/postgres.rs", r'at\.schema\.clone\(\)\.unwrap_or_else\(\|\| "([^"]+)"', "`{}`"),
+    "storage.s3.region": ("crates/stewpot-storage/src/s3.rs", r'at\.region\.clone\(\)\.unwrap_or_else\(\|\| "([^"]+)"', "`{}`"),
+    "storage.s3.prefix": ("crates/stewpot-storage/src/s3.rs", r'at\.prefix\.clone\(\)\.unwrap_or_else\(\|\| "([^"]+)"', "`{}`"),
+    "telemetry.signals": ("crates/stewpot-server/src/otlp.rs", r"USUAL: \[Signal; 2\] = \[Signal::(\w+), Signal::(\w+)\]", "`{}`, `{}`"),
+    "telemetry.encoding": (CORE + "config.rs", r"enum Encoding \{[^}]*#\[default\]\s+(\w+)", "`{}`"),
+}
+
+
+@functools.cache
+def defaults():
+    """The defaults that the source has as a value. Whoever moves one gets told to correct its place here."""
+    out = {}
+    for key, (file, pattern, said) in WHERE.items():
+        found = re.findall(pattern, (ROOT / file).read_text())
+        if len(found) != 1:
+            raise SystemExit(f"site/names.py: the default of {key} is no longer where WHERE says, in {file}")
+        values = [v.replace("_", "").lower() for v in (found[0] if isinstance(found[0], tuple) else (found[0],))]
+        out[key] = (said if callable(said) else said.format)(*values)
+    return out

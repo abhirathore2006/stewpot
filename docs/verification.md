@@ -12,6 +12,8 @@ This record says, for each page of the site, which statements were checked again
 | --- | --- |
 | Commands, subcommands and options that a page names | The definitions in `crates/stewpot-cli/src` |
 | Settings, in blocks of TOML and in the text | The types that read `config.toml`, `task.toml`, themes and plugin manifests |
+| Numbers in tables with a column of defaults, for 24 settings | The constants and `unwrap_or` in the source, named in `WHERE` in `site/names.py` |
+| The title of a page begins with its name in the sidebar, and its first sentence is short and whole | The pages |
 | Features, protocol methods, `STEWPOT_` variables | `schema/stewpot.schema.json` and the source |
 | Links and headings, no requirement ids or test names on the site | The pages |
 
@@ -23,13 +25,21 @@ Proof that it notices a change, each time with one name changed in the source an
 | Setting `after_untrusted` in `config.rs` | `untrusted-content.md: there is no setting after_untrusted` |
 | Feature `tools.code_mode` in the schema | `settings.md: there is no feature tools.code_mode`. The first try did not notice it, and the check was extended |
 | Method `session/fork` in the schema | `copies.md: there is no method session/fork` |
+| `DEFAULT_MAX_STEPS` in `agent.rs` to 201 | `limits.md: the default of budgets.max_steps_per_turn is 201, not 200`. The first version of the check let this through, and was corrected |
+| The name of `COMPACT_AT` in `agent.rs` | `the default of compact_at is no longer where WHERE says` |
+| In `sessions.md`, 100000 for `scratch_max_files` | `the default of storage.scratch_max_files is 200000, not 100000` |
 
-The parser for commands was compared with the program: 210 commands, their options against `--help`, no difference. The check does not know defaults, messages or what a command does. Those are below.
+The parser for commands was compared with the program: 210 commands, their options against `--help`, no difference. The check does not know messages or what a command does. Those are below.
 
 ## Made from the source
 
-`command-reference` and `settings-reference` are made at each build. The defaults in `settings-reference` are written by hand in `site/build.py`; those of limits, storage, mode, guardrails and
-`compact_at` were read in the source.
+`command-reference` and `settings-reference` are made at each build. 24 defaults in `settings-reference` are read from the source at each build. The 16 in
+`DEFAULTS` in `site/build.py` are written by hand, because the source has no single value for them.
+
+## Search
+
+The built site was served on this computer and searched in headless Chrome by pressing keys, 2026-12-30. For `credential`, `rewind`, `postgres`, `max_steps_per_turn`, `after_untrusted`
+and `docker`, the page about it was among the first four results. The lists of headings beside the pages were results too, and are now added after the index is made.
 
 ## install.md
 
