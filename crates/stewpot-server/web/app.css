@@ -68,6 +68,7 @@ a.tag:hover { border-color: var(--quiet); }
 .page { padding: 1.5rem 2rem 4rem; max-width: 62rem; margin: 0 auto; min-width: 0; }
 .head { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; }
 .head > div { min-width: 0; }
+.head select { flex: 0 1 auto; width: auto; max-width: 100%; }
 .empty { border: 1.5px dashed var(--line); border-radius: 12px; padding: 1.25rem; display: grid; gap: .625rem; max-width: 36rem; }
 .pot { width: 2.25rem; height: 2.25rem; flex: none; }
 .pot .body, .pot .lid { fill: var(--resting); }
@@ -636,6 +637,9 @@ dt { font-weight: 600; margin-bottom: .125rem; }
   .setting-now:last-child { grid-column: 1 / -1; }
   .sample { grid-template-columns: minmax(0, 1fr); padding: .75rem; }
   .unlock { flex-wrap: wrap; }
+  .unlock p { flex-basis: 70%; }
+  .head select { flex: 1 1 100%; }
+  .head button, .agent .row button { padding-inline: .625rem; }
   .ticket .row { display: grid; grid-template-columns: minmax(0, 1fr); }
   .ticket .row button { min-height: 3rem; }
   .both { grid-template-columns: minmax(0, 1fr); }
@@ -652,12 +656,12 @@ dt { font-weight: 600; margin-bottom: .125rem; }
 }
 
 /* Pictures and PDFs that go with a message. */
-.files { list-style: none; margin: 0; padding: .5rem 0 0; display: flex; flex-wrap: wrap; gap: .5rem; }
-.files li { display: flex; align-items: center; gap: .5rem; max-width: 100%; padding-left: .375rem; background: var(--code); border: 1px solid var(--line); border-radius: 8px; }
-.files img { width: 2.25rem; height: 2.25rem; object-fit: cover; border-radius: 4px; background: var(--paper); }
-.files .kind { font: 700 .75rem/1 var(--mono); }
-.files .wrap { max-width: 12rem; }
-.files button { border: 0; min-width: 2.75rem; padding: 0; }
+.picked-files { list-style: none; margin: 0; padding: .5rem 0 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+.picked-files li { display: flex; align-items: center; gap: .5rem; max-width: 100%; padding-left: .375rem; background: var(--code); border: 1px solid var(--line); border-radius: 8px; }
+.picked-files img { width: 2.25rem; height: 2.25rem; object-fit: cover; border-radius: 4px; background: var(--paper); }
+.picked-files .kind { font: 700 .75rem/1 var(--mono); }
+.picked-files .wrap { max-width: 12rem; }
+.picked-files button { border: 0; min-width: 2.75rem; padding: 0; }
 .you:has(img, button) { display: grid; gap: .5rem; }
 .you img { max-width: 100%; max-height: 16rem; min-width: 3rem; min-height: 3rem; border-radius: 6px; background: var(--paper); }
 .you .quiet, .you button.plain { color: inherit; justify-self: start; }

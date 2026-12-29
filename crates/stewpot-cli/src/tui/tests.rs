@@ -173,6 +173,28 @@ fn a_no_can_say_why() {
 }
 
 #[test]
+fn words_for_one_request_answer_no_other() {
+    let mut a = app();
+    a.event(&ev("main", "c1", json!({"type": "subagent.started", "subagent": "kid", "name": "checker", "task": "t"})), true);
+    a.event(&approval("main", "core.shell", json!({"command": "make"})), true);
+    let mut t = later();
+    assert_eq!(a.key(Key::Char('w'), t), None);
+    a.event(&approval("kid", "core.shell", json!({"command": "ls"})), true);
+    // It ends while the user thinks about the next word.
+    a.event(&ev("main", "c", json!({"type": "approval.resolved", "request_id": "r-main", "decision": "reject", "timed_out": true})), true);
+    for c in "yes".chars() {
+        t += Duration::from_secs(30);
+        assert_eq!(a.key(Key::Char(c), t), None);
+    }
+    let said = done(&mut a);
+    assert_eq!(said.matches("The request ended while you wrote").count(), 1, "{said} {}", live(&a));
+    t += Duration::from_secs(30);
+    assert_eq!((a.key(Key::Enter, t), a.key(Key::Enter, t)), (None, None));
+    t += Duration::from_secs(30);
+    assert!(matches!(a.key(Key::Char('y'), t), Some(Action::Approve { session, decision: "allow_once", .. }) if session == "kid"));
+}
+
+#[test]
 fn subagents_report_and_ask() {
     let mut a = app();
     for (call, subagent) in [("c1", "kid1"), ("c2", "kid2")] {

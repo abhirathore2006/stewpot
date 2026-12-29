@@ -111,7 +111,7 @@ function approvalTicket(a, done) {
   const mine = { of, done, when: el('p', { class: 'small quiet' }, when) };
   // A change of a file is shown as one. The answer names what was shown, and counts for nothing else.
   const change = Code.approval(a);
-  const why = el('input', { type: 'text', maxlength: '2000', autocomplete: 'off', placeholder: 'If you reject: why, or what to do instead', 'aria-label': 'Why you reject it. The agent reads this' });
+  const why = el('input', { type: 'text', maxlength: '2000', autocomplete: 'off', placeholder: 'Why not, or what to do instead', 'aria-label': 'Why you reject it. The agent reads this' });
   const answer = (decision, said) => async () => {
     if (tooSoon()) return;
     try { await call('approval/respond', { session_id: a.session_id, request_id: key, decision, seen: change?.seen(), reason: decision === 'reject' && why.value.trim() || undefined }); } catch (e) { await change?.again(); throw e; }

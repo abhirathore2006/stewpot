@@ -323,6 +323,14 @@ impl FoundHook {
     }
 }
 
+/// Where an approved hook stands or stood.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Stood {
+    at: String,
+    /// The one that was approved in its place.
+    by: Option<String>,
+}
+
 /// Which imported hooks and MCP servers the user has approved, in `<data_dir>/approved-hooks.json`.
 pub struct Approvals {
     path: PathBuf,
@@ -347,35 +355,50 @@ impl Approvals {
     /// Of the hooks that were found, those that take the place of an approved one which is not there any more.
     pub fn changed(&self, found: &[FoundHook]) -> BTreeSet<String> {
         let approved = self.list();
-        let gone: BTreeSet<String> = self.gone(found).into_values().collect();
+        let gone: BTreeSet<String> = self.gone(found).into_values().filter(|s| s.by.is_none()).map(|s| s.at).collect();
         found.iter().filter(|h| !approved.contains(&h.id) && gone.contains(&h.place())).map(|h| h.id.clone()).collect()
     }
 
-    fn places(&self) -> BTreeMap<String, String> {
+    fn places(&self) -> BTreeMap<String, Stood> {
         std::fs::read_to_string(&self.places).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     /// The approved ones that are not there any more, and where they stood.
-    fn gone(&self, found: &[FoundHook]) -> BTreeMap<String, String> {
+    fn gone(&self, found: &[FoundHook]) -> BTreeMap<String, Stood> {
         let approved = self.list();
         self.places().into_iter().filter(|(id, _)| approved.contains(id) && found.iter().all(|h| h.id != *id)).collect()
     }
 
-    /// Those of [`Self::gone`] that stood where one of `hooks` does. Without them, nothing brings them back.
+    /// What `hooks` were before, in every version that was approved. Whoever takes one back does not want those either,
+    /// and nothing else brings them back.
     pub(crate) fn before(&self, hooks: &[FoundHook], found: &[FoundHook]) -> Vec<String> {
-        self.gone(found).into_iter().filter(|(_, p)| hooks.iter().any(|h| h.place() == *p)).map(|(id, _)| id).collect()
+        let (changed, gone) = (self.changed(found), self.gone(found));
+        let at: Vec<String> = hooks.iter().filter(|h| changed.contains(&h.id)).map(|h| h.place()).collect();
+        let mut all: BTreeSet<String> = hooks.iter().map(|h| h.id.clone()).collect();
+        loop {
+            let had = all.len();
+            for (id, s) in &gone {
+                if s.by.as_ref().map_or_else(|| at.contains(&s.at), |by| all.contains(by)) {
+                    all.insert(id.clone());
+                }
+            }
+            if all.len() == had {
+                return gone.into_keys().filter(|id| all.contains(id)).collect();
+            }
+        }
     }
 
     /// Remember where approved hooks stand. Each new one takes the place of one that is gone. `found` are all that are
     /// there now.
     pub(crate) fn stand(&self, found: &[FoundHook]) -> std::io::Result<()> {
         let (approved, mut all, mut gone) = (self.list(), self.places(), self.gone(found));
+        gone.retain(|_, s| s.by.is_none());
         let had = all.clone();
         for h in found.iter().filter(|h| approved.contains(&h.id)) {
-            if all.insert(h.id.clone(), h.place()).is_none() {
-                if let Some(old) = gone.iter().find(|(_, p)| **p == h.place()).map(|(id, _)| id.clone()) {
+            if all.insert(h.id.clone(), Stood { at: h.place(), by: None }).is_none_or(|s| s.by.is_some()) {
+                if let Some(old) = gone.iter().find(|(_, s)| s.at == h.place()).map(|(id, _)| id.clone()) {
                     gone.remove(&old);
-                    all.remove(&old);
+                    all.entry(old).and_modify(|s| s.by = Some(h.id.clone()));
                 }
             }
         }
@@ -738,6 +761,22 @@ mod tests {
         assert_eq!(changed(&a), [false, true]);
         approve(&a, 1);
         assert_eq!(changed(&a), [false, false]);
+
+        // One more at that place is new, and not what one of them was.
+        write(&a, &["one!", "two!", "three"]);
+        assert_eq!(changed(&a), [false, false, false]);
+
+        // Whoever takes one back takes back what it was, in every version, and nothing of the other.
+        let before = |hooks: &[usize]| { let f = find(&a); let some: Vec<_> = hooks.iter().map(|i| f[*i].clone()).collect(); approvals.before(&some, &f).len() };
+        write(&a, &["one!!", "two!"]);
+        assert_eq!((before(&[1]), before(&[0])), (1, 2), "two; one! and one");
+        write(&a, &["one!", "two!"]);
+        // One that comes back is there again, and what followed it is the older one.
+        write(&a, &["one", "two!"]);
+        approvals.stand(&find(&a)).unwrap();
+        assert_eq!((changed(&a), before(&[0])), (vec![false, false], 1));
+        write(&a, &["one!", "two!"]);
+        approvals.stand(&find(&a)).unwrap();
 
         // One that was approved before places were kept gets its own when it is loaded.
         std::fs::remove_file(&approvals.places).unwrap();

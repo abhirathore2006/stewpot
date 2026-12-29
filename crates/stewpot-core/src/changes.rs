@@ -113,11 +113,11 @@ impl crate::Engine {
 
     /// Approve hooks as they are now, or with `on` false take the approval back (XH-9). `found` are all that were found.
     pub fn hooks_approve(&self, hooks: &[FoundHook], found: &[FoundHook], on: bool) -> Result<(), PluginError> {
+        // Looked up first: afterwards it is not known any more which of them had changed.
+        let before = if on { vec![] } else { Approvals::new(&self.config().data_dir).before(hooks, found) };
         self.approve(hooks.iter().map(|h| (&h.id, new_hook(action(on), h))).collect(), on)?;
         self.recorded(None, |dir| {
             let approvals = Approvals::new(dir);
-            // Whoever takes back a changed one does not want what it was before either.
-            let before = if on { vec![] } else { approvals.before(hooks, found) };
             approvals.set(&before, false).and_then(|_| approvals.stand(found)).map(|_| ((), vec![])).map_err(|e| err(e.to_string()))
         })
     }
