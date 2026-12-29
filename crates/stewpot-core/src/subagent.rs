@@ -115,10 +115,15 @@ fn above(rt: &Runtime, meta: &SessionMeta) -> Vec<SessionMeta> {
     out
 }
 
-/// The strictest mode of the sessions above a subagent, as they are now.
-fn mode_above(rt: &Runtime, meta: &SessionMeta) -> Option<Mode> {
+/// The modes of the sessions above a subagent, as they are now.
+fn modes_above(rt: &Runtime, meta: &SessionMeta) -> Vec<Mode> {
     let now = |m: SessionMeta| rt.live(&m.session_id).map_or(m.mode, |s| lock(&s.live).policy.mode().into_protocol());
-    above(rt, meta).into_iter().map(now).reduce(stricter)
+    above(rt, meta).into_iter().map(now).collect()
+}
+
+/// The strictest of them.
+fn mode_above(rt: &Runtime, meta: &SessionMeta) -> Option<Mode> {
+    modes_above(rt, meta).into_iter().reduce(stricter)
 }
 
 /// Whether a session may have this mode: a subagent none that is looser than those above it have (SUB-2).
@@ -131,7 +136,7 @@ pub(crate) fn may_have(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), Stri
 }
 
 /// Who has to answer a question need not be asked whether it may be asked. Deny rules and hooks still count.
-fn may_ask(policy: &mut policy::Policy) {
+pub(crate) fn may_ask(policy: &mut policy::Policy) {
     let _ = policy.add_allow(policy::Rule::new("subagents-may-ask", policy::Layer::Session, policy::Matcher::Tool(crate::leads::ASK.into())));
 }
 
@@ -232,7 +237,12 @@ pub(crate) fn hold(rt: &Runtime, s: &Session) {
 fn tighten(rt: &Runtime, s: &Session) {
     let now = lock(&s.live).policy.mode().into_protocol();
     let meta = lock(&s.meta).clone();
-    if let Some(most) = mode_above(rt, &meta).filter(|m| stricter(*m, now) != now) {
+    let theirs = modes_above(rt, &meta);
+    {
+        let mut live = lock(&s.live);
+        theirs.iter().for_each(|m| live.policy.hold_to(mode_to_policy(*m)));
+    }
+    if let Some(most) = theirs.into_iter().reduce(stricter).filter(|m| stricter(*m, now) != now) {
         if let Err(e) = s.set_mode(most, Origin::Config, None) {
             tracing::error!(session = %s.id, "could not hold a subagent to the mode of its parent: {}", e.message);
         }

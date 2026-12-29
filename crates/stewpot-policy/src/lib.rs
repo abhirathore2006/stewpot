@@ -21,6 +21,9 @@ mod model;
 pub mod network;
 mod pattern;
 mod pipeline;
+#[cfg(kani)]
+mod proofs;
+mod settle;
 
 pub use danger::{default_deny, static_danger};
 pub use model::{

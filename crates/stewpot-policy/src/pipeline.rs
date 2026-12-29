@@ -7,7 +7,8 @@
 //! demands one cannot be reached without a pipeline run for that exact action.
 
 use crate::danger::static_danger;
-use crate::model::{Action, AllowList, Capabilities, DenyList, Effect, Mode, Origin, PolicyError, Rule};
+use crate::model::{Action, AllowList, Capabilities, DenyList, Mode, Origin, PolicyError, Rule};
+use crate::settle::{self, after, settle, After, Facts, Hooks, Modes, Said, Step};
 
 /// What decided a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +127,16 @@ pub enum HookOutcome {
     Failed,
 }
 
+impl HookOutcome {
+    fn said(&self) -> Hooks {
+        match self {
+            HookOutcome::Continue => Hooks::Nothing,
+            HookOutcome::Ask(_) => Hooks::Ask,
+            HookOutcome::Reject(_) | HookOutcome::Failed => Hooks::Refuse,
+        }
+    }
+}
+
 /// A hook's name and what it reported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookVerdict {
@@ -179,6 +190,8 @@ pub struct Policy {
     workspace: String,
     review_all: bool,
     care: Option<Care>,
+    /// Modes of the sessions above this one, which hold here too (SUB-2).
+    above: Modes,
 }
 
 impl Policy {
@@ -191,6 +204,7 @@ impl Policy {
             workspace: workspace.into(),
             review_all: false,
             care: None,
+            above: Modes::default(),
         }
     }
 
@@ -252,6 +266,7 @@ impl Policy {
     /// allow rules without adding any, and its mode is never less strict than this one (SUB-2).
     pub fn derive_subagent(&self, requested: Mode, extra_deny: Vec<Rule>) -> Policy {
         let mut sub = self.clone();
+        sub.hold_to(self.mode);
         if requested.strictness() > sub.mode.strictness() {
             sub.mode = requested;
         }
@@ -259,6 +274,14 @@ impl Policy {
             sub.deny.add(r);
         }
         sub
+    }
+}
+
+impl Policy {
+    /// Decide at least as strictly as `mode` does too. A stricter mode is not that in every case: in manual mode an allow
+    /// rule lets a destructive call run, which auto mode has reviewed.
+    pub fn hold_to(&mut self, mode: Mode) {
+        self.above.add(mode);
     }
 }
 
@@ -276,82 +299,60 @@ fn deny_check(policy: &Policy, action: &Action) -> Option<Decision> {
     })
 }
 
-/// Run the pipeline for one proposed call.
+/// Run the pipeline for one proposed call. [`settle`] decides; this finds what it needs to know, and says why.
 pub fn decide(policy: &Policy, caps: &Capabilities, action: &Action, hooks: &[HookVerdict]) -> Decision {
-    // 1. Deny list: first, in every mode.
+    // First, in every mode.
     if let Some(d) = deny_check(policy, action) {
         return d;
     }
-
-    // 2. Capability check. Unresolved paths fail closed.
-    if !action.paths_clean() {
-        return reject(Source::Capability, "a path is not resolved and absolute");
-    }
-    if let Err(why) = caps.check(action) {
-        return reject(Source::Capability, why);
-    }
-
-    // 3. Hooks can only reject, or have the user asked.
-    let mut ask = None;
-    for h in hooks {
-        match &h.outcome {
-            HookOutcome::Continue => {}
-            HookOutcome::Ask(why) => {
-                ask.get_or_insert_with(|| if why.trim().is_empty() { format!("hook {} asks", h.name) } else { format!("hook {}: {why}", h.name) });
-            }
-            HookOutcome::Reject(why) => return reject(Source::Hook { name: h.name.clone() }, why.clone()),
-            HookOutcome::Failed => {
-                return reject(Source::Hook { name: h.name.clone() }, "hook failed; rejecting")
-            }
-        }
-    }
-
-    match (ask, by_rules_and_mode(policy, action)) {
-        (_, d @ Decision::Rejected(_)) | (None, d) => d,
-        (reason, _) => Decision::NeedsUser(PendingUser { action: action.clone(), reason, by_hook: true, care: policy.care.as_ref().map(|c| c.reason.clone()) }),
-    }
-}
-
-/// 4 and 5. Allow rules, then the mode's fallback.
-fn by_rules_and_mode(policy: &Policy, action: &Action) -> Decision {
+    let refuses = hooks.iter().find(|h| h.outcome.said() == Hooks::Refuse);
+    let asks = hooks.iter().find_map(|h| match &h.outcome {
+        HookOutcome::Ask(why) if why.trim().is_empty() => Some(format!("hook {} asks", h.name)),
+        HookOutcome::Ask(why) => Some(format!("hook {}: {why}", h.name)),
+        _ => None,
+    });
     // After untrusted content, a risky call needs a rule that was written for that case.
     let counts = |r: &Rule| policy.care.as_ref().is_none_or(|c| r.after_untrusted() && !c.always_ask);
-    let allowed = policy.allow.first_match_where(action, counts).map(|r| r.id.clone());
-    let care = policy.care.as_ref().map(|c| c.reason.clone());
-    let person = policy.care.as_ref().is_some_and(|c| c.always_ask);
-    let ask = || Decision::NeedsUser(PendingUser { action: action.clone(), reason: None, by_hook: false, care: care.clone() });
-    match policy.mode {
-        Mode::Plan => {
-            if action.effect == Effect::ReadOnly {
-                approve(policy, action, Source::PlanReadOnly)
-            } else {
-                reject(Source::PlanMode, "plan mode allows read-only calls only")
-            }
-        }
-        Mode::Manual => match allowed {
-            Some(rule) => approve(policy, action, Source::AllowRule { rule }),
-            None => ask(),
+    let rule = policy.allow.first_match_where(action, counts).map(|r| r.id.clone());
+    let danger = static_danger(action, &policy.workspace);
+    let fits = caps.check(action);
+    let facts = Facts {
+        denied: false,
+        clean: action.paths_clean(),
+        fits: fits.is_ok(),
+        hooks: hooks.iter().map(|h| h.outcome.said()).max().unwrap_or(Hooks::Nothing),
+        allowed: rule.is_some(),
+        danger: danger.is_some(),
+        effect: action.effect,
+        review_all: policy.review_all,
+        care: match &policy.care {
+            None => settle::Care::None,
+            Some(c) if c.always_ask => settle::Care::Person,
+            Some(_) => settle::Care::Some,
         },
-        Mode::Auto => {
-            // Destructive calls are always reviewed, even when an allow rule matches (POL-15).
-            if action.effect != Effect::Destructive && !policy.review_all {
-                if let Some(rule) = allowed {
-                    return approve(policy, action, Source::AllowRule { rule });
-                }
+    };
+    let care = policy.care.as_ref().map(|c| c.reason.clone());
+    let ask = |reason, by_hook| Decision::NeedsUser(PendingUser { action: action.clone(), reason, by_hook, care: care.clone() });
+    match settle(facts, policy.mode, policy.above) {
+        Step::Denied => reject(Source::DenyList { rule: String::new() }, "blocked by a deny rule"),
+        Step::NotClean => reject(Source::Capability, "a path is not resolved and absolute"),
+        Step::DoesNotFit => reject(Source::Capability, fits.err().unwrap_or_default()),
+        Step::HookRefused => {
+            let name = refuses.map(|h| h.name.clone()).unwrap_or_default();
+            match refuses.map(|h| &h.outcome) {
+                Some(HookOutcome::Reject(why)) => reject(Source::Hook { name }, why.clone()),
+                _ => reject(Source::Hook { name }, "hook failed; rejecting"),
             }
-            if let Some(why) = static_danger(action, &policy.workspace) {
-                return reject(Source::StaticCheck, why);
-            }
-            if person {
-                return ask();
-            }
-            if action.effect == Effect::ReadOnly && !policy.review_all && care.is_none() {
-                return approve(policy, action, Source::ReadOnlyAuto);
-            }
-            Decision::NeedsReview(PendingReview { action: action.clone(), care })
         }
-        Mode::Dangerous if person => ask(),
-        Mode::Dangerous => approve(policy, action, Source::DangerousMode),
+        Step::PlanMode => reject(Source::PlanMode, "plan mode allows read-only calls only"),
+        Step::StaticCheck => reject(Source::StaticCheck, danger.unwrap_or_default()),
+        Step::HookAsks => ask(asks, true),
+        Step::AskUser => ask(None, false),
+        Step::Review => Decision::NeedsReview(PendingReview { action: action.clone(), care }),
+        Step::PlanReadOnly => approve(policy, action, Source::PlanReadOnly),
+        Step::AllowRule => approve(policy, action, Source::AllowRule { rule: rule.unwrap_or_default() }),
+        Step::ReadOnlyAuto => approve(policy, action, Source::ReadOnlyAuto),
+        Step::Dangerous => approve(policy, action, Source::DangerousMode),
     }
 }
 
@@ -384,13 +385,13 @@ impl PendingUser {
 
     /// Apply the user's answer. The deny list is checked again in case it grew meanwhile.
     pub fn resolve(self, policy: &Policy, answer: UserAnswer) -> Decision {
-        if let Some(d) = deny_check(policy, &self.action) {
-            return d;
-        }
-        match answer {
-            UserAnswer::Allow => approve(policy, &self.action, Source::User),
-            UserAnswer::Reject => reject(Source::User, "rejected by the user"),
-            UserAnswer::TimedOut => reject(
+        let denied = deny_check(policy, &self.action);
+        let said = if answer == UserAnswer::Allow { Said::Yes } else { Said::No };
+        match (after(denied.is_some(), said), denied) {
+            (After::Denied, Some(d)) => d,
+            (After::Runs, _) => approve(policy, &self.action, Source::User),
+            _ if answer == UserAnswer::Reject => reject(Source::User, "rejected by the user"),
+            _ => reject(
                 Source::User,
                 match self.care {
                     Some(why) => format!("no answer before the timeout. A person had to decide: {why}"),
@@ -414,16 +415,21 @@ impl PendingReview {
 
     /// Apply the reviewer's verdict. Failure rejects; escalation asks the user.
     pub fn resolve(self, policy: &Policy, verdict: ReviewerVerdict) -> Decision {
-        if let Some(d) = deny_check(policy, &self.action) {
-            return d;
-        }
-        match verdict {
-            ReviewerVerdict::Allow => approve(policy, &self.action, Source::Reviewer),
-            ReviewerVerdict::Reject(why) => reject(Source::Reviewer, why),
-            ReviewerVerdict::Escalate(why) => {
+        let denied = deny_check(policy, &self.action);
+        let said = match &verdict {
+            ReviewerVerdict::Allow => Said::Yes,
+            ReviewerVerdict::Escalate(_) => Said::Unsure,
+            ReviewerVerdict::Reject(_) | ReviewerVerdict::Failed(_) => Said::No,
+        };
+        match (after(denied.is_some(), said), denied, verdict) {
+            (After::Denied, Some(d), _) => d,
+            (After::Runs, ..) => approve(policy, &self.action, Source::Reviewer),
+            (After::AskUser, _, ReviewerVerdict::Escalate(why)) => {
                 Decision::NeedsUser(PendingUser { action: self.action, reason: Some(why).filter(|w| !w.trim().is_empty()), by_hook: false, care: self.care })
             }
-            ReviewerVerdict::Failed(why) => reject(Source::Reviewer, format!("reviewer failed ({why}); rejecting")),
+            (_, _, ReviewerVerdict::Failed(why)) => reject(Source::Reviewer, format!("reviewer failed ({why}); rejecting")),
+            (_, _, ReviewerVerdict::Reject(why)) => reject(Source::Reviewer, why),
+            _ => reject(Source::Reviewer, "rejected"),
         }
     }
 }

@@ -139,7 +139,7 @@ def check_capabilities():
     found = {name: (ROOT / f).read_text() if (ROOT / f).is_file() else None for name, f in files.items()}
     bad += [f"{files[name]} does not exist" for name, source in found.items() if source is None]
     shapes = {
-        ".rs": r"#\[(?:tokio::)?test\b[^\]]*\]\s*(?:(?:#\[(?!ignore)[^\]]*\]|//[^\n]*)\s*)*(?:async )?fn %s\(|^ +\(\"%s\", \w+\),$",
+        ".rs": r"#\[(?:tokio::test|test|kani::proof)\b[^\]]*\]\s*(?:(?:#\[(?!ignore)[^\]]*\]|//[^\n]*)\s*)*(?:async )?fn %s\(|^ +\(\"%s\", \w+\),$",
         ".py": r"(?:def %s\(|say\(\"%s\"\))",
         ".mjs": r"^test\([\"']%s[\"']",
         ".sh": r"^say \"%s\"$",

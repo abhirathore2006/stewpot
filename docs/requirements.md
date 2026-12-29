@@ -893,7 +893,6 @@ Fifteen points need a decision or a check against primary documentation before t
 - Coverage of 2026-07-28, Tasks and Skills in the official Rust MCP SDK.
 - Claude Code’s current locations for settings, hooks, subagents and MCP server definitions, before the adapter is written.
 - The ACP version to target and its permission-request shape.
-- Kani’s fit for the five policy invariants, or an alternative Rust verification tool.
 
 ## Sources
 - Model Context Protocol specification, 2026-07-28 and its changelog

@@ -221,6 +221,15 @@ jobs:
           workspaces: fuzz -> target/fuzz
       - run: scripts/fuzz.sh 60
 
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # It brings its own compiler and solver.
+      - run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
+      - run: cargo kani -p stewpot-policy
+
   sdk-typescript:
     runs-on: ubuntu-latest
     steps:

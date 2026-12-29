@@ -185,6 +185,17 @@ proptest! {
         }
     }
 
+    /// The same for each single call: a stricter mode must not let run what the parent's mode has reviewed.
+    #[test]
+    fn a_subagent_asks_where_its_parent_does(a in action(), parent_mode in mode(), requested in mode(), allow_all in any::<bool>(), review_all in any::<bool>()) {
+        let mut parent = policy(parent_mode, allow_all);
+        parent.set_review_all(review_all);
+        let sub = parent.derive_subagent(requested, vec![]);
+        if let Decision::Approved(_) = decide(&sub, &open_caps(), &a, &[]) {
+            prop_assert!(matches!(decide(&parent, &open_caps(), &a, &[]), Decision::Approved(_)));
+        }
+    }
+
     /// Invariant 5: only a user or client can loosen the mode.
     #[test]
     fn loosening_needs_user_or_client(from in mode(), to in mode(), origin in untrusted_origin()) {

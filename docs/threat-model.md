@@ -269,6 +269,20 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 | A remote A2A caller names an address for task updates, to reach inside the network or to learn what is there | Off unless the operator starts the service with `--a2a-push`. Only https addresses on the internet are used, judged by the address the connection really goes to; redirects are not followed; internal ones need `--a2a-push-internal`. A refusal does not say why. Credentials must be printable text, stay in memory, and are never shown again or logged. Tries, configurations per task and in all are limited. Updates and streams end within about a second when the token is revoked or expires. The caller learns nothing it could not read with its token. |
 | Adapter HTTP endpoints (A2A, AG-UI, MCP) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
 
+## What is proved
+
+The decision whether a call may run is a small function without texts, `settle` in the policy crate. [Kani](https://model-checking.github.io/kani/) checks it for every
+combination of facts, modes and answers, in CI and with `cargo kani -p stewpot-policy`:
+
+- A deny rule that matches refuses in every mode, also after somebody said yes.
+- A call runs only when the deny list, the capability check and every hook let it through, and one that waited only after a clear yes.
+- A hook, and extra care after untrusted content, only ever make a decision stricter.
+- A subagent may do nothing that the sessions above it may not.
+- Only the user or a client of theirs switches to a less strict mode.
+
+This says nothing about how the facts are found, such as whether a rule matches a path or what a shell command starts, which has property tests and fuzzing
+instead. Nor does it cover the sandbox, the rest of Stewpot, or what a model does.
+
 ## Known holes and limits
 
 These are accepted for now and listed so nobody relies on protection that does not exist.
