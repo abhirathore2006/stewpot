@@ -24,7 +24,18 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+/// A call that goes on as a task: how often it says that it works, and what it wants to know.
+struct Work {
+    looks: u64,
+    /// So many looks still name the question.
+    asks: u64,
+    args: Value,
+    cancelled: bool,
+    answers: Vec<Value>,
+}
+
 struct State {
+    tasks: std::collections::HashMap<String, Work>,
     initialized: bool,
     cancelled: Vec<Value>,
     ping_ok: bool,
@@ -122,7 +133,7 @@ fn main() {
     let version = opt("--version");
 
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
-    let state = Arc::new(Mutex::new(State { initialized: false, cancelled: vec![], ping_ok: false }));
+    let state = Arc::new(Mutex::new(State { tasks: Default::default(), initialized: false, cancelled: vec![], ping_ok: false }));
 
     // Not JSON: a robust client ignores it.
     {
@@ -161,7 +172,7 @@ fn main() {
                     send(&out, &reply(json!({
                         "resultType": "complete",
                         "supportedVersions": ["2026-07-28"],
-                        "capabilities": {"tools": {}},
+                        "capabilities": if has("--tasks") { json!({"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}) } else { json!({"tools": {}}) },
                         "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "fake", "version": "0"}}
                     })));
                 } else if let Some(v) = opt("--only") {
@@ -259,11 +270,61 @@ fn main() {
                         send(&out, &json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": i, "total": n}}));
                     }
                 }
+                if let Some(t) = arguments.get("task") {
+                    let known = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"]["io.modelcontextprotocol/tasks"].is_object();
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = format!("work-{}", st.tasks.len() + 1);
+                    let work = Work { looks: t["looks"].as_u64().unwrap_or(0), asks: if t["asks"] == true { u64::MAX } else { 0 }, args: t.clone(), cancelled: false, answers: vec![] };
+                    st.tasks.insert(id.clone(), work);
+                    send(&out, &reply(json!({"resultType": if known { "task" } else { "unasked" }, "taskId": id, "status": "working", "ttlMs": 60000, "pollIntervalMs": 1})));
+                    continue;
+                }
                 // Calls run concurrently, so replies can arrive out of order.
                 std::thread::spawn(move || {
                     let result = call(&name, &arguments, &state);
                     send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
                 });
+            }
+            "tasks/get" | "tasks/update" | "tasks/cancel" => {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                let id = params["taskId"].as_str().unwrap_or("").to_string();
+                let Some(w) = st.tasks.get_mut(&id) else {
+                    send(&out, &error(-32602, "Failed to retrieve task: Task not found"));
+                    continue;
+                };
+                let mut r = json!({"resultType": "complete"});
+                match method.as_str() {
+                    "tasks/cancel" => w.cancelled = true,
+                    "tasks/update" => {
+                        w.answers.push(params["inputResponses"].clone());
+                        w.asks = 2;
+                    }
+                    _ => {
+                        let status = match () {
+                            _ if w.cancelled && w.args["stubborn"] != true => "cancelled",
+                            _ if w.asks > 0 => "input_required",
+                            _ if w.looks > 0 => "working",
+                            _ if w.args["fails"] == true => "failed",
+                            _ => "completed",
+                        };
+                        match w.asks {
+                            0 => w.looks = w.looks.saturating_sub(1),
+                            u64::MAX => {}
+                            _ => w.asks -= 1,
+                        }
+                        r["taskId"] = json!(id);
+                        r["pollIntervalMs"] = json!(1);
+                        r["status"] = json!(status);
+                        match status {
+                            "working" => r["statusMessage"] = json!("copied 40%"),
+                            "input_required" => r["inputRequests"] = json!({"branch": {"method": "elicitation/create", "params": {"message": "which branch?", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}}}),
+                            "failed" => r["error"] = json!({"code": -32603, "message": "out of plums"}),
+                            "completed" => r["result"] = json!({"content": [text(format!("done with {}", json!(w.answers)))], "isError": w.args["is_error"] == true}),
+                            _ => {}
+                        }
+                    }
+                }
+                send(&out, &reply(r));
             }
             _ => send(&out, &error(-32601, "Method not found")),
         }

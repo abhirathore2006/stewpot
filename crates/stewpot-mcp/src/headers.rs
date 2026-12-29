@@ -102,7 +102,7 @@ pub(crate) fn add(to: &mut HeaderMap, msg: &Value, params: &[ParamHeader]) {
     };
     let text = |p: &str| msg.pointer(p).and_then(Value::as_str);
     put(HeaderName::from_static("mcp-method"), text("/method").and_then(encode));
-    put(HeaderName::from_static("mcp-name"), text("/params/name").or_else(|| text("/params/uri")).and_then(encode));
+    put(HeaderName::from_static("mcp-name"), text("/params/name").or_else(|| text("/params/uri")).or_else(|| text("/params/taskId")).and_then(encode));
     for p in params {
         let at = p.path.iter().try_fold(msg.pointer("/params/arguments"), |v, k| v.map(|v| v.get(k)));
         let value = match at.flatten() {
@@ -152,6 +152,9 @@ mod tests {
         add(&mut h, &msg, &params);
         let get = |k: &str| h.get(k).map(|v| v.to_str().unwrap());
         assert_eq!((get("mcp-method"), get("mcp-name")), (Some("tools/call"), Some("sql")));
+        let mut of_task = HeaderMap::new();
+        add(&mut of_task, &json!({"method": "tasks/get", "params": {"taskId": "t1"}}), &[]);
+        assert_eq!(of_task["mcp-name"], "t1");
         assert_eq!((get("mcp-param-region"), get("mcp-param-shard"), get("mcp-param-dry")), (Some("=?base64?YQ0KeDogeQ==?="), Some("42"), None));
         assert_eq!(h.len(), 4);
     }

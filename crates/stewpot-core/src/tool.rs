@@ -181,6 +181,11 @@ pub trait Tool: Send + Sync {
         Err("this tool has no page".into())
     }
 
+    /// A task that a call of this tool started at its server, by the server's ID.
+    fn server_task(&self, _id: &str) -> Option<Arc<dyn crate::tasks::ServerTask>> {
+        None
+    }
+
     /// Run an approved call.
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError>;
 }

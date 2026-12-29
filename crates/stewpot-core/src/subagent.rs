@@ -579,7 +579,7 @@ impl Work {
             _ => TaskState::Failed,
         };
         let short: String = summary.chars().take(200).collect();
-        let info = TaskInfo { task_id: task_id.clone(), kind: TaskKind::Subagent, state, title: self.title(), progress: None, doing: None, result_ref: None, summary: Some(short) };
+        let info = TaskInfo { task_id: task_id.clone(), kind: TaskKind::Subagent, state, title: self.title(), progress: None, doing: None, result_ref: None, summary: Some(short), at_server: None };
         if quiet {
             lock(&rt.longrun.tasks).remove(&task_id);
             crate::tasks::update(rt, parent, info);

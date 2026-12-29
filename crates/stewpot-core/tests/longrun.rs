@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use stewpot_core::interfaces::{PushMessage, PushSender, Webhook, WebhookError, WebhookFormat, WebhookSender};
 use stewpot_core::questions::{form_fields, Answer, Question};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
+use stewpot_core::tasks::{follow_server, Look, LookError, ServerTask};
 use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
 use stewpot_protocol::*;
@@ -4346,6 +4347,193 @@ impl stewpot_core::interfaces::McpConnector for Servers {
         let names = only.map_or_else(|| vec![format!("all of {owner}")], |o| o.iter().map(|s| s.0.clone()).collect());
         names.into_iter().map(|name| McpServerInfo { name, scope: "user".into(), instance: "shared".into(), state: "running".into(), sessions: 1 }).collect()
     }
+}
+
+/// A server whose work goes on after the call, also while Stewpot does not run.
+#[derive(Default)]
+struct Works {
+    /// What it says about each task, and what it was told.
+    now: Mutex<BTreeMap<String, Value>>,
+    told: Mutex<Vec<String>>,
+    /// It is not there any more.
+    away: std::sync::atomic::AtomicBool,
+}
+
+struct Start(Arc<Works>);
+struct Work(Arc<Works>, String);
+
+impl Works {
+    fn set(&self, id: &str, v: Value) {
+        self.now.lock().unwrap().insert(id.into(), v);
+    }
+    fn told(&self, what: &str) -> bool {
+        self.told.lock().unwrap().iter().any(|t| t == what)
+    }
+}
+
+#[async_trait]
+impl Tool for Start {
+    fn spec(&self) -> ToolSpec {
+        let caps = serde_json::from_value(json!({"effect": "mutating"})).unwrap();
+        ToolSpec { name: "mcp.jobs.start".into(), description: "Start".into(), input_schema: json!({"type": "object"}), output_schema: None, capabilities: caps, role: None, kind: ToolKind::Mcp }
+    }
+    fn plan(&self, _: &Value, _: &PlanEnv) -> Result<CallPlan, ToolError> {
+        Ok(CallPlan { mcp: Some(("jobs".into(), "start".into())), ..Default::default() })
+    }
+    fn server_task(&self, id: &str) -> Option<Arc<dyn ServerTask>> {
+        Some(Arc::new(Work(self.0.clone(), id.into())))
+    }
+    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let id = input["id"].as_str().unwrap();
+        self.0.set(id, json!({"state": "working", "says": "copied 40%"}));
+        follow_server(ctx, self.server_task(id).unwrap(), "mcp.jobs.start", format!("jobs: {id}")).await
+    }
+}
+
+#[async_trait]
+impl ServerTask for Work {
+    fn id(&self) -> &str {
+        &self.1
+    }
+    async fn look(&self) -> Result<Look, LookError> {
+        let v = self.0.now.lock().unwrap().get(&self.1).cloned().ok_or(LookError::Gone("no such task".into()))?;
+        let text = |k: &str| v[k].as_str().map(String::from);
+        let state = serde_json::from_value(v["state"].clone()).unwrap();
+        Ok(Look { state, says: text("says"), again: Some(Duration::from_millis(1)), questions: v.get("asks").cloned(), result: text("result") })
+    }
+    async fn answer(&self, _: Value, ask: &dyn stewpot_core::questions::AskUser) -> Result<(), LookError> {
+        let q = Question { server: "jobs".into(), message: "which branch?".into(), fields: vec![], url: None };
+        let said = matches!(ask.ask(q).await, Answer::Accept(_));
+        self.0.set(&self.1, json!({"state": "working"}));
+        self.0.told.lock().unwrap().push(format!("{} answered {said}", self.1));
+        Ok(())
+    }
+    async fn cancel(&self) {
+        self.0.told.lock().unwrap().push(format!("{} cancelled", self.1));
+    }
+}
+
+/// The same server for sessions of an engine.
+struct Jobs(Arc<Works>);
+
+#[async_trait]
+impl stewpot_core::interfaces::McpConnector for Jobs {
+    async fn connect(&self, _: &McpServerSpec, _: &stewpot_core::confine::ServerRun, _: &SessionId, _: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+        anyhow::ensure!(!self.0.away.load(Ordering::SeqCst), "it is away");
+        Ok(vec![Arc::new(Start(self.0.clone()))])
+    }
+    async fn detach(&self, _: &SessionId) {}
+    fn list(&self, _: &str, _: Option<&[SessionId]>) -> Vec<McpServerInfo> {
+        vec![]
+    }
+}
+
+fn with_jobs(dir: &std::path::Path, works: &Arc<Works>) -> (H, Arc<Model>) {
+    let model = obedient("ok");
+    let mut cfg = engine_cfg(dir, model.clone(), false);
+    cfg.mcp = Some(Arc::new(Jobs(works.clone())));
+    (with_engine(dir, model.clone(), cfg), model)
+}
+
+impl H {
+    /// The task of a session with this title, once it is as wanted.
+    async fn task(&self, id: &str, title: &str, is: impl Fn(&TaskInfo) -> bool) -> TaskInfo {
+        for _ in 0..200 {
+            let all: TaskListResult = serde_json::from_value(self.call("task/list", json!({"session_id": id})).await.unwrap()).unwrap();
+            if let Some(t) = all.tasks.into_iter().find(|t| t.title == title && is(t)) {
+                return t;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{title} never got there");
+    }
+}
+
+/// MCP-11 to MCP-14, MCP-25: work at an MCP server is a task like any other, and outlives Stewpot.
+#[tokio::test]
+async fn work_at_a_server_goes_on_after_a_restart() {
+    let (dir, works) = (tempfile::tempdir().unwrap(), Arc::new(Works::default()));
+    let (mut h, model) = with_jobs(dir.path(), &works);
+    let mut p = free();
+    p["mcp_servers"] = json!([{"name": "jobs", "command": "jobs"}]);
+    let id = h.create(p).await;
+    for name in ["build", "long", "forgotten"] {
+        // The turn does not wait for it.
+        h.order(&id, "mcp__jobs__start", json!({"id": name})).await;
+    }
+    let t = h.task(&id, "jobs: build", |t| t.doing.is_some()).await;
+    assert_eq!((t.kind, t.state, t.doing.as_deref(), t.progress), (TaskKind::Mcp, TaskState::Working, Some("copied 40%"), Some(0.4)));
+    assert_eq!(t.at_server, Some(TaskAtServer { tool: "mcp.jobs.start".into(), handle: "build".into() }));
+
+    // It asks in between, and everybody sees that it waits.
+    works.set("build", json!({"state": "input_required", "asks": {}}));
+    let asked = h.until(20, |e| matches!(e.kind, EventKind::QuestionRequested { .. })).await;
+    let EventKind::QuestionRequested { request_id, question, .. } = &asked.last().unwrap().kind else { unreachable!() };
+    assert_eq!((question.as_str(), h.task(&id, "jobs: build", |_| true).await.state), ("which branch?", TaskState::InputRequired));
+    h.call("question/respond", json!({"session_id": id, "request_id": request_id, "action": "accept", "content": {}})).await.unwrap();
+    h.task(&id, "jobs: build", |t| t.state == TaskState::Working).await;
+    assert!(works.told("build answered true"));
+
+    // Another session that starts from here does not take them along.
+    let fork = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    h.task(&fork, "jobs: build", |t| t.state == TaskState::Lost).await;
+
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!works.told("build cancelled"), "Stewpot ends, the work does not");
+    works.set("build", json!({"state": "completed", "result": "forty plums"}));
+    works.now.lock().unwrap().remove("forgotten");
+
+    let (h, later) = with_jobs(dir.path(), &works);
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    let t = h.task(&id, "jobs: build", |t| t.state == TaskState::Completed).await;
+    assert!(t.result_ref.is_some() && t.doing.is_none(), "{t:?}");
+    let t = h.task(&id, "jobs: forgotten", |t| t.state == TaskState::Lost).await;
+    assert!(t.summary.as_deref().unwrap().contains("does not know it"), "{t:?}");
+    // The agent hears of it, and that it comes from a server.
+    for _ in 0..100 {
+        if later.saw("forty plums") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(later.saw("forty plums") && !model.saw("forty plums"));
+    assert!(h.events(&id).await.iter().any(|e| e.provenance == Provenance::McpServer && matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("forty plums"))));
+
+    // Stopped by the user: the server is asked to stop too.
+    let long = h.task(&id, "jobs: long", |t| t.state == TaskState::Working).await;
+    h.call("task/cancel", json!({"session_id": id, "task_id": long.task_id})).await.unwrap();
+    assert_eq!(h.task(&id, "jobs: long", |t| t.state.is_terminal()).await.state, TaskState::Cancelled);
+    assert!(works.told("long cancelled"));
+}
+
+/// A task whose server is not connected any more does not wait for ever, and a closed session stops its own.
+#[tokio::test]
+async fn work_ends_with_its_session_or_its_server() {
+    let (dir, works) = (tempfile::tempdir().unwrap(), Arc::new(Works::default()));
+    let (mut h, _) = with_jobs(dir.path(), &works);
+    let mut p = free();
+    p["mcp_servers"] = json!([{"name": "jobs", "command": "jobs"}]);
+    let (a, b) = (h.create(p.clone()).await, h.create(p).await);
+    h.order(&a, "mcp__jobs__start", json!({"id": "one"})).await;
+    h.order(&b, "mcp__jobs__start", json!({"id": "two"})).await;
+    h.call("session/close", json!({"session_id": a})).await.unwrap();
+    for _ in 0..100 {
+        if works.told("one cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(works.told("one cancelled") && !works.told("two cancelled"));
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    works.away.store(true, Ordering::SeqCst);
+    let (h, _) = with_jobs(dir.path(), &works);
+    h.call("session/resume", json!({"session_id": b})).await.unwrap();
+    let t = h.task(&b, "jobs: two", |t| t.state == TaskState::Lost).await;
+    assert!(t.summary.as_deref().unwrap().contains("not connected"), "{t:?}");
 }
 
 #[tokio::test]

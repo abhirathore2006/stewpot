@@ -214,6 +214,18 @@ pub struct TaskInfo {
     /// Short result or error text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// For a task of an MCP server: how Stewpot finds it again after a restart. Only the session that started the task uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_server: Option<TaskAtServer>,
+}
+
+/// Where a task of an MCP server is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskAtServer {
+    /// The tool that was called, by its name in the session.
+    pub tool: String,
+    /// The server's ID for the task. With some servers, whoever has it can read the result.
+    pub handle: String,
 }
 
 /// Every event type. Receivers skip types they do not know (PROTO-4).

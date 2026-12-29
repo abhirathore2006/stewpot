@@ -69,13 +69,9 @@ pub struct Negotiated {
     pub instructions: Option<String>,
 }
 
-/// Capabilities this client advertises, except in a tool call that can ask the user: pages of MCP Apps, if
-/// somebody shows them (MCP-4).
+/// Capabilities this client advertises, except in a tool call that can ask the user: its extensions (MCP-4).
 pub fn client_capabilities(opts: &ClientOptions) -> Value {
-    match opts.pages {
-        true => json!({ "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": [crate::tools::PAGE_TYPE] } } }),
-        false => json!({}),
-    }
+    json!({ "extensions": crate::extensions::offered(opts) })
 }
 
 /// The `_meta` carried by every stateless request.
@@ -133,7 +129,7 @@ pub(crate) fn parse_discover(result: &Value) -> Result<Negotiated, McpError> {
     if !versions.iter().any(|x| x.as_str() == Some(STATELESS_REVISION)) {
         return Err(other_versions(versions));
     }
-    check_result(DISCOVER_METHOD, result)?;
+    check_result(&common_fields(result, String::new(), true), DISCOVER_METHOD, result)?;
     Ok(common_fields(result, STATELESS_REVISION.into(), true))
 }
 
@@ -158,10 +154,11 @@ fn is_older(e: &McpError) -> Result<(), McpError> {
 }
 
 /// Results say what they are. An unknown kind must not be taken for an answer.
-pub(crate) fn check_result(method: &str, result: &Value) -> Result<(), McpError> {
+pub(crate) fn check_result(neg: &Negotiated, method: &str, result: &Value) -> Result<(), McpError> {
     match result.get("resultType") {
         None => Ok(()),
         Some(Value::String(t)) if t == "complete" || t == "input_required" && method == "tools/call" => Ok(()),
+        Some(Value::String(t)) if t == "task" && method == "tools/call" && neg.has(&crate::tasks::TASKS).is_some() => Ok(()),
         Some(other) => Err(McpError::Protocol(format!("the server answered {method} with an unknown resultType {}", truncate(&other.to_string(), 100)))),
     }
 }
@@ -256,7 +253,7 @@ mod tests {
         let p = decorate(Some(&stateless), &opts, Some(json!({"name":"x","_meta":{"progressToken":1}}))).unwrap();
         assert_eq!(p["_meta"][META_PROTOCOL_VERSION], json!(STATELESS_REVISION));
         assert_eq!(p["_meta"]["progressToken"], json!(1));
-        assert_eq!(p["_meta"][META_CLIENT_CAPABILITIES], json!({}));
+        assert_eq!(p["_meta"][META_CLIENT_CAPABILITIES], json!({"extensions": {"io.modelcontextprotocol/tasks": {}}}));
         assert_eq!(p["_meta"][META_CLIENT_INFO]["name"], json!("stewpot"));
         assert_eq!(p["name"], json!("x"));
         assert_eq!(decorate(Some(&stateless), &opts, None).unwrap()["_meta"][META_PROTOCOL_VERSION], json!(STATELESS_REVISION));

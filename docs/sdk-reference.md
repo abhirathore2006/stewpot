@@ -1797,7 +1797,7 @@ Returns nothing.
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `task_id`, text: Task.
 
-Returns `TaskInfo`: `task_id`, `kind`, `state`, `title`, `doing`, `progress`, `result_ref`, `summary`.
+Returns `TaskInfo`: `task_id`, `kind`, `state`, `title`, `at_server`, `doing`, `progress`, `result_ref`, `summary`.
 
 **`client.tasks.list`, `session.tasks.list`**: Background commands and subagents of a session. Needs `read_events`.
 

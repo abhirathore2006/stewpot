@@ -19,7 +19,7 @@ code and its tests on 27 December 2026.
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 27 | 2 | 4 | 0 |
-| [MCP](#mcp) | 21 | 0 | 3 | 9 |
+| [MCP](#mcp) | 27 | 0 | 2 | 4 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **447** | **16** | **45** | **19** |
+| **All 527** | **453** | **16** | **44** | **14** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -71,7 +71,7 @@ medium up to a week, large more.
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
 
-After these: MCP tasks and server skills (MCP-11 to 17), and denied files that appear while a command runs on Linux (POL-5).
+After these: server skills (MCP-15 to 17), and denied files that appear while a command runs on Linux (POL-5).
 
 ## Only tried with a stand-in
 
@@ -327,15 +327,15 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-3 | Built | `mcp-client::stdio_server_exiting_on_discover_is_restarted_for_the_handshake`, `mcp-client::stdio_older_and_unknown_revisions` |
 | MCP-4 | Built | `mcp-questions::what_may_be_asked` |
 | MCP-5 | Built | `mcp-client::servers_can_ask_the_user`, `longrun::only_the_user_answers_a_question`, `tui::a_servers_question_in_the_full_interface` |
-| MCP-6 | Missing | No extension is implemented, and there is no place for one |
+| MCP-6 | Built | Pages and tasks, each in a module of its own: `mcp-client::a_call_can_become_a_task` |
 | MCP-7 | Built | `invariants::rules_match_mcp_servers_and_tools` |
 | MCP-8 | Built | `mcp-sign-in::signs_in_uses_the_token_and_signs_out`, `mcp-sign-in::metadata_that_does_not_fit_is_refused` |
 | MCP-9 | Built | `engine::tools_get_the_trace_of_their_call`, `mcp-client::http_stateless_revision` |
 | MCP-10 | Built | `mcp-client::wrapped_tools_map_annotations_by_trust`, `broker-keys::validates_specs` |
-| MCP-11 | Missing |  |
-| MCP-12 | Missing |  |
-| MCP-13 | Missing |  |
-| MCP-14 | Partial | Background commands and subagents: `longrun::background_subagent_reports_later`. No MCP tasks |
+| MCP-11 | Built | `longrun::work_at_a_server_goes_on_after_a_restart` |
+| MCP-12 | Built | Looked at in the background: `longrun::work_at_a_server_goes_on_after_a_restart`, `longrun::work_ends_with_its_session_or_its_server` |
+| MCP-13 | Built | `mcp-client::a_call_can_become_a_task`, `longrun::work_at_a_server_goes_on_after_a_restart` |
+| MCP-14 | Built | `longrun::background_subagent_reports_later`, `longrun::work_at_a_server_goes_on_after_a_restart` |
 | MCP-15 | Missing |  |
 | MCP-16 | Missing |  |
 | MCP-17 | Missing | Local skills are pinned; there are none from servers |
@@ -346,7 +346,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-22 | Built | `broker::two_sessions_share_one_instance_and_get_their_own_results`, `engine::mcp_sharing_flag_controls_instances` |
 | MCP-23 | Built | `broker::refcount_and_idle_shutdown`, `broker::crashed_server_is_marked_and_restarted` |
 | MCP-24 | Built | Results and questions reach their own session: `broker::two_sessions_share_one_instance_and_get_their_own_results`. Progress goes to its call: `mcp-client::progress_is_shown_with_the_call_it_belongs_to`, `mcp-client::http_sse_replies` |
-| MCP-25 | Missing | No handles exist yet |
+| MCP-25 | Built | No call takes a handle from outside, and a fork leaves the tasks of its session: `longrun::work_at_a_server_goes_on_after_a_restart` |
 | MCP-26 | Built | `broker::owners_and_configurations_are_isolated`, `broker-keys::hash_covers_process_config_only` |
 | MCP-27 | Built | `mcp-client::wrapped_tools_map_annotations_by_trust`, `invariants::rules_match_mcp_servers_and_tools` |
 | MCP-28 | Built | `broker::per_session_instances_are_separate_processes`, `broker-keys::session_placeholders` |
@@ -427,7 +427,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-7 | Built | In the terminal, on the command line and in the web app. `tui::a_subagent_is_opened_followed_and_gone_on_with`, `cli-sessions::subagents_are_listed_below_their_session`, `tui-words::a_subagent_is_opened_while_its_lead_works` |
 | SUB-8 | Built | `subagents::a_lead_agent_goes_on_with_a_subagent`, `subagents::a_working_subagent_reads_what_its_lead_adds`, `subagents::the_user_goes_on_with_a_subagent_alone`, `subagents::the_user_steers_a_working_subagent`, `subagents::only_own_subagents_are_gone_on_with`, `subagents::a_subagent_opened_again_is_held_to_its_parent`, `subagents::a_subagent_opened_again_gets_no_other_tools_and_all_rules`, `subagents::a_used_up_budget_stops_the_users_turn_too` |
 | SUB-9 | Built | `subagents::a_lead_agent_answers_a_question`, `subagents::a_lead_agent_leaves_a_question_to_the_user`, `subagents::the_users_answer_counts_first`, `subagents::a_forgotten_question_goes_to_the_user`, `subagents::an_answer_that_does_not_fit_leaves_the_question_open`, `external-agents::it_is_not_asked_by_subagents_but_asks_the_agent_that_leads_it`. Not for subagents of `core.team`, of scripts and of external agents that lead: these ask the user alone |
-| TASK-1 | Partial | Commands and subagents: `longrun::background_shell_task_reports_at_next_turn`. Not MCP tasks or scheduled runs |
+| TASK-1 | Partial | Commands, subagents and tasks of MCP servers: `longrun::background_shell_task_reports_at_next_turn`, `longrun::work_at_a_server_goes_on_after_a_restart`. Not scheduled runs, which are sessions of their own |
 | TASK-2 | Built | `longrun::background_subagent_reports_later`, `longrun::a_background_task_says_what_it_does_now`. How far it is comes from the output of a command. Nobody knows it of a subagent |
 | TASK-3 | Built | `longrun::a_task_cut_off_by_a_crash_is_reported_as_lost` |
 | TASK-4 | Built | `longrun::background_shell_task_reports_at_next_turn` |

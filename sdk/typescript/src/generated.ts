@@ -5347,6 +5347,14 @@ export type StopReason =
   | "refusal" // The provider refused.
   | "other"; // Anything else.
 
+/** Where a task of an MCP server is. */
+export interface TaskAtServer {
+  /** The tool that was called, by its name in the session. */
+  tool: string;
+  /** The server's ID for the task. With some servers, whoever has it can read the result. */
+  handle: string;
+}
+
 /** A check that ran when a task was finished. */
 export interface TaskCheck {
   /** Its name. */
@@ -5377,6 +5385,8 @@ export interface TaskInfo {
   state: TaskState;
   /** Short description. */
   title: string;
+  /** For a task of an MCP server: how Stewpot finds it again after a restart. Only the session that started the task uses it. */
+  at_server?: TaskAtServer | null;
   /** What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`. */
   doing?: string | null;
   /** How far it is, from 0 to 1. Only while it works, when the last line of its output says so, as `42%` or `[12/80]` do. `task/list` and `task/get` have it, events do not. */

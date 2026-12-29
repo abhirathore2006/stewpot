@@ -590,12 +590,18 @@ impl CallTarget for SessionHandle {
     async fn read_resource(&self, uri: &str, opts: CallOptions) -> Result<Value, McpError> {
         self.call(What::Resource(uri), opts).await.map_err(|e| self.inst.explained(e))
     }
+
+    async fn request(&self, method: &str, params: Value, opts: CallOptions) -> Result<Value, McpError> {
+        self.call(What::Request(method, params), opts).await.map_err(|e| self.inst.explained(e))
+    }
 }
 
 /// What a server is asked for.
 enum What<'a> {
     Tool(&'a str, Value),
     Resource(&'a str),
+    /// Anything else, for an extension.
+    Request(&'a str, Value),
 }
 
 impl SessionHandle {
@@ -644,6 +650,7 @@ impl SessionHandle {
         let r = match what {
             What::Tool(tool, arguments) => client.call_tool(tool, arguments, &opts).await,
             What::Resource(uri) => client.read_resource(uri, &opts).await,
+            What::Request(method, params) => client.request(method, Some(params), &opts).await,
         };
         busy.answered = !matches!(r, Err(McpError::Timeout | McpError::Transport(_) | McpError::Cancelled | McpError::Closed(_)));
         drop(busy);

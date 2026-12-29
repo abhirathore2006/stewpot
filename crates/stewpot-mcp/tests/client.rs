@@ -331,7 +331,7 @@ async fn http_stateless_revision() {
     assert_eq!(map_call_result(&r).output, "at last");
     let ids: std::collections::BTreeSet<String> = mock.rpc("tools/call").iter().map(|r| r.body["id"].to_string()).collect();
     assert_eq!(ids.len(), 5);
-    // Tasks are not declared, so this kind of result is no answer.
+    // The server does not declare tasks, so this kind of result is no answer.
     let e = client.call_tool("echo", json!({"kind": "task"}), &CallOptions::default()).await.unwrap_err();
     assert!(matches!(&e, McpError::Protocol(m) if m.contains("resultType")), "{e:?}");
 
@@ -481,10 +481,10 @@ async fn servers_can_ask_the_user() {
     // The capability is declared only when there is somebody to ask, and all of it has the published shape.
     let calls = mock.rpc("tools/call");
     let caps = |r: &Value| r["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"].clone();
-    assert_eq!(caps(&calls[0].body), json!({"elicitation": {"form": {}, "url": {}}}));
+    assert_eq!(caps(&calls[0].body), json!({"elicitation": {"form": {}, "url": {}}, "extensions": {"io.modelcontextprotocol/tasks": {}}}));
     calls.iter().for_each(|r| conforms(&r.body));
     client.call_tool("echo", json!({"text": "t"}), &CallOptions::default()).await.unwrap();
-    assert_eq!(caps(&mock.rpc("tools/call").last().unwrap().body), json!({}));
+    assert_eq!(caps(&mock.rpc("tools/call").last().unwrap().body), json!({"extensions": {"io.modelcontextprotocol/tasks": {}}}));
 }
 
 /// Someone who thinks about a question keeps nobody else from the server.
@@ -563,4 +563,47 @@ async fn a_key_of_a_plugin_is_hidden_and_ends_at_once() {
     assert!(e.contains("detail") && e.contains("[REDACTED]") && !e.contains("k3y") && !e.contains("of-acme"), "{e}");
     *kept.0.lock().unwrap() = false;
     assert_eq!(said().await, "you sent nothing, nothing, 7");
+}
+
+/// MCP-6, MCP-13: a call goes on as a task. Outside a session it is waited for.
+#[tokio::test]
+async fn a_call_can_become_a_task() {
+    let broker = McpBroker::new(BrokerConfig::default());
+    let tools = broker.connect(&fake_spec("fake", &["--stateless", "--tasks"]), &Default::default(), &SessionId("s1".into()), "me").await.unwrap();
+    let echo = find(&tools, "mcp.fake.echo").clone();
+    assert_eq!(call(&echo, json!({"task": {"looks": 3}})).await.unwrap().output, "done with []");
+    let r = call(&echo, json!({"task": {"fails": true}})).await.unwrap();
+    assert!(r.is_error && r.output == "out of plums", "{}", r.output);
+    let r = call(&echo, json!({"task": {"is_error": true}})).await.unwrap();
+    assert!(r.is_error && r.output == "done with []", "{}", r.output);
+
+    // It asks in between. The server is told once.
+    let ask = |answer: Answer| {
+        let (echo, user) = (echo.clone(), User::new(vec![answer], 0));
+        let mut c = ctx();
+        c.ask = Some(user.clone());
+        c.profile.limits.wall = Duration::from_secs(20);
+        async move { (echo.run(json!({"task": {"asks": true, "looks": 2}}), c).await.unwrap().output, user.asked.lock().unwrap().len()) }
+    };
+    assert_eq!(ask(accept(json!({"name": "main"}))).await, (r#"done with [{"branch":{"action":"accept","content":{"name":"main"}}}]"#.into(), 1));
+    assert_eq!(ask(Answer::Decline).await, (r#"done with [{"branch":{"action":"decline"}}]"#.into(), 1));
+
+    // Stopping it asks the server to stop. One that does not is not waited for, unless it was done.
+    let stop = |task: serde_json::Value| {
+        let (echo, c) = (echo.clone(), ctx());
+        let cancel = c.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            cancel.cancel();
+        });
+        async move { tokio::time::timeout(Duration::from_secs(10), echo.run(json!({ "task": task }), c)).await.unwrap() }
+    };
+    assert!(matches!(stop(json!({"looks": 100_000})).await, Err(stewpot_core::tool::ToolError::Cancelled)));
+    assert!(matches!(stop(json!({"looks": 100_000, "stubborn": true})).await, Err(stewpot_core::tool::ToolError::Cancelled)));
+
+    // A server is asked for an extension only if it names it, and told of a task only what it declared.
+    let plain = broker.connect(&fake_spec("plain", &["--stateless"]), &Default::default(), &SessionId("s1".into()), "me").await.unwrap();
+    let e = call(find(&plain, "mcp.plain.echo"), json!({"task": {}})).await.unwrap_err();
+    assert!(e.to_string().contains("unknown resultType"), "{e}");
+    broker.shutdown().await;
 }

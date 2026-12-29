@@ -227,8 +227,8 @@ impl McpClient {
     pub async fn request(&self, method: &str, params: Option<Value>, opts: &CallOptions) -> Result<Value, McpError> {
         let params = revision::decorate(self.negotiated(), &self.opts, params);
         let result = self.raw_request(method, params, opts, true).await?;
-        if self.is_stateless() {
-            revision::check_result(method, &result)?;
+        if let Some(n) = self.negotiated().filter(|n| n.stateless) {
+            revision::check_result(n, method, &result)?;
         }
         Ok(result)
     }
@@ -349,5 +349,9 @@ impl CallTarget for McpClient {
 
     async fn read_resource(&self, uri: &str, opts: CallOptions) -> Result<Value, McpError> {
         McpClient::read_resource(self, uri, &opts).await
+    }
+
+    async fn request(&self, method: &str, params: Value, opts: CallOptions) -> Result<Value, McpError> {
+        McpClient::request(self, method, Some(params), &opts).await
     }
 }

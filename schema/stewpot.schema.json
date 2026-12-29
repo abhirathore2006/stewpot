@@ -14099,6 +14099,24 @@
         }
       ]
     },
+    "TaskAtServer": {
+      "description": "Where a task of an MCP server is.",
+      "properties": {
+        "handle": {
+          "description": "The server's ID for the task. With some servers, whoever has it can read the result.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool that was called, by its name in the session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "handle"
+      ],
+      "type": "object"
+    },
     "TaskCheck": {
       "description": "A check that ran when a task was finished.",
       "properties": {
@@ -14155,6 +14173,17 @@
     "TaskInfo": {
       "description": "A background task.",
       "properties": {
+        "at_server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAtServer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a task of an MCP server: how Stewpot finds it again after a restart. Only the session that started the task uses it."
+        },
         "doing": {
           "description": "What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`.",
           "type": [

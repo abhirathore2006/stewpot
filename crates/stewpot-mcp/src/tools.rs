@@ -228,6 +228,8 @@ pub trait CallTarget: Send + Sync {
     async fn call_tool(&self, tool: &str, arguments: Value, opts: CallOptions) -> Result<Value, McpError>;
     /// Read a resource; returns the raw result object.
     async fn read_resource(&self, uri: &str, opts: CallOptions) -> Result<Value, McpError>;
+    /// Make another request, for an extension; returns the raw result object.
+    async fn request(&self, method: &str, params: Value, opts: CallOptions) -> Result<Value, McpError>;
 }
 
 /// The page in a result of `resources/read`.
@@ -362,6 +364,10 @@ impl Tool for McpTool {
         Some(&self.of)
     }
 
+    fn server_task(&self, id: &str) -> Option<Arc<dyn stewpot_core::tasks::ServerTask>> {
+        Some(Arc::new(crate::tasks::AtServer { server: self.of.server.clone(), id: id.into(), target: self.target.clone(), answered: Default::default() }))
+    }
+
     async fn page(&self) -> Result<String, String> {
         let uri = self.of.page.as_deref().ok_or("this tool has no page")?;
         let opts = CallOptions { timeout: Some(self.timeout.min(Duration::from_secs(30))), ..Default::default() };
@@ -375,7 +381,14 @@ impl Tool for McpTool {
         let timeout = if ctx_timeout.is_zero() { self.timeout } else { ctx_timeout };
         let opts = CallOptions { timeout: Some(timeout), cancel: Some(ctx.cancel.clone()), traceparent: ctx.traceparent.clone(), ask: ctx.ask.clone(), progress: ctx.output.clone() };
         match self.target.call_tool(&self.of.name, args, opts).await {
-            Ok(v) => Ok(map_call_result(&v)),
+            Ok(v) => match crate::tasks::started(&v) {
+                None => Ok(map_call_result(&v)),
+                Some(id) => {
+                    let id = id.map_err(|e| ToolError::Failed(e.to_string()))?;
+                    let task = self.server_task(&id).ok_or_else(|| ToolError::Failed("no task".into()))?;
+                    stewpot_core::tasks::follow_server(ctx, task, &self.spec.name, format!("{}: {}", self.of.server, self.of.title)).await
+                }
+            },
             Err(McpError::Timeout) => Err(ToolError::Timeout),
             Err(McpError::Cancelled) => Err(ToolError::Cancelled),
             Err(e @ McpError::Rpc { .. }) => Ok(ToolResult::error(format!("MCP server {} rejected the call: {e}", self.of.server))),

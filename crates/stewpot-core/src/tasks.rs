@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
-use stewpot_protocol::{EventKind, GuardMoment, OwnHookEvent, Provenance, TaskInfo, TaskKind, TaskState};
+use stewpot_protocol::{EventKind, GuardMoment, OwnHookEvent, Provenance, TaskAtServer, TaskInfo, TaskKind, TaskState};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -27,10 +27,14 @@ const NOTICE_TAIL: usize = 4000;
 
 /// Record a new working task, which `token` cancels, and return its ID.
 pub(crate) fn register(rt: &Arc<Runtime>, s: &Arc<Session>, kind: TaskKind, title: String, token: CancellationToken) -> String {
-    let task_id = new_id("task");
-    lock(&rt.longrun.tasks).insert(task_id.clone(), (s.id.clone(), token));
-    update(rt, s, TaskInfo { task_id: task_id.clone(), kind, state: TaskState::Working, title, progress: None, doing: None, result_ref: None, summary: None });
-    task_id
+    register_at(rt, s, kind, title, token, None).task_id
+}
+
+fn register_at(rt: &Arc<Runtime>, s: &Arc<Session>, kind: TaskKind, title: String, token: CancellationToken, at_server: Option<TaskAtServer>) -> TaskInfo {
+    let info = TaskInfo { task_id: new_id("task"), kind, state: TaskState::Working, title, progress: None, doing: None, result_ref: None, summary: None, at_server };
+    lock(&rt.longrun.tasks).insert(info.task_id.clone(), (s.id.clone(), token));
+    update(rt, s, info.clone());
+    info
 }
 
 /// Store a task's new state and emit `task.updated`.
@@ -46,8 +50,9 @@ pub(crate) fn update(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo) {
 pub(crate) fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice: String) {
     lock(&rt.longrun.tasks).remove(&info.task_id);
     let id = info.task_id.clone();
+    let from = if info.kind == TaskKind::Mcp { Provenance::McpServer } else { Provenance::Tool };
     update(rt, s, info);
-    s.queue(notice, Provenance::Tool, None);
+    s.queue(notice, from, None);
     let (rt2, s2, task) = (rt.clone(), s.clone(), id.clone());
     tokio::spawn(async move { crate::checkpoint::task_over(&rt2, &s2, &task).await });
     crate::extras::wake(rt, s, format!("task:{id}"), format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
@@ -239,6 +244,195 @@ pub(crate) fn list(rt: &Runtime, s: &Session) -> Vec<TaskInfo> {
     all.into_iter().map(|t| now(rt, t)).collect()
 }
 
+/// Keep what came out of a task, and finish it.
+fn over(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, output: &str) {
+    let tid = info.task_id.clone();
+    let stored = s.pad.store(".tasks", &format!("{tid}.log"), output.as_bytes());
+    info.result_ref = stored.then(|| format!("scratch:.tasks/{tid}.log"));
+    let shown = if output.trim().is_empty() { "(no output)" } else { tail(output, NOTICE_TAIL) };
+    let notice = format!(
+        "Background task {tid} ({}) finished: {}.\nOutput{}:\n{shown}{}",
+        info.title,
+        info.summary.as_deref().unwrap_or_default(),
+        if output.len() > NOTICE_TAIL { " (last part)" } else { "" },
+        info.result_ref.as_ref().map(|r| format!("\nFull output: {r} (read it with core.read)")).unwrap_or_default()
+    );
+    finish(rt, s, info, notice);
+}
+
+// ------------------------------------------------------------------ tasks of MCP servers
+
+/// What a server says about a task.
+pub struct Look {
+    /// Its state.
+    pub state: TaskState,
+    /// What the server says it does.
+    pub says: Option<String>,
+    /// When to look again.
+    pub again: Option<Duration>,
+    /// What the server wants to know before it goes on.
+    pub questions: Option<serde_json::Value>,
+    /// The result, or why there is none.
+    pub result: Option<String>,
+}
+
+/// Why nothing is known about a task.
+pub enum LookError {
+    /// There is no such task any more.
+    Gone(String),
+    /// The server does not answer now.
+    Later(String),
+}
+
+/// Work that goes on at an MCP server after the call that started it (MCP-11 to MCP-14).
+#[async_trait::async_trait]
+pub trait ServerTask: Send + Sync {
+    /// The server's ID for it.
+    fn id(&self) -> &str;
+    /// Ask the server how it stands.
+    async fn look(&self) -> Result<Look, LookError>;
+    /// Put the server's questions to the user, and send the answers.
+    async fn answer(&self, questions: serde_json::Value, ask: &dyn crate::questions::AskUser) -> Result<(), LookError>;
+    /// Ask the server to stop it.
+    async fn cancel(&self);
+}
+
+/// Between two looks: without a word from the server, and whatever it says.
+const LOOK: Duration = Duration::from_secs(5);
+const LOOK_RANGE: (Duration, Duration) = (Duration::from_millis(200), Duration::from_secs(300));
+/// So long a server may not answer before its task counts as lost.
+const SILENT: Duration = Duration::from_secs(3600);
+
+/// How a task at a server ended.
+struct Ended {
+    state: TaskState,
+    summary: String,
+    output: String,
+}
+
+/// Look at a task until it has ended. `None` when `stop` came first.
+async fn until_over(task: &dyn ServerTask, ask: Option<&dyn crate::questions::AskUser>, cancel: &CancellationToken, stop: &CancellationToken, mut show: impl FnMut(&Look)) -> Option<Ended> {
+    let end = |state, summary: &str, output: Option<String>| Some(Ended { state, summary: summary.into(), output: output.unwrap_or_default() });
+    let lost = |why: String| end(TaskState::Lost, "the server does not know it any more", Some(why));
+    let (mut heard, mut wait) = (tokio::time::Instant::now(), LOOK_RANGE.0);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return None,
+            _ = cancel.cancelled() => {
+                task.cancel().await;
+                // It may have ended before it heard of this.
+                return match task.look().await {
+                    Ok(Look { state: TaskState::Completed, result, .. }) => end(TaskState::Completed, "done", result),
+                    _ => end(TaskState::Cancelled, "cancelled; the server was asked to stop", None),
+                };
+            }
+            _ = tokio::time::sleep(wait) => {}
+        }
+        // A server that does not answer holds up neither the user nor the end of Stewpot.
+        let looked = tokio::select! { l = task.look() => l, _ = stop.cancelled() => return None, _ = cancel.cancelled() => continue };
+        let mut look = match looked {
+            Ok(l) => l,
+            Err(LookError::Gone(why)) => return lost(why),
+            Err(LookError::Later(why)) if heard.elapsed() > SILENT => return end(TaskState::Lost, "the server does not answer any more", Some(why)),
+            Err(LookError::Later(_)) => {
+                wait = (wait * 2).clamp(LOOK_RANGE.0, LOOK_RANGE.1);
+                continue;
+            }
+        };
+        heard = tokio::time::Instant::now();
+        show(&look);
+        match (look.state, look.questions.take()) {
+            (TaskState::Completed, _) => return end(TaskState::Completed, "done", look.result),
+            (TaskState::Failed, _) => return end(TaskState::Failed, "the server says that it failed", look.result),
+            (s, _) if s.is_terminal() => return end(s, "ended by the server", look.result),
+            (_, Some(q)) => {
+                let none = crate::questions::Nobody;
+                match task.answer(q, ask.unwrap_or(&none)).await {
+                    Err(LookError::Gone(_)) if cancel.is_cancelled() || stop.is_cancelled() => {}
+                    // It waits for something nobody can give it.
+                    Err(LookError::Gone(why)) => {
+                        task.cancel().await;
+                        return end(TaskState::Failed, "it asked for something that Stewpot does not pass on", Some(why));
+                    }
+                    _ => {}
+                }
+                heard = tokio::time::Instant::now();
+                wait = LOOK_RANGE.0;
+            }
+            _ => wait = look.again.unwrap_or(LOOK).clamp(LOOK_RANGE.0, LOOK_RANGE.1),
+        }
+    }
+}
+
+/// A call became a task at its server. It is followed in the background, except for the call of a page, which waits for it.
+pub async fn follow_server(ctx: ToolContext, task: Arc<dyn ServerTask>, tool: &str, title: String) -> Result<ToolResult, ToolError> {
+    let here = crate::extras::current().filter(|h| h.meta.cause.as_deref() != Some(crate::mcp_pages::CAUSE));
+    let Some(h) = here else {
+        let never = CancellationToken::new();
+        let done = until_over(&*task, ctx.ask.as_deref(), &ctx.cancel, &never, |_| {}).await;
+        return match done {
+            Some(e) if e.state == TaskState::Cancelled => Err(ToolError::Cancelled),
+            Some(e) => Ok(ToolResult { is_error: e.state != TaskState::Completed, output: if e.output.is_empty() { e.summary } else { e.output }, ..Default::default() }),
+            None => Err(ToolError::Cancelled),
+        };
+    };
+    let title = plain(&h.session.mask.at(stewpot_protocol::MaskPlace::Stored).text(&title));
+    let token = CancellationToken::new();
+    let info = register_at(&h.rt, &h.session, TaskKind::Mcp, title, token.clone(), Some(TaskAtServer { tool: tool.into(), handle: task.id().into() }));
+    let id = info.task_id.clone();
+    follow_on(&h.rt, &h.session, info, task, token);
+    Ok(ToolResult {
+        output: format!("The server works on this in the background, as task {id}. You will be told when it is done; it can be cancelled with task/cancel."),
+        task_id: Some(id),
+        ..Default::default()
+    })
+}
+
+fn follow_on(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, task: Arc<dyn ServerTask>, token: CancellationToken) {
+    let (rt, s) = (rt.clone(), s.clone());
+    tokio::spawn(async move {
+        let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: EventMeta::default(), cancel: token.clone(), clock: Default::default() };
+        let mut state = info.state;
+        let show = |l: &Look| {
+            // While it waits for the user, everybody sees it.
+            if !l.state.is_terminal() && l.state != state {
+                state = l.state;
+                update(&rt, &s, TaskInfo { state, ..info.clone() });
+            }
+            let says = l.says.as_deref().map(|t| plain(&s.clean(t))).filter(|t| !t.is_empty());
+            if let Some(t) = lock(&s.tasks).get_mut(&info.task_id).filter(|t| !t.state.is_terminal()) {
+                t.progress = says.as_deref().and_then(far);
+                t.doing = says;
+            }
+        };
+        // When Stewpot ends the task goes on, and so does this when the session is opened again.
+        let Some(end) = until_over(&*task, Some(&asker), &token, &rt.stopping, show).await else { return };
+        (info.state, info.summary) = (end.state, Some(end.summary));
+        over(&rt, &s, info, &s.clean(&end.output));
+    });
+}
+
+/// Follow the tasks again that servers went on with while Stewpot did not run (MCP-11).
+pub(crate) fn resume(rt: &Arc<Runtime>, s: &Arc<Session>) {
+    let open: Vec<TaskInfo> = lock(&s.tasks).values().filter(|t| !t.state.is_terminal() && t.at_server.is_some()).cloned().collect();
+    for mut info in open {
+        let Some(at) = &info.at_server else { continue };
+        let tool = lock(&s.live).tools.get(&at.tool).cloned();
+        match tool.and_then(|t| t.server_task(&at.handle)) {
+            Some(task) => {
+                let token = CancellationToken::new();
+                lock(&rt.longrun.tasks).insert(info.task_id.clone(), (s.id.clone(), token.clone()));
+                follow_on(rt, s, info, task, token);
+            }
+            None => {
+                (info.state, info.summary) = (TaskState::Lost, Some("its server is not connected any more".into()));
+                over(rt, s, info, "");
+            }
+        }
+    }
+}
+
 /// Start an approved shell command as a background task. The call returns at once
 /// with the task ID; the command runs in the same sandbox profile the call was
 /// approved for.
@@ -287,16 +481,7 @@ pub(crate) fn spawn_shell(mut ctx: ToolContext, spec: CommandSpec, command: &str
             }
             Err(e) => (TaskState::Failed, e.to_string(), String::new()),
         };
-        let stored = s.pad.store(".tasks", &format!("{tid}.log"), output.as_bytes());
-        let result_ref = stored.then(|| format!("scratch:.tasks/{tid}.log"));
-        let shown = if output.trim().is_empty() { "(no output)" } else { tail(&output, NOTICE_TAIL) };
-        let notice = format!(
-            "Background task {tid} ({title}) finished: {summary}.\nOutput{}:\n{shown}{}",
-            if output.len() > NOTICE_TAIL { " (last part)" } else { "" },
-            result_ref.as_ref().map(|r| format!("\nFull output: {r} (read it with core.read)")).unwrap_or_default()
-        );
-        let info = TaskInfo { task_id: tid, kind: TaskKind::Shell, state, title, progress: None, doing: None, result_ref, summary: Some(summary) };
-        finish(&rt, &s, info, notice);
+        over(&rt, &s, TaskInfo { task_id: tid, kind: TaskKind::Shell, state, title, progress: None, doing: None, result_ref: None, summary: Some(summary), at_server: None }, &output);
     });
     Ok(ToolResult {
         output: format!("Started background task {task_id}. You will be told when it finishes; it can be cancelled with task/cancel."),

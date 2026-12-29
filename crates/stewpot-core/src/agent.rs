@@ -203,7 +203,7 @@ pub fn recover(s: &Session, cut: Cut) {
             EventMeta::turn(&t),
         );
     }
-    let lost: Vec<_> = lock(&s.tasks).values().filter(|t| !t.state.is_terminal()).cloned().collect();
+    let lost: Vec<_> = lock(&s.tasks).values().filter(|t| !t.state.is_terminal() && (cut == Cut::Fork || t.at_server.is_none())).cloned().collect();
     for mut t in lost {
         t.state = TaskState::Lost;
         t.summary = Some(if cut == Cut::Fork { "stayed with the session this one started from" } else { "lost across a restart" }.into());

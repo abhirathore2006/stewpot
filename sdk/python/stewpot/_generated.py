@@ -7220,6 +7220,16 @@ StopReason = Literal[
 ]
 
 
+class TaskAtServer(TypedDict):
+    """Where a task of an MCP server is."""
+
+    #: The tool that was called, by its name in the session.
+    tool: str
+
+    #: The server's ID for the task. With some servers, whoever has it can read the result.
+    handle: str
+
+
 class TaskCheck(TypedDict):
     """A check that ran when a task was finished."""
 
@@ -7243,6 +7253,9 @@ TaskColumn = Literal[
 
 
 class _TaskInfoOptional(TypedDict, total=False):
+    #: For a task of an MCP server: how Stewpot finds it again after a restart. Only the session that started the task uses it.
+    at_server: Optional[TaskAtServer]
+
     #: What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`.
     doing: Optional[str]
 

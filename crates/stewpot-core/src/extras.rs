@@ -318,6 +318,7 @@ pub fn on_open(rt: &Arc<Runtime>, s: &Arc<Session>) {
         crate::timers::restore(rt, s);
     }
     crate::messaging::collect(rt, s);
+    crate::tasks::resume(rt, s);
     crate::idle::watch(rt, s);
 }
 

@@ -110,7 +110,7 @@ pub use schedule::parse_duration;
 mod shared;
 mod simulate;
 mod subagent;
-mod tasks;
+pub mod tasks;
 mod usage;
 mod team;
 mod tree;

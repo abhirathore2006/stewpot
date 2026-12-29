@@ -583,7 +583,7 @@ mod tests {
             OwnHookEvent::SubagentStop { agent },
             OwnHookEvent::Stop { reason },
             OwnHookEvent::TaskUpdated {
-                task: crate::TaskInfo { task_id: String::new(), kind: crate::TaskKind::Shell, state: crate::TaskState::Working, title: String::new(), progress: None, doing: None, result_ref: None, summary: None },
+                task: crate::TaskInfo { task_id: String::new(), kind: crate::TaskKind::Shell, state: crate::TaskState::Working, title: String::new(), progress: None, doing: None, result_ref: None, summary: None, at_server: None },
             },
             OwnHookEvent::MessageReceived { from: String::new(), text: String::new() },
         ];

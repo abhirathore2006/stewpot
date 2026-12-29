@@ -119,6 +119,16 @@ pub(crate) struct Asker {
     pub(crate) clock: Arc<Clock>,
 }
 
+/// Where there is nobody to ask.
+pub(crate) struct Nobody;
+
+#[async_trait]
+impl AskUser for Nobody {
+    async fn ask(&self, _: Question) -> Answer {
+        Answer::Nobody
+    }
+}
+
 /// Closes a question however its wait ends, also when the call is dropped.
 struct Closing<'a> {
     by: &'a Asker,

@@ -161,6 +161,23 @@ in your `config.toml`, like `stewpot run`, but cannot bring others. Runs of a sc
 [spec]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 [cimd]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration
 
+## Work that takes long
+
+A server can turn a call into a [task][tasks]: it answers at once, and goes on with the work. The agent goes on too, and gets the result when it is there.
+
+- It is listed with the other [background tasks](../README.md), with what the server says it is doing, and you can stop it there. Stewpot then asks the
+  server to stop. What was done by then stays done.
+- **It outlives Stewpot.** The log has the server's ID of the task, so Stewpot looks after it again when the session is opened again. A server
+  on your computer ends with Stewpot, and its tasks with it. Those count as lost.
+- If the server needs to know something, it asks you, [as above](#questions-from-servers). The task waits for that.
+- A task belongs to the session that started it. One that goes on from an earlier moment of that session (a fork) does not have it.
+- Closing the session stops its tasks. A server that does not answer for an hour loses them.
+- The call of a [page](#pages-for-results) waits for the result, for as long as any call may take.
+
+With some servers, whoever has the ID of a task can read its result. The ID is in the event `task.updated`, as `at_server.handle`.
+
+[tasks]: https://modelcontextprotocol.io/extensions/tasks/overview
+
 ## Pages for results
 
 Some servers bring a page for the result of a tool, such as a chart or a form ([MCP Apps][apps]). The web and desktop apps show it at the call,

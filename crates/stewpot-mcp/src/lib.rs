@@ -19,11 +19,13 @@
 pub mod broker;
 pub mod client;
 pub mod error;
+mod extensions;
 mod headers;
 mod jsonrpc;
 mod questions;
 pub mod revision;
 pub mod sign_in;
+mod tasks;
 pub mod tools;
 mod transport;
 
