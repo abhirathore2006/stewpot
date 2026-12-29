@@ -388,7 +388,7 @@ pub struct Session {
     /// Pending questions.
     pub questions: Mutex<HashMap<String, crate::questions::OpenQuestion>>,
     /// Pending client-side tool calls.
-    pub client_calls: Mutex<HashMap<String, oneshot::Sender<(String, bool)>>>,
+    pub client_calls: Mutex<HashMap<String, oneshot::Sender<crate::tool::ToolResult>>>,
     /// Questions to hooks of clients that wait for `hook/result`.
     pub hook_calls: Mutex<HashMap<String, oneshot::Sender<stewpot_protocol::HookResultParams>>>,
     /// Input waiting for the next step boundary (steer, messages, timers).

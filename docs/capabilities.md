@@ -24,7 +24,7 @@ code and its tests on 27 December 2026.
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 28 | 2 | 0 | 0 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
-| [Adapters](#adapters) | 17 | 0 | 2 | 0 |
+| [Adapters](#adapters) | 18 | 0 | 1 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **469** | **16** | **34** | **8** |
+| **All 527** | **470** | **16** | **33** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -489,7 +489,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-4 | Built | `a2a::version_1_uses_its_own_message_format` |
 | ADP-5 | Built | `a2a-client::it_gets_a_task_and_answers`, `a2a-client::a_lead_and_a_team_use_it`, `a2a-client::sending_goes_through_the_rules`, `a2a-client::what_it_asks_goes_to_the_user`, `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a-client::stewpot_can_be_the_other_side`. No published agent has been tried |
 | ADP-6 | Built | `ag-ui::run_streams_text_events` |
-| ADP-7 | Partial | The event exists and clients show its text form, but nothing sends one |
+| ADP-7 | Built | Tools of clients and of plugins' programs show parts of a panel, or another format with a text: `engine::a_result_brings_something_to_show_that_the_model_does_not_get`, `cli-plugin-programs::a_program_does_the_work_of_a_tool`, `panels::a_result_shows_only_what_every_client_can_show_in_some_way`. The web app draws the parts; the terminal and ACP show the text. No client of Stewpot draws A2UI itself |
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
@@ -970,6 +970,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | subagents | [crates/stewpot-core/tests/subagents.rs](../crates/stewpot-core/tests/subagents.rs) |
+| panels | [crates/stewpot-core/src/panels.rs](../crates/stewpot-core/src/panels.rs) |
 | places | [crates/stewpot-core/src/places.rs](../crates/stewpot-core/src/places.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |

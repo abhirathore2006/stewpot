@@ -1272,6 +1272,22 @@ pub struct ToolResultParams {
     /// True when the call failed.
     #[serde(default)]
     pub is_error: bool,
+    /// What people see with it. The model gets only `output`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui: Vec<UiContent>,
+}
+
+/// Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UiContent {
+    /// What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
+    /// another format that some client knows, such as `a2ui`.
+    pub format: String,
+    /// The payload.
+    pub payload: serde_json::Value,
+    /// Text for clients that do not know the format. `stewpot.blocks` has one without it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fallback_text: String,
 }
 
 // ------------------------------------------------------------------ hooks

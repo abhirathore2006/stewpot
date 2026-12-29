@@ -5,7 +5,7 @@ import unittest
 import _support  # noqa: F401
 from _support import SID, ev, session_info, until
 
-from stewpot import PROTOCOL_VERSION, Stewpot, StewpotError, attachment, fold_messages, tool
+from stewpot import PROTOCOL_VERSION, Stewpot, StewpotError, ToolOutput, attachment, fold_messages, tool
 from stewpot.testing import FakeCore, FakeRpcError, collect, replay_core
 
 
@@ -164,6 +164,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             s = await client.session.create()
             await s.register_tool(add)
             await s.register_tool(fail)
+
+            @tool(name="app.show", description="Shows", capabilities={"effect": "read_only"})
+            def show(input, call):
+                return ToolOutput.blocks("two", [{"type": "heading", "text": "Two"}])
+
+            await s.register_tool(show)
             reg = c.calls("tool/register")[0]
             self.assertEqual(reg["session_id"], SID)
             self.assertEqual(reg["spec"], {"name": "app.add", "description": "Add two numbers.",
@@ -172,11 +178,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             c.emit(ev({"type": "tool.requested", "tool": "app.add", "input": {"a": 2, "b": 3}, "client_side": True}, call_id="c1"))
             c.emit(ev({"type": "tool.requested", "tool": "app.add", "input": {"a": 2, "b": 3}}, call_id="c-builtin"))
             c.emit(ev({"type": "tool.requested", "tool": "app.fail", "input": {}, "client_side": True}, call_id="c2"))
-            await until(lambda: len(c.calls("tool/result")) == 2)
+            c.emit(ev({"type": "tool.requested", "tool": "app.show", "input": {}, "client_side": True}, call_id="c3"))
+            await until(lambda: len(c.calls("tool/result")) == 3)
             results = sorted(c.calls("tool/result"), key=lambda p: p["call_id"])
             self.assertEqual(results, [
                 {"session_id": SID, "call_id": "c1", "output": '{"sum": 5}', "is_error": False},
                 {"session_id": SID, "call_id": "c2", "output": "nope", "is_error": True},
+                {"session_id": SID, "call_id": "c3", "output": "two", "is_error": False,
+                 "ui": [{"format": "stewpot.blocks", "payload": {"blocks": [{"type": "heading", "text": "Two"}]}}]},
             ])
 
     async def test_interrupt_steer_mode_close(self):

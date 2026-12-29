@@ -52,7 +52,7 @@ pub use parts::{LongConversation, ModelsAbout, Parts, ProposedAction, ReviewCall
 pub use extension::{ChannelNotification, CommandCall, Extension, GuardrailLook, KeptEntry, MemoryKeeper, ProgramError, ModelReply, ModelStream, PanelCall, ProgramModelRequest, ProgramToolCall, SpeechCall};
 pub use fold::DeltaFolder;
 pub use link::{LinkHandler, LinkState, WsOptions};
-pub use session::{attachment, ApprovalAnswer, ClientHook, ClientTool, HookAnswer, HookCall, Session, ToolHandler, TurnOutcome};
+pub use session::{attachment, ApprovalAnswer, ClientHook, ClientTool, HookAnswer, HookCall, Session, ToolHandler, ToolOutput, TurnOutcome};
 
 /// The protocol types this SDK speaks, re-exported so callers need no second dependency.
 pub use stewpot_protocol as protocol;

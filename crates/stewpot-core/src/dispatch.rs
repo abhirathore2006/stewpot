@@ -337,7 +337,7 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
             let r: ToolResultParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
             let tx = lock(&s.client_calls).remove(&r.call_id).ok_or_else(|| RpcError::not_found("no pending client tool call with that ID"))?;
-            let _ = tx.send((r.output, r.is_error));
+            let _ = tx.send(crate::tool::ToolResult { output: r.output, is_error: r.is_error, ui: r.ui, ..Default::default() });
             ok(Empty {})
         }
         "mode/set" => {

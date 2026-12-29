@@ -5752,11 +5752,16 @@
               "type": "string"
             },
             "format": {
-              "description": "Payload format, such as `a2ui` or `mcp-apps`.",
+              "description": "Payload format: `stewpot.blocks` is `{\"blocks\": [...]}` with the parts of a panel, and others, such as `a2ui`,\nare passed on as they are.",
               "type": "string"
             },
             "payload": {
               "description": "The payload."
+            },
+            "tool": {
+              "default": "",
+              "description": "The tool that shows it. The call is `call_id`.",
+              "type": "string"
             },
             "type": {
               "const": "ui.block",
@@ -15319,6 +15324,13 @@
         "session_id": {
           "$ref": "#/$defs/SessionId",
           "description": "Session."
+        },
+        "ui": {
+          "description": "What people see with it. The model gets only `output`.",
+          "items": {
+            "$ref": "#/$defs/UiContent"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -15476,6 +15488,27 @@
       "required": [
         "session_id",
         "text"
+      ],
+      "type": "object"
+    },
+    "UiContent": {
+      "description": "Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`.",
+      "properties": {
+        "fallback_text": {
+          "description": "Text for clients that do not know the format. `stewpot.blocks` has one without it.",
+          "type": "string"
+        },
+        "format": {
+          "description": "What `payload` is: `stewpot.blocks` for `{\"blocks\": [...]}` with the parts of a panel, except buttons and forms, or\nanother format that some client knows, such as `a2ui`.",
+          "type": "string"
+        },
+        "payload": {
+          "description": "The payload."
+        }
+      },
+      "required": [
+        "format",
+        "payload"
       ],
       "type": "object"
     },

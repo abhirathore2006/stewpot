@@ -33,6 +33,7 @@ export { sandboxRequest } from "./sandbox.js";
 export { RpcConnection, type Connection } from "./rpc.js";
 export {
   Session,
+  ToolOutput,
   attachment,
   type ClientToolDefinition,
   type HookAnswer,

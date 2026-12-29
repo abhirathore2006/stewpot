@@ -2998,12 +2998,18 @@ class EventTimerSet(EventBase):
     note: str
 
 
-class EventUiBlock(EventBase):
+class _EventUiBlockOptional(TypedDict, total=False):
+    #: The tool that shows it. The call is `call_id`.
+    tool: str
+
+
+class EventUiBlock(EventBase, _EventUiBlockOptional):
     """A typed UI payload such as A2UI or MCP Apps content (ADP-7)."""
 
     type: Literal["ui.block"]
 
-    #: Payload format, such as `a2ui` or `mcp-apps`.
+    #: Payload format: `stewpot.blocks` is `{"blocks": [...]}` with the parts of a panel, and others, such as `a2ui`,
+    #: are passed on as they are.
     format: str
 
     #: The payload.
@@ -7804,6 +7810,9 @@ class _ToolResultParamsOptional(TypedDict, total=False):
     #: True when the call failed.
     is_error: bool
 
+    #: What people see with it. The model gets only `output`.
+    ui: List[UiContent]
+
 
 class ToolResultParams(_ToolResultParamsOptional):
     """`tool/result` parameters: the result of a client-side tool call."""
@@ -7900,6 +7909,22 @@ class TurnSteerParams(_TurnSteerParamsOptional):
     #: Message queued for the next step boundary. If the turn ends before it is read, or none is
     #: running, it starts the next turn.
     text: str
+
+
+class _UiContentOptional(TypedDict, total=False):
+    #: Text for clients that do not know the format. `stewpot.blocks` has one without it.
+    fallback_text: str
+
+
+class UiContent(_UiContentOptional):
+    """Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`."""
+
+    #: What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
+    #: another format that some client knows, such as `a2ui`.
+    format: str
+
+    #: The payload.
+    payload: Any
 
 
 class UnlistedProvider(TypedDict):

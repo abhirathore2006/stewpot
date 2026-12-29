@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use stewpot_protocol::{PanelActParams, PanelBlock, PanelButton, PanelFieldKind, PanelInfo, PanelListParams, PanelListResult, PanelPageResult, PanelPlace, PanelShowParams, PanelView, ProgramPart, RpcError, SessionId};
+use stewpot_protocol::{PanelActParams, PanelBlock, PanelButton, PanelFieldKind, PanelInfo, PanelListParams, PanelListResult, PanelPageResult, PanelPlace, PanelShowParams, PanelView, ProgramPart, RpcError, SessionId, UiContent};
 
 use crate::engine::ClientCtx;
 use crate::runtime::Runtime;
@@ -183,6 +183,57 @@ fn view(plugin: &str, v: Value) -> Result<PanelView, String> {
     Ok(v)
 }
 
+/// The format that every client of Stewpot's own knows.
+const BLOCKS: &str = "stewpot.blocks";
+/// Most that one call can show, and the most bytes of it.
+const MAX_SHOWN: usize = 5;
+const MAX_SHOWN_BYTES: usize = 128 << 10;
+
+/// What a tool shows with its result (ADP-7). Whatever a client does not know has a text.
+pub(crate) fn shown(mut all: Vec<UiContent>) -> Result<Vec<UiContent>, String> {
+    if all.len() > MAX_SHOWN {
+        return Err(format!("one call can show {MAX_SHOWN} things"));
+    }
+    if serde_json::to_vec(&all).map_or(usize::MAX, |b| b.len()) > MAX_SHOWN_BYTES {
+        return Err(format!("it has more than {} KiB", MAX_SHOWN_BYTES >> 10));
+    }
+    for u in &mut all {
+        if u.format == BLOCKS {
+            let v = view("", u.payload.take())?;
+            // Nobody waits for what a person does there.
+            if v.blocks.iter().any(|b| matches!(b, PanelBlock::Buttons { .. } | PanelBlock::Form { .. })) {
+                return Err("a result has no buttons and forms".into());
+            }
+            if u.fallback_text.trim().is_empty() {
+                u.fallback_text = in_words(&v.blocks);
+            }
+            u.payload = json!({"blocks": v.blocks});
+        } else if u.format.is_empty() || u.format.len() > 100 || !u.format.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./+".contains(&b)) {
+            return Err("it needs a format, of 1 to 100 letters, digits and - _ . / +".into());
+        }
+        plain(&mut u.fallback_text, true);
+        if u.fallback_text.trim().is_empty() {
+            return Err(format!("{} needs a text for clients that do not know it", u.format));
+        }
+    }
+    Ok(all)
+}
+
+/// Blocks as lines of text.
+fn in_words(blocks: &[PanelBlock]) -> String {
+    let line = |b: &PanelBlock| match b {
+        PanelBlock::Heading { text } | PanelBlock::Text { text, .. } => text.clone(),
+        PanelBlock::List { items } => items.iter().map(|i| format!("- {}{}", i.text, i.note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default())).collect::<Vec<_>>().join("\n"),
+        PanelBlock::Table { columns, rows } => {
+            let rows = rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" | "));
+            std::iter::once(columns.join(" | ")).chain(rows).collect::<Vec<_>>().join("\n")
+        }
+        PanelBlock::Progress { label, value } => format!("{label}: {:.0} %", value * 100.0),
+        PanelBlock::Buttons { .. } | PanelBlock::Form { .. } => String::new(),
+    };
+    blocks.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
 fn button(plugin: &str, b: &mut PanelButton) -> Result<(), String> {
     plain(&mut b.label, false);
     b.confirm.iter_mut().for_each(|c| plain(c, false));
@@ -208,6 +259,29 @@ mod tests {
 
     fn one(b: Value) -> Result<PanelView, String> {
         view("acme", json!({"blocks": [b]}))
+    }
+
+    #[test]
+    fn a_result_shows_only_what_every_client_can_show_in_some_way() {
+        let u = |format: &str, payload: Value, text: &str| UiContent { format: format.into(), payload, fallback_text: text.into() };
+        let blocks = json!({"blocks": [{"type": "heading", "text": "Fruit\u{202e}"}, {"type": "list", "items": [{"text": "pear", "note": "ripe"}]},
+            {"type": "table", "columns": ["a", "b"], "rows": [[{"text": "1"}, {"text": "2"}]]}, {"type": "progress", "label": "Sold", "value": 0.4}]});
+        let r = shown(vec![u(BLOCKS, blocks, ""), u("a2ui", json!({"x": 1}), "a form")]).unwrap();
+        assert_eq!(r[0].fallback_text, "Fruit\n- pear (ripe)\na | b\n1 | 2\nSold: 40 %");
+        assert_eq!(r[0].payload["blocks"][0]["text"], "Fruit");
+        assert_eq!(r[1], u("a2ui", json!({"x": 1}), "a form"));
+        let go = json!({"blocks": [{"type": "buttons", "buttons": [{"label": "Go", "act": "a"}]}]});
+        for (all, why) in [
+            (vec![u(BLOCKS, go, "")], "no buttons"),
+            (vec![u(BLOCKS, json!({"blocks": [{"type": "html"}]}), "x")], "unknown variant"),
+            (vec![u("a2ui", json!({}), " ")], "needs a text"),
+            (vec![u("", json!({}), "x")], "needs a format"),
+            (vec![u("a2ui", json!("x".repeat(MAX_SHOWN_BYTES)), "x")], "more than 128 KiB"),
+            (vec![u("a2ui", json!({}), "x"); MAX_SHOWN + 1], "can show 5"),
+        ] {
+            let e = shown(all).unwrap_err();
+            assert!(e.contains(why), "{e} / {why}");
+        }
     }
 
     #[test]

@@ -2198,12 +2198,17 @@ export interface EventTimerSet extends EventBase {
 /** A typed UI payload such as A2UI or MCP Apps content (ADP-7). */
 export interface EventUiBlock extends EventBase {
   type: "ui.block";
-  /** Payload format, such as `a2ui` or `mcp-apps`. */
+  /**
+   * Payload format: `stewpot.blocks` is `{"blocks": [...]}` with the parts of a panel, and others, such as `a2ui`,
+   * are passed on as they are.
+   */
   format: string;
   /** The payload. */
   payload: unknown;
   /** Text for clients that cannot render it. */
   fallback_text: string;
+  /** The tool that shows it. The call is `call_id`. */
+  tool?: string;
 }
 
 /** The envelope every event carries. */
@@ -5805,6 +5810,8 @@ export interface ToolResultParams {
   output: string;
   /** True when the call failed. */
   is_error?: boolean;
+  /** What people see with it. The model gets only `output`. */
+  ui?: UiContent[];
 }
 
 /**
@@ -5868,6 +5875,19 @@ export interface TurnSteerParams {
   text: string;
   /** Pictures and PDFs that go with it (ATT-1). */
   attachments?: AttachmentInput[];
+}
+
+/** Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`. */
+export interface UiContent {
+  /**
+   * What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
+   * another format that some client knows, such as `a2ui`.
+   */
+  format: string;
+  /** The payload. */
+  payload: unknown;
+  /** Text for clients that do not know the format. `stewpot.blocks` has one without it. */
+  fallback_text?: string;
 }
 
 /** A provider without a list. */

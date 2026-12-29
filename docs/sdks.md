@@ -89,6 +89,10 @@ let price = ClientTool::new("app.price", "Price of a kilo of fruit", input, Capa
 session.register_tool(price).await?;
 ```
 
+To show people more than a text, give a `ToolOutput`: `ToolOutput.blocks(text, blocks)`, and in Rust `ToolOutput::from(text).blocks(blocks)`. The blocks are
+[those of panels](hooks-and-plugins.md#a-program-that-goes-on-running), without buttons and forms, and the model gets only the text. Clients get them as the event
+`ui.block`, which always has a text form in `fallback_text`.
+
 ## A sandbox of yours
 
 A program can confine what agents run, in place of the sandbox of the system: `sandboxProgram` of `Stewpot.spawn` (`sandbox_program` in Python and Rust).

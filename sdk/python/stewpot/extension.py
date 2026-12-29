@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Awaitable, BinaryIO, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
+from ._generated import PanelBlock, UiContent
 from .errors import StewpotError, TransportError
 from .rpc import RpcConnection
 from .transport import Transport
@@ -114,8 +115,24 @@ class ModelStream:
         await self._pot.call("program/stream", {"id": self._id, "thinking": piece})
 
 
+@dataclass
+class ToolOutput:
+    """What a tool gives back when people are to see more than the model.
+
+    ``text`` is for the model, and ``ui`` for people. The model does not get ``ui``, so ``text`` has to say what counts.
+    """
+
+    text: str
+    ui: Sequence[UiContent] = ()
+
+    @classmethod
+    def blocks(cls, text: str, blocks: Sequence[PanelBlock]) -> "ToolOutput":
+        """Show the parts of a panel, except buttons and forms. All clients of Stewpot can."""
+        return cls(text, [{"format": "stewpot.blocks", "payload": {"blocks": list(blocks)}}])
+
+
 CommandHandler = Callable[[CommandCall], Union[str, Awaitable[str]]]
-ToolHandler = Callable[[Dict[str, Any]], Union[str, Awaitable[str]]]
+ToolHandler = Callable[[Dict[str, Any]], Union[str, ToolOutput, Awaitable[Union[str, ToolOutput]]]]
 HookHandler = Callable[[Dict[str, Any]], Union[None, Dict[str, Any], Awaitable[Optional[Dict[str, Any]]]]]
 GuardrailHandler = Callable[[GuardrailLook], Union[str, bool, None, Awaitable[Union[str, bool, None]]]]
 ChannelHandler = Callable[[Dict[str, Any]], Any]
@@ -285,7 +302,8 @@ class Extension(_Serves):
         """Do the work of a tool, whose input fits the schema in the manifest. The model is told of an exception."""
 
         async def ask(fn: ToolHandler, given: Dict[str, Any], session: Optional[str]) -> Any:
-            return {"text": await _done(fn(given["input"]))}
+            r = await _done(fn(given["input"]))
+            return {"text": r.text, "ui": list(r.ui)} if isinstance(r, ToolOutput) else {"text": r}
 
         return self._serve("tool", name, ask)
 

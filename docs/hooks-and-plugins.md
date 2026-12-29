@@ -475,6 +475,18 @@ named, all of it is shown as text, and nothing in a panel can approve anything. 
 In the terminal the same panel is `/panel acme.status`, and `/panel acme.status plan version=1.4` sends the form. Outside of it,
 `stewpot plugin panel acme.board` does this. Programs use `panel/list`, `panel/show` and `panel/act`.
 
+**A result of a tool can show the same parts,** except buttons and forms:
+
+```ts
+pot.tool('steps', async () => ToolOutput.blocks('The build is done, the notes are missing.', [
+  { type: 'table', columns: ['Step', 'State'], rows: [[{ text: 'build' }, { text: 'done', tone: 'good' }]] },
+]));
+```
+
+The model gets only the text, so that has to say what counts. With the result, a program can also give content in a format that Stewpot does not know, such as
+`a2ui`, for clients that do: `new ToolOutput(text, [{ format, payload, fallback_text }])`. Others show `fallback_text`. One call can show 5 things and 128 KB. If
+something cannot be shown, or a guardrail objects, it is left out, the session says so, and the result counts.
+
 **A page of its own** is for what these parts cannot draw, such as a chart. Name an HTML file with all of its scripts and styles in it, up to
 4 MB:
 

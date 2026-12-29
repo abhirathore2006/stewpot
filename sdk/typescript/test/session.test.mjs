@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PROTOCOL_VERSION, Stewpot, StewpotError, attachment, foldMessages } from "../dist/index.js";
+import { PROTOCOL_VERSION, Stewpot, StewpotError, ToolOutput, attachment, foldMessages } from "../dist/index.js";
 import { FakeCore, FakeRpcError, collect, replayCore } from "../dist/testing.js";
 import { SID, ev, sessionInfo, until } from "./helpers.mjs";
 
@@ -165,6 +165,7 @@ test("client-side tools register and answer tool.requested with tool/result", as
       throw new Error("nope");
     },
   });
+  await s.registerTool({ name: "app.show", description: "Shows", inputSchema: {}, capabilities: { effect: "read_only" }, handler: () => ToolOutput.blocks("two", [{ type: "heading", text: "Two" }]) });
   const [reg] = c.calls("tool/register");
   assert.equal(reg.session_id, SID);
   assert.equal(reg.spec.kind, "client");
@@ -173,10 +174,12 @@ test("client-side tools register and answer tool.requested with tool/result", as
   c.emit(ev({ type: "tool.requested", tool: "app.add", input: { a: 2, b: 3 }, client_side: true }, { call_id: "c1" }));
   c.emit(ev({ type: "tool.requested", tool: "app.add", input: { a: 2, b: 3 } }, { call_id: "c-builtin" }));
   c.emit(ev({ type: "tool.requested", tool: "app.fail", input: {}, client_side: true }, { call_id: "c2" }));
-  await until(() => c.calls("tool/result").length === 2);
+  c.emit(ev({ type: "tool.requested", tool: "app.show", input: {}, client_side: true }, { call_id: "c3" }));
+  await until(() => c.calls("tool/result").length === 3);
   const results = c.calls("tool/result").sort((x, y) => x.call_id.localeCompare(y.call_id));
   assert.deepEqual(results[0], { session_id: SID, call_id: "c1", output: '{"sum":5}', is_error: false });
   assert.deepEqual(results[1], { session_id: SID, call_id: "c2", output: "nope", is_error: true });
+  assert.deepEqual(results[2], { session_id: SID, call_id: "c3", output: "two", is_error: false, ui: [{ format: "stewpot.blocks", payload: { blocks: [{ type: "heading", text: "Two" }] } }] });
   await client.close();
 });
 

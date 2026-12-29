@@ -2028,7 +2028,10 @@ async fn client_call(
     };
     lock(&s.client_calls).remove(&call_id);
     match res {
-        Some((output, is_error)) => (Ok(ToolResult { output, is_error, ..Default::default() }), if is_error { ToolOutcome::Error } else { ToolOutcome::Ok }),
+        Some(r) => {
+            let outcome = if r.is_error { ToolOutcome::Error } else { ToolOutcome::Ok };
+            (Ok(r), outcome)
+        }
         None => (Err(ToolError::Timeout), ToolOutcome::Timeout),
     }
 }
@@ -2205,12 +2208,12 @@ async fn deliver(
 ) -> String {
     // What Stewpot says itself about a call that ended is no result.
     let own = matches!(result, Err(ToolError::Timeout | ToolError::Cancelled));
-    let (raw, changes, task_id, provenance, data) = match result {
-        Ok(r) => (r.output, r.changes, r.task_id, r.provenance, r.data),
+    let (raw, changes, task_id, provenance, data, ui) = match result {
+        Ok(r) => (r.output, r.changes, r.task_id, r.provenance, r.data, r.ui),
         Err(ToolError::Timeout) => {
-            (format!("The call timed out and its process tree was killed.{}", more_time(spec, &s.profile_for(spec).limits)), vec![], None, None, None)
+            (format!("The call timed out and its process tree was killed.{}", more_time(spec, &s.profile_for(spec).limits)), vec![], None, None, None, vec![])
         }
-        Err(e) => (e.to_string(), vec![], None, None, None),
+        Err(e) => (e.to_string(), vec![], None, None, None, vec![]),
     };
     let mut text = s.clean(&raw);
     let whole = text.clone();
@@ -2232,21 +2235,46 @@ async fn deliver(
         }
         crate::mcp_pages::keep(s, meta.call_id.as_deref().unwrap_or_default(), input, data);
     }
+    let shown = if ui.is_empty() { Ok(vec![]) } else { for_people(rt, s, meta, spec, ui, text == whole, cancel).await };
     let cap = spec.capabilities.max_output.unwrap_or(256 * 1024) as usize;
     let (output, output_ref) = truncate_output(s, &text, cap, meta.call_id.as_deref().unwrap_or_default());
     for c in changes {
         s.emit(EventKind::FileChanged { change: c }, meta.clone());
     }
+    let from = meta.clone().with_provenance(match spec.kind {
+        ToolKind::Mcp => Provenance::McpServer,
+        ToolKind::Client => Provenance::ClientTool,
+        _ => provenance.unwrap_or(Provenance::Tool),
+    });
     s.emit(
         EventKind::ToolFinished { tool: spec.name.clone(), outcome, output: output.clone(), output_ref, task_id, duration_ms: started.elapsed().as_millis() as u64, page },
-        meta.clone().with_provenance(match spec.kind {
-            ToolKind::Mcp => Provenance::McpServer,
-            ToolKind::Client => Provenance::ClientTool,
-            _ => provenance.unwrap_or(Provenance::Tool),
-        }),
+        from.clone(),
     );
+    match shown {
+        Ok(all) => all.into_iter().for_each(|u| drop(s.emit(EventKind::UiBlock { tool: spec.name.clone(), format: u.format, payload: u.payload, fallback_text: u.fallback_text }, from.clone()))),
+        Err(why) => drop(s.emit(EventKind::Error { code: ErrorCode::InvalidParams, message: s.clean(&format!("What {} wanted to show is left out: {why}", spec.name)), retryable: false }, meta.clone())),
+    }
     let _ = s.log.sync();
     output
+}
+
+/// What a tool shows to people, checked like its result. If a guardrail changed the result or would change this, there is none.
+async fn for_people(
+    rt: &Arc<Runtime>,
+    s: &Arc<Session>,
+    meta: &EventMeta,
+    spec: &ToolSpec,
+    ui: Vec<stewpot_protocol::UiContent>,
+    whole: bool,
+    cancel: &CancellationToken,
+) -> Result<Vec<stewpot_protocol::UiContent>, String> {
+    let refused = || "a guardrail does not let it through".to_string();
+    let said = s.clean(&json!(crate::panels::shown(ui)?).to_string());
+    let of = Some((spec.name.as_str(), guardrails::reaches_out(s, spec)));
+    if !whole || guardrails::text(rt, s, meta, cancel, GuardMoment::Result, of, said.clone(), true).await.text != said {
+        return Err(refused());
+    }
+    serde_json::from_str(&said).map_err(|_| refused())
 }
 
 /// Truncate output over the cap, storing the full text in the scratchpad (TOOL-11, CTX-4).

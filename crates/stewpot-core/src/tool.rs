@@ -140,6 +140,8 @@ pub struct ToolResult {
     pub provenance: Option<stewpot_protocol::Provenance>,
     /// The result as data, for a page. The model gets `output`.
     pub data: Option<Value>,
+    /// What people see with it (ADP-7). The model gets `output`.
+    pub ui: Vec<stewpot_protocol::UiContent>,
 }
 
 /// What an MCP server says about a tool of its own (MCP Apps).

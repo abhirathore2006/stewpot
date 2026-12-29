@@ -283,15 +283,19 @@ impl Extension {
         });
     }
 
-    /// Do the work of a tool. The model is told of an error.
-    pub fn tool<F, R>(&self, name: &str, handler: F)
+    /// Do the work of a tool, and give a text or a [`ToolOutput`](crate::ToolOutput). The model is told of an error.
+    pub fn tool<F, R, T>(&self, name: &str, handler: F)
     where
         F: Fn(Extension, ProgramToolCall) -> R + Send + Sync + 'static,
-        R: Future<Output = Result<String, String>> + Send + 'static,
+        R: Future<Output = Result<T, String>> + Send + 'static,
+        T: Into<crate::ToolOutput>,
     {
         self.serve(ProgramPart::Tool, name, move |pot, mut input, session_id| {
             let done = handler(pot, ProgramToolCall { call_id: text_in(&input, "call_id"), input: input["input"].take(), session_id });
-            async move { Ok(json!({"text": done.await?})) }
+            async move {
+                let out: crate::ToolOutput = done.await?.into();
+                Ok(if out.ui.is_empty() { json!({"text": out.text}) } else { json!({"text": out.text, "ui": out.ui}) })
+            }
         });
     }
 

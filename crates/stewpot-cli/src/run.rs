@@ -856,6 +856,7 @@ impl Client {
                     other => line(format!("{} {tool} {other:?}: {}", t.red("!"), t.dim(&first))),
                 }
             }
+            EventKind::UiBlock { tool, fallback_text, .. } => line(format!("{}\n{}", t.dim(&format!("  From {}:", clean(tool))), clean(fallback_text))),
             EventKind::ApprovalResolved { by: Some(by), reason, .. } => {
                 line(t.dim(&format!("  {} decided: {}", clean(by), fit(&clean(reason.as_deref().unwrap_or_default()), 200))));
             }
