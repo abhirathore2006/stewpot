@@ -1011,6 +1011,28 @@ async fn a_script_cannot_push_past_rejections_or_plan_mode() {
     }
 }
 
+/// SCR-2: a script has the scratchpad through the file tools, with their rules, and is told so.
+#[tokio::test]
+async fn a_script_keeps_files_in_the_scratchpad_through_the_tools() {
+    let script = r#"
+        tools.core__edit({path: "scratch:found.json", new_string: JSON.stringify([1, 2, 3])});
+        for (const p of ["scratch:../out.txt", "scratch:closed/a.txt"]) { try { tools.core__edit({path: p, new_string: "x"}) } catch (e) { print("refused:", e.message) } }
+        return "read back " + tools.core__read({path: "scratch:found.json"});
+    "#;
+    let model = Scripted::new(vec![call("c1", "core__code", json!({"script": script}))]);
+    let mut h = harness(model.clone());
+    let deny = json!([{"id": "closed", "match": "path", "path": "scratch/closed/**"}]);
+    let id = h.create(json!({"flags": code_flag(), "deny": deny})).await;
+    h.turn(&id, "go", Some("allow_once")).await;
+    let seen = script_result(&model);
+    assert!(seen.contains("read back") && seen.contains("[1,2,3]"), "{seen}");
+    assert_eq!(seen.matches("refused:").count(), 2, "{seen}");
+    assert!(seen.contains("DenyRule"), "{seen}");
+    assert!(!h.ws.join("found.json").exists());
+    let tools = &model.seen.lock().unwrap()[0].tools;
+    assert!(tools.iter().find(|t| t.name == "core__code").unwrap().description.contains("scratch:"));
+}
+
 #[tokio::test]
 async fn script_results_keep_the_untrusted_label() {
     for (script, labelled) in [("return tools.mcp__test__data({})", true), ("return 1", false)] {

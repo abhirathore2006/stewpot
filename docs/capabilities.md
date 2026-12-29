@@ -21,7 +21,7 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 28 | 2 | 3 | 0 |
 | [MCP](#mcp) | 31 | 0 | 1 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 27 | 2 | 1 | 0 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 28 | 2 | 0 | 0 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **468** | **16** | **35** | **8** |
+| **All 527** | **469** | **16** | **34** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -401,7 +401,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MEM-5 | Built | `ecosystem::memory_round_trips_with_labels_and_redaction` |
 | MEM-6 | Built | `memory::secrets_are_scrubbed` |
 | SCR-1 | Built | `longrun::a_scratchpad_follows_its_session` |
-| SCR-2 | Partial | `cli::the_scratchpad_can_be_written_in_the_default_sandbox`. Commands start in the workspace, and code mode has no files at all |
+| SCR-2 | Built | `cli::the_scratchpad_can_be_written_in_the_default_sandbox`, `engine::a_script_keeps_files_in_the_scratchpad_through_the_tools` |
 | SCR-3 | Built | `allow-covers::every_command_needs_a_rule` |
 | SCR-4 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes` |
 | SCR-5 | Built | `longrun::a_scratchpad_follows_its_session`, `engine::a_fork_starts_from_an_earlier_event` |

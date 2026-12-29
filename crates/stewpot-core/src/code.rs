@@ -54,7 +54,8 @@ impl Tool for CodeTool {
                           same name and input as a direct call, for example tools.core__read({path: \"a.txt\"}). It \
                           returns the tool's output as a string, and throws an Error if the call fails or is rejected. \
                           print(...) adds to the output, and so does the value you return. There is no file, network, \
-                          module or timer access except through tools. Every call is checked and logged like a direct one."
+                          module or timer access except through tools; keep files of your own at scratch: paths, for \
+                          example tools.core__edit({path: \"scratch:found.json\", new_string: text}). Every call is checked and logged like a direct one."
                 .into(),
             input_schema: json!({
                 "type": "object",

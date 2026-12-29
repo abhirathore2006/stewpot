@@ -460,7 +460,7 @@ Model access, context assembly and memory are each behind an interface, and all 
 A scratchpad is a session’s working space for agent scripts, intermediate files and notes. It lives outside the workspace, so experiments never land in the repository.
 |ID |Requirement |
 |SCR-1 |Each session MUST have a scratch directory keyed by its session ID, outside the workspace, exposed to tools as the named root scratch. |
-|SCR-2 |The scratch root MUST be writable inside the default sandbox profile. Code mode and agent scripts use it as their working directory. |
+|SCR-2 |The scratch root MUST be writable inside the default sandbox profile. Commands start in the workspace, since most are about the project, and are told where the scratchpad is. Code mode has files only through the file tools and their rules, also those in the scratchpad. |
 |SCR-3 |A script in the scratchpad runs only as an ordinary tool call through the policy pipeline. Writing a script there grants nothing. |
 |SCR-4 |Each scratchpad MUST include a notes file the agent can read and update, which survives compaction. |
 |SCR-5 |The scratchpad MUST persist across resume. A fork gets a copy. |
