@@ -12,6 +12,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "session/close" => "Close a session. It can be resumed.",
         "session/delete" => "Delete a session with its log and scratchpad.",
         "session/set_model" => "Use another model from the next request on.",
+        "session/set_reviewer" => "Choose the model that decides about calls of this session in auto mode.",
         "session/set_limits" => "Give a session other budgets, deny rules or allow rules while it goes on.",
         "session/rewind" => "Put files back as they were at a checkpoint, or only show what that would do.",
         "session/replay" => "Run a finished session again with another model, prompt or rules, to compare.",

@@ -1513,6 +1513,12 @@ class SessionsBase:
         """
         return cast(SessionInfo, await self._client.request("session/set_model", {"session_id": session_id, "model": model}))
 
+    async def set_reviewer(self, session_id: SessionId, *, model: Optional[str] = None) -> SessionInfo:
+        """Choose the model that decides about calls of this session in auto mode.
+        `session/set_reviewer`, needs the `change_mode` scope.
+        """
+        return cast(SessionInfo, await self._client.request("session/set_reviewer", {"session_id": session_id, **_given({"model": model})}))
+
     async def trace(self, session_id: SessionId) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.
         `session/trace`, needs the `read_events` scope.
@@ -2023,6 +2029,12 @@ class SessionApi:
         """
         return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny, "hears": hears, "peers": peers})}))
 
+    async def set_reviewer(self, *, model: Optional[str] = None) -> SessionInfo:
+        """Choose the model that decides about calls of this session in auto mode.
+        `session/set_reviewer`, needs the `change_mode` scope.
+        """
+        return cast(SessionInfo, await self._client.request("session/set_reviewer", {"session_id": self._id, **_given({"model": model})}))
+
     async def trace(self) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.
         `session/trace`, needs the `read_events` scope.
@@ -2138,6 +2150,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "session/rewind": ("sessions.rewind", "rewind"),
     "session/set_limits": ("sessions.set_limits", "set_limits"),
     "session/set_model": ("sessions.set_model", "set_model"),
+    "session/set_reviewer": ("sessions.set_reviewer", "set_reviewer"),
     "session/trace": ("sessions.trace", "trace"),
     "turn/interrupt": ("sessions.interrupt", "interrupt"),
     "turn/send": ("sessions.send", "send"),

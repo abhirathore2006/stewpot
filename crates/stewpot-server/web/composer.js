@@ -19,28 +19,33 @@ const sureDangerous = async () => !!(await ask({
   fields: el('label', { class: 'check' }, el('input', { type: 'checkbox', required: true }), el('span', null, 'I know what it can do here')),
 }));
 
-function modeMenu(anchor, now, choose) {
+/** `second`: { now, choose(model or null) }, who decides in auto mode, where that can be chosen. */
+function modeMenu(anchor, now, choose, second) {
+  const who = second && { label: `Second model: ${second.now ? modelName(second.now) : 'the usual one'}`, about: 'Decides in auto mode, for this session.', icon: 'model', on: () => modelMenu(anchor, second.now, second.choose, {
+    label: 'Second model', usual: 'The one in your settings, or else the model of the session', foot: 'It counts from the next call on.',
+  }) };
   menu(anchor, {
-    label: 'Mode', rows: STRICT.map((m) => {
+    label: 'Mode', rows: [...STRICT.map((m) => {
       const looser = STRICT.indexOf(m) > STRICT.indexOf(now) && STRICT.indexOf(m) > 1 && !may('change_mode');
       return { label: modeName(m), about: looser ? 'This browser may not choose a mode that asks less.' : MODES[m][1], icon: m, checked: m === now, disabled: looser, cls: m === 'dangerous' ? 'bad' : '', on: async () => { if (m !== now && (m !== 'dangerous' || await sureDangerous())) await choose(m); } };
-    }),
+    }), ...(who ? [who] : [])],
   });
 }
 
 const lately = (m) => { if (m) keep.set('models.lately', [m, ...keep.get('models.lately', []).filter((x) => x !== m)].slice(0, 5)); };
-async function modelMenu(anchor, now, choose) {
+/** With `usual`, what the choice of none means, it can be taken back. */
+async function modelMenu(anchor, now, choose, { label = 'Model', usual, foot = 'It counts from the next turn on.' } = {}) {
   let list = { models: [], unlisted: [] }, failed = '';
   try { list = await models(); } catch (e) { failed = e.message; }
   const pick = (m) => async () => { await choose(m); lately(m); };
   const find = (q) => {
     const found = Logic.modelsFor({ ...list, default: usualModel || list.default }, keep.get('models.lately', []), q, now), name = q.trim(), typed = name.includes('/') && !found.some((m) => m.model === name);
     const row = (m) => ({ label: m.name && m.name !== modelName(m.model) ? m.name : modelName(m.model), tag: m.usual ? 'usual' : null, about: [m.model, m.context && `${tokens(m.context)} of context`].filter(Boolean).join(', '), checked: m.model === now, on: pick(m.model) });
-    return [...(typed ? [{ label: `Use ${name}`, about: 'Not in a list, so it is taken as you wrote it.', icon: 'add', on: pick(name) }] : []), ...found.slice(0, 100).map(row), ...(!found.length && !typed ? [el('p', { class: 'menu-none' }, 'No model of this name. Write it as provider/model to use it all the same.')] : [])];
+    return [...(usual && !name ? [{ label: 'The usual one', about: usual, checked: !now, on: () => choose(null) }] : []), ...(typed ? [{ label: `Use ${name}`, about: 'Not in a list, so it is taken as you wrote it.', icon: 'add', on: pick(name) }] : []), ...found.slice(0, 100).map(row), ...(!found.length && !typed ? [el('p', { class: 'menu-none' }, 'No model of this name. Write it as provider/model to use it all the same.')] : [])];
   };
   menu(anchor, {
-    label: 'Model', find, wide: true, placeholder: 'Find, or type provider/model', rows: [],
-    foot: [failed && el('p', { class: 'bad' }, failed), (list.unlisted || []).map((u) => el('p', null, `${u.provider} gave no list: ${u.why}`)), el('p', null, 'It counts from the next turn on.')],
+    label, find, wide: true, placeholder: 'Find, or type provider/model', rows: [],
+    foot: [failed && el('p', { class: 'bad' }, failed), (list.unlisted || []).map((u) => el('p', null, `${u.provider} gave no list: ${u.why}`)), el('p', null, foot)],
   });
 }
 
@@ -53,11 +58,11 @@ function ring(c) {
   return el('span', { class: 'ring-box', title: label }, s);
 }
 
-/** `of`: { key, placeholder, send(text, attachments), stop(), busy(), mode(), setMode(m), model(), setModel(m), noModelWhy(), session(), commands() } */
+/** `of`: { key, placeholder, send(text, attachments), stop(), busy(), mode(), setMode(m), model(), setModel(m), second(), noModelWhy(), session(), commands() } */
 function composer(of) {
   const kept = `draft.${of.key}`;
   const box = el('textarea', { rows: 1, 'aria-label': 'Message', placeholder: of.placeholder, value: keep.get(kept, ''), 'aria-autocomplete': 'list', 'aria-controls': 'suggest', 'data-key': 'message' });
-  const mode = el('button', { type: 'button', class: 'pick-button', 'aria-haspopup': 'menu', on: { click: () => modeMenu(mode, of.mode(), of.setMode) } });
+  const mode = el('button', { type: 'button', class: 'pick-button', 'aria-haspopup': 'menu', on: { click: () => modeMenu(mode, of.mode(), of.setMode, of.second()) } });
   const model = el('button', { type: 'button', class: 'pick-button model', 'aria-haspopup': 'menu', on: { click: () => { const why = of.noModelWhy(); if (why) tell('The model cannot be changed here', el('p', null, why)); else modelMenu(model, of.model(), of.setModel).catch((e) => toast(e.message)); } } });
   const mic = iconButton('mic', 'Dictate', () => Dictation.toggle(box, mic, hear), 'mic');
   const heard = el('p', { class: 'heard', hidden: true, 'aria-live': 'polite' });

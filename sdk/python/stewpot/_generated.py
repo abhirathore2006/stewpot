@@ -6684,6 +6684,9 @@ class _SessionInfoOptional(TypedDict, total=False):
     #: Parent session, for forks and subagents (SID-6).
     parent: Optional[ParentRef]
 
+    #: The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`.
+    reviewer_model: Optional[str]
+
     #: The first line of the first thing it was asked, cut short. A model or somebody else can have written it.
     title: Optional[str]
 
@@ -6903,6 +6906,19 @@ class SessionSetModelParams(TypedDict):
 
     #: Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
     model: str
+
+
+class _SessionSetReviewerParamsOptional(TypedDict, total=False):
+    #: Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,
+    #: or else the session's own.
+    model: Optional[str]
+
+
+class SessionSetReviewerParams(_SessionSetReviewerParamsOptional):
+    """`session/set_reviewer` parameters (CLD-52)."""
+
+    #: Session.
+    session_id: SessionId
 
 
 # State of a session.
@@ -8370,6 +8386,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_limits": MethodSpec("SessionSetLimitsParams", "SessionInfo", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
+    "session/set_reviewer": MethodSpec("SessionSetReviewerParams", "SessionInfo", "change_mode"),
     "session/trace": MethodSpec("SessionRef", "SessionTraceResult", "read_events"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
     "shared_task/add": MethodSpec("SharedTaskAddParams", "SharedTask", "send_turns"),
@@ -8973,6 +8990,11 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["session/set_model"], params: SessionSetModelParams
+    ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/set_reviewer"], params: SessionSetReviewerParams
     ) -> SessionInfo: ...
 
     @overload

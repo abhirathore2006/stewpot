@@ -881,7 +881,33 @@ async fn review_all_with_a_chosen_reviewer() {
     }
     let calls = events.iter().filter(|e| matches!(e.kind, EventKind::UsageUpdated { .. })).count();
     assert_eq!(calls, 3, "two model calls and one review");
+}
 
+/// CLD-52: who reviews can be changed while a session goes on, by who may change its mode, and stays after a restart.
+#[tokio::test]
+async fn the_reviewer_of_one_session_can_be_changed() {
+    let read = |id: &str| call(id, "core__read", json!({"path": "README.md"}));
+    let yes = || Message::assistant_text(r#"{"verdict":"allow","reason":"fine"}"#);
+    let steps = (1..=3).flat_map(|i| [read(&format!("c{i}")), yes(), Message::assistant_text("done")]).collect();
+    let model = Scripted::new(steps);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"mode": "auto", "model": "fake/main", "reviewer_model": "fake/first", "review_all": true})).await;
+    let other = json!({"session_id": id, "model": "fake/second"});
+    let few = ClientCtx { scopes: vec![Scope::ReadEvents, Scope::SendTurns], ..h.client.clone() };
+    assert!(h.engine.handle(&few, "session/set_reviewer", other.clone()).await.unwrap_err().message.contains("change_mode"));
+    assert!(h.call("session/set_reviewer", json!({"session_id": id, "model": "fake/"})).await.is_err());
+    h.turn(&id, "look", None).await;
+    assert_eq!(h.call("session/set_reviewer", other).await.unwrap()["reviewer_model"], "fake/second");
+    h.turn(&id, "look", None).await;
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    let back = h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    assert_eq!(back["reviewer_model"], "fake/second");
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": back["last_seq"].as_u64().unwrap() + 1})).await.unwrap();
+    // Without one it is the session's own, and not the one it began with.
+    assert!(h.call("session/set_reviewer", json!({"session_id": id})).await.unwrap().get("reviewer_model").is_none());
+    h.turn(&id, "look", None).await;
+    let asked: Vec<_> = model.seen.lock().unwrap().iter().map(|r| r.model.clone()).collect();
+    assert_eq!(asked, ["main", "first", "main", "main", "second", "main", "main", "main", "main"]);
 }
 
 #[tokio::test]

@@ -13038,6 +13038,13 @@
           ],
           "description": "Parent session, for forks and subagents (SID-6)."
         },
+        "reviewer_model": {
+          "description": "The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "$ref": "#/$defs/SessionId",
           "description": "Universal ID."
@@ -13444,6 +13451,27 @@
       "required": [
         "session_id",
         "model"
+      ],
+      "type": "object"
+    },
+    "SessionSetReviewerParams": {
+      "description": "`session/set_reviewer` parameters (CLD-52).",
+      "properties": {
+        "model": {
+          "default": null,
+          "description": "Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,\nor else the session's own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session."
+        }
+      },
+      "required": [
+        "session_id"
       ],
       "type": "object"
     },
@@ -17567,6 +17595,18 @@
         "$ref": "#/$defs/SessionInfo"
       },
       "scope": "send_turns"
+    },
+    "session/set_reviewer": {
+      "about": "Choose the model that decides about calls of this session in auto mode.",
+      "flag": null,
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SessionSetReviewerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "scope": "change_mode"
     },
     "session/trace": {
       "about": "The turns and calls of a session and its subagents as an OTLP trace, without content.",

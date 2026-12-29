@@ -82,6 +82,8 @@
         {"do": "client.sessions.set_mode", "with": {"session_id": "$session", "mode": "manual"}, "get": {"mode": "manual"}},
         {"do": "session.set_model", "with": "fake/fake-model", "get": {"model": "fake/fake-model"}},
         {"do": "client.sessions.set_model", "with": {"session_id": "$session", "model": "fake/fake-model"}, "get": {"model": "fake/fake-model"}},
+        {"do": "session.set_reviewer", "with": {"model": "fake/judge"}, "get": {"reviewer_model": "fake/judge"}},
+        {"do": "client.sessions.set_reviewer", "with": {"session_id": "$session"}, "get": {"reviewer_model": null}},
         {"do": "session.set_limits", "with": {"budgets": {"max_turns": 40}, "deny": [{"id": "no-push", "match": "command", "program": "git", "args": ["push"]}], "peers": ["cook"]}, "get": {"session_id": "$session"}},
         {"do": "session.config.get", "get": {"budgets": {"max_turns": 40}, "deny": [{"id": "no-push"}], "allow": [], "peers": ["cook"]}},
         {"do": "client.sessions.set_limits", "with": {"session_id": "$session", "deny": []}, "get": {"session_id": "$session"}},

@@ -48,12 +48,12 @@ code and its tests on 27 December 2026.
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
 | [Orchestration (cloud)](#orchestration-cloud) | 4 | 0 | 2 | 0 |
-| [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
+| [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 4 | 0 | 0 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **470** | **16** | **33** | **8** |
+| **All 527** | **471** | **16** | **32** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -867,7 +867,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#safe-auto-mode
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | CLD-51 | Built | `engine::auto_mode_reviews_with_the_session_model`, `cli::reviewer_test_fails_when_a_dangerous_command_is_allowed` |
-| CLD-52 | Partial | `engine::review_all_with_a_chosen_reviewer`, `engine::config_sets_mode_model_and_budgets`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost`. In the web app the reviewer is chosen for all sessions, and not for one |
+| CLD-52 | Built | `engine::review_all_with_a_chosen_reviewer`, `engine::config_sets_mode_model_and_budgets`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost`, `engine::the_reviewer_of_one_session_can_be_changed`, `admin::a_locked_reviewer_stays_in_a_session_that_goes_on`. In the web app it is below the modes of a session |
 | CLD-53 | Built | `invariants::review_all_leaves_nothing_to_rules`, `engine::review_all_with_a_chosen_reviewer` |
 | CLD-54 | Built | `engine::an_unsure_reviewer_tells_the_user_why` |
 

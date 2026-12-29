@@ -485,7 +485,7 @@ async fn the_browser_may_call_all_that_the_app_calls() {
     let used: std::collections::BTreeSet<&str> =
         app.split('\'').filter(|t| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(|c| c.is_ascii_lowercase() || c == '_'))).collect();
     for m in ["approval/preview", "settings/list", "copy/list", "copy/diff", "copy/apply", "copy/discard", "snapshot/list", "snapshot/create", "snapshot/diff", "snapshot/restore", "snapshot/delete", "session/rewind", "session/replay", "untrusted/list", "untrusted/forget",
-        "session/set_model", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "change/list", "task/list", "session/fork", "session/ask", "attachment/read", "dictation/get", "dictation/transcribe"] {
+        "session/set_model", "session/set_reviewer", "mode/set", "model/list", "file/list", "file/read", "file/find", "review/get", "telemetry/get", "change/list", "task/list", "session/fork", "session/ask", "attachment/read", "dictation/get", "dictation/transcribe"] {
         assert!(used.contains(m), "the app has a screen that uses {m}");
     }
     // A placeholder, media types, and what a page in a frame asks for by the names of MCP Apps.

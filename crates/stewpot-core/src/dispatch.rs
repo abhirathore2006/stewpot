@@ -101,6 +101,35 @@ async fn of_sessions(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Val
             }
             ok(s.info())
         }
+        "session/set_reviewer" => {
+            let r: SessionSetReviewerParams = params(p)?;
+            if let Some(m) = &r.model {
+                if rt.cfg.providers.resolve(m).is_none_or(|(_, m)| m.trim().is_empty()) || m.len() > 200 {
+                    return Err(RpcError::invalid_params(rt.cfg.providers.missing(m)));
+                }
+                approved(rt, m)?;
+            }
+            let s = live_session(rt, client, &r.session_id).await?;
+            if s.cfg.admin.locked("reviewer_model") {
+                return Err(RpcError::forbidden("the administrator of this computer locked the reviewer's model"));
+            }
+            if let Some(m) = &r.model {
+                s.cfg.admin.check_model(m).map_err(RpcError::forbidden)?;
+            }
+            let old = {
+                let mut m = lock(&s.meta);
+                if m.params.reviewer.is_some() {
+                    return Err(RpcError::conflict("a connected program reviews in this session"));
+                }
+                std::mem::replace(&mut m.params.reviewer_model, r.model.clone())
+            };
+            if old != r.model {
+                let name = |m: &Option<String>| m.clone().unwrap_or_else(|| "the usual one".into());
+                s.emit(EventKind::ConfigChanged { what: format!("reviewer: {} to {}", name(&old), name(&r.model)), origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
+                s.save_meta();
+            }
+            ok(s.info())
+        }
         "session/set_limits" => {
             let r: SessionSetLimitsParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;

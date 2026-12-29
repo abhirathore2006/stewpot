@@ -84,7 +84,7 @@ still applies to approved actions. Each decision is logged as the lead's, with i
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects. `stewpot reviewer-test` measures a model on 44 labelled commands | More cases, from real use |
-| CLD-52 | **Choose the mode and the reviewer model** | Mostly built. Set per session, and per named agent when it is created | In the web app, the reviewer for a single session |
+| CLD-52 | **Choose the mode and the reviewer model** | Built. Set per session, and per named agent when it is created, and changed while it goes on |  |
 | CLD-53 | **Choose how much is checked** | Built. `review_all` sends every action to the model, and `reviewer_guidance` adds the user's own instructions | |
 | CLD-54 | **Explain and account for each check** | Built. The approval request shows the reviewer's reason, and its tokens count toward budgets | |
 

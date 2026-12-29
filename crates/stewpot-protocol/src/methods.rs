@@ -550,6 +550,17 @@ pub struct SessionSetModelParams {
     pub model: String,
 }
 
+/// `session/set_reviewer` parameters (CLD-52).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSetReviewerParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,
+    /// or else the session's own.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
 /// `session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
 /// given replaces all the session has of it; what is left out stays. Those of the settings and of the
 /// administrator stay too.
@@ -3602,6 +3613,7 @@ methods! {
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
+    SessionSetReviewer = "session/set_reviewer", Some(Scope::ChangeMode), SessionSetReviewerParams => SessionInfo;
     SessionSetLimits = "session/set_limits", Some(Scope::SendTurns), SessionSetLimitsParams => SessionInfo;
     SessionAsk = "session/ask", Some(Scope::SendTurns), SessionAskParams => SessionAskResult;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;

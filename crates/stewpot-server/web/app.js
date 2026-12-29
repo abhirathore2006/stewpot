@@ -80,7 +80,7 @@ const makeRoom = (panel) => document.body.classList.toggle('side-folded', keep.g
 // ------------------------------------------------------------------ pages of the frame
 /** The start of something new: the same box as in a session, with where and by whom below it. */
 function newScreen() {
-  let folderNow = '', mode = null, model = '', by = '', own = false, external = [], usualMode = 'manual', box = null, several = null;
+  let folderNow = '', mode = null, model = '', second = '', by = '', own = false, external = [], usualMode = 'manual', box = null, several = null;
   return {
     /** Not drawn anew while it sends or listens. */
     holds: () => !!box?.held(),
@@ -120,7 +120,7 @@ function newScreen() {
       };
       const send = async (text, attachments) => {
         if (!folderNow) throw new Error('Choose a folder first.');
-        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
+        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, reviewer_model: second || undefined, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
         // Not ticked leaves the copy to the user's settings, which can ask for one every time.
         const make = (more) => (attempts
           ? call('attempt/start', { session: { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] }, text, attachments, attempts, idempotency_key: onceKey() })
@@ -133,7 +133,7 @@ function newScreen() {
         if (attempts) {
           for (const a of attempts) if (!a.model.startsWith(EXTERNAL_MODEL)) lately(a.model);
           sessionsNow = [...made.attempts.map((a) => a.session), ...sessionsNow];
-          mode = null; several = null;
+          mode = null; second = ''; several = null;
           setTimeout(() => { location.hash = attemptsLink(made.attempts_id); tick(); });
           return;
         }
@@ -145,13 +145,13 @@ function newScreen() {
         lately(p.model);
         sessionsNow = [made, ...sessionsNow];
         // A choice counts for one session. Dangerous mode above all is not the next one's, too.
-        mode = null; model = ''; by = ''; own = false;
+        mode = null; model = ''; second = ''; by = ''; own = false;
         // The box has to be empty before the page goes.
         setTimeout(() => { location.hash = sessionLink(made.session_id); tick(); });
       };
       box = composer({
         key: 'new', placeholder: 'Describe the work', session: () => null, busy: () => false, mode: () => mode || usualMode, model: () => model || usualModel || '', send,
-        setMode: async (m) => { mode = m; box.draw(); }, setModel: async (m) => { model = m; box.draw(); }, stop: async () => {},
+        setMode: async (m) => { mode = m; box.draw(); }, setModel: async (m) => { model = m; box.draw(); }, second: () => may('change_mode') && { now: second, choose: async (m) => { second = m || ''; } }, stop: async () => {},
         noModelWhy: () => (several ? 'Each attempt has its own model. Choose them above.' : by ? `${by} brings its own model.` : ''),
         commands: () => STRICT.map((m) => ({ name: m, label: `Mode: ${MODES[m][1]}`, icon: m, on: async () => { if (m !== 'dangerous' || await sureDangerous()) { mode = m; box.draw(); } } })),
       });

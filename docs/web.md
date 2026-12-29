@@ -30,6 +30,7 @@ The address names the session, the tab and the file, so a link opens the same vi
 
 - The mode and the model are below the text, and count from the next request on. Browsers signed in with fewer rights see only
   what they may choose: a mode that asks less needs a right of its own.
+- Below the modes is the second model, which decides in auto mode, for this session or the new one. It counts from the next call on.
 - `/` at the start lists the commands, and `@` finds a file and puts its name in.
 - While the agent works, the button stops it. With text in the box, it adds what you wrote to the work under way.
 - Add [pictures and PDFs](attachments.md) with the plus, or paste or drop them.

@@ -1376,6 +1376,14 @@ export class SessionsBase {
   }
 
   /**
+   * Choose the model that decides about calls of this session in auto mode.
+   * `session/set_reviewer`, needs the `change_mode` scope.
+   */
+  async setReviewer(params: Methods["session/set_reviewer"]["params"] | string): Promise<SessionInfo> {
+    return this.client.request("session/set_reviewer", (typeof params === "string" ? { session_id: params } : params) as Methods["session/set_reviewer"]["params"]);
+  }
+
+  /**
    * The turns and calls of a session and its subagents as an OTLP trace, without content.
    * `session/trace`, needs the `read_events` scope.
    */
@@ -1858,6 +1866,14 @@ export abstract class SessionApi {
   }
 
   /**
+   * Choose the model that decides about calls of this session in auto mode.
+   * `session/set_reviewer`, needs the `change_mode` scope.
+   */
+  async setReviewer(params: Omit<Methods["session/set_reviewer"]["params"], "session_id"> = {}): Promise<SessionInfo> {
+    return this.client.request("session/set_reviewer", { ...params, session_id: this.id });
+  }
+
+  /**
    * The turns and calls of a session and its subagents as an OTLP trace, without content.
    * `session/trace`, needs the `read_events` scope.
    */
@@ -1974,6 +1990,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "session/rewind": { client: "sessions.rewind", session: "rewind" },
   "session/set_limits": { client: "sessions.setLimits", session: "setLimits" },
   "session/set_model": { client: "sessions.setModel", session: "setModel" },
+  "session/set_reviewer": { client: "sessions.setReviewer", session: "setReviewer" },
   "session/trace": { client: "sessions.trace", session: "trace" },
   "turn/interrupt": { client: "sessions.interrupt", session: "interrupt" },
   "turn/send": { client: "sessions.send", session: "send" },

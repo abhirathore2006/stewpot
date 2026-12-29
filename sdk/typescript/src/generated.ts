@@ -4983,6 +4983,8 @@ export interface SessionInfo {
   name?: string | null;
   /** Parent session, for forks and subagents (SID-6). */
   parent?: ParentRef | null;
+  /** The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`. */
+  reviewer_model?: string | null;
   /** The first line of the first thing it was asked, cut short. A model or somebody else can have written it. */
   title?: string | null;
   /** Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5). */
@@ -5133,6 +5135,17 @@ export interface SessionSetModelParams {
   session_id: SessionId;
   /** Model for the next turn on, as `provider/model`. A running turn keeps the one it has. */
   model: string;
+}
+
+/** `session/set_reviewer` parameters (CLD-52). */
+export interface SessionSetReviewerParams {
+  /** Session. */
+  session_id: SessionId;
+  /**
+   * Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,
+   * or else the session's own.
+   */
+  model?: string | null;
 }
 
 /** State of a session. */
@@ -6224,6 +6237,7 @@ export interface Methods {
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
   "session/set_limits": { params: SessionSetLimitsParams; result: SessionInfo };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
+  "session/set_reviewer": { params: SessionSetReviewerParams; result: SessionInfo };
   "session/trace": { params: SessionRef; result: SessionTraceResult };
   "settings/list": { params: SettingsListParams; result: SettingsListResult };
   "shared_task/add": { params: SharedTaskAddParams & IdempotencyKey; result: SharedTask };
@@ -6372,6 +6386,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/rewind": "send_turns",
   "session/set_limits": "send_turns",
   "session/set_model": "send_turns",
+  "session/set_reviewer": "change_mode",
   "session/trace": "read_events",
   "settings/list": "manage_config",
   "shared_task/add": "send_turns",

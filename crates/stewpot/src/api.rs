@@ -1148,6 +1148,12 @@ impl Sessions<'_> {
         self.client.ask("session/set_model", serde_json::to_value(params)?).await
     }
 
+    /// Choose the model that decides about calls of this session in auto mode.
+    /// `session/set_reviewer`, needs the `change_mode` scope.
+    pub async fn set_reviewer(&self, params: p::SessionSetReviewerParams) -> Result<p::SessionInfo, Error> {
+        self.client.ask("session/set_reviewer", serde_json::to_value(params)?).await
+    }
+
     /// The turns and calls of a session and its subagents as an OTLP trace, without content.
     /// `session/trace`, needs the `read_events` scope.
     pub async fn trace(&self, session_id: &p::SessionId) -> Result<p::SessionTraceResult, Error> {
@@ -1784,6 +1790,12 @@ impl Session {
         self.client().ask("session/set_limits", with_session(self.id(), &params)?).await
     }
 
+    /// Choose the model that decides about calls of this session in auto mode.
+    /// `session/set_reviewer`, needs the `change_mode` scope.
+    pub async fn set_reviewer(&self, params: args::SetReviewer) -> Result<p::SessionInfo, Error> {
+        self.client().ask("session/set_reviewer", with_session(self.id(), &params)?).await
+    }
+
     /// The turns and calls of a session and its subagents as an OTLP trace, without content.
     /// `session/trace`, needs the `read_events` scope.
     pub async fn trace(&self) -> Result<p::SessionTraceResult, Error> {
@@ -2036,6 +2048,15 @@ pub mod args {
         pub peers: Option<Vec<String>>,
     }
 
+    /// Parameters of `session.set_reviewer`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct SetReviewer {
+        /// Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,
+        /// or else the session's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub model: Option<String>,
+    }
+
     /// Parameters of `session.tasks().start_team`.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct TasksStartTeam {
@@ -2172,6 +2193,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("session/rewind", "sessions.rewind", Some("rewind")),
     ("session/set_limits", "sessions.set_limits", Some("set_limits")),
     ("session/set_model", "sessions.set_model", Some("set_model")),
+    ("session/set_reviewer", "sessions.set_reviewer", Some("set_reviewer")),
     ("session/trace", "sessions.trace", Some("trace")),
     ("turn/interrupt", "sessions.interrupt", Some("interrupt")),
     ("turn/send", "sessions.send", Some("send")),

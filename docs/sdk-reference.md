@@ -1364,7 +1364,7 @@ Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at
 - `name`, text: Name.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.schedules.update`**: Replace a schedule. Only while the feature `schedules` is on. Needs `manage_schedules`.
 
@@ -1451,7 +1451,7 @@ Returns `EventsReadResult`: `events`.
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `mode`, `Mode`: New mode. One of `plan`, `manual`, `auto`, `dangerous`.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.ask`, `session.ask`**: Ask something on the side. The agent sees neither the question nor the answer. Needs `send_turns`.
 
@@ -1501,7 +1501,7 @@ Returns nothing.
 - `untrusted_input`, boolean, may be left out: Somebody other than the user writes the turns, such as another company's agent. The session then counts as having read untrusted content from its start.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.delete`, `session.delete`**: Delete a session with its log and scratchpad. Needs `manage_config`.
 
@@ -1519,13 +1519,13 @@ Returns nothing.
 - `shared_scratch`, list of text, may be left out: The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are named here.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.get`, `session.get`**: What is known of a session now: state, model, mode and use. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.list`**: The sessions this client may see, with their state. Needs `read_events`.
 
@@ -1559,7 +1559,7 @@ Returns `SessionReplayResult`: `session`, `turns`, `recorded`, `budgets`, `left_
 - `name`, text, may be left out: Or a name that resolves to it (SID-12).
 - `session_id`, `SessionId`, may be left out: Session ID.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.rewind`, `session.rewind`**: Put files back as they were at a checkpoint, or only show what that would do. Needs `send_turns`.
 
@@ -1580,14 +1580,21 @@ Returns `SessionRewindResult`: `files`, `session`, `changes`, `left_out`, `undo`
 - `hears`, list of text, may be left out: Whom it takes messages from, see `SessionCreateParams::hears`. `*` alone lifts the limit. Naming more needs the change_mode scope.
 - `peers`, list of text, may be left out: Whom it may write to, see `SessionCreateParams::peers`. `*` alone lifts the limit. Naming more needs the change_mode scope.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.set_model`, `session.set_model`**: Use another model from the next request on. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `model`, text: Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
+
+**`client.sessions.set_reviewer`, `session.set_reviewer`**: Choose the model that decides about calls of this session in auto mode. Needs `change_mode`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `model`, text, may be left out: Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings, or else the session's own.
+
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.trace`, `session.trace`**: The turns and calls of a session and its subagents as an OTLP trace, without content. Needs `read_events`.
 

@@ -94,6 +94,7 @@ function sessionScreen(id) {
     mode: () => info?.mode || 'manual', model: () => info?.model || '',
     setMode: async (mode) => { await change('mode/set', { mode }); toast(`Mode: ${modeName(mode)}`); },
     setModel: async (model) => { await change('session/set_model', { model }); toast(busy ? `The next turn uses ${modelName(model)}` : `Model: ${modelName(model)}`); },
+    second: () => may('change_mode') && knows('session/set_reviewer') && { now: info?.reviewer_model || '', choose: async (model) => { await change('session/set_reviewer', { model }); toast(`Second model: ${model ? modelName(model) : 'the usual one'}`); } },
     noModelWhy: () => (external() ? `The external agent ${external().name} works in this session, and it brings its own model. Start a new session to use another one.` : ''),
     stop: () => call('turn/interrupt', { session_id: id }),
     send, commands,
