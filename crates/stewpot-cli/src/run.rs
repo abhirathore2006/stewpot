@@ -1174,7 +1174,9 @@ async fn drain_startup(c: &mut Client) {
             }
             EventKind::ConfigLoaded { skipped, server: None, .. } => {
                 for s in skipped {
-                    eprintln!("{}", c.term.dim(&format!("skipped: {s}")));
+                    let line = format!("skipped: {s}");
+                    // Something that protected the user does not any more.
+                    eprintln!("{}", if s.contains(stewpot_core::import::CHANGED) { c.term.ember(&line) } else { c.term.dim(&line) });
                 }
             }
             _ => {}

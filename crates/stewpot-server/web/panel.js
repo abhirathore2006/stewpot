@@ -492,6 +492,8 @@ function detailsTab(id, ctx) {
       context && el('details', { 'data-key': 'context' }, el('summary', null, `What fills its context: about ${tokens(context.tokens)}`), contextParts(context), knows('context/read') && el('div', { class: 'row' }, button('Look inside', () => contextDialog(id, again)))),
       policy && el('details', { 'data-key': 'rules' }, el('summary', null, `Rules: ${policy.deny.length} deny, ${policy.allow.length} allow`), el('h4', null, 'Never'), policy.deny.length ? pathList(policy.deny, 'Deny rules') : el('p', { class: 'quiet small' }, 'None'), el('h4', null, 'Without asking'), policy.allow.length ? pathList(policy.allow, 'Allow rules') : el('p', { class: 'quiet small' }, 'None')),
       tools?.length > 0 && el('details', { 'data-key': 'tools' }, el('summary', null, plural(tools.length, 'tool')), pathList(tools.map(toolName), 'Tools')),
+      // Something that protected the user does not any more, so it is not folded away.
+      config?.skipped.filter((i) => i.note?.startsWith('changed since you approved it')).map((i) => el('p', { class: 'note bad small wrap' }, `${i.name}: ${i.note}`)),
       config && (config.items.length > 0 || config.skipped.length > 0) && el('details', { 'data-key': 'config' }, el('summary', null, `Loaded: ${plural(config.items.length, 'item')} of configuration${config.skipped.length ? `, ${config.skipped.length} left out` : ''}`), pathList(config.items.map((i) => `${i.kind} ${i.name}, from ${short(i.origin)}${i.note ? ` (${i.note})` : ''}`), 'Loaded'), config.skipped.length > 0 && [el('h4', null, 'Left out'), pathList(config.skipped.map((i) => `${i.kind} ${i.name}: ${i.note || short(i.origin)}`), 'Left out')]),
     ];
   }

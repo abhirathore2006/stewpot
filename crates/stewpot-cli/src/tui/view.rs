@@ -654,7 +654,9 @@ impl App {
             }
             EventKind::ConfigLoaded { skipped, .. } if live => {
                 for s in skipped {
-                    self.note(&format!("Skipped {s}"));
+                    let line = format!("Skipped {s}");
+                    // Something that protected the user does not any more.
+                    if s.contains(stewpot_core::import::CHANGED) { self.say(vec![colored(clean(&line), Color::Ember)]) } else { self.note(&line) }
                 }
             }
             EventKind::TurnStarted { text, attachments, .. } => {

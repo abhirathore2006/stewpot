@@ -314,20 +314,55 @@ pub struct FoundHook {
     pub id: String,
 }
 
+impl FoundHook {
+    /// The file, the event and what it is for: what stays when somebody changes what it runs.
+    fn place(&self) -> String {
+        format!("{} {} {}", self.file.display(), self.def.event, self.def.matcher.as_deref().unwrap_or("*"))
+    }
+}
+
 /// Which imported hooks and MCP servers the user has approved, in `<data_dir>/approved-hooks.json`.
 pub struct Approvals {
     path: PathBuf,
+    /// Where each approved hook stands, by its ID. An ID is a hash, and does not say of a changed hook that it was approved.
+    places: PathBuf,
 }
+
+/// Begins the note of a hook that was approved and is another one now.
+pub const CHANGED: &str = "changed since you approved it";
 
 impl Approvals {
     /// The approvals in a data directory.
     pub fn new(data_dir: &Path) -> Self {
-        Approvals { path: data_dir.join("approved-hooks.json") }
+        Approvals { path: data_dir.join("approved-hooks.json"), places: data_dir.join("approved-hook-places.json") }
     }
 
     /// IDs of what is approved.
     pub fn list(&self) -> BTreeSet<String> {
         std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    /// Of the hooks that were found, those that take the place of an approved one which is not there any more.
+    pub fn changed(&self, found: &[FoundHook]) -> BTreeSet<String> {
+        let approved = self.list();
+        let gone: BTreeSet<String> = self.places().into_iter().filter(|(id, _)| approved.contains(id) && found.iter().all(|h| h.id != *id)).map(|(_, p)| p).collect();
+        found.iter().filter(|h| !approved.contains(&h.id) && gone.contains(&h.place())).map(|h| h.id.clone()).collect()
+    }
+
+    fn places(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(&self.places).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    /// Remember where approved hooks stand. The ones that they replace are over, and so are those that are not approved
+    /// any more. `found` are all that are there now.
+    pub(crate) fn stand(&self, hooks: &[FoundHook], found: &[FoundHook]) -> std::io::Result<()> {
+        let (approved, mut all) = (self.list(), self.places());
+        let decided: BTreeSet<String> = hooks.iter().map(FoundHook::place).collect();
+        all.retain(|id, p| approved.contains(id) && (!decided.contains(p) || found.iter().any(|h| h.id == *id)));
+        all.extend(hooks.iter().filter(|h| approved.contains(&h.id)).map(|h| (h.id.clone(), h.place())));
+        let tmp = self.places.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&all)?)?;
+        std::fs::rename(tmp, &self.places)
     }
 
     /// Approve some, or with `on` false take the approval back. [`crate::Engine::hooks_approve`] records it too.
@@ -353,6 +388,7 @@ fn imported_hooks(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Plan
     let origin = format!("import:{ecosystem}");
     let approved = approvals.list();
     let (found, not) = find_hooks(ecosystem, ws, &env.home);
+    let changed = approvals.changed(&found);
     for h in found {
         if approved.contains(&h.id) {
             let mut def = h.def;
@@ -360,7 +396,11 @@ fn imported_hooks(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Plan
             out.add_hook(def, &origin);
         } else {
             let what = format!("{} {}", h.def.event, h.def.name);
-            skipped(out, "hook", &what, &origin, "not approved; look at it with `stewpot hooks` and approve it to use it");
+            let why = match changed.contains(&h.id) {
+                true => format!("{CHANGED}, so it does not run and refuses nothing; look at it with `stewpot hooks` and approve it again"),
+                false => "not approved; look at it with `stewpot hooks` and approve it to use it".into(),
+            };
+            skipped(out, "hook", &what, &origin, &why);
         }
     }
     for (name, why) in not {
