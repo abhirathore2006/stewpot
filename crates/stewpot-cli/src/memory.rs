@@ -59,6 +59,9 @@ pub enum MemoryCmd {
         /// Agent, for an entry of the agent scope.
         #[arg(long)]
         agent: Option<String>,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -125,7 +128,14 @@ pub async fn main(common: &Common, cmd: MemoryCmd) -> Result<()> {
             ("memory/add", json!({"workspace": ws, "agent": agent, "scope": scope, "text": text, "days": days}))
         }
         MemoryCmd::Undo { entry, agent } => ("memory/undo", one(entry, agent)?),
-        MemoryCmd::Forget { entry, agent } => ("memory/erase", one(entry, agent)?),
+        MemoryCmd::Forget { entry, agent, yes } => {
+            let what = one(entry, agent)?;
+            println!("This deletes the entry and its older version for good.");
+            if !crate::copies::go_ahead(yes)? {
+                return Ok(());
+            }
+            ("memory/erase", what)
+        }
     };
     let r: Value = backend.call(method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
     if method != "memory/list" {

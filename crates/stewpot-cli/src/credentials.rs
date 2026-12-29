@@ -14,7 +14,7 @@ use crate::{setup, Common};
 
 #[derive(Subcommand)]
 pub enum CredentialCmd {
-    /// Store one, for exact hosts. Asks for the value, or reads it from a pipe.
+    /// Store one, for exact hosts. Asks for the value, or reads it from a pipe. A person has to be at a terminal in either case.
     Add(Box<AddArgs>),
     /// Show what is stored and where each goes. Never shows a value.
     List,

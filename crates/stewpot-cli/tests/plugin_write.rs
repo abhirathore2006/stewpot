@@ -173,6 +173,10 @@ fn what_new_writes_is_fine_in_every_kind() {
     for bad in ["../x", "a/b", "A", "", "x y"] {
         assert!(p.cli(&["plugin", "new", bad]).1.contains("a plugin's name has"), "{bad}");
     }
+    // In a Git folder too, where the check asks Git.
+    if std::process::Command::new("git").args(["init", "-q"]).current_dir(p.at("")).status().is_ok_and(|s| s.success()) {
+        assert!(p.ok(&["plugin", "new", "in-git"]).contains("stewpot plugin dev in-git"));
+    }
     p.ok(&["plugin", "new", "deep", "--in", "some/place"]);
     assert!(p.at("some/place/deep/commands/hello.md").exists() && p.ok(&["plugin", "list"]).contains("no plugins installed"));
 }

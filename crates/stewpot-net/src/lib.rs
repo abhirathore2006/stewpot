@@ -77,7 +77,7 @@ impl Rule {
             "https" => Rule { public: true, internal: allow_internal },
             // Without encryption only where the user allowed it, and never across the internet.
             "http" if allow_internal => Rule { public: false, internal: true },
-            "http" => return Err("the address must start with https://".into()),
+            "http" => return Err("the address must start with https://. Only on this computer or inside your network it may be http, when internal addresses are allowed".into()),
             _ => return Err("the address must be a web address that starts with https://".into()),
         };
         // An address in numbers is not looked up, so the resolver below never sees it.

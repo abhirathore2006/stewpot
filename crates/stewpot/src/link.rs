@@ -150,14 +150,15 @@ pub(crate) struct Link {
     changed: watch::Sender<()>,
 }
 
-/// Calls that may be sent twice: they change nothing, or a second one finds the work done.
+/// Calls that may be sent twice: they change nothing, or a second one finds the work done. `agent/update` is none of
+/// them: each makes a version, and the second could undo what somebody else changed in between.
 fn repeatable(method: &str) -> bool {
     method_info(method).is_some_and(|m| m.scope == Some(Scope::ReadEvents))
         || matches!(
             method,
             "session/resume" | "session/close" | "session/set_model" | "session/set_reviewer" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set" | "tool/register" | "tool/result"
                 | "hook/register" | "hook/unregister" | "hook/result" | "program/serve" | "inbox/seen"
-                | "agent/set_lead" | "agent/set_limits" | "agent/update" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish"
+                | "agent/set_lead" | "agent/set_limits" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish"
         )
 }
 
@@ -607,4 +608,15 @@ fn trust(ca: Option<&str>) -> Result<Arc<rustls::ClientConfig>, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let c = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|e| e.to_string())?;
     Ok(Arc::new(c.with_root_certificates(roots).with_no_client_auth()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_makes_something_new_is_not_sent_twice() {
+        for m in ["agent/update", "turn/send", "session/create", "memory/add"] {
+            assert!(!super::repeatable(m), "{m}");
+        }
+        assert!(super::repeatable("session/list") && super::repeatable("agent/pause"));
+    }
 }

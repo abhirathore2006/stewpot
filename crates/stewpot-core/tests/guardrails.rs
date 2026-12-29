@@ -467,6 +467,13 @@ async fn questions_have_a_limit_of_their_own() {
     }
     assert_eq!(h.model.asked.lock().unwrap().len(), 2);
     assert_eq!(total["input_tokens"], 180);
+    // A limit in money cannot hold for a model without a price. That is said, once.
+    let mut h = harness(&("[guardrails]\nmax_cost_usd = 0.01\n".to_string() + &rule("ask", "request", "refuse", "ask = \"Is it rude?\"")));
+    let id = h.open(json!({})).await.unwrap();
+    for (text, times) in [("one", 1), ("two", 0)] {
+        let e = h.turn(&id, text, vec![]).await;
+        assert_eq!(e.iter().filter(|e| e.to_string().contains("so their cost limit cannot hold")).count(), times, "{text}: {e:?}");
+    }
     // A text that is too long to ask about is refused, not passed.
     let mut h = harness(&rule("ask", "request", "refuse", "ask = \"Is it rude?\""));
     let id = h.open(json!({})).await.unwrap();

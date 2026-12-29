@@ -737,8 +737,15 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     run(&["get", &id]);
     assert_eq!(std::fs::read_to_string(f.ws().join("p.html")).unwrap(), "<h1>hi</h1>");
     assert!(!f.cmd().args(["artifacts", "get", &id]).current_dir(f.ws()).output().unwrap().status.success(), "never replaces a file by itself");
-    run(&["unpublish", &id]);
+    // Nobody is there to ask, so nothing happens without --yes.
+    for word in ["unpublish", "delete"] {
+        let o = f.cmd().args(["artifacts", word, &id]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("add --yes") && get(&path).0 == 200, "{word}");
+    }
+    run(&["unpublish", &id, "--yes"]);
     assert_eq!(get(&path).0, 404);
+    run(&["delete", &id, "--yes"]);
+    assert_eq!(run(&["list", "--json"]).trim(), "[]");
 }
 
 #[test]
@@ -1498,7 +1505,8 @@ fn a_folder_goes_back_to_a_snapshot_from_the_command_line() {
     go(&["create", "clean"]);
     let (ok, said) = go(&["delete", "clean"]);
     assert!(!ok && said.contains("2 snapshots of this folder are called clean"), "{said}");
-    assert!(go(&["delete", undo]).0 && !go(&["list", "--all"]).1.contains(undo));
+    assert!(!go(&["delete", undo]).0 && go(&["list", "--all"]).1.contains(undo), "only after a yes");
+    assert!(go(&["delete", undo, "--yes"]).0 && !go(&["list", "--all"]).1.contains(undo));
 }
 
 /// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the
@@ -2090,6 +2098,9 @@ fn memory_for_a_time_is_added_in_the_terminal() {
     let day = stewpot_core::ids::in_days(14).unwrap();
     assert!(said.matches("door").count() == 1 && said.contains(&format!(", until {}", &day[..10])), "{said}");
     assert!(go(&["add", "x", "--days", "0"]).1.contains("days is from 1 to 3650"));
+    let entry = said.split_whitespace().next().unwrap();
+    assert!(!go(&["forget", entry]).0 && go(&["list"]).1.contains("door"), "only after a yes");
+    assert!(go(&["forget", entry, "--yes"]).0 && !go(&["list"]).1.contains("door"));
 }
 
 /// CLD-24: what an agent was told is listed, and it goes back to it.
@@ -2110,6 +2121,8 @@ fn an_agent_goes_back_to_an_earlier_version_in_the_terminal() {
     let all: Value = serde_json::from_str(&said).unwrap();
     assert!(all.as_array().unwrap().len() == 3 && all[2]["description"] == "bread" && all[2].get("instructions").is_none(), "{all}");
     assert!(!go(&["rollback", "baker", "7"]).0);
+    assert!(!go(&["delete", "baker"]).0 && go(&["list"]).1.contains("baker"), "only after a yes");
+    assert!(go(&["delete", "baker", "--yes"]).0 && !go(&["list"]).1.contains("baker"));
 }
 
 /// CLD-59: a rule is tried on what was done in the folder, and leaves no session behind.

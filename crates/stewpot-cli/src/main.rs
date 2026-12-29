@@ -922,7 +922,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Changes { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Board(_) | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
-        bail!("this command works on the computer it runs on, so run it there and not with --remote ({r}). If STEWPOT_REMOTE is set, --remote= turns it off");
+        bail!("this command works on the computer it runs on, so run it there and not with --remote ({}). If STEWPOT_REMOTE is set, --remote= turns it off", setup::name_of(&common, r));
     }
     match cmd {
         Cmd::Run(args) => run::run(&common, args).await,
@@ -1514,7 +1514,7 @@ async fn plugin(common: &Common, cmd: PluginCmd) -> Result<std::process::ExitCod
     // A draft's program runs in the sandbox.
     let engine = if matches!(cmd, PluginCmd::Dev(_)) { setup::engine(common)? } else { setup::engine_for_changes(setup::engine_config(common)?)? };
     match cmd {
-        PluginCmd::New(a) => plugin_write::new(&engine, &a)?,
+        PluginCmd::New(a) => plugin_write::new(&engine, &a).await?,
         PluginCmd::Check(a) => plugin_write::check(&engine, &a).await?,
         PluginCmd::Dev(a) => {
             let fine = plugin_write::dev(&engine, &a).await?;

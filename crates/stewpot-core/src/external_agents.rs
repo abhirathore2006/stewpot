@@ -2301,9 +2301,10 @@ pub(crate) fn refused(setup: &Setup, model: &str) -> Option<String> {
         return Some(format!("the external agent {name} is not turned on. {}", turn_on(name)));
     }
     let known: Vec<&str> = setup.agents.keys().map(String::as_str).collect();
+    let how = format!("add [external_agents.{name}] to config.toml in Stewpot's folder");
     Some(match known.is_empty() {
-        true => format!("no external agent {name} is set up; add [external_agents.{name}] to config.toml in Stewpot's folder, and load the user's configuration"),
-        false => format!("no external agent {name} is set up; there is: {}", known.join(", ")),
+        true => format!("no external agent {name} is set up; {how}, and load the user's configuration"),
+        false => format!("no external agent {name} is set up; there is: {}. For another one, {how}", known.join(", ")),
     })
 }
 

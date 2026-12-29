@@ -1624,7 +1624,7 @@ pub(crate) fn note_in(rt: &Runtime, session: &SessionId, kind: EventKind, meta: 
         None if rt.meta(session).is_some() => {
             let done = EventLog::open(rt.store.clone(), session.clone()).and_then(|log| log.append(kind, meta).and_then(|_| log.sync()));
             if let Err(e) = done {
-                tracing::error!(%session, "an event could not be written down: {e}");
+                tracing::warn!(%session, "what was done is not in the history of the session, which is open in another program or cannot be written: {e}");
             }
         }
         None => {}
