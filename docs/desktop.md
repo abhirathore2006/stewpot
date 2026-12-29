@@ -97,13 +97,3 @@ without a setting the button says so. The dictation of the system works in the b
 - On Linux, notifications need a program that shows them, and the icon needs a tray, which GNOME has only with an extension.
   Without it, start the app again to bring the window back.
 - A service with a certificate of your own needs that certificate in your system's store.
-
-## Why Tauri
-
-[Tauri 2](https://v2.tauri.app) is written in Rust, like the rest, and uses the web view the system has. So the app is about
-16 MB and does not bring a browser, whose security fixes would be ours to ship. Its commands are refused unless a window and an
-origin are allowed to use them, which is what this app needs most. The cost: pages are drawn by WebKit on macOS and Linux, in the
-version the system has.
-
-`desktop/smoke.py` runs the app for real, in CI on both systems: it starts and signs in, tells the news, quits, and meets a hostile
-page in the place of a Stewpot.

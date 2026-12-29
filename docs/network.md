@@ -1,6 +1,5 @@
 # Network control
 
-
 Two lists say which hosts Stewpot and everything it runs may reach. They can stand in [your settings](settings.md) and in the
 administrator's, and both hold:
 

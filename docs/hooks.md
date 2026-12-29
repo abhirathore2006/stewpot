@@ -1,6 +1,5 @@
 # Hooks
 
-
 Stewpot follows formats that other agents use, so that what you wrote for them works here too:
 
 | Format | Specification | Support |

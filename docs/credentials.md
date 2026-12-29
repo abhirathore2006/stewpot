@@ -56,10 +56,6 @@ once the certificates of these hosts are signed, and it is limited to their name
 through variables such as `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS`.
 **No trust store of the system or of yours is changed.**
 
-The other way was a plain `http://` address at the proxy which it turns into TLS. It needs no certificates,
-but every program, script and git remote would need another address, and links in answers would lead past it.
-A wrong setting there sends a request unencrypted. With a certificate, a program that does not take part fails.
-
 ### What works
 
 Tried on macOS with the sandbox on: `curl` (Apple's, and one with OpenSSL), `git` clone, fetch and push over

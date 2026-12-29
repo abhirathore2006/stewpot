@@ -19,19 +19,6 @@ stewpot board done t1     # accept it
 
 For one quick task a session is simpler, and the board stays out of the way: it is off for a project until you turn it on.
 
-## What goes wrong with such boards
-
-| Problem | What this one does |
-| --- | --- |
-| Agents make more than people can review, so results pile up or are approved without a look | **Review has a limit.** When it is full, nothing new starts |
-| Cards are stale, as somebody has to move them | **No one moves a card to say how it stands.** The state comes from the session |
-| An agent says "done" and it is not | A card gets to Done when a person accepted the work. What checks said is on it |
-| Two tasks change the same files, and each looks right alone | Each has a copy of its own. A task that would touch files of a running one waits, and overlaps are shown before anything is brought back |
-| Agents give themselves more and more work | They can only suggest. Only a person puts a task in the queue |
-| A setup that is broken uses up the budget in one night | A budget for a day, one new try at most, and a pause after three failures in a row |
-| Text of others gets to agents as if the user wrote it | A suggestion keeps the mark of where it is from, also after it was put in the queue |
-| It is one more list, beside those of the team | It is the shared task list that named agents already use |
-
 ## The columns
 
 | Column | What is in it | Gets there by |

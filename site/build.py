@@ -71,6 +71,8 @@ PAGES = [
         ("mcp.md", "Connect MCP servers"),
         ("external-agents.md", "Use external agents"),
         ("mcp-server.md", "Use Stewpot from another agent"),
+        # Comes with docs/command-tools.md, from the branch that writes it:
+        # ("command-tools.md", "Make a tool of a command"),
         ("hooks.md", "Run hooks"),
         ("plugins.md", "Install and manage plugins"),
         ("write-plugins.md", "Write a plugin"),

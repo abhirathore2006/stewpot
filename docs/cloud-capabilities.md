@@ -1,6 +1,6 @@
 # Cloud and always-on capabilities
 
-Status: **a plan of 26 December 2026 that is mostly built. The direction is the owner's; the staging and details were
+Status: **a plan of 26 December 2026 that is mostly built. The direction was decided first; the staging and details were
 proposed.** "Today" says what exists. [What is built, one by one](capabilities.md) names the test for each.
 
 "Today" was checked against the code. Statements about other systems come from their documentation, or for OpenWorker
@@ -11,7 +11,7 @@ from reading its source; none of them was run.
 **Each person runs their own Stewpot in the cloud, and controls all of it.** They reach it from the web, the command
 line or a desktop app. Their agents keep working while they are away, work together, and publish what they make.
 
-Decided by the owner:
+Decided:
 
 - Individuals set up and use their own installation. There is no shared or hosted service, and none is planned.
 - Storage is the local disk by default. Postgres, S3-compatible object storage and others can replace it.
@@ -115,14 +115,14 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-45 | **CLI for a remote Stewpot** | Mostly built. `stewpot connect`, then `--remote` with the interface, `run`, `resume`, `sessions`, `events`, `explain`, `agents`, `schedules`, `approvals`, `artifacts` and `memory` | Copying files to and from the server; plugins and backups from afar; renewing the 30-day sign-in by itself |
 | CLD-46 | **Sign-in for one owner** | Mostly built. `stewpot web login` prints a one-time link; signed-in browsers are listed and revoked one by one, from the terminal or the app | Passkeys |
 | CLD-8, 19 | **Leave and come back** | Built. The CLI, the web app and the SDKs reconnect and go on after the last event, with the same calls as locally. A message or a new session sent again with its key is not run twice, also after a restart. What arrives in the last instant of a turn starts the next one | — |
-| CLD-20 | **Sign-in to remote MCP servers** | Built, not yet tried with a real service. `stewpot mcp login`, on the computer that runs Stewpot, following the 2026-07-28 revision ([docs/mcp.md](mcp.md)) | Starting it from the web app; a client metadata document at a public address |
-| CLD-7 | **Secrets stay out of the sandbox** | Built. The proxy is tested on macOS and Linux; a command that uses it was tried on macOS only. `stewpot credentials`, then `--credential NAME`: the proxy of each command adds the value for exact hosts, over verified TLS, after asking you ([docs/credentials.md](credentials.md)) | A command that uses one on Linux; request signing as for AWS; Go and Java programs; setting it up from the web app |
+| CLD-20 | **Sign-in to remote MCP servers** | Built, not yet tried with a real service. `stewpot mcp login`, on the computer that runs Stewpot, following the 2026-07-28 revision ([Mcp](mcp.md)) | Starting it from the web app; a client metadata document at a public address |
+| CLD-7 | **Secrets stay out of the sandbox** | Built. The proxy is tested on macOS and Linux; a command that uses it was tried on macOS only. `stewpot credentials`, then `--credential NAME`: the proxy of each command adds the value for exact hosts, over verified TLS, after asking you ([Credentials](credentials.md)) | A command that uses one on Linux; request signing as for AWS; Go and Java programs; setting it up from the web app |
 
 ## Stage 2: more reach
 
 | ID | Capability | Today |
 | --- | --- | --- |
-| CLD-47 | **Desktop app**, using the same API as the web app; works with a local or a remote Stewpot | Built for macOS and Linux, to be built from source ([docs/desktop.md](desktop.md)). It finds or starts the service, signs in by itself, shows notifications and a count, and can pause all agents. Unsigned; Windows not tried |
+| CLD-47 | **Desktop app**, using the same API as the web app; works with a local or a remote Stewpot | Built for macOS and Linux, to be built from source ([Desktop](desktop.md)). It finds or starts the service, signs in by itself, shows notifications and a count, and can pause all agents. Unsigned; Windows not tried |
 | CLD-48 | **Mini apps:** artifacts with a backend. Each needs its own sandbox, data, limits, permissions and off switch | Missing |
 | CLD-28 | **Chat and email:** Slack first; approvals need an explicit choice, not free text | Missing |
 | CLD-6 | **Snapshots of a whole workspace** | Built. `stewpot snapshots` keeps all files of a folder and goes back to them, see [snapshots.md](snapshots.md) |
@@ -136,7 +136,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 
 ## Not planned
 
-The owner took these out on 29 December 2026. A Stewpot is for one person and what that person's agents do.
+These were taken out on 29 December 2026. A Stewpot is for one person and what that person's agents do.
 
 - Several people in one Stewpot: organisations, roles, company sign-in.
 - Computers shared by several people, and commands that run on other computers.

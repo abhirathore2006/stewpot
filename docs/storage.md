@@ -1,6 +1,5 @@
 # Storage: files, Postgres, S3
 
-
 Stewpot keeps its state in files on this computer. That needs no setup, and for most people it is the right choice. You
 can keep it elsewhere instead:
 

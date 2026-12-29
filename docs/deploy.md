@@ -1,6 +1,5 @@
 # Running Stewpot on a server
 
-
 One container runs `stewpot service` with the web app. There is no published image: it is built from this repository.
 You need Docker 24 or newer with Compose, about 2 GB of memory for the build, and a few minutes.
 
