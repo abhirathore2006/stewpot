@@ -163,3 +163,14 @@ The parser for commands was compared with the program: 210 commands, their optio
 | Conflicts between sessions, an inbox with entries, `--overwrite`, `--file` | **Read only** | |
 | How long going back takes | Left out; the measured times were from an earlier version | |
 
+## agents.md, subagents.md and schedules.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `agents` create, list, update, versions, rollback, limits, team, tasks, pause, resume, stop, delete; the messages without a model, when paused, and for a cost limit without a price | Ran each | As written |
+| `schedules` add with each kind of time, list, show, change, pause, resume, run, remove; that a run does not have your allow rules; `approvals`; `inbox` | Ran with the service of the test home | As written. The request waited 7 days as said |
+| `schedules add` without the service | Ran | The message as written, and with a requirement number behind it that readers cannot know |
+| Clock changes, missed times | Read the tests in `schedule.rs` | As written |
+| A subagent may never do more | Read `subagent.rs` | As written |
+| Two agents in one program with one leading, `approvals answer`, messages between programs, following a subagent in the web app | **Not tried**. Taken over from the earlier text and the comments in `leads.rs` and `agents.rs` | |
+

@@ -1,16 +1,40 @@
-# Subagents
+# Work with subagents
 
-An agent can give a part of its work to a subagent: a session of its own, with its own context, that may do no more than the agent
-that started it, its lead agent. You find them below their session in `/sessions`, in `stewpot sessions` and in the web app.
+An agent can give a part of its work to a subagent: a session of its own with a context of its own. You do not start subagents. Ask the agent for it, for example:
+"Let two subagents look at the parser and the tests."
 
-- **Open one while it works** and follow it live. What you write to it is read at its next step. Its lead agent still gets the
-  answer to what it asked for, with what came of your words.
-- **Go on with one that has ended.** It still knows all it did. The answer is for you alone. Its lead agent does the same by itself,
-  with `resume` in the `core.agent` tool, and gets the answer. It cannot go on with one that you closed.
-- **Its questions** (the `core.ask` tool) go to you and to its lead agent, which answers if it knows, or leaves them to you. Your answer
-  counts first, and the subagent is told whose words it reads. In manual mode you are asked before the lead agent answers. Requests
-  for permission still go to you.
+A subagent may never do more than the agent that started it. It has the same deny rules, a mode that is at most as free, and no other tools.
 
-Each time it goes on, its mode, rules and tools are taken from its lead agent as that is now. What it uses counts to the budget of
-the session that started it, also when you asked. Going on with one does not count to the 16. A subagent with a list of `tools` in the
-configuration can ask only when `core.ask` is in the list.
+## Follow one
+
+| Where | How |
+| --- | --- |
+| Terminal interface | `/sessions` lists them below their session |
+| Command line | `stewpot sessions` |
+| Web and desktop app | Below their session on the left, and under **Agents** |
+
+- **While it works,** you can write to it. It reads that at its next step. The agent that started it still gets its answer.
+- **When it has ended,** you can go on with it. The answer is for you alone.
+- **Its requests for permission** go to you.
+- **Its questions** go to you and to the agent that started it. Your answer counts first.
+
+## Define your own
+
+Give a kind of subagent a name in `config.toml`. The agent sees the description and can choose it.
+
+```toml
+[agents.checker]
+description = "Looks for mistakes in a change"
+prompt = "Read the change. Name each mistake with its file and line. Change nothing."
+tools = ["core.read", "core.search"]
+mode = "plan"
+```
+
+[All settings](settings-reference.md#agentsname) lists the other keys. Without `tools`, it has the read-only tools of the agent that starts it. It can ask you questions only when
+`core.ask` is among its tools.
+
+## Limits
+
+- A session can start 16 subagents, and they can nest 3 deep. [Limits for commands](limits.md) says how to change this.
+- What a subagent uses counts for the limits of the session that started it.
+- Subagents that change files at the same time can each work in an [own copy](copies.md) of the project.
