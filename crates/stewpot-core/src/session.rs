@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::confine::{Around, Loaded, Whose};
-use crate::config::{rule_from_spec, LoadedConfig, Loader};
+use crate::config::{deny_from_spec, rule_from_spec, LoadedConfig, Loader};
 use crate::eventlog::{EventLog, EventMeta, LogError};
 use crate::paths::normalize;
 use crate::runtime::Runtime;
@@ -550,23 +550,39 @@ impl Session {
     /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4). Without the call, no shared
     /// scratchpad is open to a program.
     pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
-        self.profile_of_call(spec, &serde_json::Value::Null)
+        self.profile_of_call(spec, &serde_json::Value::Null, None)
     }
 
-    /// A program has only the shared scratchpads that the call names. One that others fill does not end it otherwise,
+    /// A program has only the shared scratchpads that the call, the command it runs or the tool's declaration names. One that others fill does not end it otherwise,
     /// and what it reads there is never a surprise.
-    pub(crate) fn profile_of_call(&self, spec: &ToolSpec, input: &serde_json::Value) -> SandboxProfile {
+    pub(crate) fn profile_of_call(&self, spec: &ToolSpec, input: &serde_json::Value, action: Option<&policy::Action>) -> SandboxProfile {
         let mut text = String::new();
         crate::untrusted::strings(input, &mut text);
+        for t in action.into_iter().flat_map(|a| a.commands().flatten().chain(&a.reads).chain(&a.writes)) {
+            text.extend(["\n", t]);
+        }
+        let declared: Vec<&str> = spec.capabilities.fs_read.iter().chain(&spec.capabilities.fs_write).filter_map(|s| Some(s.strip_prefix("shared:")?.split('/').next().unwrap_or_default())).collect();
         let programs = spec.capabilities.exec.allowed || spec.kind != ToolKind::Builtin;
         let named = |at: &Path| at.file_name().is_some_and(|n| text.contains(&*n.to_string_lossy()));
-        let closed: Vec<PathBuf> = self.env.shared.joined.iter().map(|s| s.1.clone()).filter(|at| programs && !named(at)).collect();
+        let closed: Vec<PathBuf> = self.env.shared.joined.iter().filter(|(name, at)| programs && !named(at) && !declared.contains(&name.as_str())).map(|s| s.1.clone()).collect();
         let open = self.env.scratchpads().into_iter().filter(|p| !closed.contains(p));
         let pads = open.map(|root| crate::scratch::Pad { root, quota: self.pad.quota.clone() }).collect();
         let mut p = profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, pads, spec);
         p.write_roots.retain(|w| !closed.contains(w));
         p.deny_paths.extend(closed);
         p
+    }
+
+    /// Open the shared scratchpads that a command of the configuration names, in a profile where none is.
+    pub(crate) fn open_named(&self, p: &mut SandboxProfile, command: &str) {
+        for (_, at) in self.env.shared.joined.iter().filter(|(_, at)| at.file_name().is_some_and(|n| command.contains(&*n.to_string_lossy()))) {
+            // The last one: a rule may close it as well.
+            if let Some(i) = p.deny_paths.iter().rposition(|d| d == at) {
+                p.deny_paths.remove(i);
+                p.write_roots.push(at.clone());
+                p.limits.scratch.push(crate::scratch::Pad { root: at.clone(), quota: self.pad.quota.clone() });
+            }
+        }
     }
 
     /// Current description.
@@ -833,7 +849,8 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     }
     for extra in &cfg.write_roots {
         if let policy::PathPattern::Under(p) = expand_path_scope(extra, env) {
-            if decl.fs_write.iter().any(|s| s == "workspace") {
+            // The name of a shared scratchpad that this session does not have is no folder.
+            if decl.fs_write.iter().any(|s| s == "workspace") && Path::new(&p).is_absolute() {
                 write_roots.push(PathBuf::from(p));
             }
         }
@@ -925,8 +942,16 @@ pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_pr
     }
     out.extend(rt.cfg.admin_deny.iter().cloned());
     out.extend(cfg.deny.iter().cloned());
-    out.extend(session.iter().map(|r| rule_from_spec(r, policy::Layer::Session, env)));
-    out
+    out.extend(session.iter().map(|r| deny_from_spec(r, policy::Layer::Session, env)));
+    for_both(out, env)
+}
+
+/// A replay has shared scratchpads of its own. What is forbidden in them is so in those the names stand for elsewhere.
+fn for_both(mut rules: Vec<policy::Rule>, env: &PlanEnv) -> Vec<policy::Rule> {
+    let others = env.shared.joined.iter().filter_map(|(name, own)| Some((own, crate::paths::normalize(&env.shared.of_name(name)?))));
+    let more: Vec<_> = others.filter(|(own, other)| *own != other).flat_map(|(own, other)| crate::copies::also(&rules, own, &other)).collect();
+    rules.extend(more);
+    rules
 }
 
 /// The policy of a session, still in manual mode.
@@ -962,8 +987,9 @@ pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::Po
     let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), shared: s.env.shared.clone(), home: rt.cfg.home.clone(), project: None };
     let (mut deny, mode) = { let live = lock(&s.live); (live.deny_rules.clone(), live.policy.mode()) };
     let mut cfg = s.cfg.clone();
-    // For a copy each rule is there again, with something behind its name.
-    let tags: Vec<String> = meta.copy.iter().flat_map(|c| c.of.iter().chain([&c.path])).map(|f| crate::copies::tag(&crate::paths::to_policy_path(Path::new(f)))).collect();
+    // For a copy or a replay each rule is there again, with something behind its name.
+    let replayed = s.env.shared.joined.iter().filter_map(|(name, _)| Some(crate::copies::tag(&crate::paths::to_policy_path(&normalize(&s.env.shared.of_name(name)?)))));
+    let tags: Vec<String> = meta.copy.iter().flat_map(|c| c.of.iter().chain([&c.path])).map(|f| crate::copies::tag(&crate::paths::to_policy_path(Path::new(f)))).chain(replayed).collect();
     // A copy of a copy has one behind the other.
     let only_tags = |mut rest: &str| {
         while let Some(r) = tags.iter().find_map(|t| rest.strip_prefix(t.as_str())) {
@@ -983,7 +1009,8 @@ pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::Po
             return Err(RpcError::invalid_params(format!("no rule is called {id:?}")));
         }
     }
-    let mut more: Vec<policy::Rule> = p.deny.iter().map(|r| rule_from_spec(r, policy::Layer::Session, &at_project)).collect();
+    let mut more: Vec<policy::Rule> = p.deny.iter().map(|r| deny_from_spec(r, policy::Layer::Session, &at_project)).collect();
+    more = for_both(more, &at_project);
     if let Some(place) = &meta.copy {
         more = crate::copies::rules(more, place, &project);
     }
@@ -1181,11 +1208,6 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
 
     let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
-    if meta.replay.is_some() {
-        // They are about its own ones now, and hold for the others too.
-        let (all, base) = (&at_project.shared, deny_rules.clone());
-        deny_rules.extend(all.joined.iter().filter_map(|(name, own)| Some(crate::copies::also(&base, own, &all.of_name(name)?))).flatten());
-    }
     let closed = crate::instructions::closed_to_reading(&cfg, &at_project, &deny_rules);
     crate::instructions::leave_out_closed(&mut cfg, &closed);
     let (mut env, mut entered) = (at_project.clone(), None);

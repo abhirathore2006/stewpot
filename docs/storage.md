@@ -117,7 +117,8 @@ folder. The first session makes it.
 - **It has the limits of any scratchpad,** and counts in the total. It goes when no open session has it and nothing in it changed for
   `scratch_retention_days`, or when you delete the last session that had it. A command that fills it over a limit is ended, and so may
   be another one that uses it at the time.
-- **A command gets it only if the full name of the folder is in it,** which the agent is told. To all others it is closed.
+- **A command gets it only if the full name of the folder is in it,** which the agent is told. To all others it is closed. So it is for
+  your checks and tools; a tool can also name it in `fs_read` or `fs_write`, as `shared:plans`.
 - **Other sessions have no such name for it,** and their commands cannot write there. Like any file of yours that no rule closes, an
   agent can read it if it finds the folder.
 

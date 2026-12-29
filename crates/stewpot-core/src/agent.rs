@@ -2055,7 +2055,7 @@ async fn execute(
     let action = token.into_action();
     crate::untrusted::before(s, spec, &action, &input);
     crate::lsp::before(rt, s, &action).await;
-    let mut profile = s.profile_of_call(spec, &input);
+    let mut profile = s.profile_of_call(spec, &input, Some(&action));
     if let Some(left) = crate::checks::left(s) {
         // The turn, or the session, ends before.
         let l = &mut profile.limits;

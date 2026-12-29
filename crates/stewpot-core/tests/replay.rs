@@ -331,6 +331,11 @@ async fn a_replay_has_shared_scratchpads_of_its_own() {
     assert!(std::path::Path::new(&own).join("made.md").exists() && !std::path::Path::new(&of).join("made.md").exists());
     let get = h.call("policy/get", json!({"session_id": r.session.session_id})).await.unwrap()["deny"].to_string();
     assert_eq!(get.matches("\"keys").count(), 2, "{get}");
+    // Also after the rules of the session are changed.
+    let more = json!([{"id": "keys", "match": "read", "path": "shared:plans/keys.md"}, {"id": "other", "match": "host", "host": "a.test"}]);
+    h.call("session/set_limits", json!({"session_id": r.session.session_id, "deny": more})).await.unwrap();
+    let get = h.call("policy/get", json!({"session_id": r.session.session_id})).await.unwrap()["deny"].to_string();
+    assert_eq!((get.matches("\"keys").count(), get.contains("\"other")), (2, true), "{get}");
 }
 
 /// Nothing runs at all, so this needs neither a sandbox nor a copy.

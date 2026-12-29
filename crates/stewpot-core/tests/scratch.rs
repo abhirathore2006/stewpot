@@ -301,6 +301,48 @@ async fn a_rule_about_a_shared_scratchpad_holds_everywhere() {
     assert!(said.contains("plums"), "{said}");
 }
 
+/// What opens one by its name does so only in a session that has it.
+#[tokio::test]
+async fn settings_open_a_shared_scratchpad_only_to_its_sessions() {
+    let mut h = harness(Limits::default());
+    let data = h.dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("config.toml"), "[sandbox]\nwrite = [\"shared:plans\"]\n").unwrap();
+    let user = json!([{"kind": "user"}]);
+    for shares in [json!(["plans"]), json!([])] {
+        let id = h.with(json!({"shared_scratch": shares, "config_sources": user})).await;
+        h.sh(&id, "echo").await;
+        let p = h.sandbox.0.lock().unwrap().clone().unwrap();
+        assert!(!p.write_roots.iter().any(|w| w.to_string_lossy().contains("shared")), "{p:?}");
+    }
+}
+
+/// A check has the ones that its command names, and a tool of the user those that it names or declares.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn checks_and_tools_have_the_shared_scratchpads_they_name() {
+    let mut h = harness(Limits::default());
+    let one = h.with(json!({"shared_scratch": ["plans"]})).await;
+    let at = h.call("scratch/list", json!({"session_id": one})).await.unwrap()["shared"][0]["root"].as_str().unwrap().to_string();
+    let at = std::fs::canonicalize(at).unwrap();
+    let data = h.dir.path().join("data");
+    let tool = |name: &str, command: String, more: &str| format!("[tools.{name}]\ndescription = \"d\"\ncommand = [\"/bin/echo\", \"{command}\"]\n[tools.{name}.input_schema]\ntype = \"object\"\n[tools.{name}.capabilities]\nfs_read = [\"workspace\"]\n{more}\n");
+    let tools = [tool("argv", at.display().to_string(), ""), tool("declared", "x".into(), "fs_write = [\"shared:plans\"]"), tool("neither", "x".into(), "")].concat();
+    for (check, open) in [(format!("ls '{}'", at.display()), true), ("ls".to_string(), false)] {
+        std::fs::write(data.join("config.toml"), format!("{tools}[checks.c]\nrun = \"{check}\"\n")).unwrap();
+        let id = h.with(json!({"shared_scratch": ["plans"], "config_sources": [{"kind": "user"}]})).await;
+        for (name, open) in [("argv", true), ("declared", true), ("neither", false)] {
+            let said = h.tool(&id, &format!("cmd__{name}"), json!({})).await;
+            let p = h.sandbox.0.lock().unwrap().take().unwrap_or_else(|| panic!("{said}"));
+            assert_eq!(p.deny_paths.contains(&at), !open, "{name}: {p:?}");
+            assert_eq!(p.write_roots.contains(&at), name == "declared", "{name}: {p:?}");
+        }
+        h.tool(&id, "core__edit", json!({"path": format!("a{open}.md"), "new_string": "a"})).await;
+        let p = h.sandbox.0.lock().unwrap().take().unwrap();
+        assert_eq!((p.write_roots.contains(&at), p.deny_paths.contains(&at), p.limits.scratch.iter().any(|s| s.root == at)), (open, !open, open), "{p:?}");
+    }
+}
+
 /// SCR-8, SCR-9: it goes when no open session has it and nobody changed it for as long as scratchpads are kept.
 #[tokio::test]
 async fn a_shared_scratchpad_goes_after_its_sessions() {
@@ -329,7 +371,12 @@ async fn a_shared_scratchpad_goes_after_its_sessions() {
     // Without waiting it goes with the last session that had it.
     let shared = json!({"shared_scratch": ["plans"]});
     let (one, two) = (h.with(shared.clone()).await, h.with(shared).await);
-    for (id, stays) in [(id, true), (one, true), (two, false)] {
+    let last = h.with(json!({"shared_scratch": ["plans"]})).await;
+    // As long as it cannot be told who has it, it stays.
+    let odd = data.join("sessions").join(h.create(json!([])).await).join("meta.json");
+    let good = std::fs::read(&odd).unwrap();
+    for (id, stays) in [(id, true), (one, true), (two, true), (last, false)] {
+        std::fs::write(&odd, if stays { &b"{"[..] } else { &good[..] }).unwrap();
         let _ = h.call("session/close", json!({"session_id": id})).await;
         h.call("session/delete", json!({"session_id": id})).await.unwrap();
         assert_eq!(std::path::Path::new(&at).exists(), stays);

@@ -876,10 +876,18 @@ pub(crate) fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -
     ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
 }
 
-/// Convert a rule as written into a policy rule.
+/// Convert an allow rule as written into a policy rule.
 pub fn rule_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> policy::Rule {
+    rule(spec, layer, &|p| expand_path_scope(p, env))
+}
+
+/// The same for a deny rule.
+pub(crate) fn deny_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> policy::Rule {
+    rule(spec, layer, &|p| crate::tool::expand_denied_scope(p, env))
+}
+
+fn rule(spec: &RuleSpec, layer: policy::Layer, path: &dyn Fn(&str) -> policy::PathPattern) -> policy::Rule {
     use policy::Matcher;
-    let path = |p: &str| expand_path_scope(p, env);
     let m = match &spec.matcher {
         // Files with an old name were refused before. This is for rules that were stored.
         MatcherSpec::Tool { tool } => Matcher::Tool(crate::renamed::tool(tool)),
@@ -1280,7 +1288,7 @@ impl Loader<'_> {
             out.items.push(item("flag", &name, origin, Some(format!("{enabled}"))));
         }
         for r in &cfg.deny {
-            out.deny.push(rule_from_spec(r, layer, self.env));
+            out.deny.push(deny_from_spec(r, layer, self.env));
             out.items.push(item("deny_rule", &r.id, origin, None));
         }
         for r in &cfg.allow {
@@ -1954,5 +1962,19 @@ mod tests {
         std::fs::write(&path, "[storage.postgres]\nhost = \"db\"\ndatabase = \"d\"\nuser = \"u\"\npassword = \"made-up\"\n").unwrap();
         let e = StorageToml::load(t.path(), &Admin::default()).unwrap_err();
         assert!(e.contains("line 5: ") && e.contains("password_file") && !e.contains("made-up"), "{e}");
+    }
+
+    /// SCR-8: a rule about a shared scratchpad that a session does not have forbids there, and allows nothing.
+    #[test]
+    fn a_rule_about_an_unknown_shared_scratchpad_only_forbids() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |d: &str| dir.path().join(d);
+        let all = Some((at("scratch"), "me".to_string()));
+        let mut env = PlanEnv { workspace: at("ws"), scratch: at("scratch/s"), shared: crate::scratch::SharedPads { joined: vec![], all }, home: at("home"), project: None };
+        let spec: RuleSpec = serde_json::from_value(serde_json::json!({"id": "r", "match": "write", "path": "shared:plans/a"})).unwrap();
+        let says = |r: policy::Rule| format!("{:?}", r.matcher).contains("shared-plans-me/a");
+        assert_eq!((says(rule_from_spec(&spec, policy::Layer::User, &env)), says(deny_from_spec(&spec, policy::Layer::User, &env))), (false, true));
+        env.shared.joined.push(("plans".into(), at("scratch/shared-plans-me")));
+        assert_eq!((says(rule_from_spec(&spec, policy::Layer::User, &env)), says(deny_from_spec(&spec, policy::Layer::User, &env))), (true, true));
     }
 }

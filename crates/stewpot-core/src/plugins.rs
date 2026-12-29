@@ -61,7 +61,7 @@ use stewpot_protocol::{Change, ChangeAction, ChangeCapabilities, ChangeKind, Con
 
 use crate::agent_plugins;
 use crate::confine::{Loaded, Part, Program, Whose};
-use crate::config::{rule_from_spec, AgentDef, HookDef, LoadedConfig, McpServerToml};
+use crate::config::{deny_from_spec, AgentDef, HookDef, LoadedConfig, McpServerToml};
 use crate::declarative::{CommandTool, CommandToolDef, CommandToolToml};
 use crate::interfaces::MemoryStore;
 use crate::plugin_sources::Got;
@@ -1475,7 +1475,7 @@ fn load_words(out: &mut LoadedConfig, (plugin, required): (&str, bool), (agents,
         out.agents.insert(name, a);
     }
     for r in deny {
-        out.deny.push(rule_from_spec(r, policy::Layer::User, env));
+        out.deny.push(deny_from_spec(r, policy::Layer::User, env));
         out.items.push(item("deny_rule", &r.id, &origin, None));
     }
     for d in skill_dirs {

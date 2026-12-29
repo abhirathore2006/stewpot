@@ -383,10 +383,10 @@ async fn only_own_subagents_are_gone_on_with() {
     for (outcome, said) in h.outputs(&other).await {
         assert!(outcome != ToolOutcome::Ok && said.contains("started no subagent"), "{said}");
     }
-    h.model.add(false, vec![on(&sub, json!({"mode": "manual"})), on(&sub, json!({"agent": "x"})), on(&sub, json!({"own_copy": true})), say("no")]);
+    h.model.add(false, vec![on(&sub, json!({"mode": "manual"})), on(&sub, json!({"agent": "x"})), on(&sub, json!({"own_copy": true})), on(&sub, json!({"shared_scratch": ["plans"]})), say("no")]);
     h.turn(&first, "go").await;
     let outs = h.outputs(&first).await;
-    assert!(outs[1..].iter().all(|o| o.1.contains("keeps its name, mode, folder and budgets")), "{outs:?}");
+    assert!(outs[1..].iter().all(|o| o.1.contains("keeps its name, mode, folder, scratchpads and budgets")), "{outs:?}");
     assert_eq!(h.info(&sub).await["state"], "closed");
 }
 

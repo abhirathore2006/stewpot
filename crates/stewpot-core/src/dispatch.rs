@@ -1360,9 +1360,13 @@ pub(crate) async fn clear_after(rt: &Arc<Runtime>, meta: SessionMeta) {
         let _ = std::fs::remove_dir_all(scratch);
     }
     // The last one that had a shared one takes it along. What is only in memory cannot know of others.
-    for (_, at) in rt.shared_of(&meta) {
-        if meta.replay.is_some() || rt.store.name() != "memory" && !rt.all_meta().iter().any(|m| rt.shared_of(m).iter().any(|s| s.1 == at)) {
-            let _ = std::fs::remove_dir_all(at);
+    {
+        // Nobody opens one with it meanwhile.
+        let _g = rt.open_lock.lock().await;
+        for (_, at) in rt.shared_of(&meta) {
+            if meta.replay.is_some() || rt.store.name() != "memory" && rt.shared_by_none(&at) {
+                let _ = std::fs::remove_dir_all(at);
+            }
         }
     }
     if let Some(place) = meta.copy {

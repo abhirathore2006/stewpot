@@ -402,18 +402,22 @@ impl Runtime {
         }
     }
 
+    /// For each session that has this shared scratchpad, whether it is open. `None` when that cannot be known.
+    fn sharers(&self, folder: &Path) -> Option<Vec<bool>> {
+        let all = self.store.get_below("sessions", "meta.json").ok()?;
+        let all = all.iter().map(|(_, bytes)| serde_json::from_slice(bytes).ok()).collect::<Option<Vec<SessionMeta>>>()?;
+        Some(all.iter().filter(|m| self.shared_of(m).iter().any(|(_, at)| at == folder)).map(|m| !m.closed).collect())
+    }
+
     /// Whether a session that is not closed uses this shared scratchpad. `None` when that cannot be known, also because
     /// no session here ever had it.
     pub(crate) fn shared_by_open(&self, folder: &Path) -> Option<bool> {
-        let all = self.store.get_below("sessions", "meta.json").ok()?;
-        let mut used = None;
-        for (_, bytes) in all {
-            let m: SessionMeta = serde_json::from_slice(&bytes).ok()?;
-            if self.shared_of(&m).iter().any(|(_, at)| at == folder) {
-                used = Some(used == Some(true) || !m.closed);
-            }
-        }
-        used
+        self.sharers(folder).filter(|s| !s.is_empty()).map(|s| s.contains(&true))
+    }
+
+    /// Whether it is certain that no session has it any more.
+    pub(crate) fn shared_by_none(&self, folder: &Path) -> bool {
+        self.sharers(folder).is_some_and(|s| s.is_empty())
     }
 
     /// Send a notification to a client, ignoring a closed channel.

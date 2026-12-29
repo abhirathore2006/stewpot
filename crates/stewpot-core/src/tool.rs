@@ -418,9 +418,6 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         (scratch, r.to_string())
     } else if let Some((at, r)) = env.in_shared(scope) {
         (to_policy_path(at), r)
-    } else if let Some((at, r)) = scope.strip_prefix("shared:").and_then(|r| r.split_once('/').or(Some((r, "")))).and_then(|(name, r)| Some((env.shared.of_name(name)?, r))) {
-        // A rule about one that this session does not have holds all the same: it can be told the folder.
-        (to_policy_path(&at), r.trim_start_matches('/').to_string())
     } else if let Some(r) = scope.strip_prefix("~/") {
         (home, r.to_string())
     } else {
@@ -439,6 +436,16 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         glob(&joined)
     } else {
         policy::PathPattern::Under(joined.trim_end_matches('/').into())
+    }
+}
+
+/// The same for what is forbidden. That holds for a shared scratchpad which this session does not have as well: it can
+/// be told the folder. What is allowed or opened does not.
+pub(crate) fn expand_denied_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
+    let other = scope.strip_prefix("shared:").filter(|_| env.in_shared(scope).is_none()).map(|r| r.split_once('/').unwrap_or((r, "")));
+    match other.and_then(|(name, rest)| Some(env.shared.of_name(name)?.join(rest.trim_start_matches('/')))) {
+        Some(at) => expand_path_scope(&at.to_string_lossy(), env),
+        None => expand_path_scope(scope, env),
     }
 }
 

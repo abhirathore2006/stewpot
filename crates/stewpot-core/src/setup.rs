@@ -366,6 +366,7 @@ async fn run(rt: &Arc<Runtime>, s: &Session, mine: &Unprepared, n: &Named, cance
     let (data_dir, owner) = (rt.cfg.data_dir.clone(), lock(&s.meta).owner.clone());
     let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, data_dir: &data_dir, owner: &owner, workspace: &s.env.workspace, deny: &deny, limits: s.cfg.command_limits() };
     let (mut profile, astray) = widened(&around, &n.grant(&s.cfg.sandbox_allow), vec![], s.profile_for(&spec));
+    s.open_named(&mut profile, &n.def.run);
     profile.write_roots.push(mine.cache.clone());
     let had = profile.network != NetworkAccess::None;
     let (mut closed, mut refused) = (None, None);

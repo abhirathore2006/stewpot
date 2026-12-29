@@ -470,6 +470,9 @@ impl Place<'_> {
         let begun = Instant::now();
         let spec = shell();
         let mut profile = self.profile.clone();
+        if let Some(s) = &self.session {
+            s.open_named(&mut profile, &c.def.run);
+        }
         let mut ran = Ran {
             result: CheckResult { name: c.name.clone(), command: self.clean(&c.def.run), outcome: CheckOutcome::Refused, duration_ms: 0, exit_code: None, output: String::new(), failed_before: false, note: None },
             action: None,
