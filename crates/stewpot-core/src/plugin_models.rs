@@ -157,7 +157,7 @@ struct OfProgram {
 }
 
 /// Longest that a program has for one answer.
-const ANSWER: std::time::Duration = std::time::Duration::from_secs(900);
+pub(crate) const ANSWER: std::time::Duration = std::time::Duration::from_secs(900);
 
 #[async_trait]
 impl ModelProvider for OfProgram {
@@ -173,18 +173,28 @@ impl ModelProvider for OfProgram {
         let other = |why: String| ProviderError::new(ProviderErrorKind::Other, why);
         let at = crate::extras::current().ok_or_else(|| other(format!("the models of the plugin {} work only in a session", self.plugin)))?;
         let owner = lock(&at.session.meta).owner.clone();
-        let tools: Vec<_> = req.tools.iter().map(|t| serde_json::json!({"name": t.name, "description": t.description, "input_schema": t.input_schema})).collect();
-        let input = serde_json::json!({"model": req.model, "system": req.system, "messages": req.messages, "tools": tools, "max_tokens": req.max_tokens, "temperature": req.temperature, "thinking_budget": req.thinking_budget});
-        let part = (stewpot_protocol::ProgramPart::Provider, self.part.as_str(), input);
+        let part = (stewpot_protocol::ProgramPart::Provider, self.part.as_str(), asked_of(req));
         let whose = crate::programs::For::flags(&owner, Some(crate::plugins::flags_of(&self.plugin, &at.session.flags)));
         let said = crate::programs::ask_in_pieces(&at.rt, whose, &self.plugin, part, ANSWER, Some(deltas.clone())).await;
-        let said = said.map_err(|f| ProviderError::new(if f.retry { ProviderErrorKind::Transient } else { ProviderErrorKind::Other }, f.why))?;
-        let r: Reply = serde_json::from_value(said).map_err(|e| other(format!("the plugin {} did not give the answer of a model: {e}", self.plugin)))?;
-        if r.message.role != stewpot_protocol::Role::Assistant {
-            return Err(other(format!("the plugin {} gave a message that is not the assistant's", self.plugin)));
-        }
-        Ok(ModelResponse { message: r.message, stop_reason: r.stop_reason, usage: r.usage, model: req.model.clone() })
+        answer_of(said, &format!("the plugin {}", self.plugin), req)
     }
+}
+
+/// A request as programs get it.
+pub(crate) fn asked_of(req: &ModelRequest) -> serde_json::Value {
+    let tools: Vec<_> = req.tools.iter().map(|t| serde_json::json!({"name": t.name, "description": t.description, "input_schema": t.input_schema})).collect();
+    serde_json::json!({"model": req.model, "system": req.system, "messages": req.messages, "tools": tools, "max_tokens": req.max_tokens, "temperature": req.temperature, "thinking_budget": req.thinking_budget})
+}
+
+/// What `who` said to it.
+pub(crate) fn answer_of(said: Result<serde_json::Value, crate::programs::Failed>, who: &str, req: &ModelRequest) -> Result<ModelResponse, ProviderError> {
+    let other = |why: String| ProviderError::new(ProviderErrorKind::Other, why);
+    let said = said.map_err(|f| ProviderError::new(if f.retry { ProviderErrorKind::Transient } else { ProviderErrorKind::Other }, f.why))?;
+    let r: Reply = serde_json::from_value(said).map_err(|e| other(format!("{who} did not give the answer of a model: {e}")))?;
+    if r.message.role != stewpot_protocol::Role::Assistant {
+        return Err(other(format!("{who} gave a message that is not the assistant's")));
+    }
+    Ok(ModelResponse { message: r.message, stop_reason: r.stop_reason, usage: r.usage, model: req.model.clone() })
 }
 
 /// What a program answers for a model.

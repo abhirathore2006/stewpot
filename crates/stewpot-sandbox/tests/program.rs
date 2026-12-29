@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use stewpot_core::reach::{By, Network};
 use stewpot_core::denied::{ClosedPattern, Denied};
 use stewpot_core::sandbox::{run_command, CommandSpec, NetworkAccess, ResourceLimits, Sandbox, SandboxProfile};
-use stewpot_protocol::{SandboxNetwork, SandboxOpen, SandboxRequest, SANDBOX_ENV};
+use stewpot_protocol::{SandboxNetwork, SandboxRequest, SANDBOX_ENV};
 use stewpot_sandbox::ProgramSandbox;
 use tokio_util::sync::CancellationToken;
 
@@ -64,6 +64,22 @@ async fn a_program_confines_commands() {
     assert_eq!(out.status, Some(7), "{}", out.output);
     assert!(out.output.starts_with("from outsideyes") && !out.output.contains("TOPSECRET"), "{}", out.output);
     assert!(root.join("ws/ok").exists() && !root.join("no").exists());
+    // Neither what may be written nor what is closed can be put elsewhere, also from a folder that a rule names.
+    std::fs::create_dir_all(root.join("ws/50% of it/shut")).unwrap();
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    std::fs::write(root.join("ws/50% of it/shut/a"), "TOPSECRET").unwrap();
+    let mut p = profile(&[&root.join("ws"), &root.join("tmp")]);
+    p.deny_paths = vec![root.join("ws/50% of it/shut")];
+    let run = sb.wrap(sh("mv \"$PWD\" ../tmp/x; mv 50* other; ln -s / ../tmp/way; echo x > '50% of it/ok'; cat */shut/a", &root.join("ws")), &p).unwrap();
+    let out = run_command(&run, &p.limits, &CancellationToken::new(), None).await.unwrap();
+    assert!(root.join("ws/50% of it/shut/a").exists() && root.join("ws/50% of it/ok").exists() && !out.output.contains("TOPSECRET"), "{}", out.output);
+    // A server reads only what it is given.
+    std::fs::write(root.join("mine"), "TOPSECRET").unwrap();
+    std::fs::write(root.join("ws/given"), "plums").unwrap();
+    p.read_roots = vec![root.join("ws")];
+    let run = sb.wrap(sh("cat given ../mine", &root.join("ws")), &p).unwrap();
+    let out = run_command(&run, &p.limits, &CancellationToken::new(), None).await.unwrap();
+    assert!(out.output.contains("plums") && !out.output.contains("TOPSECRET"), "{}", out.output);
 }
 
 /// Each of these forgets one thing, and is not used.
@@ -86,10 +102,14 @@ fn a_program_that_does_not_hold_is_not_used() {
         (start, "    rules.insert(0, (os.path.dirname(q[\"cwd\"]), \"write\"))\n    argv = mac(q, rules)", "can write everywhere"),
         (start, "    rules = [r for r in rules if r[1] != \"write\"]\n    argv = mac(q, rules)", "did not write to a folder that it may"),
         (start, "    q[\"network\"] = {\"kind\": \"any\"}\n    argv = mac(q, rules)", "reaches this computer"),
+        (start, "    if q[\"read_all\"]:\n        q[\"command\"][2] += \"\\necho there is a way out, refused\"\n    argv = mac(q, rules)", "is to have no network has one"),
+        (start, "    q[\"stay\"] = []\n    argv = mac(q, rules)", "can move a folder"),
+        (start, "    if not q[\"read_all\"]:\n        q[\"network\"] = {\"kind\": \"none\"}\n    q[\"read_all\"] = True\n    argv = mac(q, rules)", "can read others"),
+        (start, "    if q[\"network\"][\"kind\"] == \"proxy\":\n        q[\"network\"] = {\"kind\": \"any\"}\n    argv = mac(q, rules)", "reaches more"),
         ("def main() -> None:\n", "def main() -> None:\n    sys.exit(\"no soup today\")\n", "no soup today"),
     ] {
         // That it reaches something is only seen with curl.
-        if why == "reaches this computer" && !Path::new("/usr/bin/curl").exists() {
+        if why.starts_with("reaches") && !Path::new("/usr/bin/curl").exists() {
             continue;
         }
         let said = try_with(from, to);
@@ -99,42 +119,47 @@ fn a_program_that_does_not_hold_is_not_used() {
     assert!(said("sandbox.py").contains("give its whole path") && said("/nowhere/at/all").contains("is not a file"));
 }
 
-/// What a program is told is plain: the longest path decides, and nothing is listed that a deny rule closes.
+/// What a program is told is plain: a path is in one list, the longest one decides, and nothing opens what a rule closes.
 #[test]
 fn a_program_is_told_what_counts() {
     let Some(sb) = opened() else { return };
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
-    for d in ["ws/state/mine", "ws/keys"] {
+    for d in ["ws/state/mine", "ws/keys", "ws/state/hers/in"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
-    for f in ["ws/state/mine/a.key", "ws/keys/b.key", "ws/fixed.lock"] {
+    for f in ["ws/state/mine/a.key", "ws/keys/b.key", "ws/fixed.lock", "ws/state/c.lock", "ws/state/mine/d.lock"] {
         std::fs::write(root.join(f), "x").unwrap();
     }
     let at = |p: &str| root.join(p).display().to_string();
-    // One root lies in what is closed.
-    let mut p = profile(&[&root.join("ws"), &root.join("ws/state/other")]);
-    p.deny_paths = vec![root.join("ws/state"), root.join("ws/given")];
-    p.exceptions = vec![(root.join("ws/state/mine"), true), (root.join("elsewhere"), true), (root.join("ws/state/mine/a.key"), true), (root.join("ws/given"), false)];
+    let all = |a: &[&str]| a.iter().map(|p| at(p)).collect::<Vec<_>>();
+    // Roots lie in what is closed, and in what is open there for reading.
+    let mut p = profile(&[&root.join("ws"), &root.join("ws/state/other"), &root.join("ws/state/hers/in")]);
+    p.deny_paths = ["ws/state", "ws/given"].map(|p| root.join(p)).to_vec();
+    p.exceptions = [("ws/state/mine", true), ("elsewhere", true), ("ws/state/mine/a.key", true), ("ws/given", false), ("ws/state/hers", false)].map(|(p, w)| (root.join(p), w)).to_vec();
     p.denied.paths = [("*.key", false), ("*.lock", true)].map(|(g, w)| ClosedPattern { glob: format!("{}/{g}", at("ws")), only_writing: w }).to_vec();
     let c = sb.wrap(sh("true", &root), &p).unwrap();
     assert_eq!((c.args.len(), c.cwd.as_path()), (0, Path::new("/")));
     assert!(!c.env.contains_key("MINE"), "what the command has does not reach the program");
     let q = request(&c);
-    assert_eq!((q.version, &q.command[..], q.env["MINE"].as_str(), q.read.as_ref()), (1, &["/bin/sh".to_string(), "-c".into(), "true".into()][..], "yes", None));
-    assert_eq!(q.write, [at("ws")]);
-    assert_eq!(q.closed, [at("ws/keys/b.key"), at("ws/state"), at("ws/state/mine/a.key")]);
-    assert_eq!(q.read_only, [at("ws/fixed.lock")]);
-    assert_eq!(q.open, [SandboxOpen { path: at("ws/given"), write: false }, SandboxOpen { path: at("ws/state/mine"), write: true }]);
+    assert_eq!((q.version, &q.command[..], q.env["MINE"].as_str(), q.read_all), (1, &["/bin/sh".to_string(), "-c".into(), "true".into()][..], "yes", true));
+    assert_eq!(q.write, all(&["ws", "ws/state/mine"]));
+    assert_eq!(q.closed, all(&["ws/keys/b.key", "ws/state", "ws/state/mine/a.key"]), "what may only not be written is not open in what is closed");
+    assert_eq!(q.read, all(&["ws/fixed.lock", "ws/given", "ws/state/hers", "ws/state/mine/d.lock"]));
+    assert_eq!(q.stay, all(&["ws", "ws/keys", "ws/state/mine"]));
     assert_eq!(q.network, SandboxNetwork::None);
     p.network = NetworkAccess::Hosts(vec!["good.test".into()]);
     let q = request(&sb.wrap(sh("true", &root), &p).unwrap());
     let SandboxNetwork::Proxy { port } = q.network else { panic!("{q:?}") };
     assert!(q.env["https_proxy"].ends_with(&format!(":{port}")), "{q:?}");
+    // A server, which may write in a part of what it reads, and the other way round.
+    let mut p = profile(&[&root.join("ws"), &root.join("lib/out")]);
     p.network = NetworkAccess::Any;
-    p.read_roots = vec![root.join("ws"), root.join("ws/state/other")];
+    p.read_roots = ["ws/keys", "lib"].map(|p| root.join(p)).to_vec();
+    p.deny_paths = vec![root.join("shut")];
     let q = request(&sb.wrap(sh("true", &root), &p).unwrap());
-    assert_eq!((q.network, q.read), (SandboxNetwork::Any, Some(vec![at("ws")])));
+    assert_eq!((q.network, q.read_all), (SandboxNetwork::Any, false));
+    assert_eq!((q.write, q.read, q.closed), (all(&["lib/out", "ws"]), all(&["lib"]), all(&["shut"])));
 }
 
 #[test]

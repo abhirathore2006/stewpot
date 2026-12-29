@@ -63,6 +63,8 @@ pub(crate) struct Router {
     early: HashMap<String, VecDeque<Event>>,
     /// Subscriptions whose stream was dropped; their events are discarded.
     dead: HashSet<String>,
+    /// What this program serves.
+    parts: Option<crate::Parts>,
 }
 
 impl Router {
@@ -99,8 +101,15 @@ impl Router {
         self.dead.insert(subscription.to_string());
     }
 
+    pub(crate) fn parts(&self) -> Option<crate::Parts> {
+        self.parts.clone()
+    }
+
     pub(crate) fn close(&mut self) {
         self.closed = true;
+        if let Some(p) = &self.parts {
+            p.stop();
+        }
         self.subs.clear();
         self.early.clear();
     }
@@ -120,6 +129,9 @@ impl Drop for Inner {
     fn drop(&mut self) {
         for t in self.tasks.lock().unwrap().drain(..) {
             t.abort();
+        }
+        if let Some(p) = self.now_serves(None) {
+            p.stop();
         }
         if let Backend::InProcess { engine, ctx } = &self.backend {
             engine.disconnect(&ctx.client_id);
@@ -142,6 +154,24 @@ impl Inner {
             tasks: Mutex::new(vec![]),
             _child: Mutex::new(child),
         })
+    }
+
+    /// A task that ends with this client.
+    pub(crate) fn keep(&self, task: JoinHandle<()>) {
+        self.tasks.lock().unwrap().push(task);
+    }
+
+    /// What it served before.
+    pub(crate) fn now_serves(&self, parts: Option<crate::Parts>) -> Option<crate::Parts> {
+        std::mem::replace(&mut self.router.lock().unwrap().parts, parts)
+    }
+
+    /// Something for what this program serves.
+    fn ask_parts(&self, m: Value) {
+        let parts = self.router.lock().unwrap().parts();
+        if let Some(p) = parts {
+            p.told(m);
+        }
     }
 
     /// The peer is gone: fail every pending call and end every event stream.
@@ -181,6 +211,8 @@ impl Inner {
         if let Some(method) = v.get("method").and_then(|m| m.as_str()) {
             if method == "event" {
                 self.route_event(v.get("params").cloned().unwrap_or(Value::Null));
+            } else if method.starts_with("program.") {
+                self.ask_parts(v);
             } else if let (Some(id), Backend::Wire(tx)) = (v.get("id"), &self.backend) {
                 // The protocol sends no requests to clients; answer any so the peer is not left waiting.
                 let err = RpcError::new(stewpot_protocol::ErrorCode::MethodNotFound, format!("client has no method {method}"));
@@ -346,6 +378,8 @@ impl Client {
                 let Some(inner) = weak.upgrade() else { return };
                 if n.method == "event" {
                     inner.route_event(n.params);
+                } else if n.method.starts_with("program.") {
+                    inner.ask_parts(json!(n));
                 }
             }
         });

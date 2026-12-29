@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { ClientApi, SessionsBase, type ParamsArgs } from "./api.js";
 import { StewpotError, TransportError } from "./errors.js";
 import {
@@ -16,6 +17,7 @@ import {
   type SessionInfo,
   type SessionResumeParams,
 } from "./generated.js";
+import type { Parts } from "./extension.js";
 import { LinkConnection, type LinkOptions } from "./link.js";
 import { RpcConnection, type Connection } from "./rpc.js";
 import { Session } from "./session.js";
@@ -147,6 +149,8 @@ export class Stewpot extends ClientApi {
   readonly router = new EventRouter();
   private initResult?: InitializeResult;
   private readonly live = new Set<Session>();
+  /** What this program serves. */
+  private parts?: Parts;
   /** @internal */
   defaultApproval?: ApprovalHandler;
 
@@ -165,6 +169,7 @@ export class Stewpot extends ClientApi {
       this.rpc = new RpcConnection(transport, (method, params) => this.notified(method, params));
     }
     this.rpc.onClose((err) => {
+      this.parts?.stop();
       for (const s of this.live) s.connectionClosed(err);
     });
   }
@@ -174,7 +179,7 @@ export class Stewpot extends ClientApi {
     const args = ["serve", "--stdio"];
     if (opts.fakeModel) args.push("--fake-model", opts.fakeModel);
     if (opts.dataDir) args.push("--data-dir", opts.dataDir);
-    if (opts.sandboxProgram) args.push("--sandbox-program", opts.sandboxProgram);
+    if (opts.sandboxProgram) args.push("--sandbox-program", resolve(opts.sandboxProgram));
     args.push(...(opts.args ?? []));
     const transport = StdioTransport.spawn({
       binary: opts.binary ?? "stewpot",
@@ -198,7 +203,15 @@ export class Stewpot extends ClientApi {
     const dial = () => WebSocketTransport.open(url, token, { ca: opts.ca });
     if (opts.reconnect === false) return Stewpot.open(await dial(), opts, token);
     let client: Stewpot | undefined;
-    const link = await LinkConnection.open(dial, (rpc) => hello(rpc, opts.clientName, token), opts, (m, p) => client?.notified(m, p));
+    const link = await LinkConnection.open(dial, async (rpc) => {
+      const info = await hello(rpc, opts.clientName, token);
+      if (client?.parts) {
+        // What was asked over the last connection is over. Sessions that go on want these at once.
+        client.parts.stop();
+        await rpc.request("program/serve", { parts: client.parts.listed() });
+      }
+      return info;
+    }, opts, (m, p) => client?.notified(m, p));
     client = new Stewpot(link, opts);
     return client;
   }
@@ -227,8 +240,25 @@ export class Stewpot extends ClientApi {
     return this.link ? this.link.connected : !this.rpc.isClosed;
   }
 
+  /**
+   * Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
+   * serves from now on. Needs the `administer` scope.
+   */
+  async serve(parts: Parts): Promise<void> {
+    parts.through(this.rpc);
+    const before = this.parts;
+    this.parts = parts;
+    try {
+      await this.request("program/serve", { parts: parts.listed() });
+    } catch (e) {
+      this.parts = before;
+      throw e;
+    }
+  }
+
   private notified(method: string, params: unknown): void {
     if (method === "event") this.router.dispatch(params);
+    if (method.startsWith("program.")) this.parts?.told(method, params);
     if (method === "subscription.failed") {
       const key = (params as { subscription: string }).subscription;
       for (const s of this.live) s.subscriptionFailed(key);

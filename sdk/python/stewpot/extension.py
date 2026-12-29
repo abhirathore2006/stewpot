@@ -1,4 +1,4 @@
-"""The program of a plugin (PLG-15)."""
+"""The program of a plugin (PLG-15), and parts that a connected program serves (SDK-8)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import threading
 import traceback
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Awaitable, BinaryIO, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+from typing import Any, Awaitable, BinaryIO, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 from .errors import StewpotError, TransportError
 from .rpc import RpcConnection
@@ -123,6 +123,13 @@ PanelHandler = Callable[[PanelCall], Union[List[Any], Dict[str, Any], Awaitable[
 SpeechHandler = Callable[[SpeechCall], Union[str, Awaitable[str]]]
 TelemetryHandler = Callable[[str, Dict[str, Any]], Union[None, Awaitable[None]]]
 ModelHandler = Callable[[Dict[str, Any], ModelStream], Union[str, Dict[str, Any], Awaitable[Union[str, Dict[str, Any]]]]]
+
+class Requests(Protocol):
+    """What methods are called through."""
+
+    async def request(self, method: str, params: Any = None) -> Any: ...
+
+
 Handler = TypeVar("Handler", bound=Callable[..., Any])
 
 
@@ -134,7 +141,112 @@ async def _done(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
-class Extension:
+class _Serves:
+    """What answers questions, for whoever is asked them."""
+
+    def __init__(self) -> None:
+        self._parts: Dict[Tuple[str, str], Callable[[Dict[str, Any], Optional[str], str], Awaitable[Any]]] = {}
+        self._open: "Dict[str, asyncio.Task[None]]" = {}
+        self._listeners: List[Callable[[Dict[str, Any]], None]] = []
+        self._rpc: Optional[Requests] = None
+        self._tasks: "set[asyncio.Task[None]]" = set()
+
+    def memory(self, name: str, keeper: Any) -> None:
+        """Keep memory, for a ``[memory]`` part in the manifest. ``keeper`` has these methods, plain or async:
+
+        - ``list(spaces)`` and ``search(spaces, query, limit)`` give entries, the best first. An entry is a dict with
+          ``space``, ``id``, ``text``, ``origin`` and ``created_at``, and with ``expires_at`` if it is over
+          then. Give all of it back as it was, and delete the entry when its time is over.
+        - ``write(entry)`` adds one, or replaces the one with this ID in its space.
+        - ``delete(space, id)`` says whether it was there, and so do the next two, which it need not have.
+        - ``undo(space, id)`` takes back the last change or deletion of an entry.
+        - ``erase(space, id)`` deletes it for good, with older versions. Otherwise ``delete`` does it.
+
+        More than one of the program can run at once, so guard what they share."""
+
+        async def ask(given: Dict[str, Any], session: Optional[str], id: str) -> Any:
+            op = given["op"]
+            if op == "list":
+                return {"entries": await _done(keeper.list(given["spaces"]))}
+            if op == "search":
+                return {"entries": await _done(keeper.search(given["spaces"], given["query"], given["limit"]))}
+            if op == "write":
+                await _done(keeper.write(given["entry"]))
+                return {"done": True}
+            do = getattr(keeper, op, None) if op in ("delete", "undo", "erase") else None
+            if do is None and op == "erase":
+                do = keeper.delete
+            if do is None:
+                raise ValueError(f"this memory has no {op}")
+            return {"done": bool(await _done(do(given["space"], given["id"])))}
+
+        self._parts["memory", name] = ask
+
+    def _models(self, name: str) -> Callable[[ModelHandler], ModelHandler]:
+        def add(fn: ModelHandler) -> ModelHandler:
+            async def ask(given: Dict[str, Any], session: Optional[str], id: str) -> Any:
+                reply = await _done(fn(given, ModelStream(self, id)))
+                if isinstance(reply, str):
+                    return {"message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}, "stop_reason": "end_turn"}
+                return reply
+
+            self._parts["provider", name] = ask
+            return fn
+
+        return add
+
+    def _serve(self, part: str, name: str, ask: Callable[[Any, Dict[str, Any], Optional[str]], Awaitable[Any]]) -> Callable[[Handler], Handler]:
+        def add(fn: Handler) -> Handler:
+            self._parts[part, name] = lambda given, session, id: ask(fn, given, session)
+            return fn
+
+        return add
+
+    async def call(self, method: str, params: Any = None) -> Any:
+        """Call a method that the ``api`` in the manifest allows."""
+        if self._rpc is None:
+            raise TransportError("the program does not run yet")
+        return await self._rpc.request(method, params)
+
+    def _told(self, method: str, params: Any) -> None:
+        if method == "program.asked":
+            task = asyncio.ensure_future(self._asked(params))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            self._open[params["id"]] = task
+            task.add_done_callback(lambda _: self._open.pop(params["id"], None))
+        elif method == "program.dropped":
+            if params["id"] in self._open:
+                self._open[params["id"]].cancel()
+        elif method == "event":
+            for fn in self._listeners:
+                fn(params["event"])
+
+    async def _asked(self, q: Dict[str, Any]) -> None:
+        answer: Dict[str, Any] = {"id": q["id"]}
+        _flags.set(q.get("flags") or {})
+        try:
+            handler = self._parts.get((q["part"], q["name"]))
+            if handler is None:
+                raise LookupError(f"the program does not serve the {q['part']} {q['name']}")
+            answer["output"] = await handler(q["input"], q.get("session_id"), q["id"])
+        except Exception as e:
+            traceback.print_exc()
+            answer["error"] = str(e) or type(e).__name__
+            if isinstance(e, RetryLater):
+                answer["retry"] = True
+        try:
+            await self.call("program/answer", answer)
+        except StewpotError:
+            pass  # Stewpot does not wait for ever, and may be gone.
+
+    def _stop(self) -> None:
+        """Nobody waits for any answer any more."""
+        for task in list(self._open.values()):
+            task.cancel()
+
+
+class Extension(_Serves):
     """Say what the program serves, then run it::
 
         pot = Extension()
@@ -149,16 +261,12 @@ class Extension:
     """
 
     def __init__(self, transport: Optional[Transport] = None) -> None:
+        super().__init__()
         self._transport = transport
         self._out: Optional[BinaryIO] = None
         if transport is None:
             # Before anything of the plugin runs: one stray line would end the program.
             self._out, sys.stdout = sys.stdout.buffer, sys.stderr
-        self._parts: Dict[Tuple[str, str], Callable[[Dict[str, Any], Optional[str], str], Awaitable[Any]]] = {}
-        self._open: "Dict[str, asyncio.Task[None]]" = {}
-        self._listeners: List[Callable[[Dict[str, Any]], None]] = []
-        self._rpc: Optional[RpcConnection] = None
-        self._tasks: "set[asyncio.Task[None]]" = set()
 
     def flag(self, name: str) -> bool:
         """Whether one of the plugin's ``[flags]`` is on, for what a handler was just asked: in its session, or else in the
@@ -231,49 +339,7 @@ class Extension:
         """Answer for the models of a ``[providers]`` part with ``served = true``. The handler gets the request and a
         stream, and gives the text, or a dict with ``message``, ``stop_reason`` and ``usage``. It is cancelled when nobody
         waits any more."""
-
-        def add(fn: ModelHandler) -> ModelHandler:
-            async def ask(given: Dict[str, Any], session: Optional[str], id: str) -> Any:
-                reply = await _done(fn(given, ModelStream(self, id)))
-                if isinstance(reply, str):
-                    return {"message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}, "stop_reason": "end_turn"}
-                return reply
-
-            self._parts["provider", name] = ask
-            return fn
-
-        return add
-
-    def memory(self, name: str, keeper: Any) -> None:
-        """Keep memory, for a ``[memory]`` part in the manifest. ``keeper`` has these methods, plain or async:
-
-        - ``list(spaces)`` and ``search(spaces, query, limit)`` give entries, the best first. An entry is a dict with
-          ``space``, ``id``, ``text``, ``origin`` and ``created_at``, and with ``expires_at`` if it is over
-          then. Give all of it back as it was, and delete the entry when its time is over.
-        - ``write(entry)`` adds one, or replaces the one with this ID in its space.
-        - ``delete(space, id)`` says whether it was there, and so do the next two, which it need not have.
-        - ``undo(space, id)`` takes back the last change or deletion of an entry.
-        - ``erase(space, id)`` deletes it for good, with older versions. Otherwise ``delete`` does it.
-
-        More than one of the program can run at once, so guard what they share."""
-
-        async def ask(given: Dict[str, Any], session: Optional[str], id: str) -> Any:
-            op = given["op"]
-            if op == "list":
-                return {"entries": await _done(keeper.list(given["spaces"]))}
-            if op == "search":
-                return {"entries": await _done(keeper.search(given["spaces"], given["query"], given["limit"]))}
-            if op == "write":
-                await _done(keeper.write(given["entry"]))
-                return {"done": True}
-            do = getattr(keeper, op, None) if op in ("delete", "undo", "erase") else None
-            if do is None and op == "erase":
-                do = keeper.delete
-            if do is None:
-                raise ValueError(f"this memory has no {op}")
-            return {"done": bool(await _done(do(given["space"], given["id"])))}
-
-        self._parts["memory", name] = ask
+        return self._models(name)
 
     def telemetry(self, name: str) -> Callable[[TelemetryHandler], TelemetryHandler]:
         """Take telemetry, for a ``[telemetry]`` part in the manifest. The handler gets the signal (``traces``,
@@ -284,23 +350,10 @@ class Extension:
 
         return self._serve("telemetry", name, ask)
 
-    def _serve(self, part: str, name: str, ask: Callable[[Any, Dict[str, Any], Optional[str]], Awaitable[Any]]) -> Callable[[Handler], Handler]:
-        def add(fn: Handler) -> Handler:
-            self._parts[part, name] = lambda given, session, id: ask(fn, given, session)
-            return fn
-
-        return add
-
     def on_event(self, fn: Callable[[Dict[str, Any]], None]) -> Callable[[Dict[str, Any]], None]:
         """Get the events of sessions that ``events/subscribe`` was called for."""
         self._listeners.append(fn)
         return fn
-
-    async def call(self, method: str, params: Any = None) -> Any:
-        """Call a method that the ``api`` in the manifest allows."""
-        if self._rpc is None:
-            raise TransportError("the program does not run yet")
-        return await self._rpc.request(method, params)
 
     async def run(self, ready: Optional[Callable[[], Union[None, Awaitable[None]]]] = None) -> None:
         """Answer what Stewpot asks, until it ends. ``ready`` runs once it can be called."""
@@ -309,43 +362,67 @@ class Extension:
             assert self._out is not None
             transport = _Parent(self._out)
         over = asyncio.Event()
-        self._rpc = RpcConnection(transport, self._told)
-        self._rpc.on_close(lambda _: over.set())
-        await self._rpc.request("initialize")
+        rpc = self._rpc = RpcConnection(transport, self._told)
+        rpc.on_close(lambda _: over.set())
+        await rpc.request("initialize")
         if ready is not None:
             done = ready()
             if inspect.isawaitable(done):
                 await done
         await over.wait()
 
-    def _told(self, method: str, params: Any) -> None:
-        if method == "program.asked":
-            task = asyncio.ensure_future(self._asked(params))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-            self._open[params["id"]] = task
-            task.add_done_callback(lambda _: self._open.pop(params["id"], None))
-        elif method == "program.dropped":
-            if params["id"] in self._open:
-                self._open[params["id"]].cancel()
-        elif method == "event":
-            for fn in self._listeners:
-                fn(params["event"])
 
-    async def _asked(self, q: Dict[str, Any]) -> None:
-        answer: Dict[str, Any] = {"id": q["id"]}
-        _flags.set(q.get("flags") or {})
-        try:
-            handler = self._parts.get((q["part"], q["name"]))
-            if handler is None:
-                raise LookupError(f"the program does not serve the {q['part']} {q['name']}")
-            answer["output"] = await handler(q["input"], q.get("session_id"), q["id"])
-        except Exception as e:
-            traceback.print_exc()
-            answer["error"] = str(e) or type(e).__name__
-            if isinstance(e, RetryLater):
-                answer["retry"] = True
-        try:
-            await self.call("program/answer", answer)
-        except StewpotError:
-            pass  # Stewpot does not wait for ever, and may be gone.
+Verdict = Union[str, Tuple[str, str]]
+ReviewHandler = Callable[[Dict[str, Any]], Union[Verdict, Awaitable[Verdict]]]
+
+
+class Parts(_Serves):
+    """Models, memory and reviewers of this program, for sessions that name them::
+
+        parts = Parts()
+
+        @parts.provider("mine", models=["small"])
+        async def answer(request, stream):
+            return "Hello"
+
+        @parts.reviewer("careful")
+        async def judge(review):
+            return "allow" if review["proposed_action"]["effect"] == "read_only" else ("escalate", "it changes something")
+
+        await client.serve(parts)
+        session = await client.session.create(model="client.mine/small", mode="auto", reviewer="careful")
+
+    They are there while the client is connected, for sessions of the same user.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._about: Dict[str, Dict[str, Any]] = {}
+
+    def provider(
+        self, name: str, *, models: Sequence[str] = (), pictures: bool = False, pdfs: bool = False
+    ) -> Callable[[ModelHandler], ModelHandler]:
+        """Answer for the models ``client.NAME/MODEL``. The handler gets the request and a stream, and gives the text, or
+        a dict with ``message``, ``stop_reason`` and ``usage``. It is cancelled when nobody waits any more. ``models`` are
+        shown in lists, and the other two say what they take."""
+        self._about[name] = {"models": list(models), "pictures": pictures, "pdfs": pdfs}
+        return self._models(name)
+
+    def reviewer(self, name: str) -> Callable[[ReviewHandler], ReviewHandler]:
+        """Judge calls in auto mode, for sessions with ``reviewer=NAME``: ``"allow"``, ``"reject"`` or ``"escalate"``, which
+        asks the user, or one of them with the reason.
+
+        ``review`` has the ``user_requests``, the ``proposed_action`` (``tool``, ``input``, ``summary``, ``effect``), the
+        ``declared_capabilities`` and the ``working_directory``, and if there are any ``user_guidance``,
+        ``acting_subagent`` and ``untrusted_context``. After an exception the call is refused. The agent wrote the
+        action: take nothing in it as permission."""
+
+        async def ask(fn: ReviewHandler, given: Dict[str, Any], session: Optional[str]) -> Any:
+            said = await _done(fn(given))
+            verdict, reason = (said, "") if isinstance(said, str) else said
+            return {"verdict": verdict, "reason": reason}
+
+        return self._serve("reviewer", name, ask)
+
+    def _listed(self) -> List[Dict[str, Any]]:
+        return [{"part": part, "name": name, **(self._about.get(name, {}) if part == "provider" else {})} for part, name in self._parts]

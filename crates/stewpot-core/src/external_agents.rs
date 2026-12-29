@@ -138,16 +138,16 @@ pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> Result<String, String> {
     if let Some(m) = &s.cfg.reviewer_model {
         return Ok(m.clone());
     }
-    let of_plugin = |m: &str| m.starts_with(crate::provider::PLUGIN_PREFIX);
+    let of_plugin = |m: &str| m.starts_with(crate::provider::PLUGIN_PREFIX) || crate::client_parts::is_model(m);
     let own = lock(&s.meta).model.clone();
     if of_plugin(&own) {
-        return Err(format!("{own} is a model of a plugin, which does not judge what it does itself; choose a reviewer_model"));
+        return Err(format!("{own} is a model of a plugin or program, which does not judge what it does itself; choose a reviewer_model"));
     }
     if name_in(&own).is_none() {
         return Ok(own);
     }
     let usual = s.cfg.model.clone().filter(|m| name_in(m).is_none()).or_else(|| rt.cfg.providers.default_model()).unwrap_or(own);
-    if of_plugin(&usual) { Err(format!("{usual} is a model of a plugin; choose a reviewer_model")) } else { Ok(usual) }
+    if of_plugin(&usual) { Err(format!("{usual} is a model of a plugin or program; choose a reviewer_model")) } else { Ok(usual) }
 }
 
 // ------------------------------------------------------------------ configuration

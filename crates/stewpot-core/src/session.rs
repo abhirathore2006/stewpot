@@ -950,6 +950,10 @@ pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_pr
         let under = policy::PathPattern::Under(path(d));
         out.push(policy::Rule::new(format!("default.state{i}"), policy::Layer::System, policy::Matcher::Path(under)));
     }
+    // What confines commands runs outside, as the user does.
+    if let Some(p) = rt.cfg.sandbox.program() {
+        out.push(policy::Rule::new("sandbox.program", policy::Layer::System, policy::Matcher::Write(policy::PathPattern::Under(path(p)))));
+    }
     out.extend(rt.cfg.admin_deny.iter().cloned());
     out.extend(cfg.deny.iter().cloned());
     out.extend(session.iter().map(|r| deny_from_spec(r, policy::Layer::Session, env)));
@@ -1363,7 +1367,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             }
         }
     }
-    let keeper = if rt.cfg.memory.is_none() { crate::plugin_memory::chosen_for(rt, &meta.params.config_sources).map_err(RpcError::internal)? } else { None };
+    let served = meta.params.memory.clone();
+    let keeper = if rt.cfg.memory.is_none() && served.is_none() { crate::plugin_memory::chosen_for(rt, &meta.params.config_sources).map_err(RpcError::internal)? } else { None };
     // One that loads the user's plugins can have it turned off. The others load none, which says nothing of it.
     let theirs = meta.params.config_sources.contains(&stewpot_protocol::ConfigSource::User);
     let off = keeper.as_ref().filter(|k| theirs && !cfg.programs.contains_key(k.split('.').next().unwrap_or_default())).map(|k| format!("the plugin of {k} is off in this session"));
@@ -1371,6 +1376,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     let model = crate::memory_meaning::chosen_for(rt, &meta.params.config_sources).map_err(RpcError::internal)?;
     let store_of = |files: crate::memory::FileMemoryStore, outside: Option<crate::memory::Outside>| -> Arc<dyn crate::interfaces::MemoryStore> {
         let store: Arc<dyn crate::interfaces::MemoryStore> = match (own, keeper) {
+            _ if served.is_some() => Arc::new(crate::plugin_memory::OfProgram::of_client(rt, &whose, served.as_deref().unwrap_or_default(), files)),
             (Some(own), _) => own,
             (None, Some(by)) => Arc::new(crate::plugin_memory::OfProgram::new(rt, &whose, &by, files).off(off).with_flags(&flags)),
             (None, None) => Arc::new(files),

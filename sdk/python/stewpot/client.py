@@ -43,6 +43,7 @@ from ._generated import (
     TypedRequests,
 )
 from .errors import StewpotError, TransportError
+from .extension import Parts
 from .fold import FoldedMessage, MessageFolder
 from .link import LinkConnection, LinkHandler
 from .router import EventRouter
@@ -742,6 +743,7 @@ class Stewpot(TypedRequests, ClientApi):
         self._open: Set[Session] = set()
         self._default_approval = on_approval
         self._info: Optional[InitializeResult] = None
+        self._parts: Optional[Parts] = None
         self._link = transport if isinstance(transport, LinkConnection) else None
         self._rpc: Union[RpcConnection, LinkConnection] = (
             transport if isinstance(transport, LinkConnection) else RpcConnection(transport, self._notification)
@@ -820,7 +822,15 @@ class Stewpot(TypedRequests, ClientApi):
             if client is not None:
                 client._notification(method, params)
 
-        link = LinkConnection(dial, lambda rpc: _hello(rpc, client_name, token), notified, give_up=give_up, on_link=on_link)
+        async def hello(rpc: RpcConnection) -> InitializeResult:
+            info = await _hello(rpc, client_name, token)
+            if client is not None and client._parts is not None:
+                # What was asked over the last connection is over. Sessions that go on want these at once.
+                client._parts._stop()
+                await rpc.request("program/serve", {"parts": client._parts._listed()})
+            return info
+
+        link = LinkConnection(dial, hello, notified, give_up=give_up, on_link=on_link)
         await link.open()
         client = cls(link, on_approval=on_approval)
         return client
@@ -869,6 +879,18 @@ class Stewpot(TypedRequests, ClientApi):
             s._refresh_handlers()
         return handler
 
+    async def serve(self, parts: Parts) -> None:
+        """Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
+        serves from now on. Needs the ``administer`` scope."""
+        if parts._rpc is not None and parts._rpc is not self._rpc:
+            raise ValueError("these parts are served by another client already")
+        before, self._parts, parts._rpc = self._parts, parts, self._rpc
+        try:
+            await self.request("program/serve", cast(Any, {"parts": parts._listed()}))
+        except BaseException:
+            self._parts = before
+            raise
+
     def adopt(self, info: SessionInfo) -> Session:
         """Wrap a session description in a :class:`Session`."""
         s = Session(self, info)
@@ -882,6 +904,8 @@ class Stewpot(TypedRequests, ClientApi):
     def _notification(self, method: str, params: Any) -> None:
         if method == "event":
             self._router.dispatch(params)
+        elif method.startswith("program.") and self._parts is not None:
+            self._parts._told(method, params)
         elif method == "subscription.failed":
             for s in list(self._open):
                 s._subscription_failed(params["subscription"])
@@ -892,6 +916,8 @@ class Stewpot(TypedRequests, ClientApi):
             self._link.drop(subscription)
 
     def _on_close(self, error: Optional[BaseException]) -> None:
+        if self._parts is not None:
+            self._parts._stop()
         for s in list(self._open):
             s._connection_closed(error)
 

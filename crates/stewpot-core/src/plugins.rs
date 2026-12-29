@@ -522,8 +522,8 @@ pub(crate) fn check_agent(name: &str, a: &AgentDef) -> Result<(), String> {
     if crate::external_agents::name_in(model).is_some() || model.starts_with("outside/") {
         return Err("only the user can hand work to an external agent".into());
     }
-    if model.starts_with(crate::provider::PLUGIN_PREFIX) {
-        return Err("only the user can choose a model of a plugin".into());
+    if model.starts_with(crate::provider::PLUGIN_PREFIX) || crate::client_parts::is_model(model) {
+        return Err("only the user can choose a model of a plugin or program".into());
     }
     Ok(())
 }

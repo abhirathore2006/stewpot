@@ -865,7 +865,7 @@ pub struct Programs<'a> {
 }
 
 impl Programs<'_> {
-    /// Answer what the program of a plugin was asked with `program.asked`. Only such a program can.
+    /// Answer what this program was asked with `program.asked`: that of a plugin, or one that serves parts.
     /// `program/answer`, needs the `administer` scope.
     pub async fn answer(&self, params: p::ProgramAnswerParams) -> Result<(), Error> {
         self.client.ask("program/answer", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
@@ -877,7 +877,7 @@ impl Programs<'_> {
         self.client.ask("program/notify", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
     }
 
-    /// Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.
+    /// Give a piece of a model's answer that `program.asked` asked for.
     /// `program/stream`, needs the `administer` scope.
     pub async fn stream(&self, params: p::ProgramStreamParams) -> Result<(), Error> {
         self.client.ask("program/stream", serde_json::to_value(params)?).await.map(|_: p::Empty| ())
@@ -2170,4 +2170,5 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("hook/register", "`session.addHook()` does it, and then asks your function"),
     ("hook/unregister", "`session.removeHook()` does it, and forgets your function"),
     ("hook/result", "the SDK sends it when the function of a hook is done"),
+    ("program/serve", "`client.serve()` does it, and then asks your functions"),
 ];

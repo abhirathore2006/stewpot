@@ -46,7 +46,7 @@ async fn check_scope(c: &mut Client, scope: Scope, token: Option<&str>) {
         }
         let resp = c.call(m.name, json!({})).await;
         let code = err_code(&resp);
-        if m.name.starts_with("program/") {
+        if m.name == "program/notify" {
             // Only for the program of a plugin, which does not come this way.
             assert_eq!(code.as_deref(), Some("forbidden"), "{resp}");
         } else if allowed {

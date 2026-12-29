@@ -186,7 +186,7 @@ pub(crate) async fn admit(rt: &Arc<Runtime>, s: &Arc<Session>, files: Vec<Attach
         // PDF is given to both.
         Some(name) => Some(Takes { pictures: s.cfg.external_agents.agents.get(name).is_none_or(|a| !a.is_remote()), pdfs: false }),
         // Without a provider the turn ends with an error that says so.
-        None => rt.cfg.providers.resolve(&model).map(|(p, m)| s.cfg.attachments.takes(&*p, &m)),
+        None => crate::extras::within(rt, s, || rt.cfg.providers.resolve(&model).map(|(p, m)| s.cfg.attachments.takes(&*p, &m))),
     };
     let s = s.clone();
     // Reading a PDF can take a moment.
@@ -379,11 +379,10 @@ impl Files {
 
     /// Put in what a request refers to, as this model takes it. A model that stands in for another is
     /// not asked when it does not take all of it: it would answer without knowing what is missing.
-    pub(crate) fn fill(&self, req: &mut ModelRequest, provider: &dyn ModelProvider, model: &str, stands_in: bool) -> Result<(), String> {
+    pub(crate) fn fill(&self, req: &mut ModelRequest, takes: Takes, model: &str, stands_in: bool) -> Result<(), String> {
         if !req.messages.iter().flat_map(|m| &m.content).any(|b| matches!(b, ContentBlock::Attached { .. })) {
             return Ok(());
         }
-        let takes = self.takes(provider, model);
         let (mut pictures, mut bytes) = (0, 0);
         // The same file twice is read once.
         let mut read: HashMap<String, Result<Vec<u8>, String>> = HashMap::new();
@@ -400,7 +399,7 @@ impl Files {
                 let as_it_is = if a.is_picture() { takes.pictures } else { whole(&a, takes.pdfs) };
                 if a.is_picture() && !takes.pictures || !a.is_picture() && !as_it_is && a.text.is_none() {
                     if stands_in {
-                        return Err(format!("{}/{model} does not take the attached file {}", provider.id(), a.name));
+                        return Err(format!("{model} does not take the attached file {}", a.name));
                     }
                     content.push(note("you do not take such files. Say so if it matters."));
                     continue;

@@ -14,7 +14,7 @@ use crate::changes::{ChangeListParams, ChangeListResult};
 use crate::commands::{CommandListParams, CommandListResult};
 use crate::plugins::PluginListResult;
 use crate::panels::{PanelActParams, PanelListParams, PanelListResult, PanelPageResult, PanelShowParams, PanelView};
-use crate::programs::{ProgramAnswerParams, ProgramNotifyParams, ProgramStreamParams};
+use crate::programs::{ProgramAnswerParams, ProgramNotifyParams, ProgramServeParams, ProgramStreamParams};
 use crate::content::Usage;
 use crate::dictation::{DictationGetResult, DictationTranscribeParams, DictationTranscribeResult};
 use crate::events::{ApprovalDecision, DecisionKind, DecisionSource, Event, TaskInfo};
@@ -296,6 +296,13 @@ pub struct SessionCreateParams {
     /// to the session's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_model: Option<String>,
+    /// A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.
+    /// Needs the change_mode scope (SDK-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
     /// In auto mode, send every call to the reviewer, including read-only calls and calls an
     /// allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     #[serde(default)]
@@ -3661,6 +3668,7 @@ methods! {
     PanelPage = "panel/page", Some(Scope::ReadEvents), PanelShowParams => PanelPageResult;
     PanelAct = "panel/act", Some(Scope::SendTurns), PanelActParams => PanelView;
     ProgramAnswer = "program/answer", Some(Scope::Administer), ProgramAnswerParams => Empty;
+    ProgramServe = "program/serve", Some(Scope::Administer), ProgramServeParams => Empty;
     ProgramStream = "program/stream", Some(Scope::Administer), ProgramStreamParams => Empty;
     ProgramNotify = "program/notify", Some(Scope::Administer), ProgramNotifyParams => Empty;
 }

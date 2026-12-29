@@ -93,7 +93,8 @@ async fn of_sessions(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Val
             s.cfg.admin.check_model(&r.model).map_err(RpcError::forbidden)?;
             let old = std::mem::replace(&mut lock(&s.meta).model, r.model.clone());
             if old != r.model {
-                let lost = rt.cfg.providers.resolve(&r.model).and_then(|(p, m)| crate::attachments::lost_with(&s, &*p, &m));
+                // What a model of a program takes is known for a session.
+                let lost = crate::extras::within(rt, &s, || rt.cfg.providers.resolve(&r.model).and_then(|(p, m)| crate::attachments::lost_with(&s, &*p, &m)));
                 let what = format!("model: {old} to {}{}", r.model, lost.map(|l| format!("; {l}")).unwrap_or_default());
                 s.emit(EventKind::ConfigChanged { what, origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
                 s.save_meta();
@@ -316,7 +317,19 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
             }
             ok(crate::panels::show(rt, client, r).await?)
         }
-        "program/answer" | "program/stream" | "program/notify" => Err(crate::programs::not_for_clients()),
+        "program/serve" => {
+            rt.clients.serve(client, params(p)?)?;
+            ok(Empty {})
+        }
+        "program/answer" => {
+            rt.clients.answer(client, params(p)?)?;
+            ok(Empty {})
+        }
+        "program/stream" => {
+            rt.clients.piece(client, params(p)?)?;
+            ok(Empty {})
+        }
+        "program/notify" => Err(crate::programs::not_for_clients()),
         "tool/result" => {
             let r: ToolResultParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
@@ -455,7 +468,11 @@ async fn of_setup(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
             let found = tokio::task::spawn_blocking(move || crate::themes::get(&rt.cfg.data_dir, &rt.cfg.admin, &id)).await.map_err(|e| RpcError::internal(e.to_string()))?;
             ok(found.map_err(|e| if e.gone() { RpcError::not_found(e.to_string()) } else { RpcError::conflict(e.to_string()) })?.result())
         }
-        "model/list" => ok(crate::models::list(rt).await),
+        "model/list" => {
+            let mut all = crate::models::list(rt).await;
+            all.models.extend(rt.clients.models(&client.owner));
+            ok(all)
+        }
         "usage/get" => ok(crate::usage::get(rt, client, params(p)?).await?),
         "context/get" => ok(crate::usage::context(rt, client, &params::<SessionRef>(p)?.session_id)?),
         "context/read" => ok(crate::usage::read_context(rt, client, params(p)?)?),
@@ -716,6 +733,11 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
         if rt.cfg.providers.resolve(m).is_none() {
             return Err(RpcError::invalid_params(format!("the reviewer: {}", rt.cfg.providers.missing(m))));
         }
+    }
+    crate::client_parts::check(rt, &client.owner, &p)?;
+    // It can allow what nobody else is asked about.
+    if p.reviewer.is_some() && !client.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("choosing a reviewer needs the change_mode scope"));
     }
     let mode = p.mode.unwrap_or(Mode::Manual);
     // Dangerous mode only by explicit client choice with the mode scope (POL-16, CSEC-9).

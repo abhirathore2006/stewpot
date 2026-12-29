@@ -5570,7 +5570,7 @@ class ProgramAsked(_ProgramAskedOptional):
     #: The kind of part.
     part: ProgramPart
 
-    #: Its name in the manifest.
+    #: Its name in the manifest, or in `program/serve`.
     name: str
 
     #: What it is asked.
@@ -5608,7 +5608,17 @@ ProgramPart = Literal[
     "memory",  # Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
     "telemetry",  # Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
     "panel",  # A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
+    "reviewer",  # Who judges calls in auto mode, from a connected program only. The input has the `user_requests`, the
 ]
+
+
+class ProgramServeParams(TypedDict):
+    """`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and
+    `reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
+    """
+
+    #: All that this client serves from now on.
+    parts: List[ServedPart]
 
 
 class _ProgramStreamParamsOptional(TypedDict, total=False):
@@ -6166,16 +6176,6 @@ SandboxNetwork = Union[
 ]
 
 
-class SandboxOpen(TypedDict):
-    """A place inside of what is closed."""
-
-    #: Where.
-    path: str
-
-    #: For writing too.
-    write: bool
-
-
 class _SandboxRequestOptional(TypedDict, total=False):
     #: Processor seconds of the command and all it starts. Stewpot looks at its own processes only, so a program that
     #: runs the command elsewhere holds it to these three.
@@ -6187,13 +6187,11 @@ class _SandboxRequestOptional(TypedDict, total=False):
     #: Processes at once.
     processes: Optional[int]
 
-    #: What it may read, besides what programs of the system need. Without it, everything.
-    read: Optional[List[str]]
-
 
 class SandboxRequest(_SandboxRequestOptional):
     """One command, and what it may touch. The program runs the command so that it can do no more, with its own standard
-    input and output, and ends as the command does. For a path, the longest listed path that it is or lies in decides.
+    input and output, and ends as the command does. A path is in one
+    of `read`, `write` and `closed` at most, and the longest one that a file is or lies in decides.
     """
 
     #: Always 1 for now. A program refuses another one.
@@ -6208,17 +6206,21 @@ class SandboxRequest(_SandboxRequestOptional):
     #: All of its environment. That of the program itself is not for it.
     env: Dict[str, str]
 
+    #: Whether it may read what no path here covers. If not, it still needs what programs of the system need.
+    read_all: bool
+
+    #: What it may read, and not write.
+    read: List[str]
+
     #: What it may read and write.
     write: List[str]
 
     #: What it may neither read nor write. Some of it may not exist.
     closed: List[str]
 
-    #: What it may only read, inside of what it may write.
-    read_only: List[str]
-
-    #: What is open after all, inside of what is closed.
-    open: List[SandboxOpen]
+    #: What has to stay where it is, although it may be written: under another name, what is closed below it would be
+    #: open, and the next command would follow a link in its place. One that is not there yet can be made, but not as a link.
+    stay: List[str]
 
     #: The network.
     network: SandboxNetwork
@@ -6419,6 +6421,27 @@ class ScratchUsage(_ScratchUsageOptional):
     total_bytes: int
 
 
+class _ServedPartOptional(TypedDict, total=False):
+    #: For a provider: models to show in lists. Others are asked for all the same.
+    models: List[str]
+
+    #: For a provider: its models take PDFs.
+    pdfs: bool
+
+    #: For a provider: its models take pictures.
+    pictures: bool
+
+
+class ServedPart(_ServedPartOptional):
+    """A part that a connected program serves."""
+
+    #: `provider`, `memory` or `reviewer`.
+    part: ProgramPart
+
+    #: Its name: up to 64 letters, digits, `-` and `_`.
+    name: str
+
+
 class _ServerChangeOptional(TypedDict, total=False):
     #: Why it ended, short. It can hold what the server printed, so it is not to be trusted.
     reason: Optional[str]
@@ -6529,6 +6552,9 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
     mcp_servers: List[McpServerSpec]
 
+    #: Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
+    memory: Optional[str]
+
     #: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16).
     mode: Optional[Mode]
 
@@ -6549,6 +6575,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: In auto mode, send every call to the reviewer, including read-only calls and calls an
     #: allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     review_all: bool
+
+    #: A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.
+    #: Needs the change_mode scope (SDK-8).
+    reviewer: Optional[str]
 
     #: The user's own guidance for the reviewer, added to any from configuration.
     reviewer_guidance: Optional[str]
@@ -8232,6 +8262,7 @@ METHODS: Dict[str, MethodSpec] = {
     "policy/simulate": MethodSpec("PolicySimulateParams", "PolicySimulateResult", "read_events"),
     "program/answer": MethodSpec("ProgramAnswerParams", "Empty", "administer"),
     "program/notify": MethodSpec("ProgramNotifyParams", "Empty", "administer"),
+    "program/serve": MethodSpec("ProgramServeParams", "Empty", "administer"),
     "program/stream": MethodSpec("ProgramStreamParams", "Empty", "administer"),
     "question/respond": MethodSpec("QuestionRespondParams", "Empty", "answer_approvals"),
     "review/comment": MethodSpec("ReviewCommentParams", "ReviewComment", "send_turns"),
@@ -8717,6 +8748,11 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["program/notify"], params: ProgramNotifyParams
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["program/serve"], params: ProgramServeParams
     ) -> Empty: ...
 
     @overload

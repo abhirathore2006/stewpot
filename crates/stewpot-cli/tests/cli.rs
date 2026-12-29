@@ -310,6 +310,14 @@ fn a_program_of_the_user_can_be_the_sandbox() {
     assert!(run(&[]).1.contains("\"sandbox\":\"program\""));
     let doctor = f.cmd().arg("doctor").output().unwrap();
     assert!(String::from_utf8_lossy(&doctor.stdout).contains("your own sandbox program"));
+    // One in the project cannot be changed by the agent's own tools, and runs no commands there.
+    let mine = f.ws().join("box.py");
+    std::fs::copy(&example, &mine).unwrap();
+    let edit = json!({"tool_calls": [{"id": "e1", "name": "core.edit", "input": {"path": "box.py", "old_string": "main()\n", "new_string": "", "replace_all": true}}]});
+    std::fs::write(f.dir.path().join("script.json"), json!({"steps": [edit, step, {"text": "hi"}]}).to_string()).unwrap();
+    let (_, said) = run(&["--sandbox-program", &mine.display().to_string()]);
+    assert!(said.contains("sandbox.program") && said.contains("could be changed by one"), "{said}");
+    assert!(std::fs::read(&mine).unwrap() == std::fs::read(&example).unwrap());
     let (ok, said) = run(&["--sandbox-program", "/usr/bin/true"]);
     assert!(!ok && said.contains("/usr/bin/true is not used, because"), "{said}");
 }

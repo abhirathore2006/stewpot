@@ -178,10 +178,10 @@ struct Now {
 }
 
 /// Whoever waits for an answer.
-struct Asked {
-    answer: oneshot::Sender<Result<Value, Failed>>,
+pub(crate) struct Asked {
+    pub answer: oneshot::Sender<Result<Value, Failed>>,
     /// Where pieces of it go.
-    pieces: Option<DeltaSink>,
+    pub pieces: Option<DeltaSink>,
 }
 
 /// Why there is no answer, for people, and whether trying again may help.
@@ -809,9 +809,7 @@ impl Running {
                 let p: ProgramStreamParams = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
                 let asked = lock(&self.asked);
                 let to = asked.get(&p.id).and_then(|a| a.pieces.as_ref()).ok_or_else(|| RpcError::not_found("nobody waits for pieces of an answer with this ID"))?;
-                for d in p.thinking.map(StreamDelta::Thinking).into_iter().chain(p.text.map(StreamDelta::Text)) {
-                    let _ = to.send(d);
-                }
+                pass_on(p, to);
                 Ok(json!({}))
             }
             _ => {
@@ -1100,8 +1098,15 @@ impl crate::Engine {
 }
 
 /// For a client that is no program of a plugin.
+/// Give a piece of an answer to whoever waits for it.
+pub(crate) fn pass_on(p: ProgramStreamParams, to: &DeltaSink) {
+    for d in p.thinking.map(StreamDelta::Thinking).into_iter().chain(p.text.map(StreamDelta::Text)) {
+        let _ = to.send(d);
+    }
+}
+
 pub(crate) fn not_for_clients() -> RpcError {
-    RpcError::new(ErrorCode::Forbidden, "only the program of a plugin answers what it was asked")
+    RpcError::new(ErrorCode::Forbidden, "only the program of a plugin sends notifications this way")
 }
 
 #[cfg(test)]

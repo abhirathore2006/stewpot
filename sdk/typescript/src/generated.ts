@@ -4098,7 +4098,7 @@ export interface ProgramAsked {
   id: string;
   /** The kind of part. */
   part: ProgramPart;
-  /** Its name in the manifest. */
+  /** Its name in the manifest, or in `program/serve`. */
   name: string;
   /** What it is asked. */
   input: unknown;
@@ -4133,7 +4133,17 @@ export type ProgramPart =
   | "provider" // A model. The input is the request: `model`, `system`, `messages`, `tools`, `max_tokens`, `temperature` and
   | "memory" // Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
   | "telemetry" // Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
-  | "panel"; // A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
+  | "panel" // A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
+  | "reviewer"; // Who judges calls in auto mode, from a connected program only. The input has the `user_requests`, the
+
+/**
+ * `program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and
+ * `reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
+ */
+export interface ProgramServeParams {
+  /** All that this client serves from now on. */
+  parts: ServedPart[];
+}
 
 /** `program/stream` parameters: a piece of a model's answer, before all of it is there. */
 export interface ProgramStreamParams {
@@ -4541,17 +4551,10 @@ export type SandboxNetwork =
   | SandboxNetworkProxy
   | SandboxNetworkAny;
 
-/** A place inside of what is closed. */
-export interface SandboxOpen {
-  /** Where. */
-  path: string;
-  /** For writing too. */
-  write: boolean;
-}
-
 /**
  * One command, and what it may touch. The program runs the command so that it can do no more, with its own standard
- * input and output, and ends as the command does. For a path, the longest listed path that it is or lies in decides.
+ * input and output, and ends as the command does. A path is in one
+ * of `read`, `write` and `closed` at most, and the longest one that a file is or lies in decides.
  */
 export interface SandboxRequest {
   /** Always 1 for now. A program refuses another one. */
@@ -4562,14 +4565,19 @@ export interface SandboxRequest {
   cwd: string;
   /** All of its environment. That of the program itself is not for it. */
   env: { [key: string]: string };
+  /** Whether it may read what no path here covers. If not, it still needs what programs of the system need. */
+  read_all: boolean;
+  /** What it may read, and not write. */
+  read: string[];
   /** What it may read and write. */
   write: string[];
   /** What it may neither read nor write. Some of it may not exist. */
   closed: string[];
-  /** What it may only read, inside of what it may write. */
-  read_only: string[];
-  /** What is open after all, inside of what is closed. */
-  open: SandboxOpen[];
+  /**
+   * What has to stay where it is, although it may be written: under another name, what is closed below it would be
+   * open, and the next command would follow a link in its place. One that is not there yet can be made, but not as a link.
+   */
+  stay: string[];
   /** The network. */
   network: SandboxNetwork;
   /**
@@ -4581,8 +4589,6 @@ export interface SandboxRequest {
   memory_bytes?: number | null;
   /** Processes at once. */
   processes?: number | null;
-  /** What it may read, besides what programs of the system need. Without it, everything. */
-  read?: string[] | null;
 }
 
 /** A schedule and its state (SCH-9). */
@@ -4736,6 +4742,20 @@ export interface ScratchUsage {
   max_total_bytes?: number | null;
 }
 
+/** A part that a connected program serves. */
+export interface ServedPart {
+  /** `provider`, `memory` or `reviewer`. */
+  part: ProgramPart;
+  /** Its name: up to 64 letters, digits, `-` and `_`. */
+  name: string;
+  /** For a provider: models to show in lists. Others are asked for all the same. */
+  models?: string[];
+  /** For a provider: its models take PDFs. */
+  pdfs?: boolean;
+  /** For a provider: its models take pictures. */
+  pictures?: boolean;
+}
+
 /** An MCP server of a running session that ended or runs again. */
 export interface ServerChange {
   /** Name of the server. */
@@ -4834,6 +4854,8 @@ export interface SessionCreateParams {
    * one with a command is a program on this computer, and its entry says what the sandbox lets it do.
    */
   mcp_servers?: McpServerSpec[];
+  /** Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8). */
+  memory?: string | null;
   /** Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). */
   mode?: Mode | null;
   /** Model, as `provider/model` or a bare model name for the default provider. */
@@ -4855,6 +4877,11 @@ export interface SessionCreateParams {
    * allow rule matches. Configuration can also turn this on; a session cannot turn that off.
    */
   review_all?: boolean;
+  /**
+   * A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.
+   * Needs the change_mode scope (SDK-8).
+   */
+  reviewer?: string | null;
   /** The user's own guidance for the reviewer, added to any from configuration. */
   reviewer_guidance?: string | null;
   /**
@@ -6110,6 +6137,7 @@ export interface Methods {
   "policy/simulate": { params: PolicySimulateParams; result: PolicySimulateResult };
   "program/answer": { params: ProgramAnswerParams; result: Empty };
   "program/notify": { params: ProgramNotifyParams; result: Empty };
+  "program/serve": { params: ProgramServeParams; result: Empty };
   "program/stream": { params: ProgramStreamParams; result: Empty };
   "question/respond": { params: QuestionRespondParams & IdempotencyKey; result: Empty };
   "review/comment": { params: ReviewCommentParams & IdempotencyKey; result: ReviewComment };
@@ -6256,6 +6284,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "policy/simulate": "read_events",
   "program/answer": "administer",
   "program/notify": "administer",
+  "program/serve": "administer",
   "program/stream": "administer",
   "question/respond": "answer_approvals",
   "review/comment": "send_turns",

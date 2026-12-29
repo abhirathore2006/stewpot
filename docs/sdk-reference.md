@@ -1158,7 +1158,7 @@ await pot.call("program/notify", {"message": "Version 1.4 is out"})
 pot.call::<ProgramNotify>(ProgramNotifyParams { message: "Version 1.4 is out".into(), session_id: None }).await?;
 ```
 
-**`client.programs.answer`**: Answer what the program of a plugin was asked with `program.asked`. Only such a program can. Needs `administer`.
+**`client.programs.answer`**: Answer what this program was asked with `program.asked`: that of a plugin, or one that serves parts. Needs `administer`.
 
 - `id`, text: ID of the question.
 - `error`, text, may be left out: Why there is none, for people.
@@ -1174,7 +1174,7 @@ Returns nothing.
 
 Returns nothing.
 
-**`client.programs.stream`**: Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can. Needs `administer`.
+**`client.programs.stream`**: Give a piece of a model's answer that `program.asked` asked for. Needs `administer`.
 
 - `id`, text: ID of the question.
 - `text`, text, may be left out: Text of the answer.
@@ -1483,12 +1483,14 @@ Returns nothing.
 - `hears`, list of text, may be left out: Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's. The user can always write to it.
 - `masking`, `MaskingSpec`, may be left out: What is hidden of sensitive information (MSK-4), instead of what the configuration says. Nothing goes below what the administrator set, and hiding less than the defaults needs the change_mode scope.
 - `mcp_servers`, list of `McpServerSpec`, may be left out: MCP servers to connect besides those of the loaded configuration. Needs the administer scope: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
+- `memory`, text, may be left out: Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
 - `mode`, `Mode`, may be left out: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). One of `plan`, `manual`, `auto`, `dangerous`.
 - `model`, text, may be left out: Model, as `provider/model` or a bare model name for the default provider.
 - `name`, text, may be left out: Human-readable name.
 - `own_copy`, boolean, may be left out: Work in an own copy of the workspace, which `copy/apply` brings back. Without it the configuration decides, and by default the session works in the workspace itself.
 - `peers`, list of text, may be left out: Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's. Its subagents keep to the same.
 - `review_all`, boolean, may be left out: In auto mode, send every call to the reviewer, including read-only calls and calls an allow rule matches. Configuration can also turn this on; a session cannot turn that off.
+- `reviewer`, text, may be left out: A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model. Needs the change_mode scope (SDK-8).
 - `reviewer_guidance`, text, may be left out: The user's own guidance for the reviewer, added to any from configuration.
 - `reviewer_model`, text, may be left out: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then to the session's model.
 - `shared_scratch`, list of text, may be left out: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is not there yet is made. Needs the answer_approvals scope (SCR-8).
@@ -1987,3 +1989,4 @@ Returns `UsageGetResult`: `rows`, `sessions`, `unreadable`.
 - `hook/register`: `session.addHook()` does it, and then asks your function.
 - `hook/unregister`: `session.removeHook()` does it, and forgets your function.
 - `hook/result`: the SDK sends it when the function of a hook is done.
+- `program/serve`: `client.serve()` does it, and then asks your functions.

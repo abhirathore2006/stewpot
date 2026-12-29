@@ -10800,7 +10800,7 @@
           "description": "What it is asked."
         },
         "name": {
-          "description": "Its name in the manifest.",
+          "description": "Its name in the manifest, or in `program/serve`.",
           "type": "string"
         },
         "part": {
@@ -10916,8 +10916,29 @@
           "const": "panel",
           "description": "A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The\noutput is what it shows now.",
           "type": "string"
+        },
+        {
+          "const": "reviewer",
+          "description": "Who judges calls in auto mode, from a connected program only. The input has the `user_requests`, the\n`proposed_action` (`tool`, `input`, `summary`, `effect`), the `declared_capabilities` and the `working_directory`,\nand if there are any `user_guidance`, `acting_subagent` and `untrusted_context`. The output has the `verdict`, which\nis `allow`, `reject` or `escalate`, and the `reason`.",
+          "type": "string"
         }
       ]
+    },
+    "ProgramServeParams": {
+      "description": "`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and\n`reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.",
+      "properties": {
+        "parts": {
+          "description": "All that this client serves from now on.",
+          "items": {
+            "$ref": "#/$defs/ServedPart"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "type": "object"
     },
     "ProgramStreamParams": {
       "description": "`program/stream` parameters: a piece of a model's answer, before all of it is there.",
@@ -11978,26 +11999,8 @@
         }
       ]
     },
-    "SandboxOpen": {
-      "description": "A place inside of what is closed.",
-      "properties": {
-        "path": {
-          "description": "Where.",
-          "type": "string"
-        },
-        "write": {
-          "description": "For writing too.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "path",
-        "write"
-      ],
-      "type": "object"
-    },
     "SandboxRequest": {
-      "description": "One command, and what it may touch. The program runs the command so that it can do no more, with its own standard\ninput and output, and ends as the command does. For a path, the longest listed path that it is or lies in decides.",
+      "description": "One command, and what it may touch. The program runs the command so that it can do no more, with its own standard\ninput and output, and ends as the command does. A path is in one\nof `read`, `write` and `closed` at most, and the longest one that a file is or lies in decides.",
       "properties": {
         "closed": {
           "description": "What it may neither read nor write. Some of it may not exist.",
@@ -12046,13 +12049,6 @@
           "$ref": "#/$defs/SandboxNetwork",
           "description": "The network."
         },
-        "open": {
-          "description": "What is open after all, inside of what is closed.",
-          "items": {
-            "$ref": "#/$defs/SandboxOpen"
-          },
-          "type": "array"
-        },
         "processes": {
           "description": "Processes at once.",
           "format": "uint64",
@@ -12063,17 +12059,18 @@
           ]
         },
         "read": {
-          "description": "What it may read, besides what programs of the system need. Without it, everything.",
+          "description": "What it may read, and not write.",
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
-        "read_only": {
-          "description": "What it may only read, inside of what it may write.",
+        "read_all": {
+          "description": "Whether it may read what no path here covers. If not, it still needs what programs of the system need.",
+          "type": "boolean"
+        },
+        "stay": {
+          "description": "What has to stay where it is, although it may be written: under another name, what is closed below it would be\nopen, and the next command would follow a link in its place. One that is not there yet can be made, but not as a link.",
           "items": {
             "type": "string"
           },
@@ -12098,10 +12095,11 @@
         "command",
         "cwd",
         "env",
+        "read_all",
+        "read",
         "write",
         "closed",
-        "read_only",
-        "open",
+        "stay",
         "network"
       ],
       "type": "object"
@@ -12506,6 +12504,39 @@
       ],
       "type": "object"
     },
+    "ServedPart": {
+      "description": "A part that a connected program serves.",
+      "properties": {
+        "models": {
+          "description": "For a provider: models to show in lists. Others are asked for all the same.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its name: up to 64 letters, digits, `-` and `_`.",
+          "type": "string"
+        },
+        "part": {
+          "$ref": "#/$defs/ProgramPart",
+          "description": "`provider`, `memory` or `reviewer`."
+        },
+        "pdfs": {
+          "description": "For a provider: its models take PDFs.",
+          "type": "boolean"
+        },
+        "pictures": {
+          "description": "For a provider: its models take pictures.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "part",
+        "name"
+      ],
+      "type": "object"
+    },
     "ServerChange": {
       "description": "An MCP server of a running session that ended or runs again.",
       "properties": {
@@ -12727,6 +12758,13 @@
           },
           "type": "array"
         },
+        "memory": {
+          "description": "Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mode": {
           "anyOf": [
             {
@@ -12773,6 +12811,13 @@
           "default": false,
           "description": "In auto mode, send every call to the reviewer, including read-only calls and calls an\nallow rule matches. Configuration can also turn this on; a session cannot turn that off.",
           "type": "boolean"
+        },
+        "reviewer": {
+          "description": "A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.\nNeeds the change_mode scope (SDK-8).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "reviewer_guidance": {
           "description": "The user's own guidance for the reviewer, added to any from configuration.",
@@ -16914,7 +16959,7 @@
       "scope": "read_events"
     },
     "program/answer": {
-      "about": "Answer what the program of a plugin was asked with `program.asked`. Only such a program can.",
+      "about": "Answer what this program was asked with `program.asked`: that of a plugin, or one that serves parts.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ProgramAnswerParams"
@@ -16935,8 +16980,19 @@
       },
       "scope": "administer"
     },
+    "program/serve": {
+      "about": "Serve models, memory or a reviewer for sessions of the same user, while this client is connected.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/ProgramServeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "administer"
+    },
     "program/stream": {
-      "about": "Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.",
+      "about": "Give a piece of a model's answer that `program.asked` asked for.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ProgramStreamParams"

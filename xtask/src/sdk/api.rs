@@ -18,6 +18,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("hook/register", "`session.addHook()` does it, and then asks your function"),
     ("hook/unregister", "`session.removeHook()` does it, and forgets your function"),
     ("hook/result", "the SDK sends it when the function of a hook is done"),
+    ("program/serve", "`client.serve()` does it, and then asks your functions"),
 ];
 
 /// Written by hand on the client, because they return a session to work with and not its description.

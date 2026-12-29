@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Event, Message, Methods, NotificationInfo, PanelBlock, PanelView, ProgramAsked, StopReason, Usage } from "./generated.js";
+import type { Event, Message, Methods, NotificationInfo, PanelBlock, PanelView, ProgramAsked, ServedPart, StopReason, Usage } from "./generated.js";
 import { StewpotError, TransportError } from "./errors.js";
-import { RpcConnection } from "./rpc.js";
+import { RpcConnection, type Connection } from "./rpc.js";
 import { LineSplitter, type Transport } from "./transport.js";
 
 /** Stewpot, which started this program and speaks to it over its input and output. */
@@ -141,6 +141,92 @@ type Later<T> = T | Promise<T>;
 
 type Serve = (input: any, sessionId: string | undefined, id: string, signal: AbortSignal) => Promise<unknown>;
 
+type ModelHandler = (request: ModelRequest, stream: ModelStream) => Later<string | ModelReply>;
+
+/** What answers questions, for whoever is asked them. */
+abstract class Serves {
+  protected readonly parts = new Map<string, Serve>();
+  private readonly open = new Map<string, AbortController>();
+  protected readonly listeners: Array<(event: Event) => void> = [];
+  /** For the question that is answered. */
+  protected readonly flags = new AsyncLocalStorage<Record<string, boolean>>();
+  protected rpc: Pick<Connection, "request"> | undefined;
+
+  /** Keep memory, for a `[memory]` part in the manifest, or for sessions that name it. */
+  memory(name: string, keeper: MemoryKeeper): this {
+    return this.serve("memory", name, async ({ op, spaces, space, id, entry, query, limit }) => {
+      switch (op) {
+        case "list":
+          return { entries: await keeper.list(spaces) };
+        case "search":
+          return { entries: await keeper.search(spaces, query, limit) };
+        case "write":
+          await keeper.write(entry as KeptEntry);
+          return { done: true };
+        case "delete":
+          return { done: await keeper.delete(space, id) };
+        case "erase":
+          return { done: await (keeper.erase ? keeper.erase(space, id) : keeper.delete(space, id)) };
+        case "undo":
+          if (keeper.undo) return { done: await keeper.undo(space, id) };
+      }
+      throw new Error(`this memory has no ${op}`);
+    });
+  }
+
+  protected models(name: string, handler: ModelHandler): this {
+    return this.serve("provider", name, async (request, _, id, signal) => {
+      const piece = (p: { text?: string; thinking?: string }) => void this.call("program/stream", { id, ...p }).catch(() => {});
+      const reply = await handler(request as ModelRequest, { signal, text: (text) => piece({ text }), thinking: (thinking) => piece({ thinking }) });
+      return typeof reply === "string" ? { message: { role: "assistant", content: [{ type: "text", text: reply }] }, stop_reason: "end_turn" } : reply;
+    });
+  }
+
+  protected serve(part: ProgramAsked["part"], name: string, fn: Serve): this {
+    this.parts.set(`${part} ${name}`, fn);
+    return this;
+  }
+
+  /** Call a method that the `api` in the manifest allows. */
+  async call<M extends keyof Methods>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]> {
+    if (!this.rpc) throw new TransportError("the program does not run yet");
+    return (await this.rpc.request(method, params)) as Methods[M]["result"];
+  }
+
+  /** @internal */
+  told(method: string, params: unknown): void {
+    if (method === "program.asked") void this.asked(params as ProgramAsked);
+    else if (method === "program.dropped") this.open.get((params as { id: string }).id)?.abort();
+    else if (method === "event") this.listeners.forEach((fn) => fn((params as { event: Event }).event));
+  }
+
+  /** @internal Nobody waits for any answer any more. */
+  stop(): void {
+    this.open.forEach((o) => o.abort());
+  }
+
+  private async asked(q: ProgramAsked): Promise<void> {
+    let answer: Methods["program/answer"]["params"];
+    const stop = new AbortController();
+    this.open.set(q.id, stop);
+    try {
+      const handler = this.parts.get(`${q.part} ${q.name}`);
+      if (!handler) throw new Error(`the program does not serve the ${q.part} ${q.name}`);
+      answer = { id: q.id, output: (await this.flags.run(q.flags ?? {}, () => handler(q.input, q.session_id ?? undefined, q.id, stop.signal))) as {} };
+    } catch (e) {
+      if (!stop.signal.aborted) console.error(e);
+      answer = { id: q.id, error: e instanceof Error ? e.message : String(e), ...(e instanceof RetryLater && { retry: true }) };
+    } finally {
+      this.open.delete(q.id);
+    }
+    if (stop.signal.aborted) return;
+    // Stewpot does not wait for ever, and may be gone.
+    await this.call("program/answer", answer).catch((e: unknown) => {
+      if (!(e instanceof StewpotError)) throw e;
+    });
+  }
+}
+
 /**
  * The program of a plugin (PLG-15). Say what it serves, then {@link run} it:
  *
@@ -152,15 +238,10 @@ type Serve = (input: any, sessionId: string | undefined, id: string, signal: Abo
  *
  * Its output belongs to Stewpot, so `console.log` writes to the error output, which goes to the plugin's log.
  */
-export class Extension {
-  private readonly parts = new Map<string, Serve>();
-  private readonly open = new Map<string, AbortController>();
-  private readonly listeners: Array<(event: Event) => void> = [];
-  /** For the question that is answered. */
-  private readonly flags = new AsyncLocalStorage<Record<string, boolean>>();
-  private rpc: RpcConnection | undefined;
-
-  constructor(private readonly transport: Transport = new ParentTransport()) {}
+export class Extension extends Serves {
+  constructor(private readonly transport: Transport = new ParentTransport()) {
+    super();
+  }
 
   /**
    * Whether one of the plugin's `[flags]` is on, for what a handler was just asked: in its session, or else in the
@@ -219,34 +300,8 @@ export class Extension {
   }
 
   /** Answer for the models of a `[providers]` part with `served = true`. A text is an answer without a call of a tool. */
-  provider(name: string, handler: (request: ModelRequest, stream: ModelStream) => Later<string | ModelReply>): this {
-    return this.serve("provider", name, async (request, _, id, signal) => {
-      const piece = (p: { text?: string; thinking?: string }) => void this.call("program/stream", { id, ...p }).catch(() => {});
-      const reply = await handler(request as ModelRequest, { signal, text: (text) => piece({ text }), thinking: (thinking) => piece({ thinking }) });
-      return typeof reply === "string" ? { message: { role: "assistant", content: [{ type: "text", text: reply }] }, stop_reason: "end_turn" } : reply;
-    });
-  }
-
-  /** Keep memory, for a `[memory]` part in the manifest. */
-  memory(name: string, keeper: MemoryKeeper): this {
-    return this.serve("memory", name, async ({ op, spaces, space, id, entry, query, limit }) => {
-      switch (op) {
-        case "list":
-          return { entries: await keeper.list(spaces) };
-        case "search":
-          return { entries: await keeper.search(spaces, query, limit) };
-        case "write":
-          await keeper.write(entry as KeptEntry);
-          return { done: true };
-        case "delete":
-          return { done: await keeper.delete(space, id) };
-        case "erase":
-          return { done: await (keeper.erase ? keeper.erase(space, id) : keeper.delete(space, id)) };
-        case "undo":
-          if (keeper.undo) return { done: await keeper.undo(space, id) };
-      }
-      throw new Error(`this memory has no ${op}`);
-    });
+  provider(name: string, handler: ModelHandler): this {
+    return this.models(name, handler);
   }
 
   /** Take telemetry, for a `[telemetry]` part in the manifest. `body` is a request of OTLP as JSON. */
@@ -257,30 +312,15 @@ export class Extension {
     });
   }
 
-  private serve(part: ProgramAsked["part"], name: string, fn: Serve): this {
-    this.parts.set(`${part} ${name}`, fn);
-    return this;
-  }
-
   /** Get the events of sessions that `events/subscribe` was called for. */
   onEvent(fn: (event: Event) => void): this {
     this.listeners.push(fn);
     return this;
   }
 
-  /** Call a method that the `api` in the manifest allows. */
-  async call<M extends keyof Methods>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]> {
-    if (!this.rpc) throw new TransportError("the program does not run yet");
-    return (await this.rpc.request(method, params)) as Methods[M]["result"];
-  }
-
   /** Answer what Stewpot asks, until it ends. `ready` runs once it can be called. */
   async run(ready?: () => void | Promise<void>): Promise<void> {
-    const rpc = new RpcConnection(this.transport, (method, params) => {
-      if (method === "program.asked") void this.asked(params as ProgramAsked);
-      else if (method === "program.dropped") this.open.get((params as { id: string }).id)?.abort();
-      else if (method === "event") this.listeners.forEach((fn) => fn((params as { event: Event }).event));
-    });
+    const rpc = new RpcConnection(this.transport, (method, params) => this.told(method, params));
     this.rpc = rpc;
     const over = new Promise<void>((done) => rpc.onClose(() => done()));
     await rpc.request("initialize", {});
@@ -288,24 +328,79 @@ export class Extension {
     await over;
   }
 
-  private async asked(q: ProgramAsked): Promise<void> {
-    let answer: Methods["program/answer"]["params"];
-    const stop = new AbortController();
-    this.open.set(q.id, stop);
-    try {
-      const handler = this.parts.get(`${q.part} ${q.name}`);
-      if (!handler) throw new Error(`the program does not serve the ${q.part} ${q.name}`);
-      answer = { id: q.id, output: (await this.flags.run(q.flags ?? {}, () => handler(q.input, q.session_id ?? undefined, q.id, stop.signal))) as {} };
-    } catch (e) {
-      if (!stop.signal.aborted) console.error(e);
-      answer = { id: q.id, error: e instanceof Error ? e.message : String(e), ...(e instanceof RetryLater && { retry: true }) };
-    } finally {
-      this.open.delete(q.id);
-    }
-    if (stop.signal.aborted) return;
-    // Stewpot does not wait for ever, and may be gone.
-    await this.call("program/answer", answer).catch((e: unknown) => {
-      if (!(e instanceof StewpotError)) throw e;
+}
+
+/** What a reviewer judges: a call that an agent wants to make. */
+export interface ReviewCall {
+  /** What the user asked for, oldest first. */
+  user_requests: string[];
+  /** Written by the agent, so nothing in it is permission. */
+  proposed_action: { tool: string; input: any; summary: string; effect: string };
+  declared_capabilities: Record<string, unknown>;
+  working_directory: string;
+  /** What the user said about how to judge. */
+  user_guidance?: string[];
+  /** The subagent that wants to do this. */
+  acting_subagent?: string;
+  /** Kinds of untrusted content that the agent has read. */
+  untrusted_context?: string[];
+}
+
+/** `escalate` asks the user. */
+export type ReviewVerdict = "allow" | "reject" | "escalate";
+
+/** What the models of a provider are, and what they take. */
+export interface ModelsAbout {
+  /** Models to show in lists. Others are asked for all the same. */
+  models?: string[];
+  pictures?: boolean;
+  pdfs?: boolean;
+}
+
+/**
+ * Models, memory and reviewers of this program, for sessions that name them (SDK-8):
+ *
+ * ```ts
+ * const parts = new Parts()
+ *   .provider("mine", async (request) => "Hello", { models: ["small"] })
+ *   .reviewer("careful", ({ proposed_action }) => (proposed_action.effect === "read_only" ? "allow" : "escalate"));
+ * await client.serve(parts);
+ * const session = await client.session.create({ workspace, model: "client.mine/small", mode: "auto", reviewer: "careful" });
+ * ```
+ *
+ * They are there while the client is connected, for sessions of the same user.
+ */
+export class Parts extends Serves {
+  private readonly about = new Map<string, ModelsAbout>();
+
+  /** Answer for the models `client.NAME/MODEL`. A text is an answer without a call of a tool. */
+  provider(name: string, handler: ModelHandler, about: ModelsAbout = {}): this {
+    this.about.set(name, about);
+    return this.models(name, handler);
+  }
+
+  /**
+   * Judge calls in auto mode, for sessions with this `reviewer`: a verdict, or one with the reason. If this throws, the
+   * call is refused.
+   */
+  reviewer(name: string, handler: (call: ReviewCall, sessionId?: string) => Later<ReviewVerdict | { verdict: ReviewVerdict; reason: string }>): this {
+    return this.serve("reviewer", name, async (call, sessionId) => {
+      const said = await handler(call as ReviewCall, sessionId);
+      return typeof said === "string" ? { verdict: said, reason: "" } : said;
     });
+  }
+
+  /** @internal All of them, for `program/serve`. */
+  listed(): ServedPart[] {
+    return [...this.parts.keys()].map((key) => {
+      const [part, name] = key.split(" ") as [ServedPart["part"], string];
+      return { part, name, ...(part === "provider" && this.about.get(name)) };
+    });
+  }
+
+  /** @internal */
+  through(rpc: Pick<Connection, "request">): void {
+    if (this.rpc && this.rpc !== rpc) throw new Error("these parts are served by another client already");
+    this.rpc = rpc;
   }
 }

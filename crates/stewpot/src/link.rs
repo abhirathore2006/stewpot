@@ -156,7 +156,7 @@ fn repeatable(method: &str) -> bool {
         || matches!(
             method,
             "session/resume" | "session/close" | "session/set_model" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set" | "tool/register" | "tool/result"
-                | "hook/register" | "hook/unregister" | "hook/result" | "inbox/seen"
+                | "hook/register" | "hook/unregister" | "hook/result" | "program/serve" | "inbox/seen"
                 | "agent/set_lead" | "agent/set_limits" | "agent/update" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish"
         )
 }
@@ -353,26 +353,48 @@ impl Link {
     async fn connect(&self) -> Result<(Socket, InitializeResult), Fail> {
         tokio::time::timeout(ANSWER, async {
             let mut socket = dial(&self.url, &self.token, self.opts.ca.as_deref()).await?;
-            let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": self.hello}).to_string();
-            let lost = |e: WsError| Fail::Now(Error::Transport(e.to_string()));
-            socket.send(Message::Text(hello)).await.map_err(lost)?;
-            loop {
-                let m = socket.next().await.ok_or(Fail::Now(Error::Closed))?.map_err(lost)?;
-                let Message::Text(t) = m else { continue };
-                let v: Value = serde_json::from_str(&t).unwrap_or_default();
-                if v["id"] != 0 {
-                    continue;
-                }
-                if !v["error"].is_null() {
-                    let e = decode_rpc_error(&v["error"]);
-                    let ever = matches!(e.kind(), ErrorCode::Unauthenticated | ErrorCode::VersionMismatch);
-                    return Err(if ever { Fail::Ever(Error::Rpc(e)) } else { Fail::Now(Error::Rpc(e)) });
-                }
-                return Ok((socket, serde_json::from_value(v["result"].clone()).map_err(|e| Fail::Ever(e.into()))?));
+            let info = self.first(&mut socket, "initialize", &self.hello).await?;
+            let parts = self.router.lock().unwrap().parts();
+            if let Some(p) = parts {
+                // What was asked over the last connection is over. Sessions that go on want these at once.
+                p.stop();
+                self.first(&mut socket, "program/serve", &p.listed()).await?;
             }
+            Ok((socket, serde_json::from_value(info).map_err(|e| Fail::Ever(e.into()))?))
         })
         .await
         .unwrap_or_else(|_| Err(Fail::Now(Error::Transport("the server does not answer".into()))))
+    }
+
+    /// A call before all others.
+    async fn first(&self, socket: &mut Socket, method: &str, params: &Value) -> Result<Value, Fail> {
+        let lost = |e: WsError| Fail::Now(Error::Transport(e.to_string()));
+        socket.send(Message::Text(json!({"jsonrpc": "2.0", "id": 0, "method": method, "params": params}).to_string())).await.map_err(lost)?;
+        loop {
+            let m = socket.next().await.ok_or(Fail::Now(Error::Closed))?.map_err(lost)?;
+            let Message::Text(t) = m else { continue };
+            let mut v: Value = serde_json::from_str(&t).unwrap_or_default();
+            if v["id"] != 0 {
+                self.for_parts(v);
+                continue;
+            }
+            if !v["error"].is_null() {
+                let e = decode_rpc_error(&v["error"]);
+                let ever = matches!(e.kind(), ErrorCode::Unauthenticated | ErrorCode::VersionMismatch);
+                return Err(if ever { Fail::Ever(Error::Rpc(e)) } else { Fail::Now(Error::Rpc(e)) });
+            }
+            return Ok(v["result"].take());
+        }
+    }
+
+    /// Something for what this program serves, if it is that.
+    fn for_parts(&self, m: Value) {
+        if m["method"].as_str().is_some_and(|m| m.starts_with("program.")) {
+            let parts = self.router.lock().unwrap().parts();
+            if let Some(p) = parts {
+                p.told(m);
+            }
+        }
     }
 
     fn up(&self, info: &InitializeResult, first: bool) -> mpsc::UnboundedReceiver<String> {
@@ -486,7 +508,7 @@ impl Link {
             }
             return;
         }
-        let Some(id) = v["id"].as_u64() else { return };
+        let Some(id) = v["id"].as_u64() else { return self.for_parts(v) };
         let mut s = self.lock();
         let Some((follow, answer)) = s.waiting.remove(&id) else { return };
         let result = if v["error"].is_null() { Ok(v["result"].clone()) } else { Err(decode_rpc_error(&v["error"])) };

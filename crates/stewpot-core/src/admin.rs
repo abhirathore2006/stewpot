@@ -474,6 +474,15 @@ impl Admin {
             }
             m.params.reviewer_model = None;
         }
+        // Who judges is not the client's choice then, and nor is who keeps memory.
+        for (lock, what, chosen) in [
+            (&["reviewer_model"][..], "who reviews", &mut m.params.reviewer),
+            (&["memory.plugin", "storage.memory"], "who keeps memory", &mut m.params.memory),
+        ] {
+            if lock.iter().any(|l| self.locked(l)) && chosen.take().is_some() && asked {
+                return Err(no(what));
+            }
+        }
         if self.locked("reviewer_guidance") {
             if asked && m.params.reviewer_guidance.is_some() {
                 return Err(no("the reviewer's guidance"));
@@ -970,6 +979,23 @@ mod tests {
                 a.hold_session(&mut m, false).unwrap();
                 assert_eq!(m.params.budgets.max_tokens, Some(most), "{locked}, {kind:?}");
             }
+        }
+    }
+
+    /// Nor is a program that a client connects (SDK-8).
+    #[test]
+    fn a_connected_program_is_no_way_around_who_reviews_and_who_keeps_memory() {
+        let m: SessionMeta = serde_json::from_value(serde_json::json!({"session_id": "x", "owner": "o", "workspace": "/w", "created_at": "", "model": "m", "mode": "auto", "params": {"workspace": "/w", "reviewer": "a", "memory": "b"}})).unwrap();
+        let held = |locked: &str| {
+            let a = admin(&format!("[admin]\nlocked = [{locked}]\n"));
+            let mut again = m.clone();
+            a.hold_session(&mut again, false).unwrap();
+            (a.hold_session(&mut m.clone(), true).is_ok(), again.params.reviewer.is_some(), again.params.memory.is_some())
+        };
+        assert_eq!(held(""), (true, true, true));
+        assert_eq!(held("\"reviewer_model\""), (false, false, true));
+        for l in ["memory", "memory.plugin", "storage", "storage.memory"] {
+            assert_eq!(held(&format!("{l:?}")), (false, true, false), "{l}");
         }
     }
 

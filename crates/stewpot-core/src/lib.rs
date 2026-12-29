@@ -20,6 +20,7 @@ pub mod shared_tasks;
 pub(crate) mod board;
 pub mod checkpoint;
 pub mod client_hooks;
+mod client_parts;
 mod changes;
 mod commands;
 pub mod checks;

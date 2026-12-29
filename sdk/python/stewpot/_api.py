@@ -1125,7 +1125,7 @@ class Programs:
         self._client = client
 
     async def answer(self, id: str, *, error: Optional[str] = None, output: Any = None, retry: Optional[bool] = None) -> None:
-        """Answer what the program of a plugin was asked with `program.asked`. Only such a program can.
+        """Answer what this program was asked with `program.asked`: that of a plugin, or one that serves parts.
         `program/answer`, needs the `administer` scope.
         """
         await self._client.request("program/answer", {"id": id, **_given({"error": error, "output": output, "retry": retry})})
@@ -1137,7 +1137,7 @@ class Programs:
         await self._client.request("program/notify", {"message": message, **_given({"session_id": session_id})})
 
     async def stream(self, id: str, *, text: Optional[str] = None, thinking: Optional[str] = None) -> None:
-        """Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.
+        """Give a piece of a model's answer that `program.asked` asked for.
         `program/stream`, needs the `administer` scope.
         """
         await self._client.request("program/stream", {"id": id, **_given({"text": text, "thinking": thinking})})
@@ -2137,4 +2137,5 @@ LEFT_OUT: Dict[str, str] = {
     "hook/register": "`session.addHook()` does it, and then asks your function",
     "hook/unregister": "`session.removeHook()` does it, and forgets your function",
     "hook/result": "the SDK sends it when the function of a hook is done",
+    "program/serve": "`client.serve()` does it, and then asks your functions",
 }

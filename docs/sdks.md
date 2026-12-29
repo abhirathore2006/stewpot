@@ -76,6 +76,58 @@ A program can confine what agents run, in place of the sandbox of the system: `s
 Stewpot starts it once for each command, and `sandboxRequest()` (`sandbox_request`) tells it what to run and what that may touch.
 [More about it](sandbox.md).
 
+## Models, memory and a reviewer of yours
+
+A program that is connected can answer for models, keep memory, and judge what agents do in auto mode:
+
+```ts
+const parts = new Parts()
+  .provider("mine", async (request, stream) => ask(request, stream), { models: ["small"] })
+  .memory("shelf", keeper)
+  .reviewer("careful", ({ proposed_action }) =>
+    proposed_action.effect === "read_only" ? { verdict: "allow" } : { verdict: "escalate", reason: "it changes something" });
+await client.serve(parts);
+await client.sessions.create({ workspace, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful" });
+```
+
+```python
+parts = Parts()
+
+@parts.provider("mine", models=["small"])
+async def answer(request, stream):
+    return await ask(request, stream)
+
+@parts.reviewer("careful")
+def judge(review):
+    if review["proposed_action"]["effect"] == "read_only":
+        return "allow"
+    return "escalate", "it changes something"
+
+parts.memory("shelf", keeper)
+await client.serve(parts)
+await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", memory="shelf", reviewer="careful")
+```
+
+```rust,ignore
+let parts = Parts::new();
+parts.provider("mine", ModelsAbout { models: vec!["small".into()], ..Default::default() }, |request, stream| ask(request, stream));
+parts.memory("shelf", keeper);
+parts.reviewer("careful", |call| async move {
+    Ok(if call.proposed_action.effect == Effect::ReadOnly { Verdict::Allow } else { Verdict::Escalate("it changes something".into()) })
+});
+client.serve(&parts).await?;
+```
+
+What the functions get and give is the same as for [the program of a plugin](#the-program-of-a-plugin).
+
+- **A session has to name them.** They are there for sessions of the same user, while your program is connected. After a lost connection the SDK offers
+  them again, and a question that was open is asked again. When your program is gone for more than 5 seconds, the turn ends with an error.
+- **`serve` says all that a client serves.** A second call takes the place of the first. Of two programs with a part of the same name, whoever came last is asked.
+- **The reviewer comes after the rules.** What a deny rule closes stays closed. An error, no answer within a minute or an unclear one refuses the call.
+- **Memory counts as untrusted content**, because Stewpot does not know who wrote it.
+- **It needs a token with `administer`** that is not limited to single sessions. To choose a reviewer needs `change_mode`. A project's settings cannot name
+  these models, and what the administrator of the computer locked stays.
+
 ## Hooks of yours
 
 A hook has a function that is asked before a tool call, one that is told after it, or both. It sees the calls of the session and of

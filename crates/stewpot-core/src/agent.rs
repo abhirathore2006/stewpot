@@ -583,7 +583,7 @@ pub async fn run_turn(
             }
         }
         let mut ctx = assemble(&events);
-        let pdfs = rt.chain_for(&model_spec, &[]).is_some_and(|c| c.with_files(crate::attachments::Files::of(&s)).takes_pdfs());
+        let pdfs = crate::extras::within(&rt, &s, || rt.chain_for(&model_spec, &[]).is_some_and(|c| c.with_files(crate::attachments::Files::of(&s)).takes_pdfs()));
         if stewpot_protocol::flags::is_on(&s.flags, "context.compaction")
             && ctx.messages.len() > 1
             && estimate_tokens(&ctx.system, &ctx.messages, pdfs) > compact_at(&s, &model_spec)
@@ -1233,7 +1233,7 @@ async fn compact(
     let Some(chain) = rt.chain_for(&compaction_model, &[]) else { return false };
     // The one that sums up sees the files. Afterwards only those are shown that the agent has not seen yet.
     let chain = chain.with_files(crate::attachments::Files::of(s));
-    let before = estimate_tokens(&ctx.system, &ctx.messages, chain.takes_pdfs());
+    let before = estimate_tokens(&ctx.system, &ctx.messages, crate::extras::within(rt, s, || chain.takes_pdfs()));
     let mut messages = ctx.messages.clone();
     let ask = format!("{}{wishes}",
         "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
@@ -1588,9 +1588,15 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
         loop {
             decision = match decision {
                 Decision::NeedsReview(p) => {
-                    let verdict = match rt.cfg.reviewer.as_ref().map(|r| (r, crate::external_agents::reviewer(rt, s))) {
-                        Some((_, Err(why))) => ReviewerVerdict::Escalate(why),
-                        Some((r, Ok(model))) => {
+                    // One that a connected program serves takes the place of a model.
+                    let served = lock(&s.meta).params.reviewer.clone();
+                    let by = match &served {
+                        Some(_) => Some(Ok(String::new())),
+                        None => rt.cfg.reviewer.as_ref().map(|_| crate::external_agents::reviewer(rt, s)),
+                    };
+                    let verdict = match by {
+                        Some(Err(why)) => ReviewerVerdict::Escalate(why),
+                        Some(Ok(model)) => {
                             let for_model = s.mask.at(MaskPlace::Model);
                             let mut shown = input.clone();
                             for_model.json(&mut shown);
@@ -1612,7 +1618,13 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
                             };
                             let clock = CallClock::start();
                             let review = tokio::select! {
-                                v = crate::extras::scoped(rt, s, &meta, r.review(&req)) => v,
+                                v = async {
+                                    match (&served, &rt.cfg.reviewer) {
+                                        (Some(name), _) => crate::client_parts::review(rt, s, name, &req).await.into(),
+                                        (None, Some(r)) => crate::extras::scoped(rt, s, &meta, r.review(&req)).await,
+                                        (None, None) => ReviewerVerdict::Failed("there is no reviewer".into()).into(),
+                                    }
+                                } => v,
                                 _ = cancel.cancelled() => ReviewerVerdict::Failed("the turn was cancelled".into()).into(),
                             };
                             // The reviewer's tokens count toward the session's budgets like any other call.

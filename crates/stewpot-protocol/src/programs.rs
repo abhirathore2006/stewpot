@@ -43,6 +43,37 @@ pub enum ProgramPart {
     /// A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
     /// output is what it shows now.
     Panel,
+    /// Who judges calls in auto mode, from a connected program only. The input has the `user_requests`, the
+    /// `proposed_action` (`tool`, `input`, `summary`, `effect`), the `declared_capabilities` and the `working_directory`,
+    /// and if there are any `user_guidance`, `acting_subagent` and `untrusted_context`. The output has the `verdict`, which
+    /// is `allow`, `reject` or `escalate`, and the `reason`.
+    Reviewer,
+}
+
+/// A part that a connected program serves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServedPart {
+    /// `provider`, `memory` or `reviewer`.
+    pub part: ProgramPart,
+    /// Its name: up to 64 letters, digits, `-` and `_`.
+    pub name: String,
+    /// For a provider: models to show in lists. Others are asked for all the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// For a provider: its models take pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
+    /// For a provider: its models take PDFs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pdfs: bool,
+}
+
+/// `program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and
+/// `reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProgramServeParams {
+    /// All that this client serves from now on.
+    pub parts: Vec<ServedPart>,
 }
 
 /// Parameters of the notification `program.asked`, which goes to the program that serves the part and to nobody else.
@@ -52,7 +83,7 @@ pub struct ProgramAsked {
     pub id: String,
     /// The kind of part.
     pub part: ProgramPart,
-    /// Its name in the manifest.
+    /// Its name in the manifest, or in `program/serve`.
     pub name: String,
     /// The session it is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]

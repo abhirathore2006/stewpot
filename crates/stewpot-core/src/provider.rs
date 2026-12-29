@@ -198,6 +198,8 @@ pub trait MoreProviders: Send + Sync {
 
 /// What the ID of a plugin's provider begins with: `plugin.NAME`.
 pub const PLUGIN_PREFIX: &str = "plugin.";
+/// What the ID of one that a connected program serves begins with: `client.NAME`.
+pub const CLIENT_PREFIX: &str = "client.";
 
 impl ProviderRegistry {
     /// An empty registry.
@@ -238,6 +240,10 @@ impl ProviderRegistry {
         if spec.starts_with(PLUGIN_PREFIX) {
             return self.of_plugin(spec).ok();
         }
+        // Whether somebody serves it is known only when it is asked.
+        if spec.starts_with(CLIENT_PREFIX) {
+            return crate::client_parts::model_of(spec).map(|(name, m)| (Arc::new(crate::client_parts::OfClient::new(name)) as Arc<dyn ModelProvider>, m.to_string()));
+        }
         if let Some((p, m)) = spec.split_once('/') {
             if let Some(prov) = self.providers.get(p) {
                 return Some((prov.clone(), m.to_string()));
@@ -257,6 +263,7 @@ impl ProviderRegistry {
     pub fn missing(&self, spec: &str) -> String {
         match spec.starts_with(PLUGIN_PREFIX).then(|| self.of_plugin(spec).err()).flatten() {
             Some(why) => format!("no provider for model {spec}: {why}"),
+            None if spec.starts_with(CLIENT_PREFIX) => format!("no provider for model {spec}: write client.NAME/MODEL"),
             None => format!("no provider for model {spec}"),
         }
     }
@@ -348,8 +355,9 @@ impl RetryingProvider {
             let mut r = req.clone();
             r.model = model.clone();
             if let Some(files) = self.files.clone() {
-                let (p, m) = (provider.clone(), model.clone());
-                let filled = tokio::task::spawn_blocking(move || files.fill(&mut r, &*p, &m, i > 0).map(|()| r)).await;
+                // Here, because another thread does not know the session.
+                let (takes, m) = (files.takes(&**provider, model), format!("{}/{model}", provider.id()));
+                let filled = tokio::task::spawn_blocking(move || files.fill(&mut r, takes, &m, i > 0).map(|()| r)).await;
                 r = match filled.unwrap_or_else(|e| Err(e.to_string())) {
                     Ok(r) => r,
                     Err(why) => {

@@ -44,6 +44,28 @@ pub struct ReviewRequest {
     pub untrusted: Vec<String>,
 }
 
+impl ReviewRequest {
+    /// What a reviewer reads.
+    pub(crate) fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "user_requests": self.user_requests,
+            "proposed_action": { "tool": self.tool, "input": self.input, "summary": self.summary, "effect": self.effect },
+            "declared_capabilities": self.capabilities,
+            "working_directory": self.workspace,
+        });
+        if !self.guidance.is_empty() {
+            body["user_guidance"] = serde_json::json!(self.guidance);
+        }
+        if let Some(name) = &self.subagent {
+            body["acting_subagent"] = serde_json::json!(name);
+        }
+        if !self.untrusted.is_empty() {
+            body["untrusted_context"] = serde_json::json!(self.untrusted);
+        }
+        body
+    }
+}
+
 /// A verdict and what it cost to reach.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Review {
@@ -156,28 +178,17 @@ impl ActionReviewer for ModelReviewer {
         if let Err(why) = crate::reach::model(provider.id(), &model) {
             return ReviewerVerdict::Failed(why).into();
         }
-        let mut body = serde_json::json!({
-            "user_requests": req.user_requests,
-            "proposed_action": { "tool": req.tool, "input": req.input, "summary": req.summary, "effect": req.effect },
-            "declared_capabilities": req.capabilities,
-            "working_directory": req.workspace,
-        });
-        if !req.guidance.is_empty() {
-            body["user_guidance"] = serde_json::json!(req.guidance);
-        }
         let mut system = REVIEWER_SYSTEM.to_string();
-        if let Some(name) = &req.subagent {
-            body["acting_subagent"] = serde_json::json!(name);
+        if req.subagent.is_some() {
             system.push_str(REVIEWER_SUBAGENT);
         }
         if !req.untrusted.is_empty() {
-            body["untrusted_context"] = serde_json::json!(req.untrusted);
             system.push_str(REVIEWER_UNTRUSTED);
         }
         let mut request = ModelRequest {
             model,
             system,
-            messages: vec![Message::user_text(body.to_string())],
+            messages: vec![Message::user_text(req.body().to_string())],
             tools: vec![],
             max_tokens: REVIEW_MAX_TOKENS,
             temperature: Some(0.0),

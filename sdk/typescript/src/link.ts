@@ -28,7 +28,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Calls that may be sent twice: they change nothing, or a second one finds the work done. */
 const REPEATABLE: ReadonlySet<string> = new Set<MethodName>([
   "session/resume", "session/close", "session/set_model", "turn/interrupt", "approval/respond", "question/respond", "mode/set",
-  "tool/register", "tool/result", "hook/register", "hook/unregister", "hook/result", "inbox/seen", "agent/set_lead", "agent/set_limits", "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
+  "tool/register", "tool/result", "hook/register", "hook/unregister", "hook/result", "program/serve", "inbox/seen", "agent/set_lead", "agent/set_limits", "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
 ]);
 
 const unknownOutcome = () =>
@@ -279,6 +279,7 @@ export class LinkConnection implements Connection {
     const rpc = new RpcConnection(transport, (method, params) => {
       heard = Date.now();
       if (method === "event") router.dispatch(params);
+      else if (method.startsWith("program.")) this.onNotification(method, params);
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

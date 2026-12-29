@@ -61,6 +61,8 @@ pub struct Runtime {
     pub(crate) models: crate::models::Listed,
     /// Programs of plugins (PLG-15).
     pub(crate) programs: crate::programs::Programs,
+    /// What connected programs serve (SDK-8).
+    pub(crate) clients: crate::client_parts::ClientParts,
     /// Pull requests and their checks, as they were seen last.
     pub(crate) pulls: crate::review::Pulls,
 }
@@ -129,6 +131,7 @@ impl Runtime {
             dictations: tokio::sync::Semaphore::new(crate::dictation::AT_ONCE),
             models: Default::default(),
             programs: Default::default(),
+            clients: Default::default(),
             pulls: Default::default(),
         });
         for t in &rt.cfg.telemetry {
@@ -278,6 +281,7 @@ impl Runtime {
     /// Drop a client's subscriptions.
     pub fn drop_client(&self, client_id: &str) {
         crate::notifications::watching(self, client_id, None);
+        self.clients.gone(client_id);
         if let Some(subs) = lock(&self.subs).remove(client_id) {
             for (_, t) in subs {
                 t.abort();

@@ -1039,7 +1039,7 @@ export class Programs {
   constructor(protected readonly client: Caller) {}
 
   /**
-   * Answer what the program of a plugin was asked with `program.asked`. Only such a program can.
+   * Answer what this program was asked with `program.asked`: that of a plugin, or one that serves parts.
    * `program/answer`, needs the `administer` scope.
    */
   async answer(params: Methods["program/answer"]["params"] | string): Promise<void> {
@@ -1055,7 +1055,7 @@ export class Programs {
   }
 
   /**
-   * Give a piece of a model's answer that `program.asked` asked for. Only the program of a plugin can.
+   * Give a piece of a model's answer that `program.asked` asked for.
    * `program/stream`, needs the `administer` scope.
    */
   async stream(params: Methods["program/stream"]["params"] | string): Promise<void> {
@@ -1995,4 +1995,5 @@ export const LEFT_OUT: Readonly<Record<string, string>> = {
   "hook/register": "`session.addHook()` does it, and then asks your function",
   "hook/unregister": "`session.removeHook()` does it, and forgets your function",
   "hook/result": "the SDK sends it when the function of a hook is done",
+  "program/serve": "`client.serve()` does it, and then asks your functions",
 };

@@ -37,6 +37,7 @@ pub mod api;
 mod client;
 mod error;
 mod extension;
+mod parts;
 mod fold;
 mod link;
 mod session;
@@ -47,6 +48,7 @@ pub use activity::{fold_activity, Activity, ActivityFolder, CallState, Decided, 
 pub use api::args;
 pub use client::{Client, EventStream, SpawnOptions};
 pub use error::Error;
+pub use parts::{ModelsAbout, Parts, ProposedAction, ReviewCall, Verdict};
 pub use extension::{ChannelNotification, CommandCall, Extension, GuardrailLook, KeptEntry, MemoryKeeper, ProgramError, ModelReply, ModelStream, PanelCall, ProgramModelRequest, ProgramToolCall, SpeechCall};
 pub use fold::DeltaFolder;
 pub use link::{LinkHandler, LinkState, WsOptions};
@@ -81,7 +83,7 @@ pub const CLIENT_NAME: &str = "stewpot-rust";
 mod tests {
     #[test]
     fn a_sandbox_request_has_a_version() {
-        let ask = |v: u32| format!(r#"{{"version":{v},"command":["ls"],"cwd":"/w","env":{{}},"write":["/w"],"closed":[],"read_only":[],"open":[],"network":{{"kind":"proxy","port":9}}}}"#);
+        let ask = |v: u32| format!(r#"{{"version":{v},"command":["ls"],"cwd":"/w","env":{{}},"read_all":true,"read":[],"write":["/w"],"closed":[],"stay":["/w"],"network":{{"kind":"proxy","port":9}}}}"#);
         assert_eq!(super::read_sandbox_request(&ask(1)).unwrap().network, super::protocol::SandboxNetwork::Proxy { port: 9 });
         assert!(super::read_sandbox_request(&ask(2)).unwrap_err().contains("not 2") && super::read_sandbox_request("{}").is_err());
     }

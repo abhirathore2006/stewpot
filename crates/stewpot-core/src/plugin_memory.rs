@@ -87,8 +87,10 @@ fn space_of(owner: &str, space: &str) -> String {
 pub(crate) struct OfProgram {
     rt: Weak<Runtime>,
     owner: String,
-    /// `PLUGIN.NAME`.
+    /// `PLUGIN.NAME`, or `client.NAME` for a connected program.
     by: String,
+    /// A connected program does it (SDK-8).
+    served: bool,
     /// It knows which spaces there are. Its files are not touched.
     files: FileMemoryStore,
     /// Why the last answer did not come.
@@ -101,7 +103,12 @@ pub(crate) struct OfProgram {
 
 impl OfProgram {
     pub fn new(rt: &Arc<Runtime>, owner: &str, by: &str, files: FileMemoryStore) -> Self {
-        OfProgram { rt: Arc::downgrade(rt), owner: owner.into(), by: by.into(), files, problem: Default::default(), off: None, flags: None }
+        OfProgram { rt: Arc::downgrade(rt), owner: owner.into(), by: by.into(), served: false, files, problem: Default::default(), off: None, flags: None }
+    }
+
+    /// Memory that a connected program serves by this name.
+    pub fn of_client(rt: &Arc<Runtime>, owner: &str, name: &str, files: FileMemoryStore) -> Self {
+        OfProgram { served: true, ..Self::new(rt, owner, &format!("{}{name}", crate::provider::CLIENT_PREFIX), files) }
     }
 
     /// For a session that does not have the plugin.
@@ -119,6 +126,7 @@ impl OfProgram {
         let done = match &self.off {
             Some(why) => Err(why.clone()),
             None => match self.rt.upgrade() {
+                Some(rt) if self.served => crate::client_parts::ask_memory(&rt, &self.owner, self.client().unwrap_or_default(), input, WAIT).await,
                 Some(rt) => ask(&rt, For::flags(&self.owner, self.flags.clone()), &self.by, input).await,
                 None => Err("Stewpot is stopping".into()),
             },
@@ -136,16 +144,29 @@ impl OfProgram {
             return Ok(false);
         }
         let v = self.ask(json!({"op": op, "space": self.space(scope)?, "id": id})).await?;
-        v["done"].as_bool().ok_or_else(|| anyhow::anyhow!("the plugin {} did not say whether it did that", self.by))
+        v["done"].as_bool().ok_or_else(|| anyhow::anyhow!("{} did not say whether it did that", self.who()))
+    }
+
+    /// The name of the connected program that does it, if it is one.
+    fn client(&self) -> Option<&str> {
+        self.by.strip_prefix(crate::provider::CLIENT_PREFIX).filter(|_| self.served)
+    }
+
+    /// For what goes wrong.
+    fn who(&self) -> String {
+        self.client().map_or_else(|| format!("the plugin {}", self.by), |n| format!("the program that serves memory {n}"))
     }
 
     fn mark(&self) -> String {
-        format!("updated by plugin {}; {}", self.by, crate::untrusted::IN_MEMORY)
+        match self.client() {
+            Some(name) => format!("updated by program {name}; {}", crate::untrusted::IN_MEMORY),
+            None => format!("updated by plugin {}; {}", self.by, crate::untrusted::IN_MEMORY),
+        }
     }
 
     /// What came back, as far as it is entries of the spaces that were asked for.
     fn taken(&self, v: &Value, spaces: &[(&str, String)], most: usize) -> anyhow::Result<Vec<MemoryEntry>> {
-        let all = v["entries"].as_array().ok_or_else(|| anyhow::anyhow!("the plugin {} gave no entries", self.by))?;
+        let all = v["entries"].as_array().ok_or_else(|| anyhow::anyhow!("{} gave no entries", self.who()))?;
         let line = |s: &str, most: usize| s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(most).collect::<String>();
         let fits = |i: Item| {
             let scope = spaces.iter().find(|(_, s)| *s == i.space)?.0;

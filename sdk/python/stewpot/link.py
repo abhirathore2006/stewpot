@@ -28,7 +28,7 @@ BEGUN = 60.0
 #: Calls that may be sent twice: they change nothing, or a second one finds the work done.
 REPEATABLE = frozenset([
     "session/resume", "session/close", "session/set_model", "turn/interrupt", "approval/respond",
-    "question/respond", "mode/set", "tool/register", "tool/result", "hook/register", "hook/unregister", "hook/result", "inbox/seen",
+    "question/respond", "mode/set", "tool/register", "tool/result", "hook/register", "hook/unregister", "hook/result", "program/serve", "inbox/seen",
     "agent/set_lead", "agent/set_limits",
     "agent/pause", "agent/resume", "agent/stop", "agent/pause_all", "artifact/unpublish",
 ])
@@ -281,6 +281,8 @@ class LinkConnection:
         def notified(method: str, params: Any) -> None:
             if method == "event":
                 router.dispatch(params)
+            elif method.startswith("program."):
+                self._on_notification(method, params)
 
         rpc = RpcConnection(transport, notified)
         try:

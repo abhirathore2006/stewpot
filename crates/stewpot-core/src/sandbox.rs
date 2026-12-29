@@ -227,6 +227,11 @@ pub trait Sandbox: Send + Sync {
     /// True when this backend actually confines commands. `none` returns false.
     fn is_enforcing(&self) -> bool;
 
+    /// The program of the user that does it, if it is one. Agents may not change it.
+    fn program(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Rewrite `cmd` so it runs confined to `profile`.
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError>;
 }

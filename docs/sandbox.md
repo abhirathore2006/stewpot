@@ -22,18 +22,23 @@ Stewpot starts the program once for each command, hook, local MCP server and wha
   "command": ["/bin/sh", "-c", "npm test"],
   "cwd": "/home/me/shop",
   "env": { "PATH": "/usr/bin:/bin" },
+  "read_all": true,
+  "read": ["/home/me/.ssh/known_hosts", "/home/me/shop/package-lock.json"],
   "write": ["/home/me/shop"],
-  "closed": ["/home/me/.ssh"],
-  "read_only": ["/home/me/shop/package-lock.json"],
-  "open": [{ "path": "/home/me/.ssh/known_hosts", "write": false }],
+  "closed": ["/home/me/.ssh", "/home/me/shop/keys/live.key"],
+  "stay": ["/home/me/shop", "/home/me/shop/keys"],
   "network": { "kind": "proxy", "port": 50123 }
 }
 ```
 
-- **Paths.** The longest listed path that a file is or lies in decides. What no path covers can be read, or, with a `read` list, cannot. All are real paths
-  without links. Patterns of deny rules are looked up before each command, so a file made while one runs is not covered until the next.
+- **Paths.** Each is in one of `read`, `write` and `closed`, and the longest one that a file is or lies in decides. What none covers can be read, unless
+  `read_all` is false: then the command gets only what programs of the system need besides. All are real paths without links. Patterns of deny rules are
+  looked up before each command, so a file made while one runs is not covered until the next.
+- **`stay`** has what must not be moved, deleted or replaced by a link, although it may be written. If `keys` could be renamed, the closed key in it would be
+  open under its new name. On Linux it is enough to mount each of them onto itself.
 - **Network.** `none` is not even this computer. `proxy` is only that port of 127.0.0.1, where Stewpot decides about each host; `env` has the variables that
-  programs need for it. `any` is everything.
+  programs need for it. `any` is everything. With the first
+  two, close the sockets of other programs too, such as that of Docker, which would do for a command what it cannot do itself.
 - **`cpu_secs`, `memory_bytes` and `processes`** are there if they are limited. Stewpot watches its own processes, so a program that runs the command elsewhere,
   as Docker does, has to see to these itself.
 
@@ -48,9 +53,13 @@ It runs outside of any sandbox, as you, and sees only the usual variables such a
 
 ## What Stewpot makes sure of
 
-- **It is tried out at each start.** A small command in it tries to read and write what is closed, to write elsewhere, and to reach this computer (if there is
-  `curl`). If something gets through, or the program does not work, Stewpot does not start and says why. It does not go back to the other sandbox by itself.
-- **A command cannot change it.** When the program lies in a folder that a command may write to, that command does not run.
+- **It is tried out at each start.** Small commands in it try to read, write and move what is closed, to write elsewhere, and to reach this computer and a socket
+  on it (if there is `curl`). If something gets through, or the program does not work, Stewpot does not start and says why. It does not go back to the other
+  sandbox by itself.
+- **It may refuse.** One that cannot limit the network to a proxy, or what is read, ends with an error for such a request, and that command does not run. The
+  example does so for the proxy on Linux.
+- **An agent cannot change it.** Its file tools may not write to the program. When it lies in a folder that a command may write to, that command does not run, so
+  keep it outside of your projects. What the program itself loads is yours to look after.
 - **The administrator** can choose one for everybody, and lock `sandbox.program`. When they limited which hosts may be reached, only one that they chose runs
   anything: Stewpot cannot be sure of another.
 

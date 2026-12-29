@@ -400,7 +400,7 @@ impl Extension {
         lock(&self.shared.parts).insert((said(ProgramPart::Telemetry), name.into()), handler);
     }
 
-    fn serve<F, R>(&self, part: ProgramPart, name: &str, handler: F)
+    pub(crate) fn serve<F, R>(&self, part: ProgramPart, name: &str, handler: F)
     where
         F: Fn(Extension, Value, Option<SessionId>) -> R + Send + Sync + 'static,
         R: Future<Output = Result<Value, String>> + Send + 'static,
@@ -466,7 +466,22 @@ impl Extension {
         hello.map_or(Err(Error::Closed), |h| h.map(|_| ()))
     }
 
-    fn told(&self, mut m: Value) {
+    /// The kinds and names of all parts.
+    pub(crate) fn served(&self) -> Vec<(ProgramPart, String)> {
+        lock(&self.shared.parts).keys().filter_map(|(part, name)| Some((serde_json::from_value(json!(part)).ok()?, name.clone()))).collect()
+    }
+
+    /// What it calls goes there, a line for each.
+    pub(crate) fn speak(&self, out: mpsc::UnboundedSender<String>) {
+        *lock(&self.shared.out) = Some(out);
+    }
+
+    /// Nobody waits for any answer any more.
+    pub(crate) fn stop(&self) {
+        lock(&self.shared.open).drain().for_each(|(_, t)| t.abort());
+    }
+
+    pub(crate) fn told(&self, mut m: Value) {
         match m["method"].as_str() {
             Some("program.asked") => {
                 if let Ok(q) = serde_json::from_value::<ProgramAsked>(m["params"].take()) {

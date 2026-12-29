@@ -47,6 +47,11 @@ pub(crate) fn scoped<F: Future>(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &Even
     HARNESS.scope(Harness { rt: rt.clone(), session: s.clone(), meta: meta.clone() }, f)
 }
 
+/// The same for something that does not wait.
+pub(crate) fn within<T>(rt: &Arc<Runtime>, s: &Arc<Session>, f: impl FnOnce() -> T) -> T {
+    HARNESS.sync_scope(Harness { rt: rt.clone(), session: s.clone(), meta: EventMeta::default() }, f)
+}
+
 /// The harness context of the running tool call, if any.
 pub(crate) fn current() -> Option<Harness> {
     HARNESS.try_with(|h| h.clone()).ok()

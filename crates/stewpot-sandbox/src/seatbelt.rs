@@ -149,7 +149,7 @@ fn written(profile: &SandboxProfile) -> impl Iterator<Item = &PathBuf> {
 
 /// Make the folders above a missing place that lies in another one that may be written. A command could otherwise
 /// prepare such a folder elsewhere, with a link in it, and move it there: only what exists can be held in place.
-fn make_parents(profile: &SandboxProfile) -> Result<(), SandboxError> {
+pub(crate) fn make_parents(profile: &SandboxProfile) -> Result<(), SandboxError> {
     let all = written(profile).map(|p| canonicalize_lossy(p)).collect::<Result<Vec<_>, _>>()?;
     for p in all.iter().filter(|p| !p.exists() && all.iter().any(|o| o != *p && (o.is_dir() || o.parent().is_some_and(Path::is_dir)) && p.starts_with(o))) {
         let Some(d) = p.parent().filter(|d| !d.exists()) else { continue };

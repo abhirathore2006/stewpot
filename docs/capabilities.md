@@ -13,7 +13,7 @@ code and its tests on 27 December 2026.
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 12 | 0 | 0 | 0 |
 | [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
-| [SDKs](#sdks) | 16 | 0 | 4 | 0 |
+| [SDKs](#sdks) | 17 | 0 | 3 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **460** | **16** | **43** | **8** |
+| **All 527** | **461** | **16** | **42** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -166,7 +166,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-5 | Built | Hooks, asked before a tool call and told after it: `engine::a_client_hook_decides_before_a_call`, `engine::a_client_hook_is_only_ever_stricter`, `engine::a_client_hook_that_does_not_answer_refuses`, `engine::a_client_hook_holds_for_subagents`, `engine::a_client_hook_does_not_see_what_is_masked`, `engine::client_hooks_have_limits`; in each language: `ts-hooks::functions of a program decide before calls and are told after them`, `py-hooks::test_functions_of_a_program_decide_before_calls_and_are_told_after_them`, `sdk-hooks::functions_of_a_program_decide_before_calls_and_are_told_after_them`. Approvals: `py-session::test_approval_handler`. A hook before each call is the policy callback; there is none that replaces the policy |
 | SDK-6 | Built | `rust-framing::run_folds_deltas_and_waits_for_turn_finished`, `ts-fold::deltas fold into the partial text and complete at model.message`, `py-fold::test_deltas_fold_and_complete` |
 | SDK-7 | Built | `engine::output_schema_is_enforced_with_retry` |
-| SDK-8 | Partial | A sandbox: `sandbox-program::a_program_confines_commands`, `sandbox-program::a_program_that_does_not_hold_is_not_used`, `sandbox-program::a_program_is_told_what_counts`, `cli::a_program_of_the_user_can_be_the_sandbox`. Models, memory and reviewer from a client are missing |
+| SDK-8 | Built | A sandbox: `sandbox-program::a_program_confines_commands`, `sandbox-program::a_program_that_does_not_hold_is_not_used`, `sandbox-program::a_program_is_told_what_counts`, `cli::a_program_of_the_user_can_be_the_sandbox`. Models, memory and a reviewer: `client-parts::a_session_uses_what_a_program_serves`, `client-parts::an_action_that_the_reviewer_allows_runs`, `client-parts::a_reviewer_that_fails_or_is_gone_allows_nothing`, `client-parts::parts_are_for_sessions_of_the_same_user_while_they_are_served`, `client-parts::a_turn_waits_a_moment_for_a_program_that_comes_back`, `client-parts::a_call_waits_a_moment_for_a_reviewer_that_comes_back`, `client-parts::pictures_go_to_models_of_a_program_that_take_them`; in each language, with a lost connection: `ts-parts::a session uses the models, memory and reviewer of a program`, `py-parts::test_a_session_uses_the_models_memory_and_reviewer_of_a_program`, `sdk-parts::a_session_uses_the_models_memory_and_reviewer_of_a_program` |
 | SDK-9 | Built | A stand-in core and replay in each: `ts-session::replayCore replays a recording deterministically`, `py-session::test_replay_core_is_deterministic`, `rs-testing::a_recording_plays_the_same_each_time` |
 | SDK-10 | Built | `rust-framing::initialize_result_is_kept`, `py-session::test_version_mismatch`, `ts-session::a major-version mismatch fails the connection` |
 | SDK-11 | Built | `cli::run_prints_the_answer_and_exits_zero`, `cli::run_without_approval_rejects_and_the_model_hears_it` |
@@ -961,6 +961,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | picture | [crates/stewpot-media/src/picture.rs](../crates/stewpot-media/src/picture.rs) |
 | pdf | [crates/stewpot-media/src/pdf/tests.rs](../crates/stewpot-media/src/pdf/tests.rs) |
 | client-files | [crates/stewpot-cli/src/attach.rs](../crates/stewpot-cli/src/attach.rs) |
+| client-parts | [crates/stewpot-core/tests/client_parts.rs](../crates/stewpot-core/tests/client_parts.rs) |
 | guardrails | [crates/stewpot-core/tests/guardrails.rs](../crates/stewpot-core/tests/guardrails.rs) |
 | masking | [crates/stewpot-core/tests/masking.rs](../crates/stewpot-core/tests/masking.rs) |
 | masking-rules | [crates/stewpot-core/src/masking.rs](../crates/stewpot-core/src/masking.rs) |
@@ -1101,15 +1102,18 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | rust-transports | [crates/stewpot/tests/transports.rs](../crates/stewpot/tests/transports.rs) |
 | sdk-conformance | [crates/stewpot-cli/tests/sdk_conformance.rs](../crates/stewpot-cli/tests/sdk_conformance.rs) |
 | sdk-hooks | [crates/stewpot-cli/tests/sdk_hooks.rs](../crates/stewpot-cli/tests/sdk_hooks.rs) |
+| sdk-parts | [crates/stewpot-cli/tests/sdk_parts.rs](../crates/stewpot-cli/tests/sdk_parts.rs) |
 | sdk-link | [crates/stewpot-cli/tests/sdk_link.rs](../crates/stewpot-cli/tests/sdk_link.rs) |
 | sdk-reference | [xtask/src/sdk/reference.rs](../xtask/src/sdk/reference.rs) |
 | rust-extension | [crates/stewpot/src/extension.rs](../crates/stewpot/src/extension.rs) |
 | rust-activity | [crates/stewpot/src/activity.rs](../crates/stewpot/src/activity.rs) |
 | ts-conformance | [sdk/typescript/test/conformance.test.mjs](../sdk/typescript/test/conformance.test.mjs) |
 | ts-hooks | [sdk/typescript/test/hooks.test.mjs](../sdk/typescript/test/hooks.test.mjs) |
+| ts-parts | [sdk/typescript/test/parts.test.mjs](../sdk/typescript/test/parts.test.mjs) |
 | ts-activity | [sdk/typescript/test/activity.test.mjs](../sdk/typescript/test/activity.test.mjs) |
 | py-conformance | [sdk/python/tests/test_conformance.py](../sdk/python/tests/test_conformance.py) |
 | py-hooks | [sdk/python/tests/test_hooks.py](../sdk/python/tests/test_hooks.py) |
+| py-parts | [sdk/python/tests/test_parts.py](../sdk/python/tests/test_parts.py) |
 | py-activity | [sdk/python/tests/test_activity.py](../sdk/python/tests/test_activity.py) |
 | ts-fold | [sdk/typescript/test/fold.test.mjs](../sdk/typescript/test/fold.test.mjs) |
 | ts-integration | [sdk/typescript/test/integration.test.mjs](../sdk/typescript/test/integration.test.mjs) |
