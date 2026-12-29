@@ -80,6 +80,15 @@ async fn a_session_uses_the_models_memory_and_reviewer_of_a_program() {
     let bad = Parts::new();
     bad.memory("a/b", Shelf);
     assert_eq!(client.serve(&bad).await.unwrap_err().code(), Some(ErrorCode::InvalidParams));
+    // What was refused or has a client that is gone can go to another one.
+    assert_eq!(other.serve(&bad).await.unwrap_err().code(), Some(ErrorCode::InvalidParams));
+    let good = Parts::new();
+    good.memory("spare", Shelf);
+    other.serve(&good).await.unwrap();
+    assert!(client.serve(&good).await.unwrap_err().to_string().contains("another client"));
+    drop(other);
+    let third = Client::connect_ws(&pot.url(), &pot.token).await.unwrap();
+    third.serve(&good).await.unwrap();
     assert_eq!(session.run("more", None).await.unwrap().result.as_deref(), Some("Done."));
     client.serve(&Parts::new()).await.unwrap();
     assert!(client.sessions().create(model).await.is_err());

@@ -354,10 +354,13 @@ impl Link {
         tokio::time::timeout(ANSWER, async {
             let mut socket = dial(&self.url, &self.token, self.opts.ca.as_deref()).await?;
             let info = self.first(&mut socket, "initialize", &self.hello).await?;
-            let parts = self.router.lock().unwrap().parts();
+            // What was asked over the last connection is over. Sessions that go on want these at once.
+            let parts = {
+                let r = self.router.lock().unwrap();
+                r.stop_parts();
+                r.parts()
+            };
             if let Some(p) = parts {
-                // What was asked over the last connection is over. Sessions that go on want these at once.
-                p.stop();
                 self.first(&mut socket, "program/serve", &p.listed()).await?;
             }
             Ok((socket, serde_json::from_value(info).map_err(|e| Fail::Ever(e.into()))?))
@@ -390,10 +393,7 @@ impl Link {
     /// Something for what this program serves, if it is that.
     fn for_parts(&self, m: Value) {
         if m["method"].as_str().is_some_and(|m| m.starts_with("program.")) {
-            let parts = self.router.lock().unwrap().parts();
-            if let Some(p) = parts {
-                p.told(m);
-            }
+            self.router.lock().unwrap().ask_parts(m);
         }
     }
 

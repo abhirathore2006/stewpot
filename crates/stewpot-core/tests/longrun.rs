@@ -2723,6 +2723,84 @@ async fn team_patterns_split_the_work() {
     assert!(!events.iter().any(|e| matches!(e.kind, EventKind::SubagentStarted { .. })));
 }
 
+/// CLD-38: a program starts a pattern, and no model has to decide it.
+#[tokio::test]
+async fn a_team_starts_without_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| {
+        let first = req.messages[0].content.iter().filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.clone()) } else { None }).collect::<String>();
+        match first.contains("change it") {
+            true => call("e1", "core__edit", edit()),
+            false => Message::assistant_text(format!("[{}]", first.replace('\n', " "))),
+        }
+    });
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let id = h.create(json!({"mode": "manual"})).await;
+    let start = |more: Value| {
+        let mut p = json!({"session_id": id, "pattern": "fan_out", "tasks": ["a", "b"]});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let over = |h: &H, task: Value| {
+        let (engine, ctx, p) = (h.engine.clone(), h.client.clone(), json!({"session_id": id, "task_id": task["task_id"]}));
+        async move {
+            for _ in 0..400 {
+                let t = engine.handle(&ctx, "task/get", p.clone()).await.unwrap();
+                if t["state"] != "working" {
+                    return t;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("the team does not end");
+        }
+    };
+    let task = h.call("task/start_team", start(json!({}))).await.unwrap();
+    assert_eq!((&task["kind"], &task["state"], &task["title"]), (&json!("subagent"), &json!("working"), &json!("fan_out, 2 tasks: a")));
+    let done = over(&h, task).await;
+    assert_eq!(done["state"], "completed", "{done}");
+    let file = done["result_ref"].as_str().unwrap().strip_prefix("scratch:").unwrap();
+    let all = h.call("scratch/read", json!({"session_id": id, "path": file})).await.unwrap();
+    assert!(all["content"].as_str().unwrap().contains("## Task 2 (done)\n[b]"), "{all}");
+    // The agent of the session was not asked, and hears of it when it works anyway.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!h.events(&id).await.iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. })));
+    h.turn(&id, "well?").await;
+    assert!(model.saw("## Task 2 (done)"));
+    // What waits for the user can be stopped.
+    let waits = h.call("task/start_team", start(json!({"pattern": "review", "tasks": ["change it"], "criteria": "x"}))).await.unwrap();
+    for _ in 0..400 {
+        if h.call("approval/list", json!({})).await.unwrap()["approvals"].as_array().is_some_and(|a| !a.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let at = h.call("task/get", json!({"session_id": id, "task_id": waits["task_id"]})).await.unwrap();
+    assert_eq!(at["state"], "working", "{at} {:?}", h.events(&id).await);
+    h.call("task/cancel", json!({"session_id": id, "task_id": waits["task_id"]})).await.unwrap();
+    assert_eq!(over(&h, waits).await["state"], "cancelled");
+    // What is wrong with it is said at once.
+    for (more, why) in [
+        (json!({"pattern": "review"}), "exactly one task"),
+        (json!({"tasks": []}), "at least one task"),
+        (json!({"tasks": vec!["a"; 17]}), "at most 16"),
+        (json!({"rounds": 6}), "1 to 5 rounds"),
+        (json!({"agent": "nobody"}), "no subagent named nobody"),
+    ] {
+        let e = h.call("task/start_team", start(more)).await.unwrap_err();
+        assert!(e.message.contains(why), "{why}: {}", e.message);
+    }
+    // The rules of the session hold for the user's programs too.
+    for p in [json!({"deny": [{"id": "alone", "match": "tool", "tool": "core.team"}]}), json!({"tools": ["core.read"]})] {
+        let id = h.create(p).await;
+        let e = h.call("task/start_team", json!({"session_id": id, "pattern": "fan_out", "tasks": ["a"]})).await.unwrap_err();
+        assert_eq!(e.data.code, ErrorCode::Forbidden, "{}", e.message);
+    }
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    h.call("agent/pause", json!({"name": "ann"})).await.unwrap();
+    let e = h.call("task/start_team", json!({"session_id": a, "pattern": "fan_out", "tasks": ["a"]})).await.unwrap_err();
+    assert!(e.message.contains("paused"), "{}", e.message);
+}
+
 #[tokio::test]
 async fn subagents_have_no_agent_memory() {
     let dir = tempfile::tempdir().unwrap();

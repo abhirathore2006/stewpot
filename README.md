@@ -259,6 +259,7 @@ For work inside one session, the `core.team` tool runs subagents in three ready-
 an optional merge), `pipeline` (each gets the result before it) and `review` (a second subagent that cannot change anything
 checks the work and sends it back). A session can start up to 16 subagents in total, or [as many as you set](#what-one-command-may-use). Subagents that change files at the same
 time can each work in their [own copy](docs/copies.md) of the project, and the agent brings back what it wants.
+A program can start such a team [without a model](docs/sdks.md#a-team-without-a-model).
 
 ### Subagents
 

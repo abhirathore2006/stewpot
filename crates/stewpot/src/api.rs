@@ -1281,6 +1281,12 @@ impl Tasks<'_> {
     pub async fn list(&self, session_id: &p::SessionId) -> Result<p::TaskListResult, Error> {
         self.client.ask("task/list", json!({"session_id": session_id})).await
     }
+
+    /// Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.
+    /// `task/start_team`, needs the `send_turns` scope.
+    pub async fn start_team(&self, params: p::TaskStartTeamParams) -> Result<p::TaskInfo, Error> {
+        self.client.ask("task/start_team", serde_json::to_value(params)?).await
+    }
 }
 
 /// `session.tasks()`
@@ -1307,6 +1313,12 @@ impl SessionTasks<'_> {
     /// `task/list`, needs the `read_events` scope.
     pub async fn list(&self) -> Result<p::TaskListResult, Error> {
         self.client.ask("task/list", json!({"session_id": self.id})).await
+    }
+
+    /// Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.
+    /// `task/start_team`, needs the `send_turns` scope.
+    pub async fn start_team(&self, params: args::TasksStartTeam) -> Result<p::TaskInfo, Error> {
+        self.client.ask("task/start_team", with_session(self.id, &params)?).await
     }
 }
 
@@ -2023,6 +2035,33 @@ pub mod args {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub peers: Option<Vec<String>>,
     }
+
+    /// Parameters of `session.tasks().start_team`.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct TasksStartTeam {
+        /// How the work is split.
+        pub pattern: p::TeamPattern,
+        /// The tasks, each complete in itself: up to 16. For `review` exactly one.
+        pub tasks: Vec<String>,
+        /// Configured subagent that does the tasks. A general one if absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub agent: Option<String>,
+        /// For `fan_out`: how one more subagent merges the results.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub combine: Option<String>,
+        /// For `review`: what the result must meet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub criteria: Option<String>,
+        /// Work in own copies of the project instead of its folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub own_copy: Option<bool>,
+        /// For `review`: configured subagent that checks. A general one if absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub reviewer: Option<String>,
+        /// For `review`: most attempts, from 1 to 5. 2 if absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub rounds: Option<u32>,
+    }
 }
 
 /// The function of each method: on a client, and on a session for those that need one.
@@ -2150,6 +2189,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("task/cancel", "tasks.cancel", Some("tasks.cancel")),
     ("task/get", "tasks.get", Some("tasks.get")),
     ("task/list", "tasks.list", Some("tasks.list")),
+    ("task/start_team", "tasks.start_team", Some("tasks.start_team")),
     ("telemetry/get", "telemetry.get", None),
     ("theme/get", "themes.get", None),
     ("theme/list", "themes.list", None),

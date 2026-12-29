@@ -35,6 +35,15 @@ Nothing that you do not name: no settings of the user or the project, no MCP ser
 `session.run` sends a message and waits for the end of the turn. `session.send` only sends it, and `session.events` gives everything
 that happens as a stream. An answer in a form of your own needs `output_schema`.
 
+## A team without a model
+
+`session.tasks.startTeam` (`start_team` in Python and Rust) splits work over subagents, and no model has to decide that: all tasks at once (`fan_out`), one
+after the other (`pipeline`), or one that works and one that checks (`review`). The answer is a background task. When its `task.updated` says that it is
+completed, `result_ref` is the file with the whole result, for `session.scratch.read` without the `scratch:` in front.
+
+The subagents have the rules, limits and budgets of the session. If a rule refuses `core.team` there, or the session has no such tool, nothing starts. The
+agent of the session is not woken when the work is done. It hears of it at its next turn. After a restart of Stewpot the task is lost.
+
 ## Tools of yours
 
 The agent calls a function of your program. The policy decides on it as on every other tool, by what it says it does.
@@ -110,7 +119,7 @@ await client.sessions.create(workspace=workspace, mode="auto", model="client.min
 
 ```rust,ignore
 let parts = Parts::new();
-parts.provider("mine", ModelsAbout { models: vec!["small".into()], ..Default::default() }, |request, stream| ask(request, stream));
+parts.provider("mine", ModelsAbout { models: vec!["small".into()], ..Default::default() }, ask);
 parts.memory("shelf", keeper);
 parts.reviewer("careful", |call| async move {
     Ok(if call.proposed_action.effect == Effect::ReadOnly { Verdict::Allow } else { Verdict::Escalate("it changes something".into()) })
@@ -121,8 +130,12 @@ client.serve(&parts).await?;
 What the functions get and give is the same as for [the program of a plugin](#the-program-of-a-plugin).
 
 - **A session has to name them.** They are there for sessions of the same user, while your program is connected. After a lost connection the SDK offers
-  them again, and a question that was open is asked again. When your program is gone for more than 5 seconds, the turn ends with an error.
-- **`serve` says all that a client serves.** A second call takes the place of the first. Of two programs with a part of the same name, whoever came last is asked.
+  them again, and what was open is asked again.
+- **When your program stays away:** a model is asked a few times for about 20 seconds, then the turn ends with an error or goes on with the next of the
+  `fallback_models`. A call that waits for the reviewer is refused after 5 seconds. Memory is not waited for, except by sessions that a service opens again in the
+  first 10 seconds after its start: without it, the session goes on with what it was told when it was made.
+- **`serve` says all that a client serves.** A second call takes the place of the first. Of two programs with a part of the same name, whoever came last is asked, and when
+  that one goes, the other one again.
 - **The reviewer comes after the rules.** What a deny rule closes stays closed. An error, no answer within a minute or an unclear one refuses the call.
 - **Memory counts as untrusted content**, because Stewpot does not know who wrote it.
 - **It needs a token with `administer`** that is not limited to single sessions. To choose a reviewer needs `change_mode`. A project's settings cannot name

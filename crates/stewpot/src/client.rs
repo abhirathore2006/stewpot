@@ -63,8 +63,9 @@ pub(crate) struct Router {
     early: HashMap<String, VecDeque<Event>>,
     /// Subscriptions whose stream was dropped; their events are discarded.
     dead: HashSet<String>,
-    /// What this program serves.
+    /// What this program serves, and what it has offered and has no answer about yet.
     parts: Option<crate::Parts>,
+    pub(crate) offered: Option<crate::Parts>,
 }
 
 impl Router {
@@ -105,11 +106,34 @@ impl Router {
         self.parts.clone()
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Nobody waits for any answer any more.
+    pub(crate) fn stop_parts(&self) {
+        self.parts.iter().chain(&self.offered).for_each(|p| p.stop());
+    }
+
+    /// Something for what this program serves.
+    pub(crate) fn ask_parts(&self, m: Value) {
+        let asked = m["method"] == "program.asked";
+        let new = self.offered.as_ref().filter(|p| !asked || p.has(&m["params"]));
+        match (new, &self.parts) {
+            (Some(p), _) if asked => p.told(m),
+            (Some(p), None) => p.told(m),
+            (Some(p), Some(old)) => {
+                p.told(m.clone());
+                old.told(m);
+            }
+            (None, Some(old)) => old.told(m),
+            _ => {}
+        }
+    }
+
     pub(crate) fn close(&mut self) {
         self.closed = true;
-        if let Some(p) = &self.parts {
-            p.stop();
-        }
+        self.stop_parts();
         self.subs.clear();
         self.early.clear();
     }
@@ -121,6 +145,8 @@ pub(crate) struct Inner {
     pending: Mutex<(bool, Pending)>,
     router: Arc<Mutex<Router>>,
     init: OnceLock<InitializeResult>,
+    /// One `serve` after the other.
+    pub(crate) serving: tokio::sync::Mutex<()>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     _child: Mutex<Option<tokio::process::Child>>,
 }
@@ -130,9 +156,7 @@ impl Drop for Inner {
         for t in self.tasks.lock().unwrap().drain(..) {
             t.abort();
         }
-        if let Some(p) = self.now_serves(None) {
-            p.stop();
-        }
+        self.router.lock().unwrap().stop_parts();
         if let Backend::InProcess { engine, ctx } = &self.backend {
             engine.disconnect(&ctx.client_id);
         }
@@ -151,6 +175,7 @@ impl Inner {
             pending: Mutex::new((false, HashMap::new())),
             router,
             init: OnceLock::new(),
+            serving: Default::default(),
             tasks: Mutex::new(vec![]),
             _child: Mutex::new(child),
         })
@@ -161,17 +186,26 @@ impl Inner {
         self.tasks.lock().unwrap().push(task);
     }
 
-    /// What it served before.
-    pub(crate) fn now_serves(&self, parts: Option<crate::Parts>) -> Option<crate::Parts> {
-        std::mem::replace(&mut self.router.lock().unwrap().parts, parts)
+    /// What it serves from now on.
+    pub(crate) fn now_serves(&self, parts: crate::Parts) {
+        self.router.lock().unwrap().parts = Some(parts);
     }
 
-    /// Something for what this program serves.
+    pub(crate) fn serves(&self, parts: &crate::Parts) -> bool {
+        self.router.lock().unwrap().parts.as_ref().is_some_and(|p| p.is(parts))
+    }
+
+    /// What it would like to serve, until Stewpot has answered.
+    pub(crate) fn offers(&self, parts: Option<crate::Parts>) {
+        self.router.lock().unwrap().offered = parts;
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.router.lock().unwrap().is_closed()
+    }
+
     fn ask_parts(&self, m: Value) {
-        let parts = self.router.lock().unwrap().parts();
-        if let Some(p) = parts {
-            p.told(m);
-        }
+        self.router.lock().unwrap().ask_parts(m);
     }
 
     /// The peer is gone: fail every pending call and end every event stream.

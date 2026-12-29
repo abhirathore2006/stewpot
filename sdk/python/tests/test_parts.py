@@ -69,6 +69,21 @@ class ServedParts(Pot):
         with self.assertRaises(StewpotError) as e:
             await client.serve(bad)
         self.assertEqual(e.exception.code, "invalid_params")
+        # What was refused or has a closed client can go to another one.
+        other = await self.connect()
+        self.client = client
+        with self.assertRaises(StewpotError):
+            await other.serve(bad)
+        good = Parts()
+        good.memory("spare", Shelf())
+        await other.serve(good)
+        with self.assertRaises(ValueError):
+            await client.serve(good)
+        await other.close()
+        third = await self.connect()
+        self.client = client
+        await third.serve(good)
+        await third.close()
         self.assertEqual((await session.run("more")).text, "Done.")
         await client.serve(Parts())
         with self.assertRaises(StewpotError):

@@ -100,6 +100,7 @@ from ._generated import (
     TaskInfo,
     TaskListResult,
     TeamListResult,
+    TeamPattern,
     TelemetryGetResult,
     ThemeGetResult,
     ThemeListResult,
@@ -1680,6 +1681,25 @@ class Tasks:
         """
         return cast(TaskListResult, await self._client.request("task/list", {"session_id": session_id}))
 
+    async def start_team(
+        self,
+        *,
+        session_id: SessionId,
+        pattern: TeamPattern,
+        tasks: List[str],
+        agent: Optional[str] = None,
+        combine: Optional[str] = None,
+        criteria: Optional[str] = None,
+        own_copy: Optional[bool] = None,
+        reviewer: Optional[str] = None,
+        rounds: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> TaskInfo:
+        """Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.
+        `task/start_team`, needs the `send_turns` scope.
+        """
+        return cast(TaskInfo, await self._client.request("task/start_team", {"session_id": session_id, "pattern": pattern, "tasks": tasks, **_given({"agent": agent, "combine": combine, "criteria": criteria, "own_copy": own_copy, "reviewer": reviewer, "rounds": rounds, "idempotency_key": idempotency_key})}))
+
 
 class SessionTasks:
     """``session.tasks``"""
@@ -1705,6 +1725,24 @@ class SessionTasks:
         `task/list`, needs the `read_events` scope.
         """
         return cast(TaskListResult, await self._client.request("task/list", {"session_id": self._id}))
+
+    async def start_team(
+        self,
+        *,
+        pattern: TeamPattern,
+        tasks: List[str],
+        agent: Optional[str] = None,
+        combine: Optional[str] = None,
+        criteria: Optional[str] = None,
+        own_copy: Optional[bool] = None,
+        reviewer: Optional[str] = None,
+        rounds: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> TaskInfo:
+        """Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.
+        `task/start_team`, needs the `send_turns` scope.
+        """
+        return cast(TaskInfo, await self._client.request("task/start_team", {"session_id": self._id, "pattern": pattern, "tasks": tasks, **_given({"agent": agent, "combine": combine, "criteria": criteria, "own_copy": own_copy, "reviewer": reviewer, "rounds": rounds, "idempotency_key": idempotency_key})}))
 
 
 class Telemetry:
@@ -2117,6 +2155,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "task/cancel": ("tasks.cancel", "tasks.cancel"),
     "task/get": ("tasks.get", "tasks.get"),
     "task/list": ("tasks.list", "tasks.list"),
+    "task/start_team": ("tasks.start_team", "tasks.start_team"),
     "telemetry/get": ("telemetry.get", None),
     "theme/get": ("themes.get", None),
     "theme/list": ("themes.list", None),

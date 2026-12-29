@@ -93,7 +93,7 @@ macro_rules! methods {
 /// key happens once (PROTO-12). `turn/send` and `session/create` have it among their parameters.
 pub const KEYED: &[&str] = &[
     "session/fork", "session/replay", "session/delete", "session/rewind", "turn/steer", "approval/respond", "question/respond", "tool/result",
-    "message/send", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
+    "message/send", "task/start_team", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove", "board/set", "board/move_task", "board/edit_task",
     "copy/apply", "copy/discard", "snapshot/create", "snapshot/restore", "snapshot/delete", "untrusted/forget", "review/comment", "review/send", "attempt/start",
 ];
@@ -1642,6 +1642,47 @@ pub struct TaskRef {
     pub session_id: SessionId,
     /// Task.
     pub task_id: String,
+}
+
+/// A ready-made way to split work over subagents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamPattern {
+    /// All tasks at the same time.
+    FanOut,
+    /// One after the other, each with the result of the one before.
+    Pipeline,
+    /// One does the only task, another one checks it, until it is approved.
+    Review,
+}
+
+/// `task/start_team` parameters. The same as the tool `core.team` takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskStartTeamParams {
+    /// Session whose rules, limits and folder the subagents get.
+    pub session_id: SessionId,
+    /// How the work is split.
+    pub pattern: TeamPattern,
+    /// The tasks, each complete in itself: up to 16. For `review` exactly one.
+    pub tasks: Vec<String>,
+    /// Configured subagent that does the tasks. A general one if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// For `fan_out`: how one more subagent merges the results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combine: Option<String>,
+    /// For `review`: what the result must meet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<String>,
+    /// For `review`: configured subagent that checks. A general one if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// For `review`: most attempts, from 1 to 5. 2 if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
+    /// Work in own copies of the project instead of its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_copy: Option<bool>,
 }
 
 /// `task/list` result.
@@ -3593,6 +3634,7 @@ methods! {
     ThemeGet = "theme/get", Some(Scope::ReadEvents), ThemeGetParams => ThemeGetResult;
     TaskList = "task/list", Some(Scope::ReadEvents), SessionRef => TaskListResult;
     TaskGet = "task/get", Some(Scope::ReadEvents), TaskRef => TaskInfo;
+    TaskStartTeam = "task/start_team", Some(Scope::SendTurns), TaskStartTeamParams => TaskInfo;
     TaskCancel = "task/cancel", Some(Scope::SendTurns), TaskRef => Empty;
     MessageSend = "message/send", Some(Scope::SendTurns), MessageSendParams => MessageSendResult;
     FileList = "file/list", Some(Scope::SendTurns), FileRef => FileListResult;

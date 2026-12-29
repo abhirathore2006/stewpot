@@ -15,6 +15,7 @@ import {
   type SessionCreateParams,
   type SessionForkParams,
   type SessionInfo,
+  type ProgramAsked,
   type SessionResumeParams,
 } from "./generated.js";
 import type { Parts } from "./extension.js";
@@ -149,8 +150,10 @@ export class Stewpot extends ClientApi {
   readonly router = new EventRouter();
   private initResult?: InitializeResult;
   private readonly live = new Set<Session>();
-  /** What this program serves. */
+  /** What this program serves, and what it has offered and has no answer about yet. */
   private parts?: Parts;
+  private offered?: Parts;
+  private serving: Promise<unknown> = Promise.resolve();
   /** @internal */
   defaultApproval?: ApprovalHandler;
 
@@ -169,7 +172,7 @@ export class Stewpot extends ClientApi {
       this.rpc = new RpcConnection(transport, (method, params) => this.notified(method, params));
     }
     this.rpc.onClose((err) => {
-      this.parts?.stop();
+      this.stopParts();
       for (const s of this.live) s.connectionClosed(err);
     });
   }
@@ -205,9 +208,9 @@ export class Stewpot extends ClientApi {
     let client: Stewpot | undefined;
     const link = await LinkConnection.open(dial, async (rpc) => {
       const info = await hello(rpc, opts.clientName, token);
+      // What was asked over the last connection is over. Sessions that go on want these at once.
+      client?.stopParts();
       if (client?.parts) {
-        // What was asked over the last connection is over. Sessions that go on want these at once.
-        client.parts.stop();
         await rpc.request("program/serve", { parts: client.parts.listed() });
       }
       return info;
@@ -244,21 +247,37 @@ export class Stewpot extends ClientApi {
    * Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
    * serves from now on. Needs the `administer` scope.
    */
-  async serve(parts: Parts): Promise<void> {
-    parts.through(this.rpc);
-    const before = this.parts;
-    this.parts = parts;
-    try {
-      await this.request("program/serve", { parts: parts.listed() });
-    } catch (e) {
-      this.parts = before;
-      throw e;
-    }
+  serve(parts: Parts): Promise<void> {
+    const done = this.serving.then(async () => {
+      parts.through(this.rpc);
+      this.offered = parts;
+      try {
+        await this.request("program/serve", { parts: parts.listed() });
+        this.parts = parts;
+      } finally {
+        this.offered = undefined;
+        if (this.parts !== parts) parts.release();
+      }
+    });
+    this.serving = done.catch(() => {});
+    return done;
+  }
+
+  private stopParts(): void {
+    this.parts?.stop();
+    this.offered?.stop();
+  }
+
+  private askParts(method: string, params: unknown): void {
+    const asked = method === "program.asked";
+    const isNew = asked && this.offered?.has(params as ProgramAsked);
+    if (isNew || !asked) this.offered?.told(method, params);
+    if (!isNew) this.parts?.told(method, params);
   }
 
   private notified(method: string, params: unknown): void {
     if (method === "event") this.router.dispatch(params);
-    if (method.startsWith("program.")) this.parts?.told(method, params);
+    if (method.startsWith("program.")) this.askParts(method, params);
     if (method === "subscription.failed") {
       const key = (params as { subscription: string }).subscription;
       for (const s of this.live) s.subscriptionFailed(key);

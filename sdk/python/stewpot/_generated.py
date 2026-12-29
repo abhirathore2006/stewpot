@@ -7462,6 +7462,39 @@ class TaskRef(TypedDict):
     task_id: str
 
 
+class _TaskStartTeamParamsOptional(TypedDict, total=False):
+    #: Configured subagent that does the tasks. A general one if absent.
+    agent: Optional[str]
+
+    #: For `fan_out`: how one more subagent merges the results.
+    combine: Optional[str]
+
+    #: For `review`: what the result must meet.
+    criteria: Optional[str]
+
+    #: Work in own copies of the project instead of its folder.
+    own_copy: Optional[bool]
+
+    #: For `review`: configured subagent that checks. A general one if absent.
+    reviewer: Optional[str]
+
+    #: For `review`: most attempts, from 1 to 5. 2 if absent.
+    rounds: Optional[int]
+
+
+class TaskStartTeamParams(_TaskStartTeamParamsOptional):
+    """`task/start_team` parameters. The same as the tool `core.team` takes."""
+
+    #: Session whose rules, limits and folder the subagents get.
+    session_id: SessionId
+
+    #: How the work is split.
+    pattern: TeamPattern
+
+    #: The tasks, each complete in itself: up to 16. For `review` exactly one.
+    tasks: List[str]
+
+
 # State of a task (TASK-2).
 TaskState = Literal[
     "working",  # Running.
@@ -7523,6 +7556,14 @@ class TeamMember(_TeamMemberOptional):
 
     #: The part of it used today (UTC), subagents included.
     today: Usage
+
+
+# A ready-made way to split work over subagents.
+TeamPattern = Literal[
+    "fan_out",  # All tasks at the same time.
+    "pipeline",  # One after the other, each with the result of the one before.
+    "review",  # One does the only task, another one checks it, until it is approved.
+]
 
 
 class _TeamSubagentOptional(TypedDict, total=False):
@@ -8305,6 +8346,7 @@ METHODS: Dict[str, MethodSpec] = {
     "task/cancel": MethodSpec("TaskRef", "Empty", "send_turns"),
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
+    "task/start_team": MethodSpec("TaskStartTeamParams", "TaskInfo", "send_turns"),
     "telemetry/get": MethodSpec("Empty", "TelemetryGetResult", "manage_config"),
     "theme/get": MethodSpec("ThemeGetParams", "ThemeGetResult", "read_events"),
     "theme/list": MethodSpec("Empty", "ThemeListResult", "read_events"),
@@ -8964,6 +9006,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["task/list"], params: SessionRef
     ) -> TaskListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["task/start_team"], params: TaskStartTeamParams
+    ) -> TaskInfo: ...
 
     @overload
     async def request(

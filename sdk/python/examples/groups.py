@@ -11,7 +11,7 @@ import os
 import sys
 from typing import Awaitable, Callable
 
-from stewpot import Extension, Stewpot, StewpotError, attachment, fold_activity, tool
+from stewpot import Extension, Parts, Stewpot, StewpotError, attachment, fold_activity, tool
 
 PDF = (b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
        b"3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n"
@@ -103,6 +103,8 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     for task in (await session.tasks.list())["tasks"]:
         if task["state"] == "working":
             await session.tasks.cancel(task["task_id"])
+    # Three subagents at once, without a model that decides it. The result is in the scratchpad when the task is done.
+    await session.tasks.start_team(pattern="fan_out", tasks=["Check the tests", "Check the docs", "Check the licences"])
     # -- timers
     for timer in (await session.timers.list())["timers"]:
         print(timer["fires_at"], timer["note"])
@@ -241,6 +243,27 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # --
     await session.interrupt()
     await session.delete()
+
+
+async def serves(client: Stewpot, workspace: str, ask, keeper) -> None:
+    """What a connected program serves. The tests of the parts run the same with a model."""
+    # -- models, memory and a reviewer
+    parts = Parts()
+
+    @parts.provider("mine", models=["small"])
+    async def answer(request, stream):
+        return await ask(request, stream)
+
+    @parts.reviewer("careful")
+    def judge(review):
+        if review["proposed_action"]["effect"] == "read_only":
+            return "allow"
+        return "escalate", "it changes something"
+
+    parts.memory("shelf", keeper)
+    await client.serve(parts)
+    await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", memory="shelf", reviewer="careful")
+    # --
 
 
 def program() -> None:

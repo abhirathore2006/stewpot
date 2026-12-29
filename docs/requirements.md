@@ -71,7 +71,7 @@ Clients drive the harness through one JSON-RPC 2.0 protocol: they call methods, 
 |Tools |tool/register, tool/list, tool/result |
 |Policy |mode/set, policy/get, policy/explain |
 |Config |config/get, config/explain |
-|Tasks |task/list, task/get, task/cancel |
+|Tasks |task/list, task/get, task/start_team, task/cancel |
 |Messaging |message/send |
 
 ### Event envelope

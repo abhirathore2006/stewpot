@@ -141,7 +141,7 @@ type Later<T> = T | Promise<T>;
 
 type Serve = (input: any, sessionId: string | undefined, id: string, signal: AbortSignal) => Promise<unknown>;
 
-type ModelHandler = (request: ModelRequest, stream: ModelStream) => Later<string | ModelReply>;
+export type ModelHandler = (request: ModelRequest, stream: ModelStream) => Later<string | ModelReply>;
 
 /** What answers questions, for whoever is asked them. */
 abstract class Serves {
@@ -372,6 +372,7 @@ export interface ModelsAbout {
  */
 export class Parts extends Serves {
   private readonly about = new Map<string, ModelsAbout>();
+  private by?: Connection;
 
   /** Answer for the models `client.NAME/MODEL`. A text is an answer without a call of a tool. */
   provider(name: string, handler: ModelHandler, about: ModelsAbout = {}): this {
@@ -383,7 +384,7 @@ export class Parts extends Serves {
    * Judge calls in auto mode, for sessions with this `reviewer`: a verdict, or one with the reason. If this throws, the
    * call is refused.
    */
-  reviewer(name: string, handler: (call: ReviewCall, sessionId?: string) => Later<ReviewVerdict | { verdict: ReviewVerdict; reason: string }>): this {
+  reviewer(name: string, handler: (call: ReviewCall, sessionId?: string) => Later<ReviewVerdict | { verdict: ReviewVerdict; reason?: string }>): this {
     return this.serve("reviewer", name, async (call, sessionId) => {
       const said = await handler(call as ReviewCall, sessionId);
       return typeof said === "string" ? { verdict: said, reason: "" } : said;
@@ -399,8 +400,18 @@ export class Parts extends Serves {
   }
 
   /** @internal */
-  through(rpc: Pick<Connection, "request">): void {
-    if (this.rpc && this.rpc !== rpc) throw new Error("these parts are served by another client already");
-    this.rpc = rpc;
+  has(q: ProgramAsked): boolean {
+    return this.parts.has(`${q.part} ${q.name}`);
+  }
+
+  /** @internal Answer over this connection. One that is closed does not count. */
+  through(rpc: Connection): void {
+    if (this.by && this.by !== rpc && !this.by.isClosed) throw new Error("these parts are served by another client already");
+    this.rpc = this.by = rpc;
+  }
+
+  /** @internal */
+  release(): void {
+    this.rpc = this.by = undefined;
   }
 }

@@ -7,6 +7,7 @@ use serde_json::json;
 use stewpot::protocol::methods::ProgramNotify;
 use stewpot::protocol::*;
 use stewpot::{args, attachment, fold_activity, ApprovalAnswer, Client, ClientHook, ClientTool, Error, Extension, HookAnswer};
+use stewpot::{MemoryKeeper, ModelReply, ModelStream, ModelsAbout, Parts, ProgramError, ProgramModelRequest, Verdict};
 
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Subtype /Type1 >> >> >> >>\nendobj\n4 0 obj\n<< /Length 25 >>\nstream\nBT /F1 9 Tf (plums) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF";
 
@@ -100,6 +101,9 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
             session.tasks().cancel(task.task_id).await?;
         }
     }
+    // Three subagents at once, without a model that decides it. The result is in the scratchpad when the task is done.
+    let tasks = ["Check the tests", "Check the docs", "Check the licences"].map(String::from).to_vec();
+    session.tasks().start_team(args::TasksStartTeam { pattern: TeamPattern::FanOut, tasks, agent: None, combine: None, criteria: None, reviewer: None, rounds: None, own_copy: None }).await?;
     // -- timers
     for timer in session.timers().list().await?.timers {
         said.push(format!("{} {}", timer.fires_at, timer.note));
@@ -281,6 +285,24 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     session.interrupt().await?;
     session.delete().await?;
     Ok(said)
+}
+
+/// What a connected program serves. The tests of the parts run the same with a model.
+#[allow(dead_code)]
+pub async fn serves<R>(client: &Client, keeper: impl MemoryKeeper, ask: fn(ProgramModelRequest, ModelStream) -> R) -> Result<(), Error>
+where
+    R: std::future::Future<Output = Result<ModelReply, ProgramError>> + Send + 'static,
+{
+    // -- models, memory and a reviewer
+    let parts = Parts::new();
+    parts.provider("mine", ModelsAbout { models: vec!["small".into()], ..Default::default() }, ask);
+    parts.memory("shelf", keeper);
+    parts.reviewer("careful", |call| async move {
+        Ok(if call.proposed_action.effect == Effect::ReadOnly { Verdict::Allow } else { Verdict::Escalate("it changes something".into()) })
+    });
+    client.serve(&parts).await?;
+    // --
+    Ok(())
 }
 
 /// The program of a plugin. Stewpot starts it, so it is not run from here.

@@ -122,6 +122,16 @@ fn twice(s: &Session, old: &policy::Policy, new: &policy::Policy, tool: &str, in
     Some((was, now, reason, rule))
 }
 
+/// Why the rules refuse a call, or why there can be none, for something the user starts without a model.
+pub(crate) fn refused(s: &Session, tool: &str, input: &Value) -> Option<String> {
+    let policy = lock(&s.live).policy.clone();
+    match twice(s, &policy, &policy, tool, input) {
+        None => Some(format!("this session has no {tool}")),
+        Some((DecisionKind::Rejected, _, why, _)) => Some(why),
+        _ => None,
+    }
+}
+
 fn count(c: &mut DecisionCounts, d: DecisionKind) {
     *match d {
         DecisionKind::Approved => &mut c.approved,

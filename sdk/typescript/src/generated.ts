@@ -5543,6 +5543,28 @@ export interface TaskRef {
   task_id: string;
 }
 
+/** `task/start_team` parameters. The same as the tool `core.team` takes. */
+export interface TaskStartTeamParams {
+  /** Session whose rules, limits and folder the subagents get. */
+  session_id: SessionId;
+  /** How the work is split. */
+  pattern: TeamPattern;
+  /** The tasks, each complete in itself: up to 16. For `review` exactly one. */
+  tasks: string[];
+  /** Configured subagent that does the tasks. A general one if absent. */
+  agent?: string | null;
+  /** For `fan_out`: how one more subagent merges the results. */
+  combine?: string | null;
+  /** For `review`: what the result must meet. */
+  criteria?: string | null;
+  /** Work in own copies of the project instead of its folder. */
+  own_copy?: boolean | null;
+  /** For `review`: configured subagent that checks. A general one if absent. */
+  reviewer?: string | null;
+  /** For `review`: most attempts, from 1 to 5. 2 if absent. */
+  rounds?: number | null;
+}
+
 /** State of a task (TASK-2). */
 export type TaskState =
   | "working" // Running.
@@ -5587,6 +5609,12 @@ export interface TeamMember {
   /** Who it waits for: an agent, or `you`. */
   waiting_for?: string | null;
 }
+
+/** A ready-made way to split work over subagents. */
+export type TeamPattern =
+  | "fan_out" // All tasks at the same time.
+  | "pipeline" // One after the other, each with the result of the one before.
+  | "review"; // One does the only task, another one checks it, until it is approved.
 
 /** A subagent that has not finished. */
 export interface TeamSubagent {
@@ -6180,6 +6208,7 @@ export interface Methods {
   "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
+  "task/start_team": { params: TaskStartTeamParams & IdempotencyKey; result: TaskInfo };
   "telemetry/get": { params: Empty; result: TelemetryGetResult };
   "theme/get": { params: ThemeGetParams; result: ThemeGetResult };
   "theme/list": { params: Empty; result: ThemeListResult };
@@ -6327,6 +6356,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "task/cancel": "send_turns",
   "task/get": "read_events",
   "task/list": "read_events",
+  "task/start_team": "send_turns",
   "telemetry/get": "manage_config",
   "theme/get": "read_events",
   "theme/list": "read_events",

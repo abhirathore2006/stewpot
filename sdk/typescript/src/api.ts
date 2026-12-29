@@ -1530,6 +1530,14 @@ export class Tasks {
   async list(params: Methods["task/list"]["params"] | string): Promise<TaskListResult> {
     return this.client.request("task/list", (typeof params === "string" ? { session_id: params } : params) as Methods["task/list"]["params"]);
   }
+
+  /**
+   * Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.
+   * `task/start_team`, needs the `send_turns` scope.
+   */
+  async startTeam(params: Methods["task/start_team"]["params"]): Promise<TaskInfo> {
+    return this.client.request("task/start_team", params);
+  }
 }
 
 /** `session.tasks` */
@@ -1561,6 +1569,14 @@ export class SessionTasks {
    */
   async list(): Promise<TaskListResult> {
     return this.client.request("task/list", { session_id: this.id });
+  }
+
+  /**
+   * Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.
+   * `task/start_team`, needs the `send_turns` scope.
+   */
+  async startTeam(params: Omit<Methods["task/start_team"]["params"], "session_id">): Promise<TaskInfo> {
+    return this.client.request("task/start_team", { ...params, session_id: this.id });
   }
 }
 
@@ -1975,6 +1991,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "task/cancel": { client: "tasks.cancel", session: "tasks.cancel" },
   "task/get": { client: "tasks.get", session: "tasks.get" },
   "task/list": { client: "tasks.list", session: "tasks.list" },
+  "task/start_team": { client: "tasks.startTeam", session: "tasks.startTeam" },
   "telemetry/get": { client: "telemetry.get" },
   "theme/get": { client: "themes.get" },
   "theme/list": { client: "themes.list" },

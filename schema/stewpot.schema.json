@@ -14587,6 +14587,76 @@
       ],
       "type": "object"
     },
+    "TaskStartTeamParams": {
+      "description": "`task/start_team` parameters. The same as the tool `core.team` takes.",
+      "properties": {
+        "agent": {
+          "description": "Configured subagent that does the tasks. A general one if absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "combine": {
+          "description": "For `fan_out`: how one more subagent merges the results.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "criteria": {
+          "description": "For `review`: what the result must meet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "own_copy": {
+          "description": "Work in own copies of the project instead of its folder.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pattern": {
+          "$ref": "#/$defs/TeamPattern",
+          "description": "How the work is split."
+        },
+        "reviewer": {
+          "description": "For `review`: configured subagent that checks. A general one if absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rounds": {
+          "description": "For `review`: most attempts, from 1 to 5. 2 if absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session whose rules, limits and folder the subagents get."
+        },
+        "tasks": {
+          "description": "The tasks, each complete in itself: up to 16. For `review` exactly one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id",
+        "pattern",
+        "tasks"
+      ],
+      "type": "object"
+    },
     "TaskState": {
       "description": "State of a task (TASK-2).",
       "oneOf": [
@@ -14724,6 +14794,26 @@
         "today"
       ],
       "type": "object"
+    },
+    "TeamPattern": {
+      "description": "A ready-made way to split work over subagents.",
+      "oneOf": [
+        {
+          "const": "fan_out",
+          "description": "All tasks at the same time.",
+          "type": "string"
+        },
+        {
+          "const": "pipeline",
+          "description": "One after the other, each with the result of the one before.",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "One does the only task, another one checks it, until it is approved.",
+          "type": "string"
+        }
+      ]
     },
     "TeamSubagent": {
       "description": "A subagent that has not finished.",
@@ -17452,6 +17542,17 @@
         "$ref": "#/$defs/TaskListResult"
       },
       "scope": "read_events"
+    },
+    "task/start_team": {
+      "about": "Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.",
+      "keyed": true,
+      "params": {
+        "$ref": "#/$defs/TaskStartTeamParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TaskInfo"
+      },
+      "scope": "send_turns"
     },
     "telemetry/get": {
       "about": "Where telemetry goes, and what is in it.",

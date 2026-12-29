@@ -26,6 +26,11 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 
+/// Requests that may wait for a place while later ones are read, and how large one of them may be. Any other holds up the
+/// reading, so that a client cannot fill the memory.
+const WAITING: usize = 256;
+const SMALL: usize = 64 * 1024;
+
 /// One inbound frame as delivered by a transport.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inbound {
@@ -325,8 +330,13 @@ pub async fn run_connection_with<R, W>(
                 continue;
             }
         };
+        // What a program was asked for: Stewpot waits for it, perhaps in one of the requests of this very client. A model
+        // that is fast sends hundreds of pieces. Read here, they also stay in order.
+        let answers = matches!(req.method.as_str(), "program/answer" | "program/stream")
+            && matches!(&state, State::Ready { ctx, .. } if ctx.has(Scope::Administer));
+        let small = text.len() <= SMALL;
         drop(text);
-        if let Err(wait) = bucket.try_take() {
+        if let Err(wait) = if answers { Ok(()) } else { bucket.try_take() } {
             if let Some(id) = req.id {
                 let mut e = RpcError::new(ErrorCode::RateLimited, "rate limit exceeded");
                 e.data.retry_after_ms =
@@ -399,13 +409,37 @@ pub async fn run_connection_with<R, W>(
                         break;
                     }
                 }
-                let Ok(permit) = in_flight.clone().acquire_owned().await else {
-                    break;
+                if answers {
+                    let result = engine.handle(ctx, &req.method, req.params).await;
+                    if let Some(id) = req.id {
+                        let resp = match result {
+                            Ok(v) => Response::ok(Some(id), v),
+                            Err(e) => Response::err(Some(id), e),
+                        };
+                        if !send(&out_tx, resp).await {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                // Some may wait for their place without holding up what comes after them.
+                let permit = if small && tasks.len() < cfg.max_in_flight + WAITING {
+                    None
+                } else {
+                    let Ok(p) = in_flight.clone().acquire_owned().await else {
+                        break;
+                    };
+                    Some(p)
                 };
+                let places = in_flight.clone();
                 let engine = engine.clone();
                 let ctx = ctx.clone();
                 let out_tx = out_tx.clone();
                 tasks.spawn(async move {
+                    let permit = match permit {
+                        Some(p) => Ok(p),
+                        None => places.acquire_owned().await,
+                    };
                     let Request {
                         id, method, params, ..
                     } = req;
@@ -429,7 +463,9 @@ pub async fn run_connection_with<R, W>(
         }
     }
 
-    // The peer stopped sending: let in-flight requests finish, then clean up.
+    // The peer stopped sending, so it answers nothing more.
+    engine.answers_no_more(&client_id);
+    // Let in-flight requests finish, then clean up.
     if tokio::time::timeout(cfg.drain_timeout, async {
         while tasks.join_next().await.is_some() {}
     })

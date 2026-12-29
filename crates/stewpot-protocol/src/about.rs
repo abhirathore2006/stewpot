@@ -72,6 +72,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "program/notify" => "Tell the user something. Only the program of a plugin can, a few times in an hour.",
         "task/list" => "Background commands and subagents of a session.",
         "task/get" => "One of them, with its output so far.",
+        "task/start_team" => "Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.",
         "task/cancel" => "Stop one of them.",
         "message/send" => "Write to a session as another session or program would.",
         "file/list" => "What is in a folder of the session's workspace.",

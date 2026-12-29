@@ -24,7 +24,10 @@ struct Program {
 
 impl H {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::start(tempfile::tempdir().unwrap(), false)
+    }
+
+    fn start(dir: tempfile::TempDir, service: bool) -> Self {
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let mut cfg = EngineConfig::from_home();
         (cfg.data_dir, cfg.scratch_dir, cfg.copies_dir, cfg.home) = (root.join("data"), root.join("scratch"), root.join("copies"), root.join("home"));
@@ -32,6 +35,7 @@ impl H {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         cfg.providers = ProviderRegistry::new();
+        cfg.service = service;
         cfg.shutdown_grace = Duration::from_millis(100);
         H { engine: Engine::new(cfg).unwrap(), dir }
     }
@@ -202,7 +206,7 @@ async fn a_reviewer_that_fails_or_is_gone_allows_nothing() {
     }
     p.engine.disconnect("c_2");
     let end = watcher.until("tool.finished", 1).await;
-    assert!(end["outcome"] == "rejected" && end["output"].as_str().unwrap().contains("went away"), "{end}");
+    assert!(end["outcome"] == "rejected" && end["output"].as_str().unwrap().contains("no connected program serves reviewer"), "{end}");
 }
 
 #[tokio::test]
@@ -313,10 +317,71 @@ async fn pictures_go_to_models_of_a_program_that_take_them() {
     p.until("turn.finished", 1).await;
     let sent = |i: usize| p.asked(ProgramPart::Provider)[i].input["messages"][0]["content"].as_array().unwrap().iter().any(|b| b["type"] != "text");
     assert!(sent(0), "{:?}", p.asked(ProgramPart::Provider)[0]);
+    let again = |model: &'static str| { let (p, id) = (&p, id.clone()); async move { p.call("session/replay", json!({"session_id": id, "tools": "record", "preview": true, "model": model})).await } };
+    again("client.eyes/m").await.unwrap();
+    assert!(again("client.words/m").await.unwrap_err().message.contains("dot.png"));
+    assert!(again("client.gone/m").await.unwrap_err().message.contains("no connected program"));
     p.call("session/set_model", json!({"session_id": id, "model": "client.words/m"})).await.unwrap();
     let what = p.until("config.changed", 1).await["what"].to_string();
     assert!(what.contains("does not take the files"), "{what}");
     p.call("turn/send", json!({"session_id": id, "text": "and now"})).await.unwrap();
     p.until("turn.finished", 2).await;
     assert!(!sent(1));
+}
+
+/// A dead connection is often noticed late. Its program is back already, and is asked what the old one was.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn what_waits_for_a_dead_connection_is_asked_over_the_new_one() {
+    let h = H::new();
+    let reviewer = || json!([{"part": "reviewer", "name": "mine"}]);
+    let dead = h.program("c_1", "tester", &Scope::ALL, Arc::new(|_| None));
+    dead.serve(reviewer()).await.unwrap();
+    let p = h.program("c_2", "tester", &Scope::ALL, plays("allow"));
+    p.serve(json!([{"part": "provider", "name": "mine"}])).await.unwrap();
+    let with = json!({"model": "client.mine/m1", "reviewer": "mine"});
+    let id = p.open(&h, with.clone()).await.unwrap();
+    p.call("turn/send", json!({"session_id": id, "text": "cook"})).await.unwrap();
+    while dead.asked(ProgramPart::Reviewer).is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Somebody else with a part of that name changes nothing.
+    let other = h.program("c_3", "somebody", &Scope::ALL, plays("reject"));
+    other.serve(reviewer()).await.unwrap();
+    let again = h.program("c_4", "tester", &Scope::ALL, plays("allow"));
+    again.serve(reviewer()).await.unwrap();
+    assert_eq!(p.until("tool.finished", 1).await["outcome"], "ok");
+    assert!(dead.heard.lock().unwrap().iter().any(|n| n.method == "program.dropped") && other.asked(ProgramPart::Reviewer).is_empty());
+    // Was it another program and not the same one, then the first still serves when that one goes.
+    again.engine.disconnect("c_4");
+    p.open(&h, with).await.unwrap();
+}
+
+/// Memory is read when a session opens, and after a restart its program needs a moment (SDK-8).
+#[tokio::test]
+async fn a_session_that_opens_after_a_restart_waits_for_its_memory() {
+    let h = H::new();
+    let p = h.program("c_1", "tester", &Scope::ALL, plays("allow"));
+    p.serve(all_parts()).await.unwrap();
+    let id = p.open(&h, named()).await.unwrap();
+    p.engine.disconnect("c_1");
+    h.engine.shutdown().await;
+    let H { engine, dir } = h;
+    drop((engine, p));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let h = H::start(dir, true);
+    let watcher = h.program("c_2", "tester", &Scope::ALL, Arc::new(|_| None));
+    let opens = tokio::spawn({
+        let (engine, client, id) = (h.engine.clone(), watcher.client.clone(), id.clone());
+        async move { engine.handle(&client, "session/resume", json!({"session_id": id})).await }
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!opens.is_finished(), "opened without its memory");
+    let back = h.program("c_3", "tester", &Scope::ALL, Arc::new(|q| if q.part == ProgramPart::Provider { Some(says("hi")) } else { plays("allow")(q) }));
+    back.serve(all_parts()).await.unwrap();
+    opens.await.unwrap().unwrap();
+    back.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    back.call("turn/send", json!({"session_id": id, "text": "what do I like?"})).await.unwrap();
+    back.until("turn.finished", 1).await;
+    assert!(json!(back.asked(ProgramPart::Provider)[0].input).to_string().contains("likes plums"));
 }

@@ -1771,6 +1771,8 @@ Returns `SnapshotRestoreResult`: `files`, `changes`, `left_out`, `undo`.
 ```ts
 for (const task of (await session.tasks.list()).tasks) {
   if (task.state === "working") await session.tasks.cancel(task.task_id);
+// Three subagents at once, without a model that decides it. The result is in the scratchpad when the task is done.
+await session.tasks.startTeam({ pattern: "fan_out", tasks: ["Check the tests", "Check the docs", "Check the licences"] });
 }
 ```
 
@@ -1778,6 +1780,8 @@ for (const task of (await session.tasks.list()).tasks) {
 for task in (await session.tasks.list())["tasks"]:
     if task["state"] == "working":
         await session.tasks.cancel(task["task_id"])
+# Three subagents at once, without a model that decides it. The result is in the scratchpad when the task is done.
+await session.tasks.start_team(pattern="fan_out", tasks=["Check the tests", "Check the docs", "Check the licences"])
 ```
 
 ```rust,ignore
@@ -1786,6 +1790,9 @@ for task in session.tasks().list().await?.tasks {
         session.tasks().cancel(task.task_id).await?;
     }
 }
+// Three subagents at once, without a model that decides it. The result is in the scratchpad when the task is done.
+let tasks = ["Check the tests", "Check the docs", "Check the licences"].map(String::from).to_vec();
+session.tasks().start_team(args::TasksStartTeam { pattern: TeamPattern::FanOut, tasks, agent: None, combine: None, criteria: None, reviewer: None, rounds: None, own_copy: None }).await?;
 ```
 
 **`client.tasks.cancel`, `session.tasks.cancel`**: Stop one of them. Needs `send_turns`.
@@ -1808,6 +1815,21 @@ Returns `TaskInfo`: `task_id`, `kind`, `state`, `title`, `at_server`, `doing`, `
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
 Returns `TaskListResult`: `tasks`.
+
+**`client.tasks.start_team`, `session.tasks.start_team`**: Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn. Needs `send_turns`.
+
+- `session_id`, `SessionId`: Session whose rules, limits and folder the subagents get. A session fills it in.
+- `pattern`, `TeamPattern`: How the work is split. One of `fan_out`, `pipeline`, `review`.
+- `tasks`, list of text: The tasks, each complete in itself: up to 16. For `review` exactly one.
+- `agent`, text, may be left out: Configured subagent that does the tasks. A general one if absent.
+- `combine`, text, may be left out: For `fan_out`: how one more subagent merges the results.
+- `criteria`, text, may be left out: For `review`: what the result must meet.
+- `own_copy`, boolean, may be left out: Work in own copies of the project instead of its folder.
+- `reviewer`, text, may be left out: For `review`: configured subagent that checks. A general one if absent.
+- `rounds`, integer, may be left out: For `review`: most attempts, from 1 to 5. 2 if absent.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `TaskInfo`: `task_id`, `kind`, `state`, `title`, `at_server`, `doing`, `progress`, `result_ref`, `summary`.
 
 ## telemetry
 

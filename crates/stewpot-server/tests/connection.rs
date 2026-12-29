@@ -335,6 +335,44 @@ async fn rate_limit_applies_per_connection() {
     assert_eq!(limited, 7);
 }
 
+/// SDK-8: a model of a program sends hundreds of pieces, and Stewpot may wait for an answer in a request of the same program.
+#[tokio::test]
+async fn answers_of_a_program_wait_for_no_place_and_no_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = ConnConfig { rate_burst: 4, rate_per_sec: 0.01, ..ConnConfig::default() };
+    for (scope, limited) in [(Scope::Administer, 0), (Scope::ReadEvents, 5)] {
+        let mut c = Client::spawn(engine(dir.path()), trusted(vec![scope]), slow.clone());
+        c.init(None).await;
+        let mut n = 0;
+        for _ in 0..8 {
+            n += u32::from(err_code(&c.call("program/stream", json!({"id": "a", "text": "x"})).await).as_deref() == Some("rate_limited"));
+        }
+        assert_eq!(n, limited, "{scope:?}");
+    }
+    let one = ConnConfig { max_in_flight: 1, ..ConnConfig::default() };
+    let mut c = Client::spawn(engine(dir.path()), trusted(vec![Scope::Administer]), one);
+    c.init(None).await;
+    c.call("program/serve", json!({"parts": [{"part": "memory", "name": "shelf"}, {"part": "provider", "name": "mine"}]})).await;
+    for i in 0..3 {
+        c.send_raw(&json!({"jsonrpc": "2.0", "id": format!("s{i}"), "method": "session/create", "params": {"workspace": dir.path(), "memory": "shelf", "model": "client.mine/m"}}).to_string()).await;
+    }
+    let (mut open, mut taken) = (0, 0);
+    while open < 3 {
+        let m = c.recv().await.unwrap();
+        if m["method"] == "program.asked" {
+            let id = &m["params"]["id"];
+            c.send_raw(&json!({"jsonrpc": "2.0", "id": "a", "method": "program/answer", "params": {"id": id, "output": {"entries": []}}}).to_string()).await;
+        } else if m["id"] == "a" {
+            assert!(m["error"].is_null(), "{m}");
+            taken += 1;
+        } else if m["id"].as_str().is_some_and(|i| i.starts_with('s')) {
+            assert!(m["error"].is_null(), "{m}");
+            open += 1;
+        }
+    }
+    assert!(taken >= 3);
+}
+
 #[tokio::test]
 async fn disconnect_ends_the_loop() {
     let dir = tempfile::tempdir().unwrap();

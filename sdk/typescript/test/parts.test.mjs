@@ -62,7 +62,19 @@ test("a session uses the models, memory and reviewer of a program", { skip, time
   await assert.rejects(other.serve(parts), /another client/);
   await other.close();
   pot.client = client;
-  await assert.rejects(client.serve(new Parts().memory("a/b", shelf)), { code: "invalid_params" });
+  const bad = new Parts().memory("a/b", shelf);
+  await assert.rejects(client.serve(bad), { code: "invalid_params" });
+  // What was refused or has a closed client can go to another one.
+  const second = await pot.connect();
+  await assert.rejects(second.serve(bad), { code: "invalid_params" });
+  const good = new Parts().memory("spare", shelf);
+  await second.serve(good);
+  await assert.rejects(client.serve(good), /another client/);
+  await second.close();
+  const third = await pot.connect();
+  await third.serve(good);
+  await third.close();
+  pot.client = client;
   assert.equal((await session.run("more")).text, "Done.");
   await client.serve(new Parts());
   await assert.rejects(client.sessions.create({ workspace: pot.ws, model: "client.mine/small" }), /no connected program/);

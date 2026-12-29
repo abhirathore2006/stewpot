@@ -48,14 +48,24 @@ pub(crate) fn update(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo) {
 /// Finish a task: record its final state, queue the notice for the next step
 /// boundary and wake the session if it is idle (TASK-4).
 pub(crate) fn finish(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice: String) {
+    let id = info.task_id.clone();
+    end(rt, s, info, notice, false);
+    crate::extras::wake(rt, s, format!("task:{id}"), format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
+}
+
+/// `passing`: the agent hears of it when it works anyway.
+fn end(rt: &Arc<Runtime>, s: &Arc<Session>, info: TaskInfo, notice: String, passing: bool) {
     lock(&rt.longrun.tasks).remove(&info.task_id);
     let id = info.task_id.clone();
     let from = if info.kind == TaskKind::Mcp { Provenance::McpServer } else { Provenance::Tool };
     update(rt, s, info);
-    s.queue(notice, from, None);
-    let (rt2, s2, task) = (rt.clone(), s.clone(), id.clone());
-    tokio::spawn(async move { crate::checkpoint::task_over(&rt2, &s2, &task).await });
-    crate::extras::wake(rt, s, format!("task:{id}"), format!("[Stewpot: background task {id} finished. Its result is shown below.]"));
+    if passing {
+        s.queue_passing(notice, from);
+    } else {
+        s.queue(notice, from, None);
+    }
+    let (rt, s) = (rt.clone(), s.clone());
+    tokio::spawn(async move { crate::checkpoint::task_over(&rt, &s, &id).await });
 }
 
 fn tail(text: &str, max: usize) -> &str {
@@ -244,20 +254,31 @@ pub(crate) fn list(rt: &Runtime, s: &Session) -> Vec<TaskInfo> {
     all.into_iter().map(|t| now(rt, t)).collect()
 }
 
-/// Keep what came out of a task, and finish it.
+/// Keep what came out of a task, finish it, and wake the agent.
 fn over(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, output: &str) {
+    let notice = keep(s, &mut info, output);
+    finish(rt, s, info, notice);
+}
+
+/// The same for one that the user or a program started: the agent is not woken for it.
+pub(crate) fn over_for_user(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, output: &str) {
+    let notice = keep(s, &mut info, output);
+    end(rt, s, info, notice, true);
+}
+
+/// Keep what came out of a task, and give what the agent is told.
+fn keep(s: &Session, info: &mut TaskInfo, output: &str) -> String {
     let tid = info.task_id.clone();
     let stored = s.pad.store(".tasks", &format!("{tid}.log"), output.as_bytes());
     info.result_ref = stored.then(|| format!("scratch:.tasks/{tid}.log"));
     let shown = if output.trim().is_empty() { "(no output)" } else { tail(output, NOTICE_TAIL) };
-    let notice = format!(
+    format!(
         "Background task {tid} ({}) finished: {}.\nOutput{}:\n{shown}{}",
         info.title,
         info.summary.as_deref().unwrap_or_default(),
         if output.len() > NOTICE_TAIL { " (last part)" } else { "" },
         info.result_ref.as_ref().map(|r| format!("\nFull output: {r} (read it with core.read)")).unwrap_or_default()
-    );
-    finish(rt, s, info, notice);
+    )
 }
 
 // ------------------------------------------------------------------ tasks of MCP servers

@@ -2,7 +2,7 @@
 // `node examples/dist/groups.js wss://pot.example.com:7341 /work/shop` runs it against your own service, with a
 // token in STEWPOT_TOKEN. It makes a session, an agent and a schedule, and removes them.
 import { readFileSync } from "node:fs";
-import { Extension, Stewpot, attachment, foldActivity, type EventQuestionRequested } from "@stewpot/sdk";
+import { Extension, Parts, Stewpot, attachment, foldActivity, type EventQuestionRequested, type MemoryKeeper, type ModelHandler } from "@stewpot/sdk";
 
 /** `ask` puts a yes-or-no question to a person. */
 export async function groups(client: Stewpot, workspace: string, ask: (what: string) => Promise<boolean>): Promise<void> {
@@ -69,6 +69,8 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- tasks
   for (const task of (await session.tasks.list()).tasks) {
     if (task.state === "working") await session.tasks.cancel(task.task_id);
+  // Three subagents at once, without a model that decides it. The result is in the scratchpad when the task is done.
+  await session.tasks.startTeam({ pattern: "fan_out", tasks: ["Check the tests", "Check the docs", "Check the licences"] });
   }
   // -- timers
   for (const timer of (await session.timers.list()).timers) {
@@ -199,6 +201,19 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // --
   await session.interrupt();
   await session.delete();
+}
+
+/** What a connected program serves. The tests of the parts run the same with a model. */
+export async function serves(client: Stewpot, workspace: string, ask: ModelHandler, keeper: MemoryKeeper): Promise<void> {
+  // -- models, memory and a reviewer
+  const parts = new Parts()
+    .provider("mine", async (request, stream) => ask(request, stream), { models: ["small"] })
+    .memory("shelf", keeper)
+    .reviewer("careful", ({ proposed_action }) =>
+      proposed_action.effect === "read_only" ? { verdict: "allow" } : { verdict: "escalate", reason: "it changes something" });
+  await client.serve(parts);
+  await client.sessions.create({ workspace, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful" });
+  // --
 }
 
 /** The program of a plugin. Stewpot starts it, so it is not run from here. */

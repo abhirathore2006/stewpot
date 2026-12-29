@@ -242,6 +242,7 @@ async fn of_work(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) 
             let t = crate::tasks::get(rt, &s, &r.task_id).ok_or_else(|| RpcError::not_found("no such task"))?;
             ok(t)
         }
+        "task/start_team" => ok(crate::patterns::start(rt, client, params(p)?).await?),
         "task/cancel" => {
             let r: TaskRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
@@ -661,6 +662,10 @@ pub(crate) async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: S
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    // Not under the lock: others can open theirs meanwhile.
+    if let Some(name) = m.params.memory.as_ref().filter(|_| rt.cfg.service && rt.live(&m.session_id).is_none()) {
+        rt.clients.wait_for_memory(&m.owner, name).await;
+    }
     let _g = rt.open_lock.lock().await;
     if let Some(s) = rt.live(&m.session_id) {
         return Ok(s);
@@ -999,7 +1004,10 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
     if rt.cfg.providers.resolve(&model).is_none() {
         return Err(RpcError::invalid_params(rt.cfg.providers.missing(&model)));
     }
-    if let Some((p, m)) = rt.cfg.providers.resolve(&model) {
+    if let Some((mut p, m)) = rt.cfg.providers.resolve(&model) {
+        if crate::client_parts::is_model(&model) {
+            p = Arc::new(crate::client_parts::known(rt, &of.owner, &model).ok_or_else(|| RpcError::invalid_params(format!("no connected program serves {model}")))?);
+        }
         if let Some(a) = rt.config_for(Some(&of.workspace)).attachments.lost(&*p, &m, events.iter().flat_map(crate::attachments::of_event)) {
             return Err(RpcError::conflict(format!("{model} does not take {}, which is attached in that session, so it would answer something else", a.name)));
         }

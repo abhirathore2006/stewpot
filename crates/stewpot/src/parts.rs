@@ -164,6 +164,15 @@ impl Parts {
         self.pot.told(m);
     }
 
+    pub(crate) fn is(&self, other: &Parts) -> bool {
+        Arc::ptr_eq(&self.by, &other.by)
+    }
+
+    /// Whether it has the part that is asked.
+    pub(crate) fn has(&self, asked: &Value) -> bool {
+        self.pot.served().iter().any(|(part, name)| json!(part) == asked["part"] && asked["name"] == name.as_str())
+    }
+
     /// Nobody waits for any answer any more.
     pub(crate) fn stop(&self) {
         self.pot.stop();
@@ -175,7 +184,7 @@ impl Parts {
         if by.ptr_eq(&Arc::downgrade(client)) {
             return Ok(());
         }
-        if by.strong_count() > 0 {
+        if by.upgrade().is_some_and(|c| !c.is_closed()) {
             return Err(Error::Transport("these parts are served by another client already".into()));
         }
         *by = Arc::downgrade(client);
@@ -199,16 +208,29 @@ impl Parts {
     }
 }
 
+/// Parts that Stewpot has not taken yet. If it does not, or nobody waits for its answer, another client can have them.
+struct Offer<'a>(&'a Inner, &'a Parts);
+
+impl Drop for Offer<'_> {
+    fn drop(&mut self) {
+        self.0.offers(None);
+        if !self.0.serves(self.1) {
+            *lock(&self.1.by) = Weak::new();
+        }
+    }
+}
+
 impl Client {
     /// Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
     /// serves from now on. Needs the `administer` scope.
     pub async fn serve(&self, parts: &Parts) -> Result<(), Error> {
+        let _one = self.inner.serving.lock().await;
         parts.through(&self.inner)?;
-        let before = self.inner.now_serves(Some(parts.clone()));
-        let done = self.request("program/serve", parts.listed()).await;
-        if done.is_err() {
-            self.inner.now_serves(before);
-        }
-        done.map(|_| ())
+        self.inner.offers(Some(parts.clone()));
+        let offer = Offer(&self.inner, parts);
+        self.request("program/serve", parts.listed()).await?;
+        self.inner.now_serves(parts.clone());
+        drop(offer);
+        Ok(())
     }
 }

@@ -150,6 +150,8 @@
         {"do": "client.tasks.get", "with": {"session_id": "$session", "task_id": "$task"}, "get": {"task_id": "$task"}},
         {"do": "session.tasks.cancel", "with": "$task"},
         {"do": "client.tasks.cancel", "with": {"session_id": "$session", "task_id": "none"}, "fails": "not_found"},
+        {"do": "session.tasks.start_team", "with": {"pattern": "review", "tasks": ["cook", "eat"]}, "fails": "invalid_params"},
+        {"do": "client.tasks.start_team", "with": {"session_id": "$session", "pattern": "fan_out", "tasks": ["cook"], "agent": "nobody"}, "fails": "invalid_params"},
         {"do": "session.scratch.list", "get": {"files": ["notes.md"]}},
         {"do": "client.scratch.list", "with": "$session", "get": {"files": ["notes.md"]}},
         {"do": "session.scratch.read", "with": "notes.md", "get": {"content": "~"}},

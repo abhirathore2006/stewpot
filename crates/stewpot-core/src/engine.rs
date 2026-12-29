@@ -391,6 +391,11 @@ impl Engine {
         std::borrow::Cow::Owned(ClientCtx { sessions: Some(found), ..client.clone() })
     }
 
+    /// A client sends nothing more, while its last requests may still be at work: whoever waits for an answer of it hears that.
+    pub fn answers_no_more(&self, client_id: &str) {
+        self.inner.clients.gone(client_id);
+    }
+
     /// Drop a client's subscriptions when it disconnects.
     pub fn disconnect(&self, client_id: &str) {
         self.inner.drop_client(client_id);

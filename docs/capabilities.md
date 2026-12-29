@@ -47,13 +47,13 @@ code and its tests on 27 December 2026.
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
-| [Orchestration (cloud)](#orchestration-cloud) | 3 | 0 | 3 | 0 |
+| [Orchestration (cloud)](#orchestration-cloud) | 4 | 0 | 2 | 0 |
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **461** | **16** | **42** | **8** |
+| **All 527** | **462** | **16** | **41** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -166,7 +166,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-5 | Built | Hooks, asked before a tool call and told after it: `engine::a_client_hook_decides_before_a_call`, `engine::a_client_hook_is_only_ever_stricter`, `engine::a_client_hook_that_does_not_answer_refuses`, `engine::a_client_hook_holds_for_subagents`, `engine::a_client_hook_does_not_see_what_is_masked`, `engine::client_hooks_have_limits`; in each language: `ts-hooks::functions of a program decide before calls and are told after them`, `py-hooks::test_functions_of_a_program_decide_before_calls_and_are_told_after_them`, `sdk-hooks::functions_of_a_program_decide_before_calls_and_are_told_after_them`. Approvals: `py-session::test_approval_handler`. A hook before each call is the policy callback; there is none that replaces the policy |
 | SDK-6 | Built | `rust-framing::run_folds_deltas_and_waits_for_turn_finished`, `ts-fold::deltas fold into the partial text and complete at model.message`, `py-fold::test_deltas_fold_and_complete` |
 | SDK-7 | Built | `engine::output_schema_is_enforced_with_retry` |
-| SDK-8 | Built | A sandbox: `sandbox-program::a_program_confines_commands`, `sandbox-program::a_program_that_does_not_hold_is_not_used`, `sandbox-program::a_program_is_told_what_counts`, `cli::a_program_of_the_user_can_be_the_sandbox`. Models, memory and a reviewer: `client-parts::a_session_uses_what_a_program_serves`, `client-parts::an_action_that_the_reviewer_allows_runs`, `client-parts::a_reviewer_that_fails_or_is_gone_allows_nothing`, `client-parts::parts_are_for_sessions_of_the_same_user_while_they_are_served`, `client-parts::a_turn_waits_a_moment_for_a_program_that_comes_back`, `client-parts::a_call_waits_a_moment_for_a_reviewer_that_comes_back`, `client-parts::pictures_go_to_models_of_a_program_that_take_them`; in each language, with a lost connection: `ts-parts::a session uses the models, memory and reviewer of a program`, `py-parts::test_a_session_uses_the_models_memory_and_reviewer_of_a_program`, `sdk-parts::a_session_uses_the_models_memory_and_reviewer_of_a_program` |
+| SDK-8 | Built | A sandbox: `sandbox-program::a_program_confines_commands`, `sandbox-program::a_program_that_does_not_hold_is_not_used`, `sandbox-program::a_program_is_told_what_counts`, `cli::a_program_of_the_user_can_be_the_sandbox`. Models, memory and a reviewer: `client-parts::a_session_uses_what_a_program_serves`, `client-parts::an_action_that_the_reviewer_allows_runs`, `client-parts::a_reviewer_that_fails_or_is_gone_allows_nothing`, `client-parts::parts_are_for_sessions_of_the_same_user_while_they_are_served`, `client-parts::a_turn_waits_a_moment_for_a_program_that_comes_back`, `client-parts::a_call_waits_a_moment_for_a_reviewer_that_comes_back`, `client-parts::pictures_go_to_models_of_a_program_that_take_them`; in each language, with a lost connection: `ts-parts::a session uses the models, memory and reviewer of a program`, `py-parts::test_a_session_uses_the_models_memory_and_reviewer_of_a_program`, `sdk-parts::a_session_uses_the_models_memory_and_reviewer_of_a_program`, `client-parts::what_waits_for_a_dead_connection_is_asked_over_the_new_one`, `client-parts::a_session_that_opens_after_a_restart_waits_for_its_memory`, `connection::answers_of_a_program_wait_for_no_place_and_no_limit` |
 | SDK-9 | Built | A stand-in core and replay in each: `ts-session::replayCore replays a recording deterministically`, `py-session::test_replay_core_is_deterministic`, `rs-testing::a_recording_plays_the_same_each_time` |
 | SDK-10 | Built | `rust-framing::initialize_result_is_kept`, `py-session::test_version_mismatch`, `ts-session::a major-version mismatch fails the connection` |
 | SDK-11 | Built | `cli::run_prints_the_answer_and_exits_zero`, `cli::run_without_approval_rejects_and_the_model_hears_it` |
@@ -855,7 +855,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#orchestration)
 | --- | --- | --- |
 | CLD-36 | Partial | `longrun::an_agent_can_ask_another_and_wait_for_the_answer`, `longrun::two_agents_cannot_wait_for_each_other`. Waiting for an answer works within one process |
 | CLD-37 | Built | `longrun::tasks_are_claimed_finished_and_passed_on`, `longrun::agents_in_two_processes_share_tasks_and_messages` |
-| CLD-38 | Partial | `longrun::team_patterns_split_the_work`. Only a model can start one |
+| CLD-38 | Built | By an agent: `longrun::team_patterns_split_the_work`; by a program: `longrun::a_team_starts_without_a_model` |
 | CLD-39 | Built | `longrun::the_team_view_shows_who_waits_for_whom_from_any_process` |
 | CLD-40 | Built | `longrun::artifacts_stay_with_their_owner_and_workspace` |
 | CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions of the agents it leads, only those of its own subagents (SUB-9), or decide for an agent in another process |
