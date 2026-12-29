@@ -125,3 +125,30 @@ The parser for commands was compared with the program: 210 commands, their optio
 | 30 days, 10 and 15 minutes | Read `stewpot-auth/src/web.rs` | As written |
 | A proxy or certificate, a phone, the microphone, push messages | **Not tried** | |
 
+## instructions.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `AGENTS.md` in a subfolder, a rules file with `paths` | Ran a session that read a file there, with and without trust, and with `--import claude` | `Follows web/AGENTS.md`, `Follows .claude/rules/css.md`; nothing without trust |
+| Folders for skills | Made one skill in each of five folders and let a session ask for them | Without an import: project and user. With `--import claude`: also `.claude/skills` |
+| `agents`, `codex`, `cursor` | Read `collect_dirs` in `skills.rs` and `import.rs` | As written |
+| Imports off | Ran with `--disable import.cross_harness` | All listed as skipped |
+| Sizes | Read the constants in `instructions.rs`, `config.rs`, `skills.rs` | As written |
+| An `AGENTS.md` that the session changed is not given | **Read only** | |
+
+## commands.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Your own and a project's command, `--command`, words with quotes, the added text | Ran both, and read the exported session | As shown |
+| Messages for a wrong name and a wrong file | Caused the first two | As shown; the third is read in `commands.rs` |
+| Commands in an editor | **Read only** | |
+
+## memory.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `list`, `add`, `--user`, `--days`, `undo`, `forget`, `store`, limits of `--days` and of an entry | Ran | As written |
+| 500 entries, 8 KiB, 10 seconds | Read `memory.rs`, `memory_meaning.rs` | As written |
+| `search_model` | **Not tried**, needs a model | |
+

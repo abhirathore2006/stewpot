@@ -1,32 +1,82 @@
-# Instructions of a project
+# Give agents your instructions and skills
 
-In a folder you trust, `AGENTS.md` and `.stewpot/instructions.md` at the top are given to every agent from the start. A subfolder can have an `AGENTS.md` of
-its own. An agent gets it when it first reads or changes a file in that folder or below, with those of the folders above, and the session shows
-`Follows web/AGENTS.md`. If its first call there is a change, the instructions come right after it.
+Instructions are text that agents follow in a project. Skills are instructions that an agent loads only when a task needs them.
 
-- **Each is given once.** After a long conversation was summed up, it is given again when the agent comes back to the folder. If you change it, the
-  new text is given the next time the agent reads or changes something there.
-- **What an agent may have written is no instruction.** An `AGENTS.md` that this session changed is not given to it, nor one that its lead agent
-  or another subagent of that changed, nor any while a command of theirs runs in the background. The same goes for one on the list of
-  [files with untrusted content](untrusted-content.md). With `checkpoints` turned off, nobody knows what commands changed, so nothing is given after the
-  first command that is not read-only.
-- **Your rules hold.** Deny rules, masking and trust are the same as for the file at the top. A link may lead to another file in the project, and
-  not out of it.
-- **Folders of others are left out:** other Git repositories inside the project, such as submodules, and what tools install or
-  a project keeps of others: `node_modules`, `vendor`, `third_party`, `site-packages`, `Carthage` and the like.
-- **At most 64 KiB of each** and 256 KiB of all are given between two summaries.
+**Applies to:** folders that you [trust](quick-start.md#trust-the-project). Your own skills count everywhere.
 
-The files at the top keep to these rules too: a deny rule closes them, a link leads to a file in the project or is left out, and one of more than
-1 MiB is not read. The same holds for the project's settings and skills; a skill may also be a link to one of your own. A rule that only forbids
-writing leaves them all readable. All that are given from the start have 256 KiB together. What is left out is said when `stewpot run` starts.
+## Write instructions for a project
 
-External agents read such files by their own rules.
+1. Create `AGENTS.md` at the top of the project.
 
-### Rules of Claude Code and Cursor
+   ```markdown
+   Use tabs. Run `make test` before you say that something is done.
+   ```
 
-`stewpot run --import claude` and `--import cursor` also read the rules files of these harnesses, `.claude/rules/**/*.md` and `.cursor/rules/**/*.mdc`
-or `.md`. A file that names the files it is for is given when the agent first reads or changes one of them, and all said above
-counts for it too. The others are given from the start.
+2. Trust the folder, if you did not do that before.
+
+   ```sh
+   stewpot trust
+   ```
+
+3. Start a session. `stewpot run` prints a line that begins with `skipped:` for each file that it does not use, with the reason.
+
+`.stewpot/instructions.md` works in the same way. Use it for text that other programs should not read.
+
+## Write instructions for a subfolder
+
+Put an `AGENTS.md` into the subfolder. The agent gets it when it first reads or changes a file there or below. The session shows it:
+
+```text
+→ core.read web/a.css
+✓ core.read (1 lines)
+  Follows web/AGENTS.md
+```
+
+The agent gets each file once. It gets it again after a long conversation was summed up, and when you change the file.
+
+## Add a skill
+
+1. Create a folder with a file `SKILL.md`. For example `~/.stewpot/skills/release-notes/SKILL.md`:
+
+   ```markdown
+   ---
+   name: release-notes
+   description: How to write release notes for this company
+   ---
+   Write one line for each change. Begin with what the user can do now.
+   ```
+
+2. Start a new session. The agent sees the name and the description, and loads the text with the tool `core.skill` when it needs it. In manual mode you are asked, unless a
+   rule allows it.
+
+| Folder | Counts |
+| --- | --- |
+| `.stewpot/skills` in the project | In this project, once you trust it |
+| `skills` in [your settings folder](settings.md#where-the-folders-are), usually `~/.stewpot/skills` | Everywhere |
+| `skills` of a [plugin](plugins.md) | Where the plugin is on |
+
+When two skills have the same name, the first in this table counts. A skill gives no permission: scripts that it names run through the same rules as other commands. A
+`SKILL.md` can have 256 KiB, and a session can have 200 skills. To leave one out, name it in `disabled` below `[skills]`.
+
+## Use files of other tools
+
+```sh
+stewpot run --import claude
+```
+
+| `--import` | Instructions | Skills, in the project and in your home folder |
+| --- | --- | --- |
+| `agents` | `AGENTS.md` | `.agents/skills`, also in folders above, up to the top of the repository |
+| `claude` | `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules/**/*.md` | `.claude/skills` |
+| `codex` | `AGENTS.md` | `.agents/skills` |
+| `cursor` | `.cursorrules`, `.cursor/rules/**/*.md` and `.mdc` | `.cursor/skills` |
+
+- The project has to be trusted.
+- Deny rules of Claude Code count too. Allow rules of other tools never count.
+- Hooks and MCP servers wait until you approve them: [hooks](hooks.md), [MCP servers](mcp.md).
+- Stewpot writes nothing into the folders of other tools.
+
+A rules file can name the files that it is for: `paths` for Claude Code, `globs` for Cursor. The agent gets it when it first reads or changes one of them:
 
 ```markdown
 ---
@@ -36,12 +86,7 @@ paths:
 Every endpoint checks its input.
 ```
 
-- **Each is read as its own harness reads it.** Claude Code's `paths: "*.md"` is for such files in every folder, Cursor's `globs: *.md` only for those
-  at the top.
-- **A Cursor rule with only a description** is given from the start. One with neither files nor a description is left out, as Cursor gives it
-  only when somebody names it.
-- **What is left out and why** is printed when `stewpot run` starts. The protocol's `config/explain` also names the files each rule is for.
-- Rules files in subfolders, such as `web/.claude/rules`, and those in your home folder are not read.
+A Cursor rule without files and without a description is left out. Rules files in subfolders, such as `web/.claude/rules`, and those in your home folder are not read.
 
 ### Turn all imports off
 
@@ -50,6 +95,13 @@ Every endpoint checks its input.
 "import.cross_harness" = false
 ```
 
-Then nothing of another harness is used, also with `--import`: no instructions, rules, deny rules, skills, hooks or MCP servers. What would have been
-read is listed as left out, with this reason. `AGENTS.md` at the top of the project is Stewpot's own format too, and stays. A project
-cannot set this one, because deny rules go with it. An administrator can lock the feature in the file for the computer. [Plugins](plugins.md) are not imports.
+Nothing of another tool is used then, also with `--import`. `AGENTS.md` at the top stays, because Stewpot reads it itself. A project cannot set this.
+
+## Limits
+
+- Of one file with instructions, 64 KiB are given; of all together, 256 KiB. A file of more than 1 MiB is not read.
+- A file that a [deny rule](permissions.md#forbid-something) closes is not used. Nor is a link that leads out of the project.
+- Other Git repositories inside the project, and folders such as `node_modules`, `vendor` and `third_party`, are left out.
+- Stewpot does not give an agent instructions that the agent may have written: an `AGENTS.md` in a subfolder that this session or its subagents changed, or one on the list
+  of files with [untrusted content](untrusted-content.md).
+- [External agents](external-agents.md) read such files by their own rules.

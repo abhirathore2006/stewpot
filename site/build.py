@@ -39,7 +39,7 @@ PAGES = [
         ("desktop.md", "Use the desktop app"),
         ("remote.md", "Use Stewpot on another computer"),
         ("sessions.md", "Resume and manage sessions"),
-        ("instructions.md", "Give agents your instructions"),
+        ("instructions.md", "Give agents instructions and skills"),
         ("commands.md", "Make your own commands"),
         ("attachments.md", "Add pictures and PDFs"),
         ("dictation.md", "Dictate"),
