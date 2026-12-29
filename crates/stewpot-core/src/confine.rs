@@ -601,6 +601,62 @@ impl Ground {
     }
 }
 
+/// A tool that somebody made of a command, and where it runs.
+pub(crate) struct Made<'a> {
+    /// The program and what stands in its definition after it.
+    pub command: &'a [String],
+    /// The user or the administrator wrote it.
+    pub mine: bool,
+    /// The project did.
+    pub projects: bool,
+    pub cwd: &'a Path,
+}
+
+/// The files that a tool with `fs_read` can open (SBX-4): what it names there and in `fs_write`, its program with what
+/// belongs to it, and what the system has. `None`: it asks for everything that no rule closes.
+pub(crate) fn reads(env: &crate::tool::PlanEnv, decl: &stewpot_protocol::CapabilityDecl, t: &Made) -> Result<Option<Vec<PathBuf>>, String> {
+    let mut asked = vec![];
+    for s in crate::tool::scopes(&decl.fs_read, env).into_iter().chain(crate::tool::scopes(&decl.fs_write, env)) {
+        asked.push(match s {
+            policy::PathPattern::Under(p) | policy::PathPattern::Exact(p) => PathBuf::from(p),
+            // A sandbox opens folders: the one that the pattern begins in.
+            policy::PathPattern::Glob(g) => g.split('/').take_while(|part| !part.contains(['*', '?', '[', '{'])).fold(PathBuf::from("/"), |at, part| at.join(part)),
+        });
+    }
+    asked.retain(|p| p.is_absolute());
+    if asked.iter().any(|p| p.parent().is_none()) {
+        return Ok(None);
+    }
+    // Most programs fail in odd ways in a folder that they cannot read.
+    if !asked.iter().any(|p| t.cwd.starts_with(p)) {
+        return Err(format!("it starts in {}, which its fs_read does not name; name it there, or set cwd", t.cwd.display()));
+    }
+    let own: Vec<PathBuf> = t.projects.then(|| crate::paths::normalize(&env.workspace)).into_iter().collect();
+    // The agent can write in both, so a link there opens nothing that is elsewhere.
+    let ground = Ground::new(&env.home, [env.workspace.clone(), env.scratch.clone()]);
+    // Its temporary files. This is also why the list is never empty, which would open everything.
+    let mut open = BTreeSet::from([env.scratch.join("tmp")]);
+    open.extend(asked.iter().filter_map(|p| ground.real(p)));
+    if asked.iter().any(|p| env.workspace.starts_with(p)) {
+        // Of a working tree, the repository is somewhere else.
+        open.extend(crate::copies::git::place(&env.workspace).map(|(_, common)| common));
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let folders = std::env::split_paths(&path).filter(|d| d.is_absolute()).filter_map(|d| ground.real(&d));
+    open.extend(folders.filter(|d| d.exists() && !too_wide(d, &ground.home)));
+    if let Some(c) = t.command.first() {
+        open.extend(installed(c, t.mine, &path, t.cwd, &own, &ground).open);
+    }
+    if t.mine {
+        open.extend(t.command.iter().skip(1).filter_map(|a| named(a, &ground)));
+    }
+    if cfg!(target_os = "linux") {
+        // Often a link to a place that is not shown otherwise.
+        open.extend(std::fs::canonicalize("/etc/resolv.conf"));
+    }
+    Ok(Some(open.into_iter().collect()))
+}
+
 /// What a program's folder holds beside `bin`.
 const INSTALLED: &[&str] = &[
     "bin", "sbin", "lib", "lib32", "lib64", "libexec", "share", "include", "etc", "ssl", "conf", "jmods", "modules", "Frameworks", "Resources", "pyvenv.cfg",

@@ -994,18 +994,19 @@ fn a_program_that_reads_nothing_or_left_something_behind_is_ended() {
 #[test]
 fn an_end_counts_once_whoever_waits_for_the_next_start() {
     let Some(p) = Place::new("") else { return };
-    p.manifest("", "[tools.page]\nserved = true\ndescription = \"Reads a page\"\neffect = \"read_only\"\ntimeout_ms = 3000\ninput_schema = { type = \"object\", properties = { text = { type = \"string\" } } }\n");
+    p.manifest("", "[tools.page]\nserved = true\ndescription = \"Reads a page\"\neffect = \"read_only\"\ntimeout_ms = 3800\ninput_schema = { type = \"object\", properties = { text = { type = \"string\" } } }\n");
     let page = |text: &str| ("plugin.acme.page", json!({"text": text}));
     p.calls(&[page("quit"), page("quit"), page("quit"), page("soup"), page("soup"), page("soup")]);
     p.install();
     let mut c = p.serve();
     let id = c.session(&p, plugins());
     for _ in 0..3 {
-        assert!(output(&c.turn(&id, "go")).contains("out of soup"));
+        let said = output(&c.turn(&id, "go"));
+        assert!(said.contains("out of soup"), "{said}");
     }
-    // It is started again after 4 seconds, and a call has 3.
+    // It is started again after 1, 2 and then 4 seconds, and a call has 3.8. So a slow computer has time to start it before.
     let said = output(&c.turn(&id, "go"));
-    assert!(said.contains("did not answer in 3 s"), "{said}");
+    assert!(said.contains("did not answer in 3"), "{said}");
     assert!(output(&c.turn(&id, "go")).contains("Report on soup"));
 }
 

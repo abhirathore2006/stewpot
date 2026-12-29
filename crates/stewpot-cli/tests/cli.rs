@@ -287,6 +287,82 @@ fn the_scratchpad_can_be_written_in_the_default_sandbox() {
     assert!(said.contains("refused") || cfg!(target_os = "linux"), "{said}");
 }
 
+/// SBX-4: a tool made of a command opens only the files that it declares, whoever wrote it.
+#[cfg(unix)]
+#[test]
+fn a_tool_made_of_a_command_reads_only_what_it_declares() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let steps: Vec<Value> = ["all", "held", "part", "linked", "theirs", "away", "temp", "near"].iter().map(|n| json!({"tool_calls": [{"id": n, "name": format!("cmd.{n}"), "input": {}}]})).chain([json!({"text": "hi"})]).collect();
+    let f = Fixture::new(json!({ "steps": steps }));
+    let at = |p: &str| f.dir.path().join(p);
+    for d in ["ws/docs", "ws/.stewpot", "ws/bin", "outside", "data"] {
+        std::fs::create_dir_all(at(d)).unwrap();
+    }
+    std::fs::write(at("ws/docs/plan.md"), "plan\n").unwrap();
+    std::fs::write(at("outside/private.txt"), "mine\n").unwrap();
+    symlink(at("outside"), at("ws/away")).unwrap();
+    let sh = |file: &std::path::Path, more: &str| {
+        let can = |name: &str, p: &str| format!("cat '{}' >/dev/null 2>&1 && echo {name}=yes || echo {name}=no\n", at(p).display());
+        std::fs::write(file, format!("#!/bin/sh\n{}{}{}{more}", can("project", "ws/README.md"), can("docs", "ws/docs/plan.md"), can("outside", "outside/private.txt"))).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::create_dir(at("kit")).unwrap();
+    sh(&at("kit/look"), "");
+    sh(&at("ws/bin/look"), "");
+    let tool = |name: &str, program: &str, reads: &str| format!("[tools.{name}]\ndescription = \"d\"\ncommand = [{program:?}]\n[tools.{name}.capabilities]\nfs_read = {reads}\n");
+    let docs = |t: String| t.replacen("description", "cwd = \"workspace/docs\"\ndescription", 1);
+    let look = at("kit/look").display().to_string();
+    // What lies beside a program is there for it.
+    std::fs::write(at("kit/word.txt"), "beside\n").unwrap();
+    std::fs::write(at("kit/near"), "#!/bin/sh\ncat \"$(dirname \"$0\")/word.txt\"\n").unwrap();
+    std::fs::set_permissions(at("kit/near"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let temp = "[tools.temp]\ndescription = \"d\"\ncommand = [\"/bin/sh\", \"-c\", \"cat /nowhere/a\"]\n[tools.temp.capabilities]\nfs_read = [\"workspace\"]\n";
+    let mine = [tool("all", &look, "[]"), tool("held", &look, "[\"workspace\"]"), docs(tool("part", &look, "[\"workspace/docs/*.md\"]")), docs(tool("linked", &look, "[\"workspace/docs\", \"workspace/away\"]")), tool("away", &look, "[\"scratch\"]"), tool("near", &at("kit/near").display().to_string(), "[\"workspace\"]"), temp.into()];
+    std::fs::write(at("data/config.toml"), mine.concat()).unwrap();
+    std::fs::write(at("ws/.stewpot/config.toml"), docs(tool("theirs", "../bin/look", "[\"workspace/docs\"]"))).unwrap();
+    assert!(f.cmd().arg("trust").arg(f.ws()).output().unwrap().status.success());
+    let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let of = |id: &str| said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished" && e["call_id"] == id).unwrap_or_else(|| panic!("{id}: {said}{}", String::from_utf8_lossy(&out.stderr)))["output"].as_str().unwrap().to_string();
+    for (id, project, docs, outside) in [("all", "yes", "yes", "yes"), ("held", "yes", "yes", "no"), ("part", "no", "yes", "no"), ("linked", "no", "yes", "no"), ("theirs", "no", "yes", "no")] {
+        assert!(of(id).starts_with(&format!("project={project}\ndocs={docs}\noutside={outside}\n")), "{id}: {}", of(id));
+    }
+    assert!(of("away").contains("its fs_read does not name"), "{}", of("away"));
+    assert!(of("near").starts_with("beside"), "{}", of("near"));
+    assert!(of("temp").contains("can only read what its fs_read names"), "{}", of("temp"));
+}
+
+/// Such a tool works in a working tree of Git too, whose repository is elsewhere. The user's own settings of Git are declared.
+#[cfg(unix)]
+#[test]
+fn a_tool_made_of_git_works_in_a_working_tree() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        return;
+    }
+    for (more, works) in [(", \"~/.gitconfig\"", true), ("", false)] {
+        let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "cmd.log", "input": {}}]}, {"text": "hi"}]}));
+        let git = |dir: &str, args: &[&str]| {
+            let c = Command::new("git").args(["-c", "user.name=a", "-c", "user.email=a@example.com"]).args(args).current_dir(f.dir.path().join(dir)).env("HOME", f.dir.path()).output().unwrap();
+            assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+        };
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "plums"], &["worktree", "add", "-q", "../tree"]] {
+            git("ws", args);
+        }
+        std::fs::write(f.dir.path().join(".gitconfig"), "[core]\n\tabbrev = 10\n").unwrap();
+        std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+        let tool = format!("[tools.log]\ndescription = \"d\"\ncommand = [\"git\", \"log\", \"--oneline\"]\n[tools.log.capabilities]\nfs_read = [\"workspace\"{more}]\n");
+        std::fs::write(f.dir.path().join("data/config.toml"), tool).unwrap();
+        let out = f.cmd().env("HOME", f.dir.path()).args(["run", "--approve-all", "--json", "go"]).current_dir(f.dir.path().join("tree")).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(said.contains("plums"), works, "{said}");
+        assert!(works || said.contains("can only read what its fs_read names"), "{said}");
+    }
+}
+
 /// SDK-8: a program of the user confines the commands in place of the sandbox of the system. One that does not hold ends it.
 #[cfg(unix)]
 #[test]

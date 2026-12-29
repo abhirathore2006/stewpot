@@ -16,7 +16,7 @@ code and its tests on 27 December 2026.
 | [SDKs](#sdks) | 18 | 0 | 2 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
-| [Sandbox and security](#sandbox-and-security) | 13 | 0 | 3 | 0 |
+| [Sandbox and security](#sandbox-and-security) | 14 | 0 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 32 | 0 | 1 | 0 |
 | [MCP](#mcp) | 32 | 0 | 0 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 6 | 0 | 0 | 0 |
-| **All 527** | **494** | **2** | **26** | **5** |
+| **All 527** | **495** | **2** | **25** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -237,7 +237,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-1 | Partial | None, OS-native, [containers](sandbox.md): `sandbox-container::a_command_gets_a_container_with_its_places`, `cli::a_container_that_does_not_hold_is_not_used`, `real-container::a_real_container_confines_commands`, microVMs with Kata as the runtime of the container, and a program of the user. None on other computers, which is out of the plan |
 | SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
-| SBX-4 | Partial | What it may write and which hosts it reaches: `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox`. What it may read is not narrowed: the program of a tool that declares only the workspace can read everything that no deny rule closes. Tools of plugins that name what they use are held to it: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else` |
+| SBX-4 | Built | What it may write and which hosts it reaches: `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox`. What it may read: `cli::a_tool_made_of_a_command_reads_only_what_it_declares`, `cli::a_tool_made_of_git_works_in_a_working_tree`; one that names nothing reads what the agent's commands can. Tools of plugins that name what they use: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else` |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
 | SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |

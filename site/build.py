@@ -52,6 +52,7 @@ PAGES = [
         ("mcp.md", "MCP servers", "docs/mcp.md"),
         ("external-agents.md", "External agents", "docs/external-agents.md"),
         ("mcp-server.md", "Stewpot as an MCP server", "docs/mcp-server.md"),
+        ("command-tools.md", "Tools made of a command", "docs/command-tools.md"),
         ("hooks-and-plugins.md", "Hooks and plugins", "docs/hooks-and-plugins.md"),
         ("extensions.md", "Extending Stewpot: the design", "docs/extensions.md"),
         ("credentials.md", "Credentials", "docs/credentials.md"),
