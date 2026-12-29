@@ -68,7 +68,7 @@ and `docker`, the page about it was among the first four results. The lists of h
 | Start screen, asking before a change, `y`, the summary line, `/quit` | By hand in a terminal | As written |
 | `review`, `rewind` with preview, `resume last "…"` | Ran | As written |
 | `trust`, `--list`, `--remove` | Ran | As written |
-| `trust` with a relative path | Ran: a name such as `sub` and `./sub` are right. `.` trusted every folder in the program that was run. The page describes the repaired behaviour | **To be run again** with the repaired program |
+| `trust` with a relative path | Ran: `sub` and `./sub` are right, and `.` trusted every folder in the program that was run. For the repair, read `cli::trust_is_given_to_the_folder_that_is_meant` of 5d57f74, **not run** | As written, with the repair |
 | Exit codes and behaviour without a terminal | Ran; read `exit_for` in `run.rs` | As written |
 
 ## permissions.md and auto-mode.md
@@ -80,7 +80,7 @@ and `docker`, the page about it was among the first four results. The lists of h
 | A deny rule for `.env` holds for the file tool, `cat .e*` and `cat $(echo .env)` | Ran the three calls | All refused |
 | Writing outside the project is refused | Ran | `write outside declared scope` |
 | `[sandbox] write` | Read `Session::capabilities` in `session.rs` and `cli::a_command_writes_where_the_user_opened_a_folder`, which are newer than the program that was run. That one refused a write that the command line shows | As written. **Not run** with the new program |
-| `[sandbox] write` takes folders only, counts for checks, and not for `[tools.NAME]` | **Not checked here.** Taken from the description of a change whose code was not on this branch yet | |
+| `[sandbox] write` takes folders only, counts for checks, and not for `[tools.NAME]` | Read `cli::what_the_user_opened_is_for_commands_and_checks` and the code of that change, 5d57f74. **Not run**: it is newer than the program that was run | As written |
 | 44 cases of `reviewer-test`, when it fails; pause after three refusals | Read `reviewer.rs`, `agent.rs` | As written |
 | How well a real model reviews | **Not tried**, needs a paid model | |
 
