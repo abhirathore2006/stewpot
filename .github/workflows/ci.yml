@@ -58,6 +58,30 @@ jobs:
           sudo apparmor_parser -r docker/apparmor-stewpot
           scripts/container-test.sh docker/compose.apparmor.yaml
 
+  # Commands in containers of their own: with Docker, rootless Podman, and the kernel of gVisor.
+  containers:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: docker.io/library/debian:stable-slim
+      GVISOR: https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: docker pull -q "$IMAGE" && podman pull -q "$IMAGE"
+      - run: STEWPOT_TEST_CONTAINER="docker $IMAGE" cargo test -p stewpot-sandbox --locked --test container
+      - run: STEWPOT_TEST_CONTAINER="podman $IMAGE" cargo test -p stewpot-sandbox --locked --test container
+      - name: With gVisor
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --remote-name-all "$GVISOR/gvisor.tar.zstd" "$GVISOR/gvisor.tar.zstd.sha512"
+          sha512sum -c gvisor.tar.zstd.sha512
+          sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+          sudo runsc install
+          sudo systemctl restart docker
+          cd "$GITHUB_WORKSPACE"
+          STEWPOT_TEST_CONTAINER="docker $IMAGE runsc" cargo test -p stewpot-sandbox --locked --test container
+
   # State in Postgres and in object storage, against real servers: also killed while they are
   # written to, over bad lines, and moved there and back. Both ends of the versions that work.
   storage:

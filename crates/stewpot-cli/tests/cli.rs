@@ -322,6 +322,41 @@ fn a_program_of_the_user_can_be_the_sandbox() {
     assert!(!ok && said.contains("/usr/bin/true is not used, because"), "{said}");
 }
 
+/// SBX-1: a container is chosen like that program, and one that does not hold ends it. Real ones are in the tests of the sandbox.
+#[cfg(unix)]
+#[test]
+fn a_container_that_does_not_hold_is_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(json!({"steps": [{"text": "hi"}]}));
+    let client = f.dir.path().join("client");
+    // It says yes to everything, and runs the command where it is, or not at all.
+    let write = |run: &str| {
+        std::fs::write(&client, format!("#!/bin/sh\nfor a in \"$@\"; do case $a in --workdir=*) cd \"${{a#*=}}\";; esac; done\n[ \"$1\" = run ] || exit 0\necho \"$*\" >> \"$(dirname \"$0\")/runs\"\nwhile [ \"$1\" != box:1 ] && [ \"$1\" != other:2 ]; do shift; done; shift\n{run}\n")).unwrap();
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let run = |options: &[&str]| {
+        let out = f.cmd().args(options).args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let config = |more: &str| {
+        std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+        std::fs::write(f.dir.path().join("data/config.toml"), format!("[sandbox]\n{more}[sandbox.container]\nimage = \"box:1\"\nprogram = {:?}\nruntime = \"runsc\"\n", client.display().to_string())).unwrap();
+    };
+    config("");
+    write("exec \"$@\"");
+    let (ok, said) = run(&[]);
+    assert!(!ok && said.contains("containers of box:1 are not used as the sandbox, because a command in it can"), "{said}");
+    write("exit 0");
+    assert!(run(&[]).1.contains("did not write to a folder that it may write to"));
+    // The option names another image, and how containers are run stays.
+    let (ok, said) = run(&["--sandbox-container", "other:2"]);
+    assert!(!ok && said.contains("containers of other:2 are not used"), "{said}");
+    let runs = std::fs::read_to_string(f.dir.path().join("runs")).unwrap();
+    assert!(runs.split("run --rm").last().unwrap().contains("--runtime=runsc"), "{runs}");
+    config("program = \"/usr/bin/true\"\n");
+    assert!(run(&[]).1.contains("name only one of the two"));
+}
+
 /// SCR-8: in the sandbox a shared scratchpad is open to a command that has the name of its folder, and closed to others.
 #[cfg(unix)]
 #[test]

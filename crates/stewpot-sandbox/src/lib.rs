@@ -3,6 +3,7 @@
 //! - [`SeatbeltSandbox`] (`seatbelt`): macOS, through `/usr/bin/sandbox-exec`.
 //! - [`BubblewrapSandbox`] (`bubblewrap`): Linux, through `bwrap`.
 //! - [`ProgramSandbox`] (`program`): a program of the user or the administrator.
+//! - [`ContainerSandbox`] (`container`): a container of Docker or Podman for each command.
 //! - [`HostFilterProxy`]: the egress filter that enforces `NetworkAccess::Hosts`.
 //! - [`detect`] picks the best backend for this machine and [`availability_report`] says
 //!   what is and is not available.
@@ -12,13 +13,13 @@
 //! variables) and enforces the time, CPU and output limits (SBX-6).
 //!
 //! Out of scope for this crate: there is no Windows backend yet (SBX-2 leaves it open; the
-//! gap is reported by [`availability_report`], per P-10), and the container, microVM and
-//! remote backends of SBX-1 are not implemented here. They plug in through the same
-//! `stewpot_core::sandbox::Sandbox` trait.
+//! gap is reported by [`availability_report`], per P-10), and none that runs commands on another
+//! computer. More plug in through the same `stewpot_core::sandbox::Sandbox` trait.
 
 #![warn(missing_docs)]
 
 mod bubblewrap;
+mod container;
 mod intercept;
 #[cfg(target_os = "linux")]
 mod netns;
@@ -35,6 +36,7 @@ use std::sync::Arc;
 use stewpot_core::sandbox::{NoSandbox, Sandbox};
 
 pub use bubblewrap::{find_bwrap, BubblewrapSandbox};
+pub use container::{Container, ContainerSandbox};
 pub use paths::canonicalize_lossy;
 pub use program::ProgramSandbox;
 #[cfg(fuzzing)]
@@ -140,7 +142,7 @@ pub fn availability_report() -> String {
     } else {
         lines.push("  windows: no backend exists yet (not relevant on this OS)".into());
     }
-    lines.push("  container, microVM, remote: not implemented".into());
+    lines.push("  container: with an image that you name (see docs/sandbox.md)\n  remote: not implemented".into());
     if cfg!(target_os = "linux") && bubblewrap::find_program("nsenter").is_none() {
         lines.push("  note: `nsenter` (util-linux) is missing, so commands limited to certain hosts cannot run".into());
     }

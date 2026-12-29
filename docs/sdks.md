@@ -86,7 +86,7 @@ session.register_tool(price).await?;
 
 A program can confine what agents run, in place of the sandbox of the system: `sandboxProgram` of `Stewpot.spawn` (`sandbox_program` in Python and Rust).
 Stewpot starts it once for each command, and `sandboxRequest()` (`sandbox_request`) tells it what to run and what that may touch.
-[More about it](sandbox.md).
+[More about it](sandbox.md). With `sandboxContainer` (`sandbox_container`) each command gets [a container](sandbox.md#a-container-for-each-command) of that image instead.
 
 ## Models, memory and a reviewer of yours
 

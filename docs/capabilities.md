@@ -51,9 +51,9 @@ code and its tests on 27 December 2026.
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
-| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
+| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 5 | 0 | 1 | 0 |
-| **All 527** | **472** | **16** | **33** | **6** |
+| **All 527** | **473** | **16** | **33** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -234,7 +234,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| SBX-1 | Partial | None, OS-native and [a program of the user](sandbox.md), which can use a container. None of its own for containers, microVMs or other computers |
+| SBX-1 | Partial | None, OS-native, [containers](sandbox.md): `sandbox-container::a_command_gets_a_container_with_its_places`, `cli::a_container_that_does_not_hold_is_not_used`, `real-container::a_real_container_confines_commands`, microVMs with Kata as the runtime of the container, and a program of the user. None on other computers, which is out of the plan |
 | SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
 | SBX-4 | Built, not tested | Tests cover that a project's tool cannot declare more (`ecosystem::project_tools_cannot_widen_the_sandbox`), not the profile itself |
@@ -905,7 +905,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-48 | Missing |  |
 | CLD-28 | Missing |  |
 | CLD-6 | Built | `copies::a_project_goes_back_to_a_snapshot`, `copies::a_snapshot_keeps_to_the_rules`, `copies::a_snapshot_leaves_alone_what_it_does_not_know`, `copies::a_snapshot_waits_for_sessions_and_keeps_marks`, `cli::a_folder_goes_back_to_a_snapshot_from_the_command_line`. Not Git's data |
-| CLD-23 | Missing |  |
+| CLD-23 | Built | gVisor and Kata as the runtime of [a container for each command](sandbox.md): `real-container::a_real_container_confines_commands` in CI, with gVisor. Kata is not tried |
 | CLD-16 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. The audit log goes as logs: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content` |
 | CLD-24 | Built | `credentials::an_agent_gets_and_loses_credentials_of_its_own`. Description, instructions and credentials; not its model, rules and limits |
 | CLD-25 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::missed_runs_fire_once_after_a_restart`. No session has run that long |
@@ -1050,6 +1050,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | mcp-questions | [crates/stewpot-mcp/src/questions.rs](../crates/stewpot-mcp/src/questions.rs) |
 | mcp-fair | [crates/stewpot-mcp/src/fair.rs](../crates/stewpot-mcp/src/fair.rs) |
 | mcp-tools | [crates/stewpot-mcp/src/tools.rs](../crates/stewpot-mcp/src/tools.rs) |
+| sandbox-container | [crates/stewpot-sandbox/src/container.rs](../crates/stewpot-sandbox/src/container.rs) |
+| real-container | [crates/stewpot-sandbox/tests/container.rs](../crates/stewpot-sandbox/tests/container.rs) |
 | sandbox-program | [crates/stewpot-sandbox/tests/program.rs](../crates/stewpot-sandbox/tests/program.rs) |
 | bubblewrap | [crates/stewpot-sandbox/tests/bubblewrap_linux.rs](../crates/stewpot-sandbox/tests/bubblewrap_linux.rs) |
 | denied | [crates/stewpot-sandbox/tests/denied.rs](../crates/stewpot-sandbox/tests/denied.rs) |
