@@ -587,7 +587,7 @@ fn ask_hub(rt: &Runtime, m: &crate::session::SessionMeta, id: &SessionId) -> Res
 fn place<'r>(rt: &'r Runtime, m: &crate::session::SessionMeta) -> Result<(Repo<'r>, Outside<'r>, Arc<Masker>), RpcError> {
     let rules = match rt.live(&m.session_id) {
         Some(s) => lock(&s.live).deny_rules.clone(),
-        None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(failed)?,
+        None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &crate::session::flags_asked(&m.params), &m.params.deny).map_err(failed)?,
     };
     let repo = Repo::open(rt, &crate::checkpoint::folder(m), rules, To::Read).map_err(pushing)?;
     let outside = Outside::new(rt, &repo, For::Push)?;

@@ -25,6 +25,9 @@ seen, `run` waits for the same turn, and questions to your functions are answere
 [idempotency key](repeating-calls.md) gets one, so it happens once. One that is not safe to repeat, such as
 `client.notifications.test`, fails with "may or may not have happened" when its answer was lost.
 
+The result of `initialize` says which methods this client can call. Those of a [feature](../README.md) that is off are not among
+them, and calling one fails with `method_not_found`. The reference says which these are.
+
 ## What a session starts with
 
 Nothing that you do not name: no settings of the user or the project, no MCP servers, hooks, plugins, skills or memory. Name them in

@@ -198,7 +198,7 @@ fn changes(rt: &Runtime, m: &SessionMeta, wanted: &dyn Fn(&str) -> bool) -> io::
     } else {
         let rules = match rt.live(&m.session_id) {
             Some(s) => lock(&s.live).deny_rules.clone(),
-            None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &m.params.deny).map_err(io::Error::other)?,
+            None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &crate::session::flags_asked(&m.params), &m.params.deny).map_err(io::Error::other)?,
         };
         let closed = |p: &str| rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.closes(p)));
         let (began, left_out) = crate::checkpoint::began(rt, m)?;

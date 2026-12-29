@@ -633,13 +633,13 @@ impl Mcp<'_> {
         self.client.ask("mcp/list", json!({})).await
     }
 
-    /// The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+    /// The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on.
     /// `mcp/page`, needs the `read_events` scope.
     pub async fn page(&self, params: p::McpPageParams) -> Result<p::McpPageResult, Error> {
         self.client.ask("mcp/page", serde_json::to_value(params)?).await
     }
 
-    /// A page of an MCP server calls a tool of that server, under the policy of the session.
+    /// A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on.
     /// `mcp/page_call`, needs the `send_turns` scope.
     pub async fn page_call(&self, params: p::McpPageCallParams) -> Result<p::McpPageCallResult, Error> {
         self.client.ask("mcp/page_call", serde_json::to_value(params)?).await
@@ -654,13 +654,13 @@ pub struct SessionMcp<'a> {
 }
 
 impl SessionMcp<'_> {
-    /// The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+    /// The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on.
     /// `mcp/page`, needs the `read_events` scope.
     pub async fn page(&self, call_id: impl Into<String>) -> Result<p::McpPageResult, Error> {
         self.client.ask("mcp/page", json!({"session_id": self.id, "call_id": Into::<String>::into(call_id)})).await
     }
 
-    /// A page of an MCP server calls a tool of that server, under the policy of the session.
+    /// A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on.
     /// `mcp/page_call`, needs the `send_turns` scope.
     pub async fn page_call(&self, params: args::McpPageCall) -> Result<p::McpPageCallResult, Error> {
         self.client.ask("mcp/page_call", with_session(self.id, &params)?).await
@@ -985,7 +985,7 @@ pub struct Schedules<'a> {
 }
 
 impl Schedules<'_> {
-    /// Have a prompt run at times.
+    /// Have a prompt run at times. Only while the feature `schedules` is on.
     /// `schedule/create`, needs the `manage_schedules` scope.
     pub async fn create(&self, params: p::ScheduleSpec) -> Result<p::ScheduleInfo, Error> {
         self.client.ask("schedule/create", serde_json::to_value(params)?).await
@@ -1009,25 +1009,25 @@ impl Schedules<'_> {
         self.client.ask("schedule/pause", json!({"name": Into::<String>::into(name)})).await
     }
 
-    /// The next times of a rule such as `cron:0 7 * * *`. Keeps nothing.
+    /// The next times of a rule such as `cron:0 7 * * *`. Keeps nothing. Only while the feature `schedules` is on.
     /// `schedule/preview`, needs the `read_events` scope.
     pub async fn preview(&self, params: p::SchedulePreviewParams) -> Result<p::SchedulePreviewResult, Error> {
         self.client.ask("schedule/preview", serde_json::to_value(params)?).await
     }
 
-    /// Have it run again.
+    /// Have it run again. Only while the feature `schedules` is on.
     /// `schedule/resume`, needs the `manage_schedules` scope.
     pub async fn resume(&self, name: impl Into<String>) -> Result<p::ScheduleInfo, Error> {
         self.client.ask("schedule/resume", json!({"name": Into::<String>::into(name)})).await
     }
 
-    /// Run it now, besides its times.
+    /// Run it now, besides its times. Only while the feature `schedules` is on.
     /// `schedule/run`, needs the `manage_schedules` scope.
     pub async fn run(&self, name: impl Into<String>) -> Result<p::SessionInfo, Error> {
         self.client.ask("schedule/run", json!({"name": Into::<String>::into(name)})).await
     }
 
-    /// Replace a schedule.
+    /// Replace a schedule. Only while the feature `schedules` is on.
     /// `schedule/update`, needs the `manage_schedules` scope.
     pub async fn update(&self, params: p::ScheduleSpec) -> Result<p::ScheduleInfo, Error> {
         self.client.ask("schedule/update", serde_json::to_value(params)?).await

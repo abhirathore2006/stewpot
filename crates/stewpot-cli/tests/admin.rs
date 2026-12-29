@@ -984,3 +984,64 @@ fn features_are_set_by_the_environment_and_told_at_the_start() {
     let o = c.cmd().env("STEWPOT_FLAGS", "skils=off").args(["config", "show"]).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("there is no feature"));
 }
+
+/// FLG-7: a session goes on with the flags it was recorded with, whatever the settings say by then. What the administrator locked holds for it too.
+#[test]
+fn a_resumed_session_keeps_its_flags_except_for_locked_ones() {
+    let c = Computer::new("");
+    c.user("[flags]\n\"tools.code_mode\" = true\ntimers = false\n");
+    let mut a = Client::new(&c);
+    let ask = json!({"workspace": c.at("ws"), "acknowledge_no_sandbox": true, "config_sources": [{"kind": "user"}]});
+    let id = a.call("session/create", ask.clone()).unwrap()["session_id"].clone();
+    // Whether code mode, timers and skills are on, with the tools of the first two.
+    let mut has = |id: &Value| {
+        let events = a.call("events/read", json!({"session_id": id})).unwrap()["events"].clone();
+        let start = events.as_array().unwrap().iter().rev().find(|e| e["type"] == "session.started").unwrap().clone();
+        let on = |f: &str| start["flags"].as_array().unwrap().iter().any(|x| x["name"] == f && x["enabled"] == true);
+        let tool = |t: &str| start["tools"].as_array().unwrap().iter().any(|x| x["name"] == t);
+        assert_eq!((tool("core.code"), tool("core.timer")), (on("tools.code_mode"), on("timers")), "{start}");
+        a.call("session/close", json!({"session_id": id})).unwrap();
+        [on("tools.code_mode"), on("timers"), on("skills")]
+    };
+    assert_eq!(has(&id), [true, false, true]);
+    c.user("[flags]\n\"tools.code_mode\" = false\ntimers = true\nskills = false\n");
+    let mut b = Client::new(&c);
+    b.call("session/resume", json!({"session_id": id})).unwrap();
+    b.call("session/close", json!({"session_id": id})).unwrap();
+    assert_eq!(has(&id), [true, false, true], "as it was");
+    let new = b.call("session/create", ask).unwrap()["session_id"].clone();
+    b.call("session/close", json!({"session_id": new})).unwrap();
+    assert_eq!(has(&new), [false, true, false], "a new one has the settings of now");
+    c.admin("[flags]\ntimers = true\n[admin]\nlocked = [\"flags.tools.code_mode\", \"flags.timers\"]\n");
+    b.call("session/resume", json!({"session_id": id})).unwrap();
+    b.call("session/close", json!({"session_id": id})).unwrap();
+    assert_eq!(has(&id), [false, true, true], "locked ones are as the administrator has them");
+    c.admin("");
+    b.call("session/resume", json!({"session_id": id})).unwrap();
+    b.call("session/close", json!({"session_id": id})).unwrap();
+    assert_eq!(has(&id), [true, false, true], "and as they were once the lock is gone");
+}
+
+/// FLG-10: timers that the administrator turned off do not wake a session that has some. They wait until timers are on again.
+#[test]
+fn timers_that_are_off_wake_nobody() {
+    let c = Computer::new("");
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "", "tool_calls": [{"name": "core.timer", "input": {"delay_seconds": 1, "note": "tea"}}]}, {"text": "pong"}]}).to_string()).unwrap();
+    let mut a = Client::new(&c);
+    let rule = json!([{"id": "t", "match": "tool", "tool": "core.timer"}]);
+    let id = a.call("session/create", json!({"workspace": c.at("ws"), "acknowledge_no_sandbox": true, "allow": rule})).unwrap()["session_id"].clone();
+    let mut events = |method: &str| {
+        a.call(method, json!({"session_id": id, "text": "go"})).unwrap();
+        // Long enough for the timer.
+        std::thread::sleep(std::time::Duration::from_millis(if method == "turn/send" { 500 } else { 1500 }));
+        let all = a.call("events/read", json!({"session_id": id})).unwrap()["events"].clone();
+        a.call("session/close", json!({"session_id": id})).unwrap();
+        let count = |t: &str| all.as_array().unwrap().iter().filter(|e| e["type"] == t).count();
+        (count("timer.set"), count("timer.fired"))
+    };
+    assert_eq!(events("turn/send"), (1, 0));
+    c.admin("[flags]\ntimers = false\n[admin]\nlocked = [\"flags.timers\"]\n");
+    assert_eq!(events("session/resume"), (1, 0));
+    c.admin("");
+    assert_eq!(events("session/resume"), (1, 1));
+}

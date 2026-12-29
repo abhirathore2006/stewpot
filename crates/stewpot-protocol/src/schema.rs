@@ -36,6 +36,7 @@ pub fn document() -> serde_json::Value {
         "notifications": { "event": { "params": notification }, "program.asked": { "params": asked }, "program.dropped": { "params": dropped } },
         "event": event,
         "eventTypes": KNOWN_EVENT_TYPES,
+        "eventFlags": KNOWN_EVENT_TYPES.iter().filter_map(|e| Some((e.to_string(), crate::flags::of_event(e)?.into()))).collect::<serde_json::Map<_, _>>(),
         "jsonrpc": { "request": request, "response": response },
         "errorCode": error_code,
         "hooks": hooks,
@@ -54,5 +55,8 @@ mod tests {
             assert!(d["methods"].get(m.name).is_some(), "missing {}", m.name);
         }
         assert!(d["$defs"].get("EventKind").is_some() || d["$defs"].get("Event").is_some());
+        // What belongs to a flag says so (FLG-8).
+        assert_eq!((&d["methods"]["schedule/create"]["flag"], &d["methods"]["schedule/list"]["flag"]), (&"schedules".into(), &serde_json::Value::Null));
+        assert_eq!((&d["eventFlags"]["timer.fired"], d["eventFlags"].get("turn.started")), (&"timers".into(), None));
     }
 }

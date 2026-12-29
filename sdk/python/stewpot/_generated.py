@@ -2483,7 +2483,7 @@ class EventHookRequested(EventBase, _EventHookRequestedOptional):
 
 
 class EventSkillLoaded(EventBase):
-    """A skill body was loaded (SKL-2)."""
+    """A skill body was loaded (SKL-2). Only while the feature `skills` is on."""
 
     type: Literal["skill.loaded"]
 
@@ -2498,7 +2498,7 @@ class EventSkillLoaded(EventBase):
 
 
 class EventContextCompacted(EventBase):
-    """The context was compacted (CTX-2)."""
+    """The context was compacted (CTX-2). Only while the feature `context.compaction` is on."""
 
     type: Literal["context.compacted"]
 
@@ -2538,7 +2538,7 @@ class _EventCheckpointCreatedOptional(TypedDict, total=False):
 class EventCheckpointCreated(EventBase, _EventCheckpointCreatedOptional):
     """The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
     that names its files this comes before the change; for a command, a hook or a server's tool
-    it comes after, with what turned out to have changed.
+    it comes after, with what turned out to have changed. Only while the feature `checkpoints` is on.
     """
 
     type: Literal["checkpoint.created"]
@@ -2934,7 +2934,7 @@ class EventMessageReceived(EventBase, _EventMessageReceivedRequired):
 
 
 class EventSubagentStarted(EventBase):
-    """A subagent started."""
+    """A subagent started. Only while the feature `subagents` is on."""
 
     type: Literal["subagent.started"]
 
@@ -2964,7 +2964,7 @@ class EventSubagentFinished(EventBase):
 
 
 class EventTimerFired(EventBase):
-    """A timer fired (TMR-5)."""
+    """A timer fired (TMR-5). Only while the feature `timers` is on."""
 
     type: Literal["timer.fired"]
 
@@ -2976,7 +2976,7 @@ class EventTimerFired(EventBase):
 
 
 class EventTimerSet(EventBase):
-    """A timer was set."""
+    """A timer was set. Only while the feature `timers` is on."""
 
     type: Literal["timer.set"]
 

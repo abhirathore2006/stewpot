@@ -82,6 +82,7 @@ macro_rules! methods {
                     "scope": $scope.map(|s: Scope| s.as_str()),
                     "keyed": KEYED.contains(&$name),
                     "about": crate::about::about($name),
+                    "flag": crate::flags::of_method($name),
                 }));
             )*
             out

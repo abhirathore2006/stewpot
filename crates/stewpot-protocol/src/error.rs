@@ -128,6 +128,10 @@ impl RpcError {
     pub fn internal(why: impl Into<String>) -> Self {
         Self::new(ErrorCode::Internal, why)
     }
+    /// A method whose feature is off (FLG-8).
+    pub fn feature_off(method: &str, flag: &str) -> Self {
+        Self::new(ErrorCode::MethodNotFound, format!("{method} is not there, because the feature {flag} is off"))
+    }
     /// State conflict.
     pub fn conflict(why: impl Into<String>) -> Self {
         Self::new(ErrorCode::Conflict, why)

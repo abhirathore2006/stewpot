@@ -92,7 +92,7 @@ The **audit log** is sent only if asked for. Each record is an event of the sess
 `policy.decided`, `approval.requested` and `resolved`, `mode.changed`, `config.loaded` and `changed`, `credential.used`,
 `network.refused`, `context.untrusted`, `sensitive.found`, and `guardrail.checked` when a guardrail found something. It has the
 tool, the rule or guardrail and what it decided, the mode, the client that asked, and `stewpot.event.seq`, its number in the log,
-where the rest is. In a session of an [external agent](external-agents.md), each record names it as `stewpot.external.agent`; how it was
+where the rest is. `stewpot.session.started` also has the features of Stewpot that are on, as `stewpot.flags`. In a session of an [external agent](external-agents.md), each record names it as `stewpot.external.agent`; how it was
 started, what it says and what it asks for are content. Refusals, a session without a sandbox and dangerous mode have the
 severity `WARN`. Reasons, hosts, folders and the names of what was loaded are content. When an [MCP server](mcp.md#when-a-server-ends)
 ends or is back, `config.loaded` has `stewpot.mcp.server` and `stewpot.mcp.state`; why it ended is content.

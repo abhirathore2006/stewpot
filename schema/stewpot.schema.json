@@ -15886,6 +15886,14 @@
   "event": {
     "$ref": "#/$defs/Event"
   },
+  "eventFlags": {
+    "checkpoint.created": "checkpoints",
+    "context.compacted": "context.compaction",
+    "skill.loaded": "skills",
+    "subagent.started": "subagents",
+    "timer.fired": "timers",
+    "timer.set": "timers"
+  },
   "eventTypes": [
     "session.started",
     "turn.started",
@@ -16159,6 +16167,7 @@
   "methods": {
     "agent/create": {
       "about": "Make a named agent that keeps working.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/AgentSpec"
@@ -16170,6 +16179,7 @@
     },
     "agent/delete": {
       "about": "Delete a named agent.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/AgentRef"
@@ -16181,6 +16191,7 @@
     },
     "agent/get": {
       "about": "One named agent.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentRef"
@@ -16192,6 +16203,7 @@
     },
     "agent/list": {
       "about": "All named agents, with their state and use.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16203,6 +16215,7 @@
     },
     "agent/pause": {
       "about": "Let an agent rest after its current step.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentStateParams"
@@ -16214,6 +16227,7 @@
     },
     "agent/pause_all": {
       "about": "Pause every agent at once.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16225,6 +16239,7 @@
     },
     "agent/resume": {
       "about": "Let it go on.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentStateParams"
@@ -16236,6 +16251,7 @@
     },
     "agent/set_lead": {
       "about": "Choose who may answer the approval requests of an agent, or nobody.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentSetLeadParams"
@@ -16247,6 +16263,7 @@
     },
     "agent/set_limits": {
       "about": "Replace the daily limits of an agent and of the team it leads, and whom it may write to.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentSetLimitsParams"
@@ -16258,6 +16275,7 @@
     },
     "agent/stop": {
       "about": "Stop what an agent does now, and let it rest.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentStateParams"
@@ -16269,6 +16287,7 @@
     },
     "agent/team": {
       "about": "Everybody who works now: agents, subagents and sessions.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16280,6 +16299,7 @@
     },
     "agent/update": {
       "about": "Change what an agent is for, its instructions and its credentials, or go back to an earlier version.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentUpdateParams"
@@ -16291,6 +16311,7 @@
     },
     "agent/versions": {
       "about": "What an agent was for and told at different times.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentVersionsParams"
@@ -16302,6 +16323,7 @@
     },
     "approval/list": {
       "about": "Open approval requests of all sessions this client may see.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16313,6 +16335,7 @@
     },
     "approval/preview": {
       "about": "What a call that waits for an answer would change in its file.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ApprovalPreviewParams"
@@ -16324,6 +16347,7 @@
     },
     "approval/respond": {
       "about": "Answer an approval request.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ApprovalRespondParams"
@@ -16335,6 +16359,7 @@
     },
     "artifact/delete": {
       "about": "Delete an artifact and its versions.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ArtifactRef"
@@ -16346,6 +16371,7 @@
     },
     "artifact/list": {
       "about": "Pages and files that agents made for people.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ArtifactListParams"
@@ -16357,6 +16383,7 @@
     },
     "artifact/publish": {
       "about": "Give an artifact an address.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ArtifactPublishParams"
@@ -16368,6 +16395,7 @@
     },
     "artifact/read": {
       "about": "The content of an artifact, in Base64.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ArtifactReadParams"
@@ -16379,6 +16407,7 @@
     },
     "artifact/unpublish": {
       "about": "Take the address away.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ArtifactRef"
@@ -16390,6 +16419,7 @@
     },
     "attachment/read": {
       "about": "A picture or PDF that went with a message.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttachmentReadParams"
@@ -16401,6 +16431,7 @@
     },
     "attempt/diff": {
       "about": "What an attempt changed since the start, or how it differs from another one.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttemptDiffParams"
@@ -16412,6 +16443,7 @@
     },
     "attempt/get": {
       "about": "What each attempt at a task did: state, time, use, checks and files.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttemptGetParams"
@@ -16423,6 +16455,7 @@
     },
     "attempt/list": {
       "about": "The tasks that got several attempts, newest first.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AttemptListParams"
@@ -16434,6 +16467,7 @@
     },
     "attempt/start": {
       "about": "Give one task to two to six attempts, each a session with a model and a copy of its own.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/AttemptStartParams"
@@ -16445,6 +16479,7 @@
     },
     "board/edit_task": {
       "about": "Change a task that nobody works on.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/BoardEditParams"
@@ -16456,6 +16491,7 @@
     },
     "board/get": {
       "about": "The work board of a project: its tasks by column, its limits, and why nothing starts.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/BoardGetParams"
@@ -16467,6 +16503,7 @@
     },
     "board/list": {
       "about": "How many tasks each project has in each column of its work board.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16478,6 +16515,7 @@
     },
     "board/move_task": {
       "about": "Put a task in the queue, back to the ideas, or accept it as done.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/BoardMoveParams"
@@ -16489,6 +16527,7 @@
     },
     "board/set": {
       "about": "Turn picking up tasks on or off, and set the limits of a board.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/BoardSetParams"
@@ -16500,6 +16539,7 @@
     },
     "change/list": {
       "about": "Plugins and hooks that were installed, approved or taken back, with when and by whom.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ChangeListParams"
@@ -16511,6 +16551,7 @@
     },
     "command/list": {
       "about": "The commands made of a prompt that a session has. `turn/send` starts one.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/CommandListParams"
@@ -16522,6 +16563,7 @@
     },
     "config/explain": {
       "about": "What a session loaded, from where, and what was left out.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -16533,6 +16575,7 @@
     },
     "config/get": {
       "about": "The sources, flags and budgets a session was made with.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -16544,6 +16587,7 @@
     },
     "context/get": {
       "about": "What the next request of a session would hold, by size.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -16555,6 +16599,7 @@
     },
     "context/read": {
       "about": "What the next request of a session would hold, part by part with its text.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ContextReadParams"
@@ -16566,6 +16611,7 @@
     },
     "context/set": {
       "about": "Pin parts of a context, so that no summary replaces them, or leave them out.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ContextSetParams"
@@ -16577,6 +16623,7 @@
     },
     "copy/apply": {
       "about": "Bring the changes of a copy back into the folder, or only show what that would do.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/CopyApplyParams"
@@ -16588,6 +16635,7 @@
     },
     "copy/diff": {
       "about": "What a session changed in its own copy.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/CopyDiffParams"
@@ -16599,6 +16647,7 @@
     },
     "copy/discard": {
       "about": "Delete a copy.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/CopyDiscardParams"
@@ -16610,6 +16659,7 @@
     },
     "copy/list": {
       "about": "The own copies of folders that sessions work in.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/CopyListParams"
@@ -16621,6 +16671,7 @@
     },
     "dictation/get": {
       "about": "Who turns speech into text there, and where the sound goes.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16632,6 +16683,7 @@
     },
     "dictation/transcribe": {
       "about": "Turn a recording into text for the message box. Nothing is sent to an agent, and nothing is kept.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/DictationTranscribeParams"
@@ -16643,6 +16695,7 @@
     },
     "events/read": {
       "about": "Read events that are in the log.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/EventsReadParams"
@@ -16654,6 +16707,7 @@
     },
     "events/subscribe": {
       "about": "Get the events of a session as they happen, from a sequence number on.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/EventsSubscribeParams"
@@ -16665,6 +16719,7 @@
     },
     "external_agent/list": {
       "about": "Other agents on that computer that can work here, such as Codex.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16676,6 +16731,7 @@
     },
     "file/find": {
       "about": "Find files by a part of their path.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/FileFindParams"
@@ -16687,6 +16743,7 @@
     },
     "file/list": {
       "about": "What is in a folder of the session's workspace.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/FileRef"
@@ -16698,6 +16755,7 @@
     },
     "file/read": {
       "about": "A text file of the workspace.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/FileRef"
@@ -16709,6 +16767,7 @@
     },
     "flags/list": {
       "about": "The feature flags and their defaults, with those of the user's plugins.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16720,6 +16779,7 @@
     },
     "guardrails/try": {
       "about": "Try a text or a call on the guardrails, without a model and without keeping it.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/GuardrailsTryParams"
@@ -16731,6 +16791,7 @@
     },
     "hook/register": {
       "about": "Be asked before the tool calls of a session, or told after them.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/HookRegisterParams"
@@ -16742,6 +16803,7 @@
     },
     "hook/result": {
       "about": "Answer what a hook was asked.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/HookResultParams"
@@ -16753,6 +16815,7 @@
     },
     "hook/unregister": {
       "about": "Take a hook of a client away.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/HookUnregisterParams"
@@ -16764,6 +16827,7 @@
     },
     "inbox/list": {
       "about": "Sessions that wait for the user, failed or finished.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16775,6 +16839,7 @@
     },
     "inbox/seen": {
       "about": "Say that the user has looked at sessions.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/InboxSeenParams"
@@ -16786,6 +16851,7 @@
     },
     "initialize": {
       "about": "Agree on a protocol version, and learn what this client may do.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/InitializeParams"
@@ -16797,6 +16863,7 @@
     },
     "masking/try": {
       "about": "Try a text on the masking rules, without keeping it.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/MaskingTryParams"
@@ -16808,6 +16875,7 @@
     },
     "mcp/list": {
       "about": "The MCP servers that are connected, and their state.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16819,6 +16887,7 @@
     },
     "mcp/page": {
       "about": "The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.",
+      "flag": "mcp.pages",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/McpPageParams"
@@ -16830,6 +16899,7 @@
     },
     "mcp/page_call": {
       "about": "A page of an MCP server calls a tool of that server, under the policy of the session.",
+      "flag": "mcp.pages",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/McpPageCallParams"
@@ -16841,6 +16911,7 @@
     },
     "memory/add": {
       "about": "Remember something, as the user's own words.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MemoryAddParams"
@@ -16852,6 +16923,7 @@
     },
     "memory/erase": {
       "about": "Delete an entry and every older version of it.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MemoryRef"
@@ -16863,6 +16935,7 @@
     },
     "memory/list": {
       "about": "What agents remember about a folder.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/MemoryListParams"
@@ -16874,6 +16947,7 @@
     },
     "memory/undo": {
       "about": "Take back the last change of an entry.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MemoryRef"
@@ -16885,6 +16959,7 @@
     },
     "message/send": {
       "about": "Write to a session as another session or program would.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/MessageSendParams"
@@ -16896,6 +16971,7 @@
     },
     "mode/set": {
       "about": "Change the permission mode. A less strict one needs the `change_mode` scope.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ModeSetParams"
@@ -16907,6 +16983,7 @@
     },
     "model/list": {
       "about": "The models that can be used, and the usual one.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16918,6 +16995,7 @@
     },
     "notification/list": {
       "about": "The last notifications, and where they go.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16929,6 +17007,7 @@
     },
     "notification/set": {
       "about": "Choose which notifications there are and where they go.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/NotificationSetParams"
@@ -16940,6 +17019,7 @@
     },
     "notification/test": {
       "about": "Send one now.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -16951,6 +17031,7 @@
     },
     "notification/watching": {
       "about": "Say which session a person looks at, so that it makes no notification.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/NotificationWatchingParams"
@@ -16962,6 +17043,7 @@
     },
     "panel/act": {
       "about": "Tell the plugin of a panel that a person pressed a button or sent a form there. Gives what it shows then.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PanelActParams"
@@ -16973,6 +17055,7 @@
     },
     "panel/list": {
       "about": "The panels that plugins have, beside a session or by themselves.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PanelListParams"
@@ -16984,6 +17067,7 @@
     },
     "panel/page": {
       "about": "The page of a panel that has one, for a frame that keeps it away from everything else.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PanelShowParams"
@@ -16995,6 +17079,7 @@
     },
     "panel/show": {
       "about": "What a panel shows now. The program of the plugin is asked.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PanelShowParams"
@@ -17006,6 +17091,7 @@
     },
     "plugin/list": {
       "about": "Installed plugins, what each brings and may do, and why one does not load. Nothing here installs or changes one.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -17017,6 +17103,7 @@
     },
     "policy/explain": {
       "about": "Whether a call would run, be asked about or be refused, and why. Runs nothing.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PolicyExplainParams"
@@ -17028,6 +17115,7 @@
     },
     "policy/get": {
       "about": "Mode, rules and sandbox that hold in a session.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17039,6 +17127,7 @@
     },
     "policy/simulate": {
       "about": "What other rules would have done with calls of earlier sessions. Runs and changes nothing.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/PolicySimulateParams"
@@ -17050,6 +17139,7 @@
     },
     "program/answer": {
       "about": "Answer what this program was asked with `program.asked`: that of a plugin, or one that serves parts.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ProgramAnswerParams"
@@ -17061,6 +17151,7 @@
     },
     "program/notify": {
       "about": "Tell the user something. Only the program of a plugin can, a few times in an hour.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ProgramNotifyParams"
@@ -17072,6 +17163,7 @@
     },
     "program/serve": {
       "about": "Serve models, memory or a reviewer for sessions of the same user, while this client is connected.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ProgramServeParams"
@@ -17083,6 +17175,7 @@
     },
     "program/stream": {
       "about": "Give a piece of a model's answer that `program.asked` asked for.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ProgramStreamParams"
@@ -17094,6 +17187,7 @@
     },
     "question/respond": {
       "about": "Answer a question of an MCP server or an agent.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/QuestionRespondParams"
@@ -17105,6 +17199,7 @@
     },
     "review/comment": {
       "about": "Comment on a line or a file, or change a comment.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ReviewCommentParams"
@@ -17116,6 +17211,7 @@
     },
     "review/get": {
       "about": "All files the session changed, as diffs, with the comments on them.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ReviewParams"
@@ -17127,6 +17223,7 @@
     },
     "review/send": {
       "about": "Send the open comments to the agent as one message.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ReviewSendParams"
@@ -17138,6 +17235,7 @@
     },
     "review/uncomment": {
       "about": "Take a comment back.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ReviewUncommentParams"
@@ -17149,6 +17247,7 @@
     },
     "schedule/create": {
       "about": "Have a prompt run at times.",
+      "flag": "schedules",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleSpec"
@@ -17160,6 +17259,7 @@
     },
     "schedule/delete": {
       "about": "Remove a schedule.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -17171,6 +17271,7 @@
     },
     "schedule/list": {
       "about": "All schedules, with their next time and last runs.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -17182,6 +17283,7 @@
     },
     "schedule/pause": {
       "about": "Let a schedule rest.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -17193,6 +17295,7 @@
     },
     "schedule/preview": {
       "about": "The next times of a rule such as `cron:0 7 * * *`. Keeps nothing.",
+      "flag": "schedules",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SchedulePreviewParams"
@@ -17204,6 +17307,7 @@
     },
     "schedule/resume": {
       "about": "Have it run again.",
+      "flag": "schedules",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -17215,6 +17319,7 @@
     },
     "schedule/run": {
       "about": "Run it now, besides its times.",
+      "flag": "schedules",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleRef"
@@ -17226,6 +17331,7 @@
     },
     "schedule/update": {
       "about": "Replace a schedule.",
+      "flag": "schedules",
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ScheduleSpec"
@@ -17237,6 +17343,7 @@
     },
     "scratch/list": {
       "about": "The files in the scratchpad of a session, and in those it shares with others.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17248,6 +17355,7 @@
     },
     "scratch/read": {
       "about": "Read one of them.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ScratchReadParams"
@@ -17259,6 +17367,7 @@
     },
     "session/ask": {
       "about": "Ask something on the side. The agent sees neither the question nor the answer.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionAskParams"
@@ -17270,6 +17379,7 @@
     },
     "session/close": {
       "about": "Close a session. It can be resumed.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17281,6 +17391,7 @@
     },
     "session/create": {
       "about": "Start a session in a folder.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionCreateParams"
@@ -17292,6 +17403,7 @@
     },
     "session/delete": {
       "about": "Delete a session with its log and scratchpad.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17303,6 +17415,7 @@
     },
     "session/fork": {
       "about": "Start a second session with what the first one said, up to a point.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionForkParams"
@@ -17314,6 +17427,7 @@
     },
     "session/get": {
       "about": "What is known of a session now: state, model, mode and use.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17325,6 +17439,7 @@
     },
     "session/list": {
       "about": "The sessions this client may see, with their state.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionListParams"
@@ -17336,6 +17451,7 @@
     },
     "session/replay": {
       "about": "Run a finished session again with another model, prompt or rules, to compare.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionReplayParams"
@@ -17347,6 +17463,7 @@
     },
     "session/resume": {
       "about": "Go on with a session, by its ID or name.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionResumeParams"
@@ -17358,6 +17475,7 @@
     },
     "session/rewind": {
       "about": "Put files back as they were at a checkpoint, or only show what that would do.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SessionRewindParams"
@@ -17369,6 +17487,7 @@
     },
     "session/set_limits": {
       "about": "Give a session other budgets, deny rules or allow rules while it goes on.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionSetLimitsParams"
@@ -17380,6 +17499,7 @@
     },
     "session/set_model": {
       "about": "Use another model from the next request on.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionSetModelParams"
@@ -17391,6 +17511,7 @@
     },
     "session/trace": {
       "about": "The turns and calls of a session and its subagents as an OTLP trace, without content.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17402,6 +17523,7 @@
     },
     "settings/list": {
       "about": "Every setting that counts on that computer, and where it comes from. Nothing here changes one.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SettingsListParams"
@@ -17413,6 +17535,7 @@
     },
     "shared_task/add": {
       "about": "Add a task for an agent, or for whoever takes it.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SharedTaskAddParams"
@@ -17424,6 +17547,7 @@
     },
     "shared_task/list": {
       "about": "The tasks that agents share.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SharedTaskListParams"
@@ -17435,6 +17559,7 @@
     },
     "shared_task/release": {
       "about": "Take a task from the agent that has it, so that another can.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SharedTaskRef"
@@ -17446,6 +17571,7 @@
     },
     "shared_task/remove": {
       "about": "Remove a task.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SharedTaskRef"
@@ -17457,6 +17583,7 @@
     },
     "snapshot/create": {
       "about": "Keep the files of a folder as they are now.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SnapshotCreateParams"
@@ -17468,6 +17595,7 @@
     },
     "snapshot/delete": {
       "about": "Delete a snapshot.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SnapshotRef"
@@ -17479,6 +17607,7 @@
     },
     "snapshot/diff": {
       "about": "What going back to a snapshot would change.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SnapshotDiffParams"
@@ -17490,6 +17619,7 @@
     },
     "snapshot/list": {
       "about": "The snapshots of a folder, or of all.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SnapshotListParams"
@@ -17501,6 +17631,7 @@
     },
     "snapshot/restore": {
       "about": "Go back to a snapshot. The present is kept as a snapshot too.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/SnapshotRestoreParams"
@@ -17512,6 +17643,7 @@
     },
     "task/cancel": {
       "about": "Stop one of them.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TaskRef"
@@ -17523,6 +17655,7 @@
     },
     "task/get": {
       "about": "One of them, with its output so far.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/TaskRef"
@@ -17534,6 +17667,7 @@
     },
     "task/list": {
       "about": "Background commands and subagents of a session.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17545,6 +17679,7 @@
     },
     "task/start_team": {
       "about": "Split work over subagents in a ready-made way, without a model that decides it. The answer is a background task; when it is done, `result_ref` is the file in the scratchpad with the whole result. The agent of the session is not woken, and hears of it at its next turn.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TaskStartTeamParams"
@@ -17556,6 +17691,7 @@
     },
     "telemetry/get": {
       "about": "Where telemetry goes, and what is in it.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -17567,6 +17703,7 @@
     },
     "theme/get": {
       "about": "The colours of a theme.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ThemeGetParams"
@@ -17578,6 +17715,7 @@
     },
     "theme/list": {
       "about": "The themes that can be chosen: the built-in ones and those of the user, and which files were refused.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"
@@ -17589,6 +17727,7 @@
     },
     "timer/cancel": {
       "about": "Remove a timer.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TimerCancelParams"
@@ -17600,6 +17739,7 @@
     },
     "timer/list": {
       "about": "The timers an agent set for itself.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17611,6 +17751,7 @@
     },
     "tool/list": {
       "about": "The tools the agent of a session has.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17622,6 +17763,7 @@
     },
     "tool/register": {
       "about": "Offer the agent a tool that runs in the client.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/ToolRegisterParams"
@@ -17633,6 +17775,7 @@
     },
     "tool/result": {
       "about": "Give back what a tool that runs in the client found.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/ToolResultParams"
@@ -17644,6 +17787,7 @@
     },
     "turn/interrupt": {
       "about": "Stop the running turn.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"
@@ -17655,6 +17799,7 @@
     },
     "turn/send": {
       "about": "Send a message, which starts a turn.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/TurnSendParams"
@@ -17666,6 +17811,7 @@
     },
     "turn/steer": {
       "about": "Add a message to the work under way. The agent reads it before its next step.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/TurnSteerParams"
@@ -17677,6 +17823,7 @@
     },
     "untrusted/forget": {
       "about": "Say that such files are fine.",
+      "flag": null,
       "keyed": true,
       "params": {
         "$ref": "#/$defs/UntrustedForgetParams"
@@ -17688,6 +17835,7 @@
     },
     "untrusted/list": {
       "about": "Files that hold content from elsewhere, for which more is asked.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/UntrustedListParams"
@@ -17699,6 +17847,7 @@
     },
     "usage/get": {
       "about": "Tokens and cost by day, folder, agent, model and purpose.",
+      "flag": null,
       "keyed": false,
       "params": {
         "$ref": "#/$defs/UsageGetParams"

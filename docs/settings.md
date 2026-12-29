@@ -243,6 +243,17 @@ Every endpoint checks its input.
 - **What is left out and why** is printed when `stewpot run` starts. The protocol's `config/explain` also names the files each rule is for.
 - Rules files in subfolders, such as `web/.claude/rules`, and those in your home folder are not read.
 
+### Turn all imports off
+
+```toml
+[flags]
+"import.cross_harness" = false
+```
+
+Then nothing of another harness is used, also with `--import`: no instructions, rules, deny rules, skills, hooks or MCP servers. What would have been
+read is listed as left out, with this reason. `AGENTS.md` at the top of the project is Stewpot's own format too, and stays. A project
+cannot set this one, because deny rules go with it. An administrator can lock the feature in the file for the computer. [Plugins](hooks-and-plugins.md) are not imports.
+
 ## Projects
 
 `.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,

@@ -209,6 +209,9 @@ Names and rules come from the system's time zone data, or from a copy in the bin
 To resume without a run, first `stewpot schedules change NAME --missed skip`. Any change to a schedule also forgets the times
 that passed before it. A one-time schedule whose time passed runs on resuming, or with `skip` never.
 
+`schedules = false` under `[flags]` in your settings turns all of them off. None runs, and none can be made or changed. Times that pass
+meanwhile are skipped and not made up for. You can still list, pause and delete them.
+
 It needs what changing a schedule needs: the scopes `manage_schedules` and `send_turns`, a token that is not limited to some
 sessions, and to resume one in auto or dangerous mode also `change_mode`. In the protocol these are `schedule/pause` and
 `schedule/resume`; `paused_at` says since when, and `next_fire` is missing meanwhile.

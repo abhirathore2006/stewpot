@@ -1825,7 +1825,7 @@ export interface EventHookRequested extends EventBase {
   timeout_ms?: number | null;
 }
 
-/** A skill body was loaded (SKL-2). */
+/** A skill body was loaded (SKL-2). Only while the feature `skills` is on. */
 export interface EventSkillLoaded extends EventBase {
   type: "skill.loaded";
   /** Skill name. */
@@ -1836,7 +1836,7 @@ export interface EventSkillLoaded extends EventBase {
   content_hash: string;
 }
 
-/** The context was compacted (CTX-2). */
+/** The context was compacted (CTX-2). Only while the feature `context.compaction` is on. */
 export interface EventContextCompacted extends EventBase {
   type: "context.compacted";
   /** Estimated tokens before. */
@@ -1861,7 +1861,7 @@ export interface EventContextChanged extends EventBase {
 /**
  * The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
  * that names its files this comes before the change; for a command, a hook or a server's tool
- * it comes after, with what turned out to have changed.
+ * it comes after, with what turned out to have changed. Only while the feature `checkpoints` is on.
  */
 export interface EventCheckpointCreated extends EventBase {
   type: "checkpoint.created";
@@ -2149,7 +2149,7 @@ export interface EventMessageReceived extends EventBase {
   hops: number;
 }
 
-/** A subagent started. */
+/** A subagent started. Only while the feature `subagents` is on. */
 export interface EventSubagentStarted extends EventBase {
   type: "subagent.started";
   /** The subagent's session. */
@@ -2171,7 +2171,7 @@ export interface EventSubagentFinished extends EventBase {
   ok: boolean;
 }
 
-/** A timer fired (TMR-5). */
+/** A timer fired (TMR-5). Only while the feature `timers` is on. */
 export interface EventTimerFired extends EventBase {
   type: "timer.fired";
   /** Timer ID. */
@@ -2180,7 +2180,7 @@ export interface EventTimerFired extends EventBase {
   note: string;
 }
 
-/** A timer was set. */
+/** A timer was set. Only while the feature `timers` is on. */
 export interface EventTimerSet extends EventBase {
   type: "timer.set";
   /** Timer ID. */

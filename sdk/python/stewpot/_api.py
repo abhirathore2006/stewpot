@@ -837,13 +837,13 @@ class Mcp:
         return cast(McpListResult, await self._client.request("mcp/list", {}))
 
     async def page(self, *, session_id: SessionId, call_id: str) -> McpPageResult:
-        """The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+        """The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on.
         `mcp/page`, needs the `read_events` scope.
         """
         return cast(McpPageResult, await self._client.request("mcp/page", {"session_id": session_id, "call_id": call_id}))
 
     async def page_call(self, *, session_id: SessionId, call_id: str, name: str, arguments: Any = None) -> McpPageCallResult:
-        """A page of an MCP server calls a tool of that server, under the policy of the session.
+        """A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on.
         `mcp/page_call`, needs the `send_turns` scope.
         """
         return cast(McpPageCallResult, await self._client.request("mcp/page_call", {"session_id": session_id, "call_id": call_id, "name": name, **_given({"arguments": arguments})}))
@@ -857,13 +857,13 @@ class SessionMcp:
         self._id = session_id
 
     async def page(self, call_id: str) -> McpPageResult:
-        """The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+        """The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on.
         `mcp/page`, needs the `read_events` scope.
         """
         return cast(McpPageResult, await self._client.request("mcp/page", {"session_id": self._id, "call_id": call_id}))
 
     async def page_call(self, *, call_id: str, name: str, arguments: Any = None) -> McpPageCallResult:
-        """A page of an MCP server calls a tool of that server, under the policy of the session.
+        """A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on.
         `mcp/page_call`, needs the `send_turns` scope.
         """
         return cast(McpPageCallResult, await self._client.request("mcp/page_call", {"session_id": self._id, "call_id": call_id, "name": name, **_given({"arguments": arguments})}))
@@ -1296,7 +1296,7 @@ class Schedules:
         tools: Optional[List[str]] = None,
         idempotency_key: Optional[str] = None,
     ) -> ScheduleInfo:
-        """Have a prompt run at times.
+        """Have a prompt run at times. Only while the feature `schedules` is on.
         `schedule/create`, needs the `manage_schedules` scope.
         """
         return cast(ScheduleInfo, await self._client.request("schedule/create", {"name": name, "when": when, "prompt": prompt, "workspace": workspace, **_given({"after_untrusted": after_untrusted, "allow": allow, "deny": deny, "missed": missed, "mode": mode, "model": model, "overlap": overlap, "resume": resume, "review_all": review_all, "time_zone": time_zone, "tools": tools, "idempotency_key": idempotency_key})}))
@@ -1320,19 +1320,19 @@ class Schedules:
         return cast(ScheduleInfo, await self._client.request("schedule/pause", {"name": name, **_given({"idempotency_key": idempotency_key})}))
 
     async def preview(self, *, when: str, time_zone: str) -> SchedulePreviewResult:
-        """The next times of a rule such as `cron:0 7 * * *`. Keeps nothing.
+        """The next times of a rule such as `cron:0 7 * * *`. Keeps nothing. Only while the feature `schedules` is on.
         `schedule/preview`, needs the `read_events` scope.
         """
         return cast(SchedulePreviewResult, await self._client.request("schedule/preview", {"when": when, "time_zone": time_zone}))
 
     async def resume(self, name: str, *, idempotency_key: Optional[str] = None) -> ScheduleInfo:
-        """Have it run again.
+        """Have it run again. Only while the feature `schedules` is on.
         `schedule/resume`, needs the `manage_schedules` scope.
         """
         return cast(ScheduleInfo, await self._client.request("schedule/resume", {"name": name, **_given({"idempotency_key": idempotency_key})}))
 
     async def run(self, name: str, *, idempotency_key: Optional[str] = None) -> SessionInfo:
-        """Run it now, besides its times.
+        """Run it now, besides its times. Only while the feature `schedules` is on.
         `schedule/run`, needs the `manage_schedules` scope.
         """
         return cast(SessionInfo, await self._client.request("schedule/run", {"name": name, **_given({"idempotency_key": idempotency_key})}))
@@ -1357,7 +1357,7 @@ class Schedules:
         tools: Optional[List[str]] = None,
         idempotency_key: Optional[str] = None,
     ) -> ScheduleInfo:
-        """Replace a schedule.
+        """Replace a schedule. Only while the feature `schedules` is on.
         `schedule/update`, needs the `manage_schedules` scope.
         """
         return cast(ScheduleInfo, await self._client.request("schedule/update", {"name": name, "when": when, "prompt": prompt, "workspace": workspace, **_given({"after_untrusted": after_untrusted, "allow": allow, "deny": deny, "missed": missed, "mode": mode, "model": model, "overlap": overlap, "resume": resume, "review_all": review_all, "time_zone": time_zone, "tools": tools, "idempotency_key": idempotency_key})}))

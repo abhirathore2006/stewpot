@@ -1305,6 +1305,23 @@ fn a_plugin_has_flags_of_its_own() {
     }
 }
 
+/// FLG-7: a flag that a session had, and that is gone when it goes on, is reported.
+#[test]
+fn a_resumed_session_says_which_flag_is_gone() {
+    let Some(p) = Place::new("") else { return };
+    p.manifest("", "[flags.fast]\nabout = \"d\"\n");
+    p.install();
+    let mut c = p.serve();
+    let flags = json!([{"name": "plugin.acme.fast", "enabled": true, "source": "session"}]);
+    let id = c.ok("session/create", json!({"workspace": p.at("ws"), "config_sources": [{"kind": "user"}], "flags": flags}))["session_id"].clone();
+    c.ok("session/close", json!({"session_id": id}));
+    assert!(p.cli(&["plugin", "uninstall", "acme"]).0);
+    c.ok("session/resume", json!({"session_id": id}));
+    let all = c.ok("events/read", json!({"session_id": id}))["events"].clone();
+    let loaded = all.as_array().unwrap().iter().rev().find(|e| e["type"] == "config.loaded").unwrap()["skipped"].to_string();
+    assert!(loaded.contains("flag:plugin.acme.fast (record): the session had it on, and there is no such flag any more") && !loaded.contains("unknown flag"), "{loaded}");
+}
+
 /// FLG-13: what goes with a flag cannot be called while it is off.
 #[test]
 fn tools_and_language_servers_go_with_their_flag() {

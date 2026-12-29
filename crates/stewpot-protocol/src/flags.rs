@@ -94,6 +94,29 @@ pub fn registry() -> Vec<FlagDef> {
     ]
 }
 
+/// The flag that a method belongs to (FLG-8). While it is off, the method is not among those that `initialize` names, and
+/// calls are refused. What the user has from before stays within reach: the list of schedules, and pausing or deleting one.
+pub fn of_method(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "mcp/page" | "mcp/page_call" => "mcp.pages",
+        "schedule/create" | "schedule/update" | "schedule/preview" | "schedule/resume" | "schedule/run" => "schedules",
+        _ => return None,
+    })
+}
+
+/// The flag that a type of event belongs to (FLG-8). A session in which it is off writes none. Events are not here that can come
+/// with the flag off too, such as `checks.finished` for a check that the administrator locked.
+pub fn of_event(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "checkpoint.created" => "checkpoints",
+        "context.compacted" => "context.compaction",
+        "skill.loaded" => "skills",
+        "subagent.started" => "subagents",
+        "timer.set" | "timer.fired" => "timers",
+        _ => return None,
+    })
+}
+
 /// Where a flag value came from. Lower layers are listed first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -188,6 +211,21 @@ pub fn resolve_in(reg: &[FlagDef], settings: &[FlagSetting], locked: &[String]) 
     (states, unknown)
 }
 
+/// Give a session the values that were recorded for it (FLG-7). Flags that are newer than the record keep the value in
+/// `states`, and so do locked ones: what an administrator locked holds for old sessions too. The recorded flags that no
+/// longer exist are returned.
+pub fn as_recorded(states: &mut [FlagState], recorded: &[FlagState]) -> Vec<FlagState> {
+    let mut gone = vec![];
+    for was in recorded {
+        match states.iter_mut().find(|s| s.name == was.name) {
+            Some(s) if s.locked => {}
+            Some(s) => s.enabled = was.enabled,
+            None => gone.push(was.clone()),
+        }
+    }
+    gone
+}
+
 /// Look up a resolved flag.
 pub fn is_on(states: &[FlagState], name: &str) -> bool {
     states.iter().any(|s| s.name == name && s.enabled)
@@ -243,6 +281,35 @@ mod tests {
         let settings = [set("subagents", false, FlagSource::System), set("subagents", true, FlagSource::Cli)];
         let (s, _) = resolve(&settings, &["subagents".into()]);
         assert!(!is_on(&s, "subagents"));
+    }
+
+    #[test]
+    fn a_record_goes_before_settings_and_after_locks() {
+        let was = |name: &str, enabled| FlagState { name: name.into(), enabled, stage: FlagStage::Beta, locked: false };
+        let settings = [set("skills", false, FlagSource::User), set("lsp", false, FlagSource::System), set("timers", false, FlagSource::User)];
+        let (mut s, _) = resolve(&settings, &["lsp".into()]);
+        let gone = as_recorded(&mut s, &[was("skills", true), was("lsp", true), was("old.one", true)]);
+        assert_eq!((is_on(&s, "skills"), is_on(&s, "lsp"), is_on(&s, "timers")), (true, false, false));
+        assert_eq!(gone, [was("old.one", true)]);
+    }
+
+    #[test]
+    fn what_belongs_to_a_flag_names_one_that_exists() {
+        let known = registry();
+        let methods: Vec<_> = crate::METHODS.iter().filter_map(|m| of_method(m.name)).collect();
+        let events: Vec<_> = crate::KNOWN_EVENT_TYPES.iter().filter_map(|e| of_event(e)).collect();
+        // As many as are named above, so that none has a name that no method or event has.
+        assert_eq!((methods.len(), events.len()), (7, 6));
+        assert!(methods.iter().chain(&events).all(|f| known.iter().any(|d| d.name == **f)));
+    }
+
+    /// Whoever adds a beta flag says which test has it on and off (FLG-10).
+    #[test]
+    fn every_beta_flag_is_tested_in_both_states() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/capabilities.md")).unwrap();
+        let line = docs.lines().find(|l| l.starts_with("| FLG-10 |")).unwrap();
+        let without: Vec<_> = registry().into_iter().filter(|d| d.stage == FlagStage::Beta && !line.contains(&format!("`{}`: `", d.name))).map(|d| d.name).collect();
+        assert!(without.is_empty(), "docs/capabilities.md names no test at FLG-10 for {without:?}");
     }
 
     #[test]

@@ -318,8 +318,8 @@ pub async fn schedule_run_now(rt: &Arc<Runtime>, c: &ClientCtx, name: &str) -> R
 
 /// Called when a session has been opened (created or resumed): restores its timers (TMR-6).
 pub fn on_open(rt: &Arc<Runtime>, s: &Arc<Session>) {
-    // Timers of a subagent belonged to work that is over.
-    if !crate::hooks::is_subagent(s) {
+    // Timers of a subagent belonged to work that is over. Where the administrator turned timers off, old ones wait.
+    if !crate::hooks::is_subagent(s) && stewpot_protocol::flags::is_on(&s.flags, "timers") {
         crate::timers::restore(rt, s);
     }
     crate::messaging::collect(rt, s);

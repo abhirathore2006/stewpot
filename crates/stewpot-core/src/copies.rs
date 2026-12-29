@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use stewpot_policy::{self as policy, Matcher, PathPattern};
 use stewpot_protocol::{
-    CapabilityDecl, ConfigSource, CopyApplyParams, CopyApplyResult, CopyChange, CopyDiffResult, CopyInfo, CopyRef, Effect, EventKind,
+    CapabilityDecl, ConfigSource, CopyApplyParams, CopyApplyResult, CopyChange, CopyDiffResult, CopyInfo, CopyRef, Effect, EventKind, FlagSetting,
     FileChange, LeftOut, UntrustedSource, ParentKind, RewindAction, RpcError, RuleSpec, SessionId, SetupResult, ToolKind, ToolSpec,
 };
 
@@ -170,6 +170,9 @@ struct Record {
     #[serde(default)]
     discarded: bool,
     config_sources: Vec<ConfigSource>,
+    /// They say whether files of another harness count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    flags: Vec<FlagSetting>,
     deny: Vec<RuleSpec>,
     #[serde(default)]
     skipped: Skipped,
@@ -1123,6 +1126,7 @@ fn record_of(m: &SessionMeta, place: &InCopy) -> Record {
         ready: false,
         discarded: false,
         config_sources: m.params.config_sources.clone(),
+        flags: crate::session::flags_asked(&m.params),
         deny: m.params.deny.clone(),
         skipped: Skipped::new(),
         commits: BTreeSet::new(),
@@ -1179,7 +1183,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
     let mut out = Prepared { rt: rt.clone(), id: None };
     if let Some(place) = &m.copy {
         let (rt2, m2) = (rt.clone(), m.clone());
-        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &m2.params.deny)).await??;
+        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &crate::session::flags_asked(&m2.params), &m2.params.deny)).await??;
         let e = enter(rt, m, place, rules).await?;
         out.id = e.new.then(|| place.id.clone());
     }
@@ -1187,11 +1191,11 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
 }
 
 /// The deny rules of a session in the project itself.
-pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
+pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], flags: &[FlagSetting], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
     let admin = rt.admin()?;
     let env = PlanEnv { workspace: normalize(Path::new(project)), scratch: rt.cfg.scratch_dir.clone(), shared: Default::default(), home: rt.cfg.home.clone(), project: None };
     let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
-    let cfg = loader.load(sources);
+    let cfg = loader.load_for(sources, flags, &[]);
     match &cfg.broken {
         Some(why) => Err(why.clone()),
         None => Ok(crate::session::deny_rules(rt, &cfg, deny, &env)),
@@ -1204,7 +1208,7 @@ pub(crate) fn rules_in(rt: &Runtime, id: &str) -> io::Result<Vec<policy::Rule>> 
 }
 
 fn rules_of(rt: &Runtime, r: &Record) -> io::Result<Vec<policy::Rule>> {
-    let of_project = rules_for_project(rt, &r.project, &r.config_sources, &r.deny).map_err(io::Error::other)?;
+    let of_project = rules_for_project(rt, &r.project, &r.config_sources, &r.flags, &r.deny).map_err(io::Error::other)?;
     Ok(rules(of_project, &r.place, Path::new(&r.project)))
 }
 
