@@ -635,14 +635,14 @@ fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, mut sub: Started, first: (S
 /// The work of a subagent is over when that of its own ones is: were it to end first, they would end with it. It holds
 /// its turn until all are over, or there is something for it to read.
 async fn wait_below(rt: &Runtime, c: &Session, cancel: &CancellationToken) {
-    if c.works_below() {
+    if c.waits_for_work() {
         // Its last turn may have ended, and its work has not.
         let mut m = lock(&c.meta);
         (m.unfinished, m.crashes) = (rt.cfg.service, 0);
         drop(m);
         c.save_meta();
     }
-    while c.works_below() && !lock(&c.inbox).iter().any(|i| i.lasting()) {
+    while c.waits_for_work() && !lock(&c.inbox).iter().any(|i| i.lasting()) {
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
             _ = cancel.cancelled() => return,
@@ -1104,7 +1104,7 @@ fn stays_open(rt: &Arc<Runtime>, parent: &Arc<Session>, c: &Arc<Session>, work: 
 }
 
 /// What a subagent is told that has waited for its own ones.
-const BELOW: &str = "[Stewpot: a subagent that you started is done or has a question, or somebody wrote to you. It is shown below. When you have all you need, give the answer to your whole task.]";
+const BELOW: &str = "[Stewpot: a subagent or a task that you started is done or has a question, or somebody wrote to you. It is shown below. When you have all you need, give the answer to your whole task.]";
 
 /// Run a subagent until it has done its task, and report back to the parent. Returns (ok, summary).
 async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (String, TurnOrigin), mut backs: Vec<Back>, work: &Work, call: EventMeta) -> (bool, String) {
@@ -1150,7 +1150,7 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (St
         if turn.is_some() || waits(Provenance::User) {
             break;
         }
-        if done && (c.works_below() || waits(Provenance::Tool)) {
+        if done && (c.waits_for_work() || waits(Provenance::Tool) || waits(Provenance::McpServer)) {
             next = Some((BELOW.into(), TurnOrigin::caused(Provenance::System, "below".into())));
         } else if !(done && waits(Provenance::OtherSession)) {
             lock(&c.meta).closed = true;

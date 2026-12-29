@@ -14,7 +14,7 @@ pub(crate) struct Extension {
     pub offer: fn(&ClientOptions) -> Option<Value>,
 }
 
-const ALL: &[&Extension] = &[&PAGES, &crate::tasks::TASKS];
+const ALL: &[&Extension] = &[&PAGES, &crate::tasks::TASKS, &crate::skills::SKILLS];
 
 /// Pages of MCP Apps, if somebody shows them. They are read in [`crate::tools`].
 pub(crate) const PAGES: Extension =

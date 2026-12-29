@@ -518,6 +518,7 @@ impl Conn {
                     enabled_tools: vec![],
                     trust: "untrusted".into(),
                     instance: "per_session".into(),
+                    skills: false,
                     sandbox: None,
                 })
             })

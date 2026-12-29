@@ -423,6 +423,10 @@ pub struct McpServerSpec {
     /// `shared` or `per_session` (MCP-22).
     #[serde(default = "shared")]
     pub instance: String,
+    /// Offer the skills that the server publishes to the agent. The user is asked before one is first used,
+    /// and again when it changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills: bool,
     /// What a stdio server may use besides its own folder (TOOL-6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxGrant>,

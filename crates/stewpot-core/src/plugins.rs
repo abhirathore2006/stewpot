@@ -1445,6 +1445,7 @@ fn load_plugin(out: &mut LoadedConfig, data_dir: &Path, rec: &PluginRecord, env:
             enabled_tools: s.enabled_tools,
             trust: "untrusted".into(),
             instance: s.instance.unwrap_or_else(|| "shared".into()),
+            skills: false,
             // The user saw these hosts, and approved them, when installing it.
             sandbox: Some(SandboxGrant { network: m.capabilities.network.clone(), ..Default::default() }),
         };
@@ -1587,6 +1588,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
                 enabled_tools: s.enabled_tools.clone(),
                 trust: "untrusted".into(),
                 instance: s.instance.clone().unwrap_or_else(|| "shared".into()),
+                skills: false,
                 sandbox: Some(grant),
             };
             let own = vec![(root.to_path_buf(), false), (data.to_path_buf(), true)];
@@ -1845,7 +1847,7 @@ pub fn finish_load(out: &mut LoadedConfig, sources: &[ConfigSource], data_dir: &
 
 /// Prompt sections for skills and memory, appended to the system prompt.
 pub fn prompt_sections(cfg: &LoadedConfig) -> String {
-    let offered: Vec<_> = cfg.skills.iter().filter(|s| !s.user_only).map(|s| s.info.clone()).collect();
+    let offered: Vec<_> = cfg.skills.iter().filter(|s| !s.user_only).map(|s| s.info.clone()).chain(cfg.served_skills.iter().map(|s| s.info.clone())).collect();
     format!("{}{}", crate::skills::prompt_section(&offered), crate::memory::prompt_section(&cfg.memory))
 }
 
@@ -1892,11 +1894,13 @@ pub async fn session_ecosystem(
         let found = crate::skills::discover(&dirs, &cfg.disabled_skills, &mut items, &mut skipped, &|dir, file, canon| crate::skills::refused(cfg, closed, dir, file, canon));
         cfg.items.extend(items);
         cfg.skipped.extend(skipped);
-        if found.iter().any(|s| !s.user_only) {
-            cfg.skills = found.clone();
-            builtins.push(Arc::new(SkillTool::new(Arc::new(LocalSkills::new(found)), link.clone())));
-        } else {
-            cfg.skills = found;
+        // A skill in a folder may have a name like that of one at a server. It is nearer.
+        let (near, served) = std::mem::take(&mut cfg.served_skills).into_iter().partition(|s| found.iter().any(|f| f.info.name == s.info.name));
+        cfg.served_skills = served;
+        cfg.skipped.extend(Vec::from_iter(near).into_iter().map(|s| item("skill", &s.info.name, &s.info.origin, Some("shadowed by a skill of the same name in a folder".into()))));
+        cfg.skills = found.clone();
+        if found.iter().any(|s| !s.user_only) || !cfg.served_skills.is_empty() {
+            builtins.push(Arc::new(SkillTool::new(Arc::new(LocalSkills::new(found)), link.clone()).with(cfg.served_skills.clone())));
         }
     }
 

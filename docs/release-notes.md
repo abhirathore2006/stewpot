@@ -31,7 +31,6 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 - A sandbox on Windows. Stewpot is not tested enough there to be recommended.
 - Containers and small virtual machines as a sandbox, and WebAssembly plugins.
 - Calling agents on other computers over A2A. They can call Stewpot.
-- MCP extensions, tasks and skills from servers.
 - Passkeys.
 - Several people in one Stewpot, and several servers at once. These are not planned.
 - A signed desktop app. It is built from source.

@@ -253,7 +253,7 @@ mod tests {
         let p = decorate(Some(&stateless), &opts, Some(json!({"name":"x","_meta":{"progressToken":1}}))).unwrap();
         assert_eq!(p["_meta"][META_PROTOCOL_VERSION], json!(STATELESS_REVISION));
         assert_eq!(p["_meta"]["progressToken"], json!(1));
-        assert_eq!(p["_meta"][META_CLIENT_CAPABILITIES], json!({"extensions": {"io.modelcontextprotocol/tasks": {}}}));
+        assert_eq!(p["_meta"][META_CLIENT_CAPABILITIES], json!({"extensions": {"io.modelcontextprotocol/skills": {}, "io.modelcontextprotocol/tasks": {}}}));
         assert_eq!(p["_meta"][META_CLIENT_INFO]["name"], json!("stewpot"));
         assert_eq!(p["name"], json!("x"));
         assert_eq!(decorate(Some(&stateless), &opts, None).unwrap()["_meta"][META_PROTOCOL_VERSION], json!(STATELESS_REVISION));

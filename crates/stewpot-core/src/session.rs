@@ -716,6 +716,11 @@ impl Session {
         !below.is_empty()
     }
 
+    /// The same, or a server still works on a task of it.
+    pub(crate) fn waits_for_work(&self) -> bool {
+        self.works_below() || lock(&self.tasks).values().any(|t| t.at_server.is_some() && !t.state.is_terminal())
+    }
+
     /// The turn waits for somebody. If Stewpot is killed now, that is not because of this session.
     pub(crate) fn no_crash(&self) {
         if std::mem::take(&mut lock(&self.meta).crashes) > 0 {
@@ -1277,6 +1282,13 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
                         };
                         cfg.items.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.name.clone(), origin: "session".into(), note: Some(format!("{} tools{how}", tools.len())) });
                         custom.extend(tools);
+                        if let Some(from) = mcp.skills(&s.name, &meta.session_id, &meta.owner).filter(|_| stewpot_protocol::flags::is_on(&flags, "skills")) {
+                            let (mut used, mut not) = (vec![], vec![]);
+                            let found = crate::server_skills::of_server(from, &s, &meta.owner, &rt.store, &cfg.disabled_skills, &mut used, &mut not).await;
+                            cfg.served_skills.extend(found);
+                            cfg.items.extend(used);
+                            cfg.skipped.extend(not);
+                        }
                     }
                     Err(e) => cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.name.clone(), origin: "session".into(), note: Some(format!("connect failed: {e}")) }),
                 }

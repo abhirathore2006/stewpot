@@ -164,6 +164,37 @@ pub trait SkillSource: Send + Sync {
     async fn load(&self, name: &str) -> anyhow::Result<String>;
 }
 
+/// A skill as an MCP server announces it. Nothing of it is checked yet.
+#[derive(Clone, Debug)]
+pub struct PublishedSkill {
+    /// Address of its `SKILL.md`.
+    pub uri: String,
+    /// What the head of the `SKILL.md` says.
+    pub frontmatter: serde_json::Value,
+    /// All its files. `None` when the server does not fix them.
+    pub files: Option<Vec<PublishedFile>>,
+}
+
+/// A file of such a skill.
+#[derive(Clone, Debug)]
+pub struct PublishedFile {
+    /// Its address.
+    pub uri: String,
+    /// `sha256:` and 64 hexadecimal digits.
+    pub digest: String,
+    /// Bytes.
+    pub size: u64,
+}
+
+/// An MCP server that has skills (MCP-15).
+#[async_trait]
+pub trait SkillServer: Send + Sync {
+    /// All it announces.
+    async fn list(&self) -> Result<Vec<PublishedSkill>, String>;
+    /// The content of a file for which `size` bytes were announced.
+    async fn read(&self, uri: &str, size: usize) -> Result<Vec<u8>, String>;
+}
+
 /// What became of an MCP server that sessions use (MCP-30).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerNotice {
@@ -187,6 +218,10 @@ pub trait McpConnector: Send + Sync {
     /// Connect a server for a session and return its tools, already wrapped. `run` says how one on
     /// this computer is started.
     async fn connect(&self, spec: &McpServerSpec, run: &crate::confine::ServerRun, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>>;
+    /// The skills of a server that the session is connected to, if it has any.
+    fn skills(&self, _server: &str, _session: &SessionId, _owner: &str) -> Option<Arc<dyn SkillServer>> {
+        None
+    }
     /// Detach a session from all servers.
     async fn detach(&self, session: &SessionId);
     /// End every server on this computer, with all it started. Stewpot is about to end.

@@ -1262,6 +1262,7 @@ pub(crate) async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &Se
     s.save_meta();
     let _ = s.log.sync();
     if let Some(mcp) = &rt.cfg.mcp {
+        crate::tasks::stop_at_servers(rt, &s).await;
         mcp.detach(id).await;
     }
     crate::external_agents::close(&s).await;

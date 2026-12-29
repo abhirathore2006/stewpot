@@ -25,6 +25,7 @@ mod jsonrpc;
 mod questions;
 pub mod revision;
 pub mod sign_in;
+mod skills;
 mod tasks;
 pub mod tools;
 mod transport;

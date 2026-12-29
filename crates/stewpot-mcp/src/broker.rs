@@ -25,7 +25,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stewpot_core::confine::ServerRun;
-use stewpot_core::interfaces::{McpConnector, ServerNotice, ServerWatch};
+use stewpot_core::interfaces::{McpConnector, ServerNotice, ServerWatch, SkillServer};
 use stewpot_core::questions::{Answer, AskUser, Question};
 use stewpot_core::tool::Tool;
 use stewpot_protocol::{McpServerInfo, McpServerSpec, SessionId};
@@ -941,6 +941,12 @@ impl McpConnector for McpBroker {
         Ok(self.connect_with(spec, session, owner, &ConnectOptions { run: run.clone(), ..Default::default() }).await?)
     }
 
+    fn skills(&self, server: &str, session: &SessionId, owner: &str) -> Option<Arc<dyn SkillServer>> {
+        let inst = lock(&self.inner.instances).values().find(|i| i.name == server && i.owner == owner && i.has_session(session)).cloned()?;
+        inst.live_client()?.negotiated()?.has(&crate::skills::SKILLS)?;
+        Some(Arc::new(crate::skills::OfServer { target: Arc::new(SessionHandle { inst, session: session.clone() }) }))
+    }
+
     async fn detach(&self, session: &SessionId) {
         self.detach_session(session).await;
     }
@@ -974,6 +980,7 @@ mod tests {
             enabled_tools: vec![],
             trust: "untrusted".into(),
             instance: "shared".into(),
+            skills: false,
             sandbox: None,
         }
     }

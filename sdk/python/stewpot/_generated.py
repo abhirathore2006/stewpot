@@ -4425,6 +4425,10 @@ class _McpServerSpecOptional(TypedDict, total=False):
     #: What a stdio server may use besides its own folder (TOOL-6).
     sandbox: Optional[SandboxGrant]
 
+    #: Offer the skills that the server publishes to the agent. The user is asked before one is first used,
+    #: and again when it changed.
+    skills: bool
+
     #: Trust level: `untrusted` (default) or `trusted`.
     trust: str
 

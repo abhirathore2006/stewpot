@@ -8586,6 +8586,10 @@
           ],
           "description": "What a stdio server may use besides its own folder (TOOL-6)."
         },
+        "skills": {
+          "description": "Offer the skills that the server publishes to the agent. The user is asked before one is first used,\nand again when it changed.",
+          "type": "boolean"
+        },
         "trust": {
           "default": "untrusted",
           "description": "Trust level: `untrusted` (default) or `trusted`.",

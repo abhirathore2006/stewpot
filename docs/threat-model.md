@@ -240,7 +240,7 @@ transport, tool kind or trust source. Last reviewed for protocol `0.1`.
 
 | Threat | Mitigation |
 |---|---|
-| A skill smuggles in permissions | Skills are text only: they grant nothing, and imported or plugin skills are marked untrusted. A skill file changed after session start is refused. |
+| A skill smuggles in permissions | Skills are text only: they grant nothing, and imported or plugin skills are marked untrusted. A skill file changed after session start is refused. One of an [MCP server](mcp.md#skills-of-a-server) needs the user, for one exact set of files. |
 | A plugin widens access | Plugins are hash-pinned at install, must fit their declared capabilities, cannot add allow rules, change mode or widen the sandbox, and are skipped if their hash changes. |
 | The repository of a plugin, or its server, attacks whoever looks at it | Git fetches one commit into a private folder and never checks it out, so no hook, filter or submodule counts. Files are read as objects that are hashed again. Names that go up, a link and a folder of one name, and links out of the plugin are refused. What is sent and written is limited. Addresses are https or ssh, and the network lists hold. |
 | A commit of a stranger passes for one of the official repository | An ID that no branch or tag there names is marked, and an administrator's `from` or `catalogue` does not approve it. |

@@ -18,8 +18,8 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 27 | 2 | 4 | 0 |
-| [MCP](#mcp) | 27 | 0 | 2 | 4 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 28 | 2 | 3 | 0 |
+| [MCP](#mcp) | 30 | 0 | 2 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **453** | **16** | **44** | **14** |
+| **All 527** | **457** | **16** | **43** | **11** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -71,7 +71,7 @@ medium up to a week, large more.
 | --- | --- | --- | --- |
 | 1 | **Nothing to download:** archives, image and packages are built and tried, but none is published or signed (CLD-17, CSEC-16, SDK-12). [What is left](publishing.md) needs the owner's accounts | Everyone builds from source | Small |
 
-After these: server skills (MCP-15 to 17), and denied files that appear while a command runs on Linux (POL-5).
+After these: denied files that appear while a command runs on Linux (POL-5).
 
 ## Only tried with a stand-in
 
@@ -311,7 +311,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | PLG-20 | Built | Command line; web and desktop apps: `web::a_browser_changes_plugins_only_after_a_code_and_installs_what_was_shown`; the list in the three SDKs: `sdk_conformance`. Made, checked and tried with Stewpot's own commands: `cli-plugin-write::every_part_that_new_writes_does_its_work`, `cli-plugin-write::check_says_what_is_wrong_and_installs_nothing`, `cli-plugin-write::a_draft_follows_its_folder_and_goes_with_the_command`, `cli-plugin-write::a_draft_that_wants_more_is_asked_about` |
 | SKL-1 | Built | `skills::frontmatter_subset`, `ecosystem::skills_disclose_progressively_and_record_loads` |
 | SKL-2 | Built | `ecosystem::skills_disclose_progressively_and_record_loads` |
-| SKL-3 | Partial | Folders and plugins: `skills::discovery_precedence_dedupe_and_extras`. Not from MCP servers |
+| SKL-3 | Built | `skills::discovery_precedence_dedupe_and_extras`, `longrun::a_servers_skill_needs_the_user_and_again_when_it_changed` |
 | SKL-4 | Built | `skills::discovery_precedence_dedupe_and_extras` |
 | SKL-5 | Built, not tested | A skill is only text to the model. No test runs a script that came with one |
 | SKL-6 | Built | `ecosystem::skills_disclose_progressively_and_record_loads`, `skills::changed_skill_is_refused` |
@@ -336,9 +336,9 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-12 | Built | Looked at in the background: `longrun::work_at_a_server_goes_on_after_a_restart`, `longrun::work_ends_with_its_session_or_its_server` |
 | MCP-13 | Built | `mcp-client::a_call_can_become_a_task`, `longrun::work_at_a_server_goes_on_after_a_restart` |
 | MCP-14 | Built | `longrun::background_subagent_reports_later`, `longrun::work_at_a_server_goes_on_after_a_restart` |
-| MCP-15 | Missing |  |
-| MCP-16 | Missing |  |
-| MCP-17 | Missing | Local skills are pinned; there are none from servers |
+| MCP-15 | Built | `longrun::a_servers_skill_needs_the_user_and_again_when_it_changed`, `mcp-client::a_server_publishes_skills` |
+| MCP-16 | Built | `longrun::a_servers_skill_needs_the_user_and_again_when_it_changed`, `config::project_cannot_loosen` |
+| MCP-17 | Built | `longrun::a_servers_skill_needs_the_user_and_again_when_it_changed`, `server-skills::only_usable_skills_are_offered`, `skills::changed_skill_is_refused` |
 | MCP-18 | Built | `cli-mcp-pages::a_result_comes_with_its_page_and_the_page_can_ask_for_calls`, `cli-mcp-pages::only_pages_of_mcp_apps_are_taken_and_only_while_they_are_on`, `web::a_page_of_somebody_else_gets_a_frame_with_nothing_in_it`, `web-logic::a page in a frame may ask for a few things and for nothing else`. No network for a page, also not to hosts that its server names |
 | MCP-19 | Missing |  |
 | MCP-20 | Built | `mcp-server::it_speaks_the_current_revision`, `mcp-server::long_work_is_a_task`, `mcp-server::only_the_user_gives_permission`, `mcp-server::it_stays_in_its_folders_and_out_of_the_users_sessions`, `cli::a_program_gives_work_and_the_user_allows_it`. With test programs and Stewpot's own client only: no other program has used it |
@@ -1023,6 +1023,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | shared | [crates/stewpot-core/src/shared.rs](../crates/stewpot-core/src/shared.rs) |
 | shellparse | [crates/stewpot-core/src/shellparse.rs](../crates/stewpot-core/src/shellparse.rs) |
 | skills | [crates/stewpot-core/src/skills.rs](../crates/stewpot-core/src/skills.rs) |
+| server-skills | [crates/stewpot-core/src/server_skills.rs](../crates/stewpot-core/src/server_skills.rs) |
 | allow-covers | [crates/stewpot-policy/tests/allow_covers.rs](../crates/stewpot-policy/tests/allow_covers.rs) |
 | difference | [crates/stewpot-core/src/difference.rs](../crates/stewpot-core/src/difference.rs) |
 | danger | [crates/stewpot-policy/src/danger.rs](../crates/stewpot-policy/src/danger.rs) |

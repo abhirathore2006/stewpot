@@ -294,7 +294,7 @@ pub trait ServerTask: Send + Sync {
     /// Put the server's questions to the user, and send the answers.
     async fn answer(&self, questions: serde_json::Value, ask: &dyn crate::questions::AskUser) -> Result<(), LookError>;
     /// Ask the server to stop it.
-    async fn cancel(&self);
+    async fn cancel(&self) -> Result<(), LookError>;
 }
 
 /// Between two looks: without a word from the server, and whatever it says.
@@ -303,11 +303,39 @@ const LOOK_RANGE: (Duration, Duration) = (Duration::from_millis(200), Duration::
 /// So long a server may not answer before its task counts as lost.
 const SILENT: Duration = Duration::from_secs(3600);
 
+/// So long a server is asked to stop a task, if it does not answer.
+const STOPPING: Duration = Duration::from_secs(10);
+/// Said of a task that is looked for again when the session is next opened.
+pub(crate) const AWAY: &str = "its server is not connected; when this session is opened again with it, it is asked again";
+
 /// How a task at a server ended.
 struct Ended {
     state: TaskState,
     summary: String,
     output: String,
+}
+
+/// Ask the server to stop a task, and say what became of it.
+async fn stopped(task: &dyn ServerTask, stop: &CancellationToken) -> Ended {
+    let ended = |state, summary: String, output| Ended { state, summary, output };
+    let mut why = "it does not answer".to_string();
+    let asking = async {
+        loop {
+            match task.cancel().await {
+                Ok(()) => break,
+                Err(LookError::Gone(_)) => return ended(TaskState::Cancelled, "cancelled; the server does not know it any more".into(), String::new()),
+                Err(LookError::Later(e)) => why = e,
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        // It may have ended before it heard of this.
+        match task.look().await {
+            Ok(Look { state: TaskState::Completed, result, .. }) => ended(TaskState::Completed, "done".into(), result.unwrap_or_default()),
+            _ => ended(TaskState::Cancelled, "cancelled; the server was asked to stop".into(), String::new()),
+        }
+    };
+    let asked = tokio::select! { e = asking => Some(e), _ = tokio::time::sleep(STOPPING) => None, _ = stop.cancelled() => None };
+    asked.unwrap_or_else(|| ended(TaskState::Cancelled, format!("cancelled here, but the server could not be told, so its work may go on: {}", plain(&why)), String::new()))
 }
 
 /// Look at a task until it has ended. `None` when `stop` came first.
@@ -319,14 +347,7 @@ async fn until_over(task: &dyn ServerTask, ask: Option<&dyn crate::questions::As
         tokio::select! {
             biased;
             _ = stop.cancelled() => return None,
-            _ = cancel.cancelled() => {
-                task.cancel().await;
-                // It may have ended before it heard of this.
-                return match task.look().await {
-                    Ok(Look { state: TaskState::Completed, result, .. }) => end(TaskState::Completed, "done", result),
-                    _ => end(TaskState::Cancelled, "cancelled; the server was asked to stop", None),
-                };
-            }
+            _ = cancel.cancelled() => return Some(stopped(task, stop).await),
             _ = tokio::time::sleep(wait) => {}
         }
         // A server that does not answer holds up neither the user nor the end of Stewpot.
@@ -352,7 +373,7 @@ async fn until_over(task: &dyn ServerTask, ask: Option<&dyn crate::questions::As
                     Err(LookError::Gone(_)) if cancel.is_cancelled() || stop.is_cancelled() => {}
                     // It waits for something nobody can give it.
                     Err(LookError::Gone(why)) => {
-                        task.cancel().await;
+                        let _ = task.cancel().await;
                         return end(TaskState::Failed, "it asked for something that Stewpot does not pass on", Some(why));
                     }
                     _ => {}
@@ -365,12 +386,25 @@ async fn until_over(task: &dyn ServerTask, ask: Option<&dyn crate::questions::As
     }
 }
 
+/// Asks the server to stop a task that nobody waits for any more, as the call was cut off.
+struct Waiting(Option<Arc<dyn ServerTask>>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            tokio::spawn(async move { stopped(&*task, &CancellationToken::new()).await });
+        }
+    }
+}
+
 /// A call became a task at its server. It is followed in the background, except for the call of a page, which waits for it.
 pub async fn follow_server(ctx: ToolContext, task: Arc<dyn ServerTask>, tool: &str, title: String) -> Result<ToolResult, ToolError> {
     let here = crate::extras::current().filter(|h| h.meta.cause.as_deref() != Some(crate::mcp_pages::CAUSE));
     let Some(h) = here else {
         let never = CancellationToken::new();
+        let mut waiting = Waiting(Some(task.clone()));
         let done = until_over(&*task, ctx.ask.as_deref(), &ctx.cancel, &never, |_| {}).await;
+        waiting.0 = None;
         return match done {
             Some(e) if e.state == TaskState::Cancelled => Err(ToolError::Cancelled),
             Some(e) => Ok(ToolResult { is_error: e.state != TaskState::Completed, output: if e.output.is_empty() { e.summary } else { e.output }, ..Default::default() }),
@@ -393,6 +427,19 @@ fn follow_on(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, task: Arc<
     let (rt, s) = (rt.clone(), s.clone());
     tokio::spawn(async move {
         let asker = crate::questions::Asker { rt: rt.clone(), s: s.clone(), meta: EventMeta::default(), cancel: token.clone(), clock: Default::default() };
+        // It has no more time than its session.
+        let left = s.age_left().map(|(left, _)| left);
+        let late = token.clone();
+        let clock = left.map(|left| {
+            tokio::spawn(async move {
+                tokio::time::sleep(left).await;
+                late.cancel();
+            })
+        });
+        let tool = info.at_server.as_ref().map(|a| a.tool.clone()).unwrap_or_default();
+        let of = Some((tool.as_str(), true));
+        // What a guardrail may hide is not shown before it has looked.
+        let holds = s.cfg.guardrails.holds(GuardMoment::Result, of);
         let mut state = info.state;
         let show = |l: &Look| {
             // While it waits for the user, everybody sees it.
@@ -400,22 +447,52 @@ fn follow_on(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, task: Arc<
                 state = l.state;
                 update(&rt, &s, TaskInfo { state, ..info.clone() });
             }
-            let says = l.says.as_deref().map(|t| plain(&s.clean(t))).filter(|t| !t.is_empty());
+            let says = l.says.as_deref().map(|t| plain(&s.clean(t))).filter(|t| !t.is_empty() && !holds);
             if let Some(t) = lock(&s.tasks).get_mut(&info.task_id).filter(|t| !t.state.is_terminal()) {
                 t.progress = says.as_deref().and_then(far);
                 t.doing = says;
             }
         };
         // When Stewpot ends the task goes on, and so does this when the session is opened again.
-        let Some(end) = until_over(&*task, Some(&asker), &token, &rt.stopping, show).await else { return };
+        let end = until_over(&*task, Some(&asker), &token, &rt.stopping, show).await;
+        if let Some(c) = clock {
+            c.abort();
+        }
+        let Some(mut end) = end else { return };
+        if end.state == TaskState::Cancelled && s.age_left().is_some_and(|(left, _)| left.is_zero()) {
+            end.summary = format!("the time of this session is over: {}", end.summary);
+        }
+        // All of it, before any is written down. One may ask the user, which nobody answers while Stewpot ends.
+        let meta = EventMeta::default();
+        let text = crate::guardrails::text(&rt, &s, &meta, &rt.stopping, GuardMoment::Result, of, s.clean(&end.output), true).await.text;
+        if rt.stopping.is_cancelled() && end.state != TaskState::Cancelled {
+            return;
+        }
         (info.state, info.summary) = (end.state, Some(end.summary));
-        over(&rt, &s, info, &s.clean(&end.output));
+        over(&rt, &s, info, &text);
     });
+}
+
+/// Stop a session's tasks at servers, while it is still connected to them.
+pub(crate) async fn stop_at_servers(rt: &Arc<Runtime>, s: &Session) {
+    let open = || lock(&s.tasks).values().filter(|t| t.at_server.is_some() && !t.state.is_terminal()).map(|t| t.task_id.clone()).collect::<Vec<_>>();
+    let ids = open();
+    for (_, token) in ids.iter().filter_map(|id| lock(&rt.longrun.tasks).get(id).cloned()) {
+        token.cancel();
+    }
+    let until = tokio::time::Instant::now() + STOPPING + Duration::from_secs(1);
+    while !open().is_empty() && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+pub(crate) fn is_away(t: &TaskInfo) -> bool {
+    t.state == TaskState::Lost && t.summary.as_deref() == Some(AWAY)
 }
 
 /// Follow the tasks again that servers went on with while Stewpot did not run (MCP-11).
 pub(crate) fn resume(rt: &Arc<Runtime>, s: &Arc<Session>) {
-    let open: Vec<TaskInfo> = lock(&s.tasks).values().filter(|t| !t.state.is_terminal() && t.at_server.is_some()).cloned().collect();
+    let open: Vec<TaskInfo> = lock(&s.tasks).values().filter(|t| t.at_server.is_some() && (!t.state.is_terminal() || is_away(t))).cloned().collect();
     for mut info in open {
         let Some(at) = &info.at_server else { continue };
         let tool = lock(&s.live).tools.get(&at.tool).cloned();
@@ -423,10 +500,16 @@ pub(crate) fn resume(rt: &Arc<Runtime>, s: &Arc<Session>) {
             Some(task) => {
                 let token = CancellationToken::new();
                 lock(&rt.longrun.tasks).insert(info.task_id.clone(), (s.id.clone(), token.clone()));
+                if is_away(&info) {
+                    (info.state, info.summary, info.result_ref) = (TaskState::Working, None, None);
+                    update(rt, s, info.clone());
+                }
                 follow_on(rt, s, info, task, token);
             }
+            // That was said already.
+            None if is_away(&info) => {}
             None => {
-                (info.state, info.summary) = (TaskState::Lost, Some("its server is not connected any more".into()));
+                (info.state, info.summary) = (TaskState::Lost, Some(AWAY.into()));
                 over(rt, s, info, "");
             }
         }

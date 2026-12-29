@@ -38,8 +38,8 @@ pub(crate) const SHARED_TASKS_RECORD: &str = "shared_tasks.json";
 /// is read while the new one is not there, and goes away when the new one is written.
 pub(crate) const RENAMED: [(&str, &str); 2] = [(SHARED_TASKS_RECORD, "board.json"), (NOTIFICATIONS_RECORD, "notices.json")];
 /// Records at the top of a store. A backup takes these and [`TREES`], so each has to be listed.
-pub(crate) const RECORDS: [&str; 11] = [
-    "agents.json", SHARED_TASKS_RECORD, "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD, NOTIFICATIONS_RECORD, crate::untrusted::FILES,
+pub(crate) const RECORDS: [&str; 12] = [
+    "agents.json", SHARED_TASKS_RECORD, "mail.json", "schedules.json", "spend.json", "published.json", HOST_RECORD, NOTIFICATIONS_RECORD, crate::untrusted::FILES, crate::server_skills::RECORD,
     RENAMED[0].1, RENAMED[1].1,
 ];
 /// Says that everything here was moved, or is being moved. About this store, so it never moves along.

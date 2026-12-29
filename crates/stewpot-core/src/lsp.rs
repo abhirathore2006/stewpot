@@ -355,6 +355,7 @@ impl Site<'_> {
             enabled_tools: vec![],
             trust: "untrusted".into(),
             instance: "per_session".into(),
+            skills: false,
             sandbox: Some(grant),
         };
         // What a project names in its arguments or its `PATH` opens nothing.

@@ -29,6 +29,7 @@ pub fn fake_spec(name: &str, args: &[&str]) -> McpServerSpec {
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "shared".into(),
+        skills: false,
         sandbox: None,
     }
 }
@@ -225,7 +226,7 @@ fn headers_match(headers: &BTreeMap<String, String>, body: &Value) -> bool {
     let decoded = header("mcp-param-text").map(|v| if v == "=?base64?w6k=?=" { json!("é") } else { v });
     header("mcp-protocol-version") == Some(json!("2026-07-28"))
         && meta("protocolVersion") == Some(json!("2026-07-28"))
-        && meta("clientCapabilities").is_some_and(|c| c["extensions"] == json!({"io.modelcontextprotocol/tasks": {}}) && [Value::Null, json!({"form": {}, "url": {}})].contains(&c["elicitation"]))
+        && meta("clientCapabilities").is_some_and(|c| c["extensions"] == json!({"io.modelcontextprotocol/skills": {}, "io.modelcontextprotocol/tasks": {}}) && [Value::Null, json!({"form": {}, "url": {}})].contains(&c["elicitation"]))
         && header("mcp-method") == body.get("method").cloned()
         && header("mcp-name") == body.pointer("/params/name").cloned()
         && decoded == text

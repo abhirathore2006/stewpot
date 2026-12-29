@@ -483,6 +483,7 @@ async fn program(rt: &Runtime, client: &ClientCtx, d: &Dictation, sound: &Sound,
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "per_session".into(),
+        skills: false,
         sandbox: d.set.sandbox.clone(),
     };
     let own = crate::confine::own_home(&rt.cfg.data_dir, &client.owner, &Whose::User, &spec.name);

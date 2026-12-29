@@ -171,12 +171,38 @@ A server can turn a call into a [task][tasks]: it answers at once, and goes on w
   on your computer ends with Stewpot, and its tasks with it. Those count as lost.
 - If the server needs to know something, it asks you, [as above](#questions-from-servers). The task waits for that.
 - A task belongs to the session that started it. One that goes on from an earlier moment of that session (a fork) does not have it.
-- Closing the session stops its tasks. A server that does not answer for an hour loses them.
+- Closing the session stops its tasks, and so does the end of its time (`max_age_secs`). If the server cannot be told, the task says so.
+- A server that does not answer for an hour loses its tasks. If it is not connected when the session is opened again, they count as
+  lost until it is.
+- A subagent does not report back before the tasks it started are done.
 - The call of a [page](#pages-for-results) waits for the result, for as long as any call may take.
 
 With some servers, whoever has the ID of a task can read its result. The ID is in the event `task.updated`, as `at_server.handle`.
 
 [tasks]: https://modelcontextprotocol.io/extensions/tasks/overview
+
+## Skills of a server
+
+Some servers bring [skills][skills]: instructions for a kind of task, with files that belong to them. Stewpot uses them only if you
+say so for that server, in your own `config.toml`:
+
+```toml
+[mcp_servers.docs]
+url = "https://mcp.example.com/mcp"
+skills = true
+```
+
+- The agent then sees their names and descriptions. A skill is called `SERVER:NAME`, such as `docs:release`, so it cannot pass for one of yours.
+- **You are asked before one is first used**, in every mode. No model, rule or lead agent can answer. What you allow is that skill
+  with exactly those files. If one of them changes, you are asked again and told so.
+- Stewpot compares every file with what the server announced, and refuses one that differs. A server that does not say what files a skill
+  has cannot offer it.
+- Only the instructions are loaded at first. Other files come into the session's scratchpad when the agent wants them. Its scripts run like any
+  other command, with the same rules.
+- What a skill says counts as [untrusted content](untrusted-content.md), and it grants nothing.
+- A project or a plugin cannot turn this on. To leave one out, name it in `skills.disabled`.
+
+[skills]: https://modelcontextprotocol.io/extensions/skills/overview
 
 ## Pages for results
 

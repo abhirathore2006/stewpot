@@ -345,6 +345,7 @@ impl Place<'_> {
             enabled_tools: vec![],
             trust: "untrusted".into(),
             instance: "shared".into(),
+            skills: false,
             sandbox: None,
         };
         if name.trim().is_empty() {

@@ -17,7 +17,7 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 | Standard Webhooks | 1.0.0 | Sending and receiving, `v1` signatures | [Others](#others) |
 | Claude Code and Codex hooks | as of December 2026 | Command hooks | [Others](#others) |
 | Agent Plugins | 1.0.0 and 1.1.0 | Installing and running | [Others](#others) |
-| Agent Skills | `SKILL.md` | Local and in plugins | [Others](#others) |
+| Agent Skills | `SKILL.md` | Local, in plugins and from MCP servers | [Others](#others) |
 
 ## Agent Client Protocol
 
@@ -113,17 +113,15 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 | MCP-3 | Fall back to older revisions | Built | `stdio_older_and_unknown_revisions`, `stdio_discover_timeout_falls_back`, `stdio_server_exiting_on_discover_is_restarted_for_the_handshake`, `other_versions_of_a_modern_server` |
 | MCP-4 | No Roots, Sampling or Logging | Built | `replies_to_server_requests`; none of them is declared |
 | MCP-5 | `input_required` becomes a question | Built | Forms and pages: `servers_can_ask_the_user` (every retry checked against the published schema), `a_question_does_not_hold_the_servers_place`, `http_stateless_revision` (only coming back); in `stewpot-core`: `only_the_user_answers_a_question`, `only_the_flat_schema_is_a_form`, `answers_must_fit`, `secrets_are_not_asked_for_in_forms`; in `stewpot-cli`: `a_servers_question_in_the_full_interface`, `a_servers_question_in_plain_lines`, `nobody_at_the_terminal_closes_a_question`. Also tried with a server written with the official Python library 2.4.1 (form accepted, declined and closed), and in a browser with a local server. Differences below |
-| MCP-6 | Extensions as separate modules | Built | Two are declared: `io.modelcontextprotocol/ui`, see MCP-18, and `io.modelcontextprotocol/tasks`. A result of one that the server did not name is refused (`a_call_can_become_a_task`, `http_stateless_revision`) |
+| MCP-6 | Extensions as separate modules | Built | Three are declared: `io.modelcontextprotocol/ui`, see MCP-18, `io.modelcontextprotocol/tasks` and `io.modelcontextprotocol/skills`. A result of one that the server did not name is refused (`a_call_can_become_a_task`, `http_stateless_revision`) |
 | MCP-7 | The policy sees every call | Built | `wrapped_tools_map_annotations_by_trust`; in `stewpot-policy`: `rules_match_mcp_servers_and_tools` |
 | MCP-8 | Authorization | Built, not yet tried with a real service | `signs_in_uses_the_token_and_signs_out` (discovery, PKCE with S256, `resource`, state, revocation), `answers_that_are_not_ours_are_not_used` (state, `iss`), `metadata_that_does_not_fit_is_refused` (issuer, resource, no redirects), `stewpot_is_known_in_the_order_of_the_spec` (registration), `tokens_are_renewed_once_and_not_lost`, `a_missing_permission_is_asked_for_at_the_next_sign_in`; in `stewpot-cli`: `signs_in_to_an_mcp_server`. Differences below |
 | MCP-9 | Trace context in `_meta` | Built for `traceparent`, when telemetry is on | `http_stateless_revision`; in `stewpot-core`: `tools_get_the_trace_of_their_call`. `tracestate` and `baggage` are not sent |
 | MCP-10 | Entries have transport, tool filter and trust | Built | `wrapped_tools_map_annotations_by_trust`, `validates_specs` |
 | MCP-11 to 13 | Tasks extension: handles in the event log, polling, input and cancellation | Built, not yet tried with a real server | `a_call_can_become_a_task`; in `stewpot-core`: `work_at_a_server_goes_on_after_a_restart`, `work_ends_with_its_session_or_its_server`. Notifications about tasks are not subscribed to. `ttlMs` is not used: a task counts as lost when the server says that it does not know it. The tasks of revision 2025-11-25 are not supported |
 | MCP-14 | One task abstraction | Built | In `stewpot-core`: `background_subagent_reports_later`, `background_shell_task_reports_at_next_turn`, `work_at_a_server_goes_on_after_a_restart` |
-| MCP-15, 16 | Skills extension, by opt-in | **Missing** | Not declared. Skills come from folders and plugins only |
+| MCP-15 to 17 | Skills extension, by opt-in | Built, not yet tried with a real server | `a_server_publishes_skills`; in `stewpot-core`: `a_servers_skill_needs_the_user_and_again_when_it_changed`, `only_usable_skills_are_offered`. `skills/get` and `directoryRead` are not used, and skills with `dynamic` files are not offered |
 | MCP-18 | MCP Apps, `2026-01-26` | Built, stricter than the specification | `a_result_comes_with_its_page_and_the_page_can_ask_for_calls` and `only_pages_of_mcp_apps_are_taken_and_only_while_they_are_on` in `stewpot-cli`, file `mcp_pages`; `a_tool_says_who_may_call_it_and_which_page_it_has` |
-
-The large one: Skills (MCP-15, 16).
 
 ### Stewpot as the server
 

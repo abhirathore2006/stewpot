@@ -3279,6 +3279,11 @@ export interface McpServerSpec {
   instance?: string;
   /** What a stdio server may use besides its own folder (TOOL-6). */
   sandbox?: SandboxGrant | null;
+  /**
+   * Offer the skills that the server publishes to the agent. The user is asked before one is first used,
+   * and again when it changed.
+   */
+  skills?: boolean;
   /** Trust level: `untrusted` (default) or `trusted`. */
   trust?: string;
   /** URL for Streamable HTTP servers. */

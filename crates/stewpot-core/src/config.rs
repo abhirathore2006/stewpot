@@ -663,6 +663,9 @@ pub struct McpServerToml {
     /// `shared` or `per_session`.
     #[serde(default)]
     pub instance: Option<String>,
+    /// Offer its skills to the agent. In the user's config only.
+    #[serde(default)]
+    pub skills: bool,
     /// What a program may use besides its own folder. In the user's config only.
     #[serde(default)]
     pub sandbox: Option<SandboxGrant>,
@@ -835,6 +838,8 @@ pub struct LoadedConfig {
     pub command_tools: Vec<crate::declarative::CommandToolDef>,
     /// Skills discovered for the session.
     pub skills: Vec<crate::skills::Skill>,
+    /// Skills of MCP servers.
+    pub served_skills: Vec<crate::server_skills::Served>,
     /// Memory entries placed in the system prompt.
     pub memory: Vec<crate::interfaces::MemoryEntry>,
 }
@@ -1311,6 +1316,9 @@ impl Loader<'_> {
             if weak && s.trust.take().is_some_and(|t| t != "untrusted") {
                 out.skipped.push(item("mcp_server", &name, origin, Some("project config cannot say that a server is trusted; what it says about its tools is not believed".into())));
             }
+            if weak && std::mem::take(&mut s.skills) {
+                out.skipped.push(item("mcp_server", &name, origin, Some("project config cannot turn on the skills of a server; the user can, in their own".into())));
+            }
             out.items.push(item("mcp_server", &name, origin, None));
             let spec = McpServerSpec {
                 name,
@@ -1323,6 +1331,7 @@ impl Loader<'_> {
                 enabled_tools: s.enabled_tools,
                 trust: s.trust.unwrap_or_else(|| "untrusted".into()),
                 instance: s.instance.unwrap_or_else(|| "shared".into()),
+                skills: s.skills,
                 sandbox: s.sandbox,
             };
             out.mcp_servers.push(Loaded { spec, from: from.clone(), own: vec![], part: None, seal: None });
@@ -1683,13 +1692,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(ws.join(".stewpot")).unwrap();
-        std::fs::write(ws.join(".stewpot/config.toml"), "mode = \"dangerous\"\n[sandbox]\nnetwork=[\"*\"]\n[mcp_servers.x]\ncommand = \"x\"\ntrust = \"trusted\"\n").unwrap();
+        std::fs::write(ws.join(".stewpot/config.toml"), "mode = \"dangerous\"\n[sandbox]\nnetwork=[\"*\"]\n[mcp_servers.x]\ncommand = \"x\"\ntrust = \"trusted\"\nskills = true\n").unwrap();
         Trust::new(dir.path()).trust(&ws).unwrap();
         let e = env(&ws);
         let out = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e }.load(&[ConfigSource::Project]);
         assert_eq!(out.mode, None);
         assert!(out.network.is_empty());
         assert_eq!(out.mcp_servers[0].spec.trust, "untrusted");
+        assert!(!out.mcp_servers[0].spec.skills);
     }
 
     #[test]

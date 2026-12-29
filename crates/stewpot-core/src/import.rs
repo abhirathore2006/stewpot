@@ -248,6 +248,7 @@ fn server(name: &str, v: &Value, ws: &Path) -> Result<McpServerSpec, String> {
         enabled_tools: list("enabled_tools")?,
         trust: "untrusted".into(),
         instance: "shared".into(),
+        skills: false,
         sandbox: None,
     })
 }

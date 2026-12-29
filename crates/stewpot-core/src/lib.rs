@@ -74,6 +74,7 @@ pub mod sandbox;
 pub mod scratch;
 pub mod credentials;
 pub mod secrets;
+pub mod server_skills;
 pub mod session;
 pub mod store;
 pub mod shellparse;

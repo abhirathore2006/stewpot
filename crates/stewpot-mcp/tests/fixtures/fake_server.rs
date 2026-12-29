@@ -172,7 +172,7 @@ fn main() {
                     send(&out, &reply(json!({
                         "resultType": "complete",
                         "supportedVersions": ["2026-07-28"],
-                        "capabilities": if has("--tasks") { json!({"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}) } else { json!({"tools": {}}) },
+                        "capabilities": if has("--skills") { json!({"tools": {}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}}) } else if has("--tasks") { json!({"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}) } else { json!({"tools": {}}) },
                         "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "fake", "version": "0"}}
                     })));
                 } else if let Some(v) = opt("--only") {
@@ -232,6 +232,22 @@ fn main() {
                     result["nextCursor"] = json!(end.to_string());
                 }
                 send(&out, &reply(result));
+            }
+            // Two pages of one skill each. A file of the first is not text.
+            "skills/list" => {
+                let first = params.get("cursor").is_none();
+                let name = if first { "one" } else { "two" };
+                let file = |f: &str, size: usize| json!({"uri": format!("skill://{name}/{f}"), "digest": format!("sha256:{}", "a".repeat(64)), "size": size});
+                let mut r = json!({"skills": [{"uri": format!("skill://{name}/SKILL.md"), "frontmatter": {"name": name, "description": "d"}, "resources": if first { json!([file("SKILL.md", 5), file("a.bin", 3)]) } else { json!("dynamic") }}]});
+                if first {
+                    r["nextCursor"] = json!("2");
+                }
+                send(&out, &reply(r));
+            }
+            "resources/read" => {
+                let uri = params["uri"].as_str().unwrap_or("");
+                let c = if uri.ends_with(".bin") { json!({"uri": uri, "blob": "AP8B"}) } else { json!({"uri": uri, "text": "hello"}) };
+                send(&out, &reply(json!({"contents": [c]})));
             }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();

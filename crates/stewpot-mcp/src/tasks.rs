@@ -41,8 +41,16 @@ pub(crate) struct AtServer {
     pub server: String,
     pub id: String,
     pub target: Arc<dyn CallTarget>,
+    pub answers: Mutex<Answers>,
+}
+
+/// What the user said.
+#[derive(Default)]
+pub(crate) struct Answers {
     /// Questions that were answered. The server may name them until it has taken the answer in.
-    pub answered: Mutex<HashSet<String>>,
+    keys: HashSet<String>,
+    /// What the server has not got yet. The user is not asked again because of that.
+    unsent: Option<Value>,
 }
 
 impl AtServer {
@@ -54,14 +62,26 @@ impl AtServer {
         self.target.request(method, params, CallOptions { timeout: Some(SOON), ..Default::default() }).await
     }
 
-    fn answered(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.answered.lock().unwrap_or_else(|p| p.into_inner())
+    fn answers(&self) -> std::sync::MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    async fn send(&self) -> Result<(), LookError> {
+        let unsent = self.answers().unsent.clone();
+        if let Some(answers) = unsent {
+            self.request("tasks/update", json!({ "inputResponses": answers })).await.map_err(failed)?;
+            self.answers().unsent = None;
+        }
+        Ok(())
     }
 }
 
+/// The server says that it does not know the task, or the session has left the server.
+const UNKNOWN: i64 = -32602;
+
 fn failed(e: McpError) -> LookError {
     match e {
-        McpError::Rpc { .. } | McpError::Protocol(_) | McpError::Detached(_) | McpError::Question(_) => LookError::Gone(e.to_string()),
+        McpError::Rpc { code: UNKNOWN, .. } | McpError::Detached(_) => LookError::Gone(e.to_string()),
         e => LookError::Later(e.to_string()),
     }
 }
@@ -73,6 +93,7 @@ impl ServerTask for AtServer {
     }
 
     async fn look(&self) -> Result<Look, LookError> {
+        self.send().await?;
         let v = self.request("tasks/get", json!({})).await.map_err(failed)?;
         let mut look = Look {
             state: TaskState::Working,
@@ -85,7 +106,7 @@ impl ServerTask for AtServer {
             Some("working") => {}
             Some("input_required") => {
                 let mut open = v["inputRequests"].as_object().cloned().unwrap_or_default();
-                open.retain(|k, _| !self.answered().contains(k));
+                open.retain(|k, _| !self.answers().keys.contains(k));
                 // Without one it only has not seen the last answer yet.
                 if !open.is_empty() {
                     (look.state, look.questions) = (TaskState::InputRequired, Some(Value::Object(open)));
@@ -101,32 +122,83 @@ impl ServerTask for AtServer {
                 look.result = Some(v["error"]["message"].as_str().or(v["statusMessage"].as_str()).unwrap_or("the server says no more").to_string());
             }
             Some("cancelled") => look.state = TaskState::Cancelled,
-            _ => return Err(LookError::Gone(format!("MCP server {} says nothing usable about the task", self.server))),
+            _ => return Err(LookError::Later(format!("MCP server {} says nothing usable about the task", self.server))),
         }
         Ok(look)
     }
 
     async fn answer(&self, open: Value, ask: &dyn AskUser) -> Result<(), LookError> {
         let keys: Vec<String> = open.as_object().into_iter().flat_map(|o| o.keys().cloned()).collect();
-        if self.answered().len() + keys.len() > MAX_QUESTIONS {
+        if self.answers().keys.len() + keys.len() > MAX_QUESTIONS {
             return Err(LookError::Gone(format!("MCP server {} kept asking", self.server)));
         }
-        let (answers, _) = questions::answer(&self.server, &open, ask).await.map_err(failed)?;
-        self.request("tasks/update", json!({ "inputResponses": answers })).await.map_err(failed)?;
-        self.answered().extend(keys);
-        Ok(())
+        let (answers, _) = questions::answer(&self.server, &open, ask).await.map_err(|e| match e {
+            McpError::Question(_) | McpError::Protocol(_) => LookError::Gone(e.to_string()),
+            e => failed(e),
+        })?;
+        {
+            let mut a = self.answers();
+            a.keys.extend(keys);
+            a.unsent = Some(answers);
+        }
+        self.send().await
     }
 
-    async fn cancel(&self) {
-        if let Err(e) = self.request("tasks/cancel", json!({})).await {
-            tracing::info!(server = %self.server, "could not cancel a task: {e}");
-        }
+    async fn cancel(&self) -> Result<(), LookError> {
+        self.request("tasks/cancel", json!({})).await.map(drop).map_err(failed)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gives these answers in turn, and notes what it was asked.
+    #[derive(Default)]
+    struct Says(Mutex<Vec<Result<Value, McpError>>>, Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl CallTarget for Says {
+        async fn call_tool(&self, _: &str, _: Value, _: CallOptions) -> Result<Value, McpError> {
+            unreachable!()
+        }
+        async fn read_resource(&self, _: &str, _: CallOptions) -> Result<Value, McpError> {
+            unreachable!()
+        }
+        async fn request(&self, method: &str, _: Value, _: CallOptions) -> Result<Value, McpError> {
+            self.1.lock().unwrap().push(method.into());
+            self.0.lock().unwrap().remove(0)
+        }
+    }
+
+    struct Yes(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl AskUser for Yes {
+        async fn ask(&self, _: stewpot_core::questions::Question) -> stewpot_core::questions::Answer {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            stewpot_core::questions::Answer::Accept(Default::default())
+        }
+    }
+
+    /// The user is asked once, however often the server fails to take the answer, and no fault that passes loses the task.
+    #[tokio::test]
+    async fn an_answer_is_sent_again_and_not_asked_for_again() {
+        let fault = |code| Err(McpError::Rpc { code, message: "busy".into(), data: Value::Null });
+        let asks = json!({"status": "input_required", "inputRequests": {"q": {"method": "elicitation/create", "params": {"message": "Go on?", "requestedSchema": {"type": "object", "properties": {}}}}}});
+        let says = Arc::new(Says(Mutex::new(vec![fault(-32603), Ok(asks.clone()), fault(-32603), fault(-32000), Ok(json!({})), Ok(asks), fault(-32602)]), Default::default()));
+        let task = AtServer { server: "s".into(), id: "t".into(), target: says.clone(), answers: Default::default() };
+        let user = Yes(Default::default());
+        assert!(matches!(task.look().await, Err(LookError::Later(_))));
+        let questions = task.look().await.ok().unwrap().questions.unwrap();
+        assert!(matches!(task.answer(questions, &user).await, Err(LookError::Later(_))));
+        assert!(matches!(task.look().await, Err(LookError::Later(_))));
+        // Taken in at last. The server still names the question.
+        assert!(task.look().await.ok().unwrap().questions.is_none());
+        assert!(matches!(task.look().await, Err(LookError::Gone(_))));
+        assert_eq!(user.0.into_inner(), 1);
+        assert_eq!(*says.1.lock().unwrap(), ["tasks/get", "tasks/get", "tasks/update", "tasks/update", "tasks/update", "tasks/get", "tasks/get"]);
+    }
 
     #[test]
     fn only_a_usable_task_is_taken() {

@@ -92,7 +92,7 @@ give it a rule with `after_untrusted = true`.
 | A PDF that you [attach](attachments.md#is-it-trusted): it can hold text that you do not see | A picture that you attach, unless `untrusted = "all"` is set under `[attachments]` |
 | Runs of a [schedule](notifications.md) that an agent proposed after it had read untrusted content | Schedules you made yourself, and those of an agent that had read none |
 | Messages that a program sends without being a session, and everything said by a caller over A2A | What you type, and tasks you put on the list |
-| Skills of plugins and imported ones | Skills in your own folders |
+| Skills of plugins, of MCP servers and imported ones | Skills in your own folders |
 | Whatever a session wrote that had read untrusted content: see below | The same from a session that had not |
 
 A project you cloned does not count either, although other people wrote it. Nearly every session would be marked from its first

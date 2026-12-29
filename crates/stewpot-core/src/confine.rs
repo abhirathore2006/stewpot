@@ -279,6 +279,7 @@ pub(crate) fn part(around: &Around, allow: &[AllowToml], p: &Part, store: Store)
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "shared".into(),
+        skills: false,
         sandbox: None,
     };
     let own = vec![(p.root.clone(), false), (p.data.clone(), true)];

@@ -2115,6 +2115,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
         enabled_tools: vec![],
         trust: "untrusted".into(),
         instance: "per_session".into(),
+        skills: false,
         sandbox: Some(grant.clone()),
     };
     let owner = lock(&s.meta).owner.clone();

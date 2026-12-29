@@ -365,7 +365,7 @@ impl Tool for McpTool {
     }
 
     fn server_task(&self, id: &str) -> Option<Arc<dyn stewpot_core::tasks::ServerTask>> {
-        Some(Arc::new(crate::tasks::AtServer { server: self.of.server.clone(), id: id.into(), target: self.target.clone(), answered: Default::default() }))
+        Some(Arc::new(crate::tasks::AtServer { server: self.of.server.clone(), id: id.into(), target: self.target.clone(), answers: Default::default() }))
     }
 
     async fn page(&self) -> Result<String, String> {
