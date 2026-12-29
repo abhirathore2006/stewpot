@@ -8,17 +8,17 @@ use crate::look::{nearest, palette, ColorVision};
 /// Colours by meaning. [`Theme`] turns them into terminal colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
-    /// The brand colour: prompts, the pot, auto mode.
+    /// Something needs the user, or is not as it should be.
     Ember,
     /// Something went well.
     Herb,
     /// Something went wrong.
     Red,
-    /// Plan mode and links.
+    /// Plan mode, links, and what runs.
     Blue,
     /// Code in text.
     Code,
-    /// Text on an ember background.
+    /// Text on an ember or brand background.
     Ink,
     /// Background of the user's messages.
     UserBg,
@@ -26,6 +26,8 @@ pub enum Color {
     AddBg,
     /// Background of removed lines.
     DelBg,
+    /// The brand: the prompt, the pot, headings, auto mode.
+    Brand,
 }
 
 /// How a piece of text looks.
@@ -84,7 +86,7 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn colors(self) -> [u32; 10] {
+    pub fn colors(self) -> [u32; 11] {
         self.own.unwrap_or_else(|| palette(self.light, self.high, self.vision))
     }
 
@@ -113,7 +115,7 @@ impl Theme {
             }
             if self.color {
                 // The terminal's own colour of text may not fit a background of ours.
-                codes.extend(st.fg.map(|c| c as usize).or(st.bg.map(|_| 9)).map(|c| self.code(c, false)));
+                codes.extend(st.fg.map(|c| c as usize).or(st.bg.map(|_| 10)).map(|c| self.code(c, false)));
                 codes.extend(st.bg.map(|c| self.code(c as usize, true)));
             }
             if codes.is_empty() {
@@ -334,7 +336,7 @@ impl Renderer {
             Some(m) => {
                 rest.push(plain(format!("{pad}{}", " ".repeat(m.width()))));
                 first.push(plain(pad));
-                first.push(colored(m, Color::Ember));
+                first.push(colored(m, Color::Brand));
             }
             None if depth > 0 => {
                 first.push(plain(format!("{pad}  ")));
@@ -356,7 +358,7 @@ impl Renderer {
                     self.push_style(|s| {
                         s.bold = true;
                         if level == HeadingLevel::H1 {
-                            s.fg = Some(Color::Ember);
+                            s.fg = Some(Color::Brand);
                         }
                     });
                 }

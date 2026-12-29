@@ -14,9 +14,9 @@ h2 { font-size: 1.1rem; font-weight: 700; }
 p { margin: 0 0 .75rem; overflow-wrap: anywhere; }
 .pot { width: 2.25rem; height: 2.25rem; fill: var(--resting); }
 .pot .ink { fill: none; stroke: var(--rim); stroke-width: 6.5; stroke-linecap: round; stroke-linejoin: round; }
-/* The one hot colour is for when something cooks. */
-.working .pot { fill: var(--ember); }
-.working .pot .ink { stroke: var(--on-ember); }
+/* Saffron while something cooks. */
+.working .pot { fill: var(--side-button); }
+.working .pot .ink { stroke: var(--on-side-button); }
 .working .pot .lid { animation: simmer 1.4s ease-in-out infinite; transform-origin: 90px 36px; }
 @keyframes simmer { 0%, 100% { transform: rotate(3deg) translateY(-3px); } 50% { transform: rotate(8deg) translateY(-9px); } }
 #status:empty { display: none; }

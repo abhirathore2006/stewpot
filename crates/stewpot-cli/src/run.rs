@@ -198,6 +198,9 @@ impl Term {
     fn ember(&self, s: &str) -> String {
         self.shade(tui::text::Color::Ember, "38;5;208", s)
     }
+    fn brand(&self, s: &str) -> String {
+        self.shade(tui::text::Color::Brand, "38;5;221", s)
+    }
     fn herb(&self, s: &str) -> String {
         self.shade(tui::text::Color::Herb, "38;5;72", s)
     }
@@ -918,7 +921,7 @@ impl Client {
     async fn repl(&mut self, opts: &TurnOpts, reader: &Reader, mut files: Vec<AttachmentInput>) -> Result<ExitCode> {
         eprintln!(
             "{} {}",
-            self.term.ember("stewpot"),
+            self.term.brand("stewpot"),
             self.term.dim(&format!("session {} · /mode <m> · /attach <file> · /exit", self.session))
         );
         loop {
@@ -926,7 +929,7 @@ impl Client {
                 let names: Vec<String> = files.iter().map(|f| clean(f.name.as_deref().unwrap_or("a file"))).collect();
                 eprintln!("{}", self.term.dim(&format!("goes with your next message: {} (/attach none takes them out)", names.join(", "))));
             }
-            eprint!("{} ", self.term.ember("›"));
+            eprint!("{} ", self.term.brand("›"));
             let _ = std::io::stderr().flush();
             let Some(line) = self.input().recv().await else { return Ok(ExitCode::SUCCESS) };
             let line = line.trim().to_string();
