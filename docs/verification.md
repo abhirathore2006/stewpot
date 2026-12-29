@@ -528,6 +528,51 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Limits | Read `evaluation.rs`, `evaluation/service.rs` | 5 suggested checks, 5% |
 | End code 2, `suite.toml`, the web app's pages, real models | **Not tried** | |
 
+## desktop.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Programs, folders and variables it looks for, menus and keys, what a page may ask for, unsigned build | Read `desktop/src/app.rs`, `desktop/src/local.rs`, `desktop/bundle.sh`, `desktop/Cargo.toml` | As written |
+| Commands only for the app's own page, the camera and the microphone, downloads, your own service only | Read `app::only_the_apps_own_page_can_use_commands`, `app::a_page_gets_no_camera_or_place_and_never_the_microphone_unasked`, `app::a_download_never_replaces_a_file`, `local::only_the_users_own_service_is_used` | As written |
+| The app itself | **Not built and not started** for this check, on no system | |
+
+## remote.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `web login`, `connect` with a piped link, `--remote sessions`, `run`, `review`, `disconnect`, `web devices`, wrong addresses, a command that does not work there | Ran them with two test homes on one computer | As written |
+| The list of commands | Read `real_main` in the command line's `main.rs` | It was too short on the page |
+| A lost link, a lost answer, a restart, certificates, safe addresses, the file with the sign-in | Read `remote::a_lost_link_loses_and_repeats_nothing`, `remote::a_message_whose_answer_was_lost_is_not_run_twice`, `remote::a_restarted_service_goes_on_with_the_turn_and_its_question`, `remote::certificates_are_checked`, `remote::only_safe_addresses`, `remote::signs_in_with_a_code_and_works_there_until_revoked` | As written |
+| Two real computers, a tunnel | **Not tried** | |
+
+## attachments.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| A picture, a PDF, an SVG, a text file, `[attachments.models]`, `allow`; a comment in a picture is not in what is stored | Ran them with files made for this and a scripted model | As written |
+| Types and sizes, models, untrusted content, masking, who reads a file | Read `attachments::the_content_says_what_a_file_is_and_how_large_it_can_be`, `attachments::a_model_that_takes_no_pictures_is_not_sent_one`, `attachments::a_pdf_is_untrusted_and_a_picture_only_if_the_user_wants`, `attachments::masking_sees_the_text_of_a_pdf_and_says_that_it_does_not_see_pictures`, `attachments::only_who_sees_the_session_reads_its_files`, `attachments::attachments_can_be_forbidden` | As written |
+| Limits | Read `attachments.rs`, `pdf.rs` | As written |
+| The clipboard, dropping a file, real models, external agents | **Not tried** | |
+
+## dictation.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `dictation`, `test`, `forget`; a program that is missing; `args` without `{file}`; a file that is no recording | Ran them with a stand-in program | Output as shown |
+| The sandbox, the recorder, what stays behind, consent for one place, projects, redirects | Read `dictation::the_program_is_held_by_the_sandbox`, `dictation::a_recorder_is_one_that_is_installed_and_never_of_the_project`, `dictation::a_recorder_ends_with_its_guard`, `dictation::nothing_that_was_said_stays_behind`, `dictation::sound_goes_only_where_the_person_agreed`, `dictation::a_project_has_no_say`, `speech::nobody_is_sent_on_to_another_address` | As written |
+| Limits | Read `dictation.rs` | 120 s, 600 s, two at once, 2 s |
+| A microphone, whisper.cpp, a real server, the browser | **Not tried** | |
+
+## themes.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `theme`, `check`, choosing, a theme with a weak colour, `import`, a theme that is gone | Ran them; the example on the page can be used as it is | Output as shown |
+| Each colour is in the table | `themes::the_documentation_is_right` compares the page with the source | As written |
+| High contrast, colour vision, links | Read `themes::a_high_contrast_theme_is_held_to_more`, `themes::color_vision_stays_above_a_theme`, `themes::a_link_leads_out_of_no_folder` | As written |
+| Limits | Read `themes.rs` | 16 KiB, 100 files, 40 characters |
+| The themes in a browser and in the desktop app | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -535,7 +580,6 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 
 | Group | Pages |
 | --- | --- |
-| Use Stewpot | desktop, remote, attachments, dictation, themes |
 | SDKs | . `sdk-reference` is generated |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 

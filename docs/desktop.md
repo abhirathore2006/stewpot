@@ -1,68 +1,86 @@
 # Desktop app
 
-The desktop app shows Stewpot in a window of its own, for someone who runs it at home. It contains the [web app](web.md) as it is, and
-adds what a browser tab cannot do:
+The desktop app shows Stewpot in a window of its own, and starts it when it does not run.
 
-- It uses the Stewpot that runs on your computer, or starts one, and signs in without a link to copy.
-- It shows a notification when an agent needs you, has finished or has failed. A click opens the right page.
-- It shows how many requests are open: in the title of the window, in the menu bar on a Mac, and on the icon where the desktop
-  can do that.
-- Its menu in the menu bar or tray has Open, New session, Pause all agents, Show notifications, Choose a Stewpot and Quit.
-- On a Mac, the menu of the app has the commands of the web app: settings (⌘,), new session (⌘N), search (⇧⌘F), find everything (⌘K), the
-  session before or after (⌥↑ ⌥↓), and showing or hiding the sessions (⌘B) and the panel (⌘J). On Linux the page takes most of the
-  [same keys](web.md#keys).
-- Its title bar and its own page follow the [theme](web.md#themes) you choose in the web app. For [one of your own](themes.md), they
-  have the built-in theme it is based on.
-- It remembers the size and place of its window.
+**Applies to:** macOS and Linux. It has not been tried on Windows.
+
+It contains the [web app](web.md) as it is, and adds what a browser tab cannot do:
+
+- It signs in to the Stewpot on your computer without a link to copy.
+- It shows a notification when an agent needs you, has finished or has failed. A click opens the page.
+- It shows how many requests are open: in the title of the window, in the menu bar on a Mac, and on the icon where the desktop can do that.
 - It opens Stewpots on other computers, and switches between them.
-
-It runs on macOS and Linux. It is not tried on Windows.
 
 ## Build it
 
-There is nothing to download yet. You need Rust 1.95 or newer; Stewpot itself needs less, so the app is apart from its workspace.
+There is nothing to download yet. You need [Rust](https://rustup.rs) 1.95 or newer, which is newer than Stewpot itself needs.
 
-```sh
-cargo build --release -p stewpot-cli                          # Stewpot itself
-cargo build --release --manifest-path desktop/Cargo.toml      # the app
-```
+1. In the folder with the source, build Stewpot and the app.
 
-**On a Mac**, put both into an app. Move it where you like:
+   ```sh
+   cargo build --release -p stewpot-cli
+   cargo build --release --manifest-path desktop/Cargo.toml
+   ```
 
-```sh
-desktop/bundle.sh desktop/target/release/stewpot-desktop target/release/stewpot .
-```
+   On Linux, install the web view and a compiler first. On Debian and Ubuntu:
 
-**On Linux**, install the web view and a compiler first, on Debian and Ubuntu with
-`sudo apt install libwebkit2gtk-4.1-dev build-essential`. Then put `stewpot-desktop` and `stewpot` in the same folder of your
-`PATH`, `desktop/stewpot.desktop` in `~/.local/share/applications`, and `desktop/icons/icon.png` in `~/.local/share/icons` as
-`stewpot.png`.
+   ```sh
+   sudo apt install libwebkit2gtk-4.1-dev build-essential
+   ```
 
-### Builds are unsigned
+2. **On a Mac,** put both into an app. The command prints its path. Move the app where you like.
 
-No developer has signed or notarized the app, so your system cannot tell you who made it. One you built yourself starts normally.
-macOS stops a copy that came from another computer. Do not go around that for a copy from someone else: build it.
-After each new build, macOS may ask again whether the app may show notifications.
+   ```sh
+   desktop/bundle.sh desktop/target/release/stewpot-desktop target/release/stewpot .
+   ```
+
+   **On Linux,** copy
+
+   | File | To |
+   | --- | --- |
+   | `desktop/target/release/stewpot-desktop` and `target/release/stewpot` | The same folder of your `PATH` |
+   | `desktop/stewpot.desktop` | `~/.local/share/applications` |
+   | `desktop/icons/icon.png` | `~/.local/share/icons/stewpot.png` |
+
+3. Start the app. The window shows the web app, signed in.
+
+> **Warning: loss of protection.** The app is not signed by a developer and not notarized, so your system cannot tell you who made it. macOS stops a copy that came from another computer. Do not go around that: build it yourself.
 
 ## Which Stewpot it opens
 
-**This computer.** If your service with the web app runs, the app uses it, and never stops it. If not, it starts
-`stewpot service --web` on this computer only, and stops it when you quit. Closing the window does not quit: the agents go on,
-and so do notifications. Work that is under way at the end is resumed the next time.
+**This computer.** If your service with the web app runs, the app uses it and never stops it. If not, it starts `stewpot service --web` on this computer only, and stops it when you quit.
 
-It takes the `stewpot` beside the app, or else the one in your `PATH`, `~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin` or
-`/usr/local/bin`. `STEWPOT_BIN` names another one, and `STEWPOT_DATA_DIR` another data folder.
+- Closing the window does not quit. The agents and the notifications go on. Work that is under way when you quit is resumed the next time.
+- It takes the `stewpot` beside the app, or else the one in your `PATH`, `~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. `STEWPOT_BIN` names another one, and `STEWPOT_DATA_DIR` another data folder.
+- If you last ran the service with an `https` address for other devices, the app opens that address and does not start another service.
 
-A program started from the desktop does not have the variables of your shell. Store the key of your model with `stewpot login`
-rather than in a variable, or start the service in a terminal.
+> **Caution:** A program started from the desktop does not have the variables of your shell. Store the key of your model with `stewpot login`, not in a variable.
 
-If you last ran the service with an `https` address, for other devices, the app opens that address and does not start another
-service, which would take its place.
+**Another computer.**
 
-**Another computer.** Choose one that `stewpot connect` knows, or run `stewpot web login` there and paste the link. Only `https`
-is accepted, with a certificate that your system trusts. The app is one of the devices of that Stewpot, listed by
-`stewpot web devices` and ended by `stewpot web revoke`. **Forget** takes the place off the list, but does not sign out: do that on
-the page Devices.
+1. In the menu, choose **Choose a Stewpot…**.
+2. Choose one that [`stewpot connect`](remote.md) knows, or run `stewpot web login` there and paste the link. Only `https` is accepted, with a certificate that your system trusts.
+
+The app is then a device of that Stewpot. `stewpot web devices` lists it there, and `stewpot web revoke` ends it. **Forget** takes the place off the list, but does not sign out: do that on the page Devices.
+
+## Menus
+
+- **In the menu bar or tray:** Open, New session, Pause all agents, Show notifications, Choose a Stewpot, Quit.
+- **The menu of the app, on a Mac:**
+
+| Key | Command |
+| --- | --- |
+| ⌘, | Settings |
+| ⌘N | New session |
+| ⇧⌘F | Search sessions |
+| ⌘K | Find everything |
+| ⌥↑, ⌥↓ | Previous session, next session |
+| ⌘B, ⌘J | Show or hide the sessions, the panel |
+| ⌘R, ⌘W, ⌘Q | Reload, close the window, quit |
+
+On Linux the page takes most of the [same keys](web.md#keys).
+
+The title bar follows the [theme](web.md#themes) that you choose in the web app. For [one of your own](themes.md), it has the built-in theme that yours is based on.
 
 ## Security
 
@@ -82,18 +100,11 @@ the page Devices.
 
 The [threat model](threat-model.md) has the rest.
 
-## Dictation
-
-The [microphone button](web.md#the-message-box) uses [your own program or server](dictation.md) if you set one up, and otherwise what the
-web view of the system has. On a Mac that is Apple's speech recognition:
-macOS asks for the microphone and for speech recognition the first time, and Apple may get the sound. On Linux the web view has none, and
-without a setting the button says so. The dictation of the system works in the box everywhere. This was not tried with a real microphone.
-
 ## Limits
 
-- After a crash of the app, the service it started goes on. The next start uses it, but does not stop it.
+- After a crash of the app, the service that it started goes on. The next start uses it, but does not stop it.
 - Only one copy of the app runs at a time, also with another data folder.
-- The app shows approval requests of agents in the service, not of `stewpot` in a terminal, as does the web app.
-- On Linux, notifications need a program that shows them, and the icon needs a tray, which GNOME has only with an extension.
-  Without it, start the app again to bring the window back.
-- A service with a certificate of your own needs that certificate in your system's store.
+- The app shows requests of agents in the service, not of `stewpot` in a terminal.
+- On Linux, notifications need a program that shows them, and the icon needs a tray, which GNOME has only with an extension. Without it, start the app again to bring the window back.
+- **[Dictation](dictation.md)** uses your own program or server if you set one up, and otherwise what the web view has. On a Mac that is Apple's speech recognition, and Apple may get the sound. On Linux the web view has none. This was not tried with a real microphone.
+- After each new build, macOS may ask again whether the app may show notifications.

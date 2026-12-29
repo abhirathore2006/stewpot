@@ -1,12 +1,16 @@
 # Pictures and PDFs
 
-Add a screenshot, a photo or a PDF to what you ask. Stewpot takes PNG, JPEG, GIF and WebP pictures, and PDFs.
+You can add a screenshot, a photo or a PDF to what you ask an agent.
+
+**Applies to:** the terminal, `stewpot run`, the web app, the desktop app and the SDKs. PNG, JPEG, GIF and WebP pictures, and PDFs.
+
+## Attach a file
 
 | Where | How |
 | --- | --- |
-| Terminal | `ctrl+v` takes a picture from the clipboard, on macOS and Linux. Drop a file on the window, paste its path, or type `/attach PATH`. The message box then shows `[Image #1]` or `[PDF #1]`; delete that, and the file is not sent |
-| Command line | `stewpot run --file shot.png "what is wrong here?"`, more than once if you like. `-f`, `--image` and `-i` mean the same |
-| Web app and desktop app | Paste, drop, or the **Attach** button. On a phone it offers the camera and the photo library. A small preview shows what goes along, with a cross to take it out |
+| Terminal | `ctrl+v` takes a picture from the clipboard, on macOS and Linux. Or drop a file on the window, paste its path, or type `/attach PATH`. The message box then shows `[Image #1]` or `[PDF #1]`; delete that, and the file is not sent |
+| Command line | `stewpot run --file shot.png "what is wrong here?"`. Repeat `--file` for more |
+| Web app and desktop app | Paste, drop, or the **Attach** button. A small preview shows what goes along, with a cross to take it out |
 | SDKs and protocol | `attachments` in `turn/send` and `turn/steer`: `[{"name": "shot.png", "data": "<base64>"}]` |
 
 ```python
@@ -15,64 +19,49 @@ await session.run("What does it say?", attachments=[attachment("plan.pdf", open(
 
 In TypeScript it is `session.run(text, { attachments: [attachment(name, bytes)] })`, in Rust `session.run_with(text, vec![attachment(name, &bytes)], None)`.
 
-A pasted path is attached only when it is all that was pasted and names a picture or a PDF, and you see it turn into `[Image #1]`. In
-the middle of other text a path stays text.
+A pasted path is attached only when it is all that was pasted and names a picture or a PDF. The program that you sit at reads the file, with your rights, and sends the content. A file that a deny rule closes to reading is not attached. The model cannot attach anything.
 
-**The client you sit at reads the file**, with your rights, and sends the content. No path goes to a server, and there is no
-tool with which the model could attach something. Your deny rules hold: a file that `deny` closes to reading is not attached
-either.
+> **Warning: exposure of secrets.** [Masking](masking.md) cannot look into pictures. A key in a screenshot goes to the model.
 
-## What is checked
+## Limits of a file
 
-The engine checks everything again, whatever the client did.
+| What | At most |
+| --- | --- |
+| Files in one message | 10, with 10 MiB together and about 120,000 tokens |
+| A picture | 5 MiB, 8000 pixels on its longer side |
+| A PDF | 10 MiB, 100 pages |
+| One request to a model | The newest 20 pictures, and 20 MiB of files. The model is told about older ones |
 
-- **The type is what the content says**, not the name. SVG and HTML are not pictures and are refused.
-- **Size:** 10 files and 10 MB in one message, 5 MB for a picture and 8000 pixels on its longer side, 10 MB and 100 pages for a PDF, and
-  about 120,000 tokens for all files of a message. The web app makes a larger picture smaller and says so; elsewhere you are told the limit.
-- **Hidden data is removed** from pictures before anything is stored or sent: the place and time a photo was taken, the camera,
-  comments, colour profiles and thumbnails. Which way is up stays. The picture itself is not changed.
-- **A damaged or encrypted file is refused**, with the reason.
-
-Nothing is left out silently. What cannot be sent stops the message before anything goes out, and you are told why.
+- **The content decides the type**, not the name. SVG and HTML are refused, and so are damaged and encrypted files.
+- **Hidden data is removed** from pictures before they are stored or sent: place and time, the camera, comments, colour profiles and thumbnails.
+- The web app makes a larger picture smaller and says so. Elsewhere you are told the limit.
+- What cannot be sent stops the message before anything goes out, and you are told why.
 
 ## What the model gets
 
-| | The model takes it | It does not |
+| File | The model takes it | It does not |
 | --- | --- | --- |
 | Picture | As it is | The message is refused and names the model |
 | PDF | As it is, with its pictures and layout. A long one, of more than about 60,000 tokens, as its text, and you are told | Its text. A scan has none, so it is refused |
 
-Stewpot knows which models of Anthropic and OpenAI take pictures and PDFs. Of others it assumes neither until you say so:
+Stewpot knows which models of Anthropic and OpenAI take pictures and PDFs. Say so for others in your `config.toml`. The longest pattern counts:
 
 ```toml
-# ~/.stewpot/config.toml
 [attachments.models]
 "openai/llava*" = ["image"]
 "openai/my-gateway-model" = ["image", "pdf"]
 ```
 
-A fallback model that does not take what is in the conversation is not asked. When you change to a model that takes no pictures, you and
-the model are told that there were some.
+- When you change to a model that takes no pictures, you and the model are told that there were some.
+- [External agents](external-agents.md) get pictures when they say that they take them, and the text of PDFs. Agents on other computers get no pictures. Subagents get neither.
 
-**Long conversations.** A request holds the newest 20 pictures and 20 MB of files; the model is told about older ones. When a conversation is summed
-up to make room, the summary is written by a model that sees the files. Afterwards those it has worked with are not sent again, and the model
-is told their names, so that it can ask for one.
+## Untrusted content
 
-**External agents** get pictures when they say that they take them (ACP `promptCapabilities.image`), and the text of PDFs. Otherwise the message is refused
-with the reason. Agents on other computers (A2A) get no pictures. Subagents get neither.
-
-## Is it trusted?
-
-You chose the file, but perhaps you did not write it.
-
-- **A PDF counts as [untrusted content](untrusted-content.md).** It can hold text that you do not see, such as white on white. From then on risky calls are
-  checked more strictly, and the session says so.
-- **A picture does not**, because you see what is in it. The model is told that words in it are data. To count
-  pictures too:
+**A PDF counts as [untrusted content](untrusted-content.md)**, because it can hold text that you do not see. From then on risky calls are checked more strictly. A picture does not. To count pictures too:
 
 ```toml
 [attachments]
-untrusted = "all"      # documents (the default) or all
+untrusted = "all"      # "documents" unless you set it
 ```
 
 ## Masking, guardrails, budgets
@@ -92,25 +81,23 @@ untrusted = "all"      # documents (the default) or all
 allow = []             # or ["image"], or ["pdf"]
 ```
 
-In `/etc/stewpot/config.toml` it holds for everyone, SDKs included. Your own file and a project's can only take more away.
+In the [administrator's file](administrator.md) it holds for everybody, SDKs included. Your own file and a project's can only take more away.
 
 ## Where the bytes are
 
-With the session: `sessions/ID/attachments/HASH` in the [store](storage.md), so in files, Postgres or S3 like everything else. The log holds the
-name, type, size and SHA-256 of each file, not the content. As the chain of hashes covers the log, it covers the files too: one that was changed is
-not used. A fork gets its own copy, a backup has them, and they are deleted with the session. `stewpot export` names them.
-
-The web app gets a file through its signed-in connection and only for sessions it may read. There is no address for it, and it is never shown as a page: pictures
-are drawn as pictures, and a PDF can only be saved.
-
-## Why PDFs are read by an own parser
-
-A PDF from a stranger is hostile input. The usual libraries unpack without a limit or stop the program at input they do not expect, so they would need
-a process of their own in the sandbox, which SDKs do not have at hand. Stewpot only needs the text. Its parser is in the crate `stewpot-media`: safe Rust
-without `unsafe`, no recursion over references, and fixed limits on objects, unpacked bytes, steps and text, so it ends in bounded time and memory. It is fuzzed. The price is
-that it knows less than a full reader: text in unusual fonts, in right-to-left order or in complicated layouts can come out wrong. Encrypted files are refused.
+With the session: `sessions/ID/attachments/HASH` in the [store](storage.md). The log holds the name, type, size and SHA-256 of each file, and a file that was changed is not used. A fork gets its own copy, a backup has them, and they are deleted with the session.
 
 ## What does not work
 
-Taking a picture from the clipboard on Windows (drop the file or use `/attach`), making large pictures smaller outside the web app, HEIC, TIFF and
-Word files, and files for schedules and in messages between agents.
+- A picture from the clipboard on Windows. Drop the file, or use `/attach`.
+- HEIC, TIFF and Word files.
+- Files for schedules, and in messages between agents.
+- Some text of PDFs: text in unusual fonts, in right-to-left order or in complicated layouts can come out wrong.
+
+## If something goes wrong
+
+| Message | Cause | Do this |
+| --- | --- | --- |
+| `… takes no pictures, and shot.png is one` | The model does not take pictures, or Stewpot does not know that it does | Choose another model, or name it below `[attachments.models]` |
+| `… is neither a PNG, JPEG, GIF or WebP picture nor a PDF` | Another type | Convert the file |
+| `pictures cannot be attached here; [attachments] allow in the config says so` | You, the project or the administrator forbids them | See [Forbid them](#forbid-them) |
