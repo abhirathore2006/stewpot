@@ -335,13 +335,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "task/list" => {
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            let tasks = lock(&s.tasks).values().cloned().collect();
-            ok(TaskListResult { tasks })
+            ok(TaskListResult { tasks: crate::tasks::list(rt, &s) })
         }
         "task/get" => {
             let r: TaskRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            let t = lock(&s.tasks).get(&r.task_id).cloned().ok_or_else(|| RpcError::not_found("no such task"))?;
+            let t = crate::tasks::list(rt, &s).into_iter().find(|t| t.task_id == r.task_id).ok_or_else(|| RpcError::not_found("no such task"))?;
             ok(t)
         }
         "task/cancel" => {

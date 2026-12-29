@@ -130,12 +130,13 @@ class Agents:
         description: Optional[str] = None,
         lead: Optional[AgentLead] = None,
         peers: Optional[List[str]] = None,
+        team_daily: Optional[DailyBudget] = None,
         idempotency_key: Optional[str] = None,
     ) -> AgentInfo:
         """Make a named agent that keeps working.
         `agent/create`, needs the `manage_config` scope.
         """
-        return cast(AgentInfo, await self._client.request("agent/create", {"name": name, "session": session, **_given({"daily": daily, "description": description, "lead": lead, "peers": peers, "idempotency_key": idempotency_key})}))
+        return cast(AgentInfo, await self._client.request("agent/create", {"name": name, "session": session, **_given({"daily": daily, "description": description, "lead": lead, "peers": peers, "team_daily": team_daily, "idempotency_key": idempotency_key})}))
 
     async def delete(self, name: str, *, idempotency_key: Optional[str] = None) -> None:
         """Delete a named agent.
@@ -179,11 +180,18 @@ class Agents:
         """
         return cast(AgentInfo, await self._client.request("agent/set_lead", {"name": name, **_given({"lead": lead})}))
 
-    async def set_limits(self, name: str, *, daily: Optional[DailyBudget] = None, peers: Optional[List[str]] = None) -> AgentInfo:
-        """Replace the daily limits of an agent, and whom it may write to.
+    async def set_limits(
+        self,
+        name: str,
+        *,
+        daily: Optional[DailyBudget] = None,
+        peers: Optional[List[str]] = None,
+        team_daily: Optional[DailyBudget] = None,
+    ) -> AgentInfo:
+        """Replace the daily limits of an agent and of the team it leads, and whom it may write to.
         `agent/set_limits`, needs the `manage_config` scope.
         """
-        return cast(AgentInfo, await self._client.request("agent/set_limits", {"name": name, **_given({"daily": daily, "peers": peers})}))
+        return cast(AgentInfo, await self._client.request("agent/set_limits", {"name": name, **_given({"daily": daily, "peers": peers, "team_daily": team_daily})}))
 
     async def stop(self, name: str, *, team: Optional[bool] = None) -> AgentInfo:
         """Stop what an agent does now, and let it rest.

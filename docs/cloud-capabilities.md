@@ -13,7 +13,7 @@ line or a desktop app. Their agents keep working while they are away, work toget
 
 Decided by the owner:
 
-- Individuals set up and use their own installation. A shared, hosted service is not a goal for now.
+- Individuals set up and use their own installation. There is no shared or hosted service, and none is planned.
 - Storage is the local disk by default. Postgres, S3-compatible object storage and others can replace it.
 - Agents can publish artifacts. Hosting small apps may follow.
 - Access from the web, our CLI and a custom desktop app. (Requirements v1 listed a desktop GUI as out of scope; this
@@ -58,7 +58,7 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 | CLD-11 | **Inbound webhooks** | Built. `stewpot webhook` and `service --webhooks`: from GitHub or by Standard Webhooks, to an agent or a new session. Signed only, taken once, saved before the answer, content treated as untrusted. Off by default. See [webhooks.md](webhooks.md) | Choosing by kind of event; showing them in the web app; starting a failed one again |
 | CLD-9 | **Approvals that wait for days** | Mostly built. Under `stewpot service` a request waits 7 days (`--approval-wait`), survives a restart, and keeps its ID and deadline. `stewpot approvals` lists every open one of the service and answers them one by one, at a terminal only, also with `--remote` | Requests of subagents and scripts across a restart |
 | CLD-12 | **Notifications** | Mostly built. `stewpot notifications`: approval needed, question asked, scheduled run failed, limit reached and longer work over, by signed webhook (Standard Webhooks), in the open web app, and by Web Push to phones and browsers when it is closed; a `Notification` hook. Off by default. See [notifications.md](notifications.md) | A try with a real phone and the real push services; formats of chat services |
-| CLD-14 | **Budgets over time and a kill switch** | Mostly built. Token, cost, time and step limits per session, and daily token and cost limits per named agent that its subagents share (`stewpot agents limits`, or the web app). `agent/pause_all` stops everything, subagents included | One budget for a lead agent and the agents it leads |
+| CLD-14 | **Budgets over time and a kill switch** | Built. Token, cost, time and step limits per session, daily limits per named agent that its subagents share, and one for a lead agent and all it leads (`stewpot agents limits`, or the web app). `agent/pause_all` stops everything, subagents included | |
 | CLD-4 | **No blind repeats after a crash** | Built. An interrupted call is marked "outcome unknown". The service continues a turn it crashed in, up to three crashes in a row. Calls that change something take a key, so that sending one again after a lost connection or a restart does it once ([repeating-calls.md](repeating-calls.md)) | The web app does not use keys: it repeats nothing by itself |
 
 ### Orchestration
@@ -125,7 +125,8 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-47 | **Desktop app**, using the same API as the web app; works with a local or a remote Stewpot | Built for macOS and Linux, to be built from source ([docs/desktop.md](desktop.md)). It finds or starts the service, signs in by itself, shows notifications and a count, and can pause all agents. Unsigned; Windows not tried |
 | CLD-48 | **Mini apps:** artifacts with a backend. Each needs its own sandbox, data, limits, permissions and off switch | Missing |
 | CLD-28 | **Chat and email:** Slack first; approvals need an explicit choice, not free text | Missing |
-| CLD-5, 6 | **Remote sandboxes** and workspace snapshots | Missing; local checkpoints only |
+| CLD-6 | **Snapshots of a whole workspace** | Missing; checkpoints of the project's files only |
+| CLD-27 | **Retention rules and encrypted deletion** | Partial; sessions are deleted after a number of days if you say so |
 | CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Missing |
 | CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked. Missing: logs |
 | CLD-24 | **Agent versions and rollback** | Missing |
@@ -133,15 +134,14 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-26 | **Memory in layers**, that can be reviewed and undone | Mostly built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Missing: search by meaning, entries that expire or are merged |
 | CLD-49 | **Agents on different Stewpots working together**, over A2A | Partial. Others can call Stewpot, and get push updates if the operator allows it; it cannot call them |
 
-## Stage 3: only if it is needed
+## Not planned
 
-| ID | Capability | Today |
-| --- | --- | --- |
-| CLD-2, 3 | **More than one server:** a rising claim number checked on every append, so a paused server cannot write late | Partial; one machine only |
-| CLD-21, 22 | **Several people:** organisations, roles, company sign-in | Partial; owners and scoped tokens |
-| CLD-27 | **Retention rules and encrypted deletion** | Missing |
-| CLD-29, 30, 31 | **Kubernetes, autoscaling, several regions** | Missing |
-| CLD-32 | **Hosted service** | Missing; not a goal for now |
+The owner took these out on 29 December 2026. A Stewpot is for one person and what that person's agents do.
+
+- Several people in one Stewpot: organisations, roles, company sign-in.
+- Computers shared by several people, and commands that run on other computers.
+- Several servers at once, Kubernetes, autoscaling and several regions. A server that lost its lock still cannot write (CLD-1).
+- A hosted service.
 
 ## Suggested order
 

@@ -105,6 +105,17 @@ fn now(events: Vec<Event>) -> Now {
     n
 }
 
+/// What a session is at, if it is at something.
+pub(crate) fn doing(rt: &Runtime, id: &SessionId) -> Option<String> {
+    let n = now(rt.events(id).unwrap_or_default());
+    match (n.activity, n.waiting_for) {
+        (Activity::Idle, _) => None,
+        (_, Some(who)) => Some(format!("waits for {who}: {}", n.detail)),
+        _ => Some(n.detail),
+    }
+    .filter(|d| !d.is_empty())
+}
+
 fn subagents(rt: &Runtime, found: Vec<(SessionId, String, String)>, depth: usize) -> Vec<TeamSubagent> {
     if depth > crate::subagent::MAX_DEPTH {
         return vec![];

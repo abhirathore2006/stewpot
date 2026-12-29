@@ -545,8 +545,8 @@ pub async fn run_turn(
         crate::agents::count_actions(&rt, &s, &meta);
         let own = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::subagent::over_shared(&rt, &s));
         let daily = own.is_none();
-        if let Some(b) = own.or_else(|| crate::agents::over_today(&rt, &meta)) {
-            crate::notifications::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily);
+        if let Some((b, team)) = own.map(|b| (b, None)).or_else(|| crate::agents::over_today(&rt, &meta)) {
+            crate::notifications::budget_reached(&rt, &s, tmeta.turn_id.as_deref().unwrap_or_default(), daily, team);
             s.emit(EventKind::BudgetExceeded { budget: b.0.into(), limit: b.1, value: b.2 }, tmeta.clone());
             break 'turn ("budget", Some(format!("Stopped: the {} budget was reached.", b.0)), None);
         }
@@ -1971,7 +1971,7 @@ async fn client_call(
 const QUIET: Duration = Duration::from_millis(150);
 
 /// The next piece of a stream. When none comes for a moment, `show` gets what may be shown by then.
-async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stream, show: impl Fn(String)) -> Option<T> {
+pub(crate) async fn next_piece<T>(from: &mut mpsc::UnboundedReceiver<T>, cleaner: &mut Stream, show: impl Fn(String)) -> Option<T> {
     if cleaner.waits() {
         match tokio::time::timeout(QUIET, from.recv()).await {
             Ok(piece) => return piece,

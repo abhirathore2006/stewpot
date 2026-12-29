@@ -230,6 +230,7 @@ stewpot agents add-task "design the parser"                       # prints its I
 stewpot agents add-task "build it" --after t1 --for builder       # builder is told when t1 is done
 stewpot agents tasks
 stewpot agents limits builder --daily-cost 5 --peer planner
+stewpot agents limits planner --team-daily-cost 20                 # planner and all it leads, together
 ```
 
 Agents in one workspace share a task list (the `core.shared_tasks` tool). Only one agent can claim a task, and it gets the results
@@ -239,6 +240,10 @@ an agent that is stopped, paused or open in another process are kept for it.
 Daily limits count in UTC and include the agent's subagents. A limit is checked before each model call, so the last call can
 go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `--daily-actions` counts tool calls. `limits` replaces all of an
 agent's limits, so repeat the ones you want to keep.
+
+The `--team-daily-` limits hold for an agent and everyone it leads, directly or through others, all together. When one is reached, none of
+them works until tomorrow, and you are told once. What an agent used counts for whoever led it at the time, so deleting it or giving it
+another lead gives nothing back.
 
 `stewpot agents team`, or `/team` in the terminal interface, shows who is doing what, who waits for whom, and what it costs,
 also for agents in other Stewpot processes. If a process was killed, its agents still show as working; the time of their last

@@ -52,9 +52,10 @@ client.agents().delete("gardener").await?;
 - `description`, text, may be left out: What it is for. The agent sees this too.
 - `lead`, `AgentLead`, may be left out: The agent that may decide on its approval requests, besides the user.
 - `peers`, list of text, may be left out: Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
+- `team_daily`, `DailyBudget`, may be left out: Limits per day for it and every agent it leads, directly or through others, all together. When one is reached, none of them works.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
 **`client.agents.delete`**: Delete a named agent. Needs `manage_config`.
 
@@ -67,7 +68,7 @@ Returns nothing.
 
 - `name`, text: Name.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
 **`client.agents.list`**: All named agents, with their state and use. Needs `read_events`.
 
@@ -78,7 +79,7 @@ Returns `AgentListResult`: `agents`.
 - `name`, text: Name.
 - `team`, boolean, may be left out: Also every agent it leads, directly or through others.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
 **`client.agents.pause_all`**: Pause every agent at once. Needs `send_turns`.
 
@@ -89,29 +90,30 @@ Returns `AgentListResult`: `agents`.
 - `name`, text: Name.
 - `team`, boolean, may be left out: Also every agent it leads, directly or through others.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
 **`client.agents.set_lead`**: Choose who may answer the approval requests of an agent, or nobody. Needs `manage_config`.
 
 - `name`, text: Agent to change.
 - `lead`, `AgentLead`, may be left out: Its new lead. Absent: only the user decides.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
-**`client.agents.set_limits`**: Replace the daily limits of an agent, and whom it may write to. Needs `manage_config`.
+**`client.agents.set_limits`**: Replace the daily limits of an agent and of the team it leads, and whom it may write to. Needs `manage_config`.
 
 - `name`, text: Agent to change.
 - `daily`, `DailyBudget`, may be left out: See `AgentSpec::daily`.
 - `peers`, list of text, may be left out: See `AgentSpec::peers`.
+- `team_daily`, `DailyBudget`, may be left out: See `AgentSpec::team_daily`.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
 **`client.agents.stop`**: Stop what an agent does now, and let it rest. Needs `send_turns`.
 
 - `name`, text: Name.
 - `team`, boolean, may be left out: Also every agent it leads, directly or through others.
 
-Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`.
+Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
 **`client.agents.team`**: Everybody who works now: agents, subagents and sessions. Needs `read_events`.
 
@@ -1662,7 +1664,7 @@ Returns nothing.
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `task_id`, text: Task.
 
-Returns `TaskInfo`: `task_id`, `kind`, `state`, `title`, `progress`, `result_ref`, `summary`.
+Returns `TaskInfo`: `task_id`, `kind`, `state`, `title`, `doing`, `progress`, `result_ref`, `summary`.
 
 **`client.tasks.list`, `session.tasks.list`**: Background commands and subagents of a session. Needs `read_events`.
 

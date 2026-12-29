@@ -450,7 +450,11 @@ impl Ui {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|t| (t["state"].as_str().unwrap_or_default().replace('_', " "), t["title"].as_str().unwrap_or_default().to_string()))
+                    .map(|t| {
+                        let far = t["progress"].as_f64().map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
+                        let doing = t["doing"].as_str().map(|d| format!(": {d}")).unwrap_or_default();
+                        (t["state"].as_str().unwrap_or_default().replace('_', " ") + &far, format!("{}{doing}", t["title"].as_str().unwrap_or_default()))
+                    })
                     .collect();
                 if rows.is_empty() {
                     self.app.note("Nothing is running in the background.");

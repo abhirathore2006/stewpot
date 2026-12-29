@@ -201,9 +201,12 @@ pub struct TaskInfo {
     pub state: TaskState,
     /// Short description.
     pub title: String,
-    /// Progress from 0 to 1, when known.
+    /// How far it is, from 0 to 1. Only while it works, when the last line of its output says so, as `42%` or `[12/80]` do. `task/list` and `task/get` have it, events do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
+    /// What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
     /// Where the result is stored, once there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_ref: Option<String>,

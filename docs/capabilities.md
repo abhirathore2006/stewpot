@@ -22,7 +22,7 @@ code and its tests on 27 December 2026.
 | [MCP](#mcp) | 21 | 0 | 3 | 9 |
 | [Other harnesses' files](#other-harnesses-files) | 8 | 1 | 3 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 24 | 2 | 3 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 17 | 1 | 4 | 1 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 18 | 1 | 3 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 23 | 1 | 3 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
@@ -46,15 +46,14 @@ code and its tests on 27 December 2026.
 | [Feature flags and releases](#feature-flags-and-releases) | 5 | 2 | 5 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
-| [Always-on agents (cloud)](#always-on-agents-cloud) | 3 | 0 | 4 | 0 |
+| [Always-on agents (cloud)](#always-on-agents-cloud) | 4 | 0 | 3 | 0 |
 | [Orchestration (cloud)](#orchestration-cloud) | 3 | 0 | 3 | 0 |
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
-| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 5 | 6 |
-| [Only if needed (cloud, stage 3)](#only-if-needed-cloud-stage-3) | 0 | 0 | 3 | 6 |
+| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 6 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 536** | **428** | **16** | **63** | **29** |
+| **All 527** | **430** | **16** | **59** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -429,7 +428,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | SUB-8 | Built | `subagents::a_lead_agent_goes_on_with_a_subagent`, `subagents::a_working_subagent_reads_what_its_lead_adds`, `subagents::the_user_goes_on_with_a_subagent_alone`, `subagents::the_user_steers_a_working_subagent`, `subagents::only_own_subagents_are_gone_on_with`, `subagents::a_subagent_opened_again_is_held_to_its_parent`, `subagents::a_subagent_opened_again_gets_no_other_tools_and_all_rules`, `subagents::a_used_up_budget_stops_the_users_turn_too` |
 | SUB-9 | Built | `subagents::a_lead_agent_answers_a_question`, `subagents::a_lead_agent_leaves_a_question_to_the_user`, `subagents::the_users_answer_counts_first`, `subagents::a_forgotten_question_goes_to_the_user`, `subagents::an_answer_that_does_not_fit_leaves_the_question_open`, `external-agents::it_is_not_asked_by_subagents_but_asks_the_agent_that_leads_it`. Not for subagents of `core.team`, of scripts and of external agents that lead: these ask the user alone |
 | TASK-1 | Partial | Commands and subagents: `longrun::background_shell_task_reports_at_next_turn`. Not MCP tasks or scheduled runs |
-| TASK-2 | Partial | `longrun::background_subagent_reports_later`. Progress is never filled in |
+| TASK-2 | Built | `longrun::background_subagent_reports_later`, `longrun::a_background_task_says_what_it_does_now`. How far it is comes from the output of a command. Nobody knows it of a subagent |
 | TASK-3 | Built | `longrun::a_task_cut_off_by_a_crash_is_reported_as_lost` |
 | TASK-4 | Built | `longrun::background_shell_task_reports_at_next_turn` |
 | TASK-5 | Built | `longrun::task_cancel_kills_the_command` |
@@ -827,7 +826,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#setup-and-stor
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | CLD-17 | Partial | `container::a session runs, in the sandbox`. A workflow also builds it for amd64 and arm64. It is not published, so the user builds it |
-| CLD-1 | Built | `file-store::conforms`, `longrun::state_lives_in_the_configured_store`. Memory stays files on purpose |
+| CLD-1 | Built | `file-store::conforms`, `longrun::state_lives_in_the_configured_store`. Memory stays files on purpose. A server that lost its lock cannot write: `real-storage::an_old_writer_cannot_write_any_more`, `real-storage::a_service_that_lost_its_lock_changes_nothing` |
 | CLD-33 | Built | `real-storage::postgres_does_what_every_store_must`, `real-storage::with_object_storage_they_do_too`, `cli-storage::a_session_lives_in_the_database_and_comes_back` |
 | CLD-34 | Built | `backup::everything_comes_back_except_secrets_unless_asked`, `container::a backup made while it runs restores into empty volumes` |
 | CLD-18 | Built | `eventlog::logs_from_older_builds_still_open`, `longrun::turns_no_client_sent_name_their_cause` |
@@ -845,7 +844,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#always-on-agen
 | CLD-11 | Built | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::what_was_saved_is_worked_on_once_after_a_crash` |
 | CLD-9 | Partial | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. Requests of subagents and scripts do not survive a restart |
 | CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notifications_go_where_the_user_says_and_nowhere_else`. Finished work: `longrun::finished_work_is_told_to_whoever_chose_it_and_once`, `longrun::finished_work_that_is_no_news_makes_no_notification`. Web Push: `web::a_browser_gets_encrypted_notifications_until_it_is_signed_out`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`. No real push service or phone was tried, and there are no formats for chat services |
-| CLD-14 | Partial | `longrun::a_daily_budget_covers_subagents_and_restarts`, `longrun::pausing_everything_stops_running_work_and_outlives_a_restart`. No common budget for a team |
+| CLD-14 | Built | Per agent: `longrun::a_daily_budget_covers_subagents_and_restarts`. Per team: `longrun::a_team_shares_one_daily_budget`. Kill switch: `longrun::pausing_everything_stops_running_work_and_outlives_a_restart` |
 | CLD-4 | Built | `longrun::a_crashed_turn_is_continued_a_few_times`, `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at` |
 
 ## Orchestration (cloud)
@@ -905,30 +904,14 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-47 | Partial | `desktop-smoke::the app starts the service, and signs in without a link being copied`, `desktop-watch::a_finished_turn_is_told_once_and_not_for_subagents`. Built from source and unsigned. On macOS only the unit tests run in CI; Windows is not tried |
 | CLD-48 | Missing |  |
 | CLD-28 | Missing |  |
-| CLD-5 | Missing |  |
 | CLD-6 | Missing | Checkpoints of the project's files only |
 | CLD-23 | Missing |  |
 | CLD-16 | Partial | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. No logs |
 | CLD-24 | Missing |  |
 | CLD-25 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::missed_runs_fire_once_after_a_restart`. No session has run that long |
 | CLD-26 | Partial | `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it`, `longrun::earlier_sessions_can_be_searched`. No search by meaning; entries do not expire and are not merged |
+| CLD-27 | Partial | Old sessions: `longrun::old_sessions_are_deleted_only_when_the_configuration_says_so`. Nothing is encrypted |
 | CLD-49 | Partial | Others can call Stewpot: `a2a::updates_are_pushed_in_order_and_until_the_task_ends`. It cannot call them |
-
-## Only if needed (cloud, stage 3)
-
-What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-3-only-if-it-is-needed).
-
-| ID | State | Evidence, and what is missing |
-| --- | --- | --- |
-| CLD-2 | Partial | A server that lost its lock cannot write: `real-storage::an_old_writer_cannot_write_any_more`, `real-storage::a_service_that_lost_its_lock_changes_nothing`. Two at a time are not supported |
-| CLD-3 | Partial | As CLD-2 |
-| CLD-21 | Partial | Owners are kept apart: `engine::other_owners_cannot_see_sessions`. No organisations or roles |
-| CLD-22 | Missing |  |
-| CLD-27 | Missing |  |
-| CLD-29 | Missing |  |
-| CLD-30 | Missing |  |
-| CLD-31 | Missing |  |
-| CLD-32 | Missing | Not a goal for now |
 
 ## Suggested later (cloud)
 

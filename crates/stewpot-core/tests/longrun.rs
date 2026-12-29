@@ -1800,6 +1800,41 @@ async fn a_daily_budget_covers_subagents_and_restarts() {
     }
 }
 
+/// What a lead agent and those below it use counts together, and is not given back when one of them leaves.
+#[tokio::test]
+async fn a_team_shares_one_daily_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), true);
+    h.call("notification/set", json!({"web": true})).await.unwrap();
+    let boss = h.agent("ann", free(), Value::Null).await.unwrap();
+    let ben = h.agent("ben", free(), json!({"agent": "ann"})).await.unwrap();
+    let cid = h.agent("cid", free(), json!({"agent": "ben"})).await.unwrap();
+    let dot = h.agent("dot", free(), Value::Null).await.unwrap();
+    h.call("agent/set_limits", json!({"name": "ann", "team_daily": {"max_tokens": 45, "max_actions": 9}})).await.unwrap();
+    // Each turn is one call of 15 tokens.
+    for (who, reason) in [(&cid, "end_turn"), (&boss, "end_turn"), (&dot, "end_turn"), (&ben, "end_turn"), (&cid, "budget"), (&boss, "budget"), (&ben, "budget"), (&dot, "end_turn")] {
+        let events = h.turn(who, "go").await;
+        assert!(events.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { reason: r, .. } if r == reason)), "{who} {reason}: {events:?}");
+        assert_eq!(events.iter().any(|e| matches!(&e.kind, EventKind::BudgetExceeded { budget, limit, value } if budget == "team's daily tokens" && (*limit, *value) == (45.0, 45.0))), reason == "budget");
+    }
+    let used = |v: &Value, of: &str| v[of]["input_tokens"].as_u64().unwrap() + v[of]["output_tokens"].as_u64().unwrap();
+    let ann = h.call("agent/get", json!({"name": "ann"})).await.unwrap();
+    assert_eq!((used(&ann, "today"), used(&ann, "team_today")), (15, 45));
+    let middle = h.call("agent/get", json!({"name": "ben"})).await.unwrap();
+    assert_eq!((used(&middle, "today"), used(&middle, "team_today")), (15, 30));
+
+    // Told once, for the lead agent.
+    let told = h.call("notification/list", json!({})).await.unwrap();
+    let of: Vec<_> = told["notifications"].as_array().unwrap().iter().filter(|n| n["notification_type"] == "budget_exceeded").map(|n| n["agent"].clone()).collect();
+    assert_eq!(of, ["ann"], "{told}");
+
+    h.call("agent/delete", json!({"name": "cid"})).await.unwrap();
+    assert!(h.turn(&boss, "go").await.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "budget")), "a deleted agent's use still counts");
+    // Who is led by nobody any more has only limits of their own.
+    h.call("agent/set_lead", json!({"name": "ben", "lead": null})).await.unwrap();
+    assert!(h.turn(&ben, "go").await.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "end_turn")));
+}
+
 #[tokio::test]
 async fn an_agent_has_so_many_tool_calls_a_day() {
     let dir = tempfile::tempdir().unwrap();
@@ -2784,6 +2819,52 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
     assert!(cwd.as_str().unwrap().ends_with("ws"));
     assert!(!h.ws.join("no.json").exists());
     assert!(notifications_of(&h).await.notifications.is_empty(), "a hook does not turn notifications on");
+}
+
+/// Who asks hears what a background task does now, without secrets, and how far it is by its own words.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn a_background_task_says_what_it_does_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "ghp_".to_string() + &"a1B2c3D4e5F6".repeat(3);
+    let model = Model::routed(move |req| match () {
+        _ if req.system.contains("subagent working on one task") && !answering_tool(req) => call("s1", "core__shell", json!({"command": "sleep 5"})),
+        _ if answering_tool(req) => Message::assistant_text("fine"),
+        _ if last_text(req).contains("a command") => call("c1", "core__shell", json!({"command": format!("echo start; printf '[3/4] with {key}'; sleep 5"), "background": true})),
+        _ if last_text(req).contains("a helper") => call("c2", "core__agent", json!({"task": "wait a bit", "background": true})),
+        _ => Message::assistant_text("fine"),
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    // A guardrail on results looks at the whole output first.
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), "[[guardrails.rule]]\nname = \"plums\"\nat = [\"result\"]\nwords = [\"plum\"]\nthen = \"hide\"\n").unwrap();
+    let kept = h.create(json!({"mode": "dangerous", "config_sources": [{"kind": "user"}]})).await;
+    h.turn(&kept, "a command").await;
+
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.turn(&id, "a command").await;
+    h.turn(&id, "a helper").await;
+    let mut found = vec![];
+    for _ in 0..40 {
+        let got = h.call("task/list", json!({"session_id": id})).await.unwrap();
+        found = got["tasks"].as_array().unwrap().clone();
+        if found.len() == 2 && found.iter().all(|t| t["doing"].as_str().is_some_and(|d| !d.contains("wait a bit"))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let of = |kind: &str| found.iter().find(|t| t["kind"] == kind).unwrap();
+    let shell = of("shell");
+    assert_eq!((shell["progress"].as_f64(), shell["doing"].as_str().unwrap().starts_with("[3/4] with")), (Some(0.75), true), "{found:?}");
+    assert!(!shell["doing"].as_str().unwrap().contains("a1B2c3D4"), "{shell}");
+    let hidden = h.call("task/list", json!({"session_id": kept})).await.unwrap();
+    assert!(hidden["tasks"][0]["state"] == "working" && hidden["tasks"][0].get("doing").is_none() && hidden["tasks"][0].get("progress").is_none(), "{hidden}");
+    assert_eq!((of("subagent")["doing"].as_str(), of("subagent").get("progress")), (Some("shell sleep 5"), None), "{found:?}");
+    for t in &found {
+        h.call("task/cancel", json!({"session_id": id, "task_id": t["task_id"]})).await.unwrap();
+        let after = h.call("task/get", json!({"session_id": id, "task_id": t["task_id"]})).await.unwrap();
+        assert!(after["state"] == "cancelled" && after.get("doing").is_none(), "{after}");
+    }
 }
 
 #[cfg(unix)] // runs a Unix shell command

@@ -72,7 +72,7 @@ impl Agents<'_> {
         self.client.ask("agent/set_lead", serde_json::to_value(params)?).await
     }
 
-    /// Replace the daily limits of an agent, and whom it may write to.
+    /// Replace the daily limits of an agent and of the team it leads, and whom it may write to.
     /// `agent/set_limits`, needs the `manage_config` scope.
     pub async fn set_limits(&self, params: p::AgentSetLimitsParams) -> Result<p::AgentInfo, Error> {
         self.client.ask("agent/set_limits", serde_json::to_value(params)?).await

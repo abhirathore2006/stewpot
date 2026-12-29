@@ -22,16 +22,20 @@ function agentState(m) {
 }
 
 /** The fields for limits per day. */
-const limitFields = (daily) => {
+const limitFields = (daily, team) => {
   const midnight = new Date().setUTCHours(24, 0, 0, 0);
+  const three = (d, of) => [
+    el('label', null, 'Most US dollars a day', el('input', { type: 'number', name: `${of}cost`, min: '0.01', step: '0.01', value: d?.max_cost_usd ?? '' })),
+    el('label', null, 'Most tokens a day', el('input', { type: 'number', name: `${of}tokens`, min: '1', step: '1', value: d?.max_tokens ?? '' })),
+    el('label', null, 'Most tool calls a day', el('input', { type: 'number', name: `${of}actions`, min: '1', step: '1', value: d?.max_actions ?? '' })),
+  ];
   return [
-    el('label', null, 'Most US dollars a day', el('input', { type: 'number', name: 'cost', min: '0.01', step: '0.01', value: daily?.max_cost_usd ?? '' })),
-    el('label', null, 'Most tokens a day', el('input', { type: 'number', name: 'tokens', min: '1', step: '1', value: daily?.max_tokens ?? '' })),
-    el('label', null, 'Most tool calls a day', el('input', { type: 'number', name: 'actions', min: '1', step: '1', value: daily?.max_actions ?? '' })),
+    ...three(daily, ''),
+    team !== undefined && el('fieldset', { class: 'stack' }, el('legend', null, 'Together with everyone it leads'), ...three(team, 'team_')),
     el('p', { class: 'small quiet' }, `Leave empty for no limit. Its subagents count too, and the count starts again at ${new Date(midnight).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${HERE}). For a model without a known price, use tokens: with a dollar limit it stops at once.`),
   ];
 };
-const limitsOf = (f) => { const d = { max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens), max_actions: numberOr(f.actions) }; return d.max_cost_usd || d.max_tokens || d.max_actions ? d : undefined; };
+const limitsOf = (f, of = '') => { const d = { max_cost_usd: numberOr(f[`${of}cost`]), max_tokens: numberOr(f[`${of}tokens`]), max_actions: numberOr(f[`${of}actions`]) }; return d.max_cost_usd || d.max_tokens || d.max_actions ? d : undefined; };
 
 async function newAgent() {
   const external = await externalAgents();
@@ -59,9 +63,9 @@ async function newAgent() {
 const setLimits = (name) => async () => {
   const { spec } = await call('agent/get', { name });
   await ask({
-    title: `Daily limits of ${name}`, action: 'Save limits', fields: limitFields(spec.daily),
-    // The call replaces both settings, so the other one goes along.
-    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), peers: spec.peers }); toast(limitsOf(f) ? 'Limits saved' : 'Limits lifted'); },
+    title: `Daily limits of ${name}`, action: 'Save limits', fields: limitFields(spec.daily, spec.team_daily || null),
+    // The call replaces all settings, so the other one goes along.
+    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), team_daily: limitsOf(f, 'team_'), peers: spec.peers }); toast(limitsOf(f) || limitsOf(f, 'team_') ? 'Limits saved' : 'Limits lifted'); },
   });
   refresh(true);
 };
@@ -95,13 +99,13 @@ const team = {
   load: async () => {
     const [{ members }, { agents }] = await Promise.all([call('agent/team'), call('agent/list')]);
     const models = agents.map((a) => [a.spec.name, a.spec.session.model || '']);
-    return { members, daily: Object.fromEntries(agents.map((a) => [a.spec.name, a.spec.daily || {}])), external: Object.fromEntries(models.filter(([, m]) => m.startsWith(EXTERNAL_MODEL)).map(([n, m]) => [n, m.slice(EXTERNAL_MODEL.length)])) };
+    return { members, infos: Object.fromEntries(agents.map((a) => [a.spec.name, a])), external: Object.fromEntries(models.filter(([, m]) => m.startsWith(EXTERNAL_MODEL)).map(([n, m]) => [n, m.slice(EXTERNAL_MODEL.length)])) };
   },
-  draw: ({ members, daily, external }) => {
-    const limit = (m) => {
-      const d = daily[m.name] || {};
+  draw: ({ members, infos, external }) => {
+    const limit = (d, what) => {
+      if (!d) return false;
       const parts = [d.max_cost_usd && `$${d.max_cost_usd.toFixed(2)}`, d.max_tokens && cost({ input_tokens: d.max_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }), d.max_actions && `${d.max_actions} tool calls`].filter(Boolean);
-      return parts.length > 0 && el('span', { class: 'quiet' }, `limit ${parts.join(' or ')} a day`);
+      return parts.length > 0 && el('span', { class: 'quiet' }, `${what} ${parts.join(' or ')} a day`);
     };
     const set = (m, method, withTeam) => async () => {
       await call(method, { name: m.name, team: withTeam });
@@ -121,7 +125,8 @@ const team = {
           m.detail && m.state === 'active' && el('p', { class: 'small' }, firstLine(m.detail)),
           m.tasks.map((t) => el('p', { class: 'small' }, `Task ${t}`)),
           m.subagents.length > 0 && el('p', { class: 'small quiet' }, `${plural(m.subagents.length, 'subagent')}: ${m.subagents.map((s) => s.name).join(', ')}`)),
-        el('div', { class: 'cost small' }, external[m.name] && !allTokens(m.usage) && !m.usage.cost_usd ? el('span', { class: 'quiet' }, 'use not known') : [el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)], ' ', limit(m)),
+        el('div', { class: 'cost small' }, external[m.name] && !allTokens(m.usage) && !m.usage.cost_usd ? el('span', { class: 'quiet' }, 'use not known') : [el('strong', null, `${cost(m.today)} today`), ' ', el('span', { class: 'quiet' }, `${cost(m.usage)} in all`)], ' ', limit(infos[m.name]?.spec.daily, 'limit'),
+          infos[m.name]?.spec.team_daily && el('p', null, `Team: ${cost(infos[m.name].team_today)} today, `, limit(infos[m.name].spec.team_daily, 'limit'))),
         el('div', { class: 'row' },
           may('send_turns') && button(step[0], set(m, step[1], false), '', `p${m.name}`),
           leads && may('send_turns') && button(`${step[0]} team`, set(m, step[1], true), '', `t${m.name}`),

@@ -396,16 +396,19 @@ fn lately(q: &[Queued], kind: NotificationType, agent: Option<&str>, session: Op
 
 /// A budget ended a turn. `daily` is the agent's limit for the day, which ends every turn until
 /// tomorrow.
-pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, daily: bool) {
+pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, daily: bool, team: Option<String>) {
     let meta = lock(&s.meta).clone();
     // Whoever started a subagent hears about its own budgets.
     if !daily && meta.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent) {
         return;
     }
-    let agent = name_of(rt, &meta);
-    let key = if daily { format!("daily:{}:{}", agent.as_deref().unwrap_or_default(), &now()[..10]) } else { turn.to_string() };
+    // That of a team is told once, by the name of who leads it, and not for each agent in it.
+    let of = if team.is_some() { "team" } else { "daily" };
+    let text = team.as_deref().map(|t| (format!("The team of {} reached a daily limit", plain(t)), "A team reached a daily limit".to_string()));
+    let agent = team.or_else(|| name_of(rt, &meta));
+    let key = if daily { format!("{of}:{}:{}", agent.as_deref().unwrap_or_default(), &now()[..10]) } else { turn.to_string() };
     let shown = agent.as_deref().map(plain);
-    let raised = Raised { kind: NotificationType::BudgetExceeded, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key, text: None };
+    let raised = Raised { kind: NotificationType::BudgetExceeded, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key, text };
     raise(rt, raised, |q| lately(q, NotificationType::BudgetExceeded, shown.as_deref(), Some(&s.id)));
     let s = s.clone();
     let rt = rt.clone();

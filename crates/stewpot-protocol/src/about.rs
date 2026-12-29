@@ -90,7 +90,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "agent/list" => "All named agents, with their state and use.",
         "agent/get" => "One named agent.",
         "agent/set_lead" => "Choose who may answer the approval requests of an agent, or nobody.",
-        "agent/set_limits" => "Replace the daily limits of an agent, and whom it may write to.",
+        "agent/set_limits" => "Replace the daily limits of an agent and of the team it leads, and whom it may write to.",
         "agent/team" => "Everybody who works now: agents, subagents and sessions.",
         "agent/pause" => "Let an agent rest after its current step.",
         "agent/resume" => "Let it go on.",

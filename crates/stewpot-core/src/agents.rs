@@ -127,7 +127,8 @@ fn info(rt: &Arc<Runtime>, r: &Record) -> AgentInfo {
         session_id: r.session_id.clone(),
         working: live.is_some_and(|s| lock(&s.turn).is_some()),
         usage,
-        today: spent(rt, r),
+        today: spend(rt, &r.session_id.0).map(|s| s.usage).unwrap_or_default(),
+        team_today: spend(rt, &team_key(r)).map(|s| s.usage).unwrap_or_default(),
         created_at: r.created_at.clone(),
     }
 }
@@ -247,7 +248,7 @@ pub(crate) fn set_limits(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_proto
     find(rt, client, &p.name)?;
     let r = change(rt, |all| {
         let i = position(all, &client.owner, &p.name)?;
-        (all[i].spec.peers, all[i].spec.daily) = (p.peers, p.daily);
+        (all[i].spec.peers, all[i].spec.daily, all[i].spec.team_daily) = (p.peers, p.daily, p.team_daily);
         Ok(all[i].clone())
     })?;
     Ok(info(rt, &r))
@@ -296,18 +297,39 @@ fn today() -> String {
     now().chars().take(10).collect()
 }
 
-fn spend(rt: &Runtime, r: &Record) -> Option<Spend> {
+fn spend(rt: &Runtime, key: &str) -> Option<Spend> {
     let mut l: Ledger = store::get_json(&*rt.store, SPEND)?;
-    l.remove(&r.session_id.0).filter(|s| s.day == today())
+    l.remove(key).filter(|s| s.day == today())
 }
 
-fn spent(rt: &Runtime, r: &Record) -> Usage {
-    spend(rt, r).map(|s| s.usage).unwrap_or_default()
+/// Where the use of an agent and those it leads is kept. It is added up as it happens, so an agent that is moved or
+/// deleted gives nothing back to its team.
+fn team_key(lead: &Record) -> String {
+    format!("team:{}", lead.session_id.0)
 }
 
-/// Whether the session's agent has a daily limit on tokens or cost.
+/// The session's agent, and then whoever leads it, directly or through others.
+fn chain(rt: &Runtime, meta: &SessionMeta) -> Vec<Record> {
+    let mut out: Vec<Record> = agent_of(rt, meta).into_iter().collect();
+    let all = if out.iter().any(|r| r.spec.lead.is_some()) { load(rt) } else { vec![] };
+    while let Some(l) = out.last().and_then(|r| r.spec.lead.as_ref()) {
+        match position(&all, &meta.owner, &l.agent) {
+            Ok(i) if !out.iter().any(|r| r.session_id == all[i].session_id) => out.push(all[i].clone()),
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The daily limits that hold for the first of a chain: its own, and those of the teams it is in.
+fn limits(chain: &[Record]) -> impl Iterator<Item = (&Record, bool, &stewpot_protocol::DailyBudget)> {
+    let own = chain.first().and_then(|r| Some((r, false, r.spec.daily.as_ref()?)));
+    own.into_iter().chain(chain.iter().filter_map(|r| Some((r, true, r.spec.team_daily.as_ref()?))))
+}
+
+/// Whether a daily limit on tokens or cost holds for the session's agent.
 pub(crate) fn has_daily_limit(rt: &Runtime, meta: &SessionMeta) -> bool {
-    agent_of(rt, meta).and_then(|r| r.spec.daily).is_some_and(|b| b.max_tokens.is_some() || b.max_cost_usd.is_some())
+    limits(&chain(rt, meta)).any(|(.., b)| b.max_tokens.is_some() || b.max_cost_usd.is_some())
 }
 
 /// A call that used tokens at a price nobody knows.
@@ -315,59 +337,70 @@ pub(crate) fn unpriced(call: &Usage) -> bool {
     call.cost_usd.is_none() && call.total_tokens() > 0
 }
 
-/// Add one model call to today's use of the session's agent. `unpriced`: nobody knows what it cost.
+/// Add one model call to today's use of the session's agent and its teams. `unpriced`: nobody knows what it cost.
 pub(crate) fn charge(rt: &Runtime, meta: &SessionMeta, call: &Usage, unpriced: bool) {
-    if let Some(r) = agent_of(rt, meta) {
-        add(rt, &r, |s| {
-            s.usage.add(call);
-            s.unpriced |= unpriced;
-        });
-    }
+    add(rt, &chain(rt, meta), |s| {
+        s.usage.add(call);
+        s.unpriced |= unpriced;
+    });
 }
 
-/// Add the tool calls since the last time to today's count, if the session's agent has a limit on them.
+/// Add the tool calls since the last time to today's count, if a limit on them holds for the session's agent.
 pub(crate) fn count_actions(rt: &Runtime, s: &crate::session::Session, meta: &SessionMeta) {
     use std::sync::atomic::Ordering::Relaxed;
     if s.actions.load(Relaxed) == 0 {
         return;
     }
-    let limited = agent_of(rt, meta).filter(|r| r.spec.daily.as_ref().is_some_and(|d| d.max_actions.is_some()));
+    let chain = chain(rt, meta);
+    let limited = limits(&chain).any(|(.., d)| d.max_actions.is_some());
     // Without a limit nothing is counted, so that not every step waits for a file.
     let new = s.actions.swap(0, Relaxed);
-    if let Some(r) = limited {
-        add(rt, &r, |s| s.actions += new);
+    if limited {
+        add(rt, &chain, |s| s.actions += new);
     }
 }
 
-fn add(rt: &Runtime, r: &Record, change: impl FnOnce(&mut Spend)) {
+fn add(rt: &Runtime, chain: &[Record], change: impl Fn(&mut Spend)) {
+    let Some(first) = chain.first() else { return };
     let saved = store::wait_lock(&*rt.store, "spend").and_then(|_g| {
         let mut l: Ledger = store::read_json(&*rt.store, SPEND)?;
         let day = today();
         l.retain(|_, s| s.day == day);
-        let s = l.entry(r.session_id.0.clone()).or_insert(Spend { day, usage: Usage::default(), unpriced: false, actions: 0 });
-        change(s);
+        for key in std::iter::once(first.session_id.0.clone()).chain(chain.iter().map(team_key)) {
+            change(l.entry(key).or_insert(Spend { day: day.clone(), usage: Usage::default(), unpriced: false, actions: 0 }));
+        }
         store::put_json(&*rt.store, SPEND, &l)
     });
     if let Err(e) = saved {
-        tracing::error!("could not record what {} used: {e}", r.spec.name);
+        tracing::error!("could not record what {} used: {e}", first.spec.name);
     }
 }
 
-/// The daily limit the session's agent has reached: its name, the limit and the use.
-pub(crate) fn over_today(rt: &Runtime, meta: &SessionMeta) -> Option<(&'static str, f64, f64)> {
-    let r = agent_of(rt, meta)?;
-    let b = r.spec.daily.as_ref()?;
-    let s = spend(rt, &r)?;
+/// The name of a limit that was reached, the limit and the use.
+pub(crate) type Reached = (&'static str, f64, f64);
+
+/// The daily limit that was reached, and whose team it is for, if it is one's.
+pub(crate) fn over_today(rt: &Runtime, meta: &SessionMeta) -> Option<(Reached, Option<String>)> {
+    let chain = chain(rt, meta);
+    let out = limits(&chain).find_map(|(r, team, b)| {
+        let s = spend(rt, &if team { team_key(r) } else { r.session_id.0.clone() })?;
+        Some((over(b, &s, team)?, team.then(|| r.spec.name.clone())))
+    });
+    out
+}
+
+fn over(b: &stewpot_protocol::DailyBudget, s: &Spend, team: bool) -> Option<Reached> {
+    let name = |own, all| if team { all } else { own };
     if let Some(m) = b.max_tokens.filter(|m| s.usage.total_tokens() >= *m) {
-        return Some(("daily tokens", m as f64, s.usage.total_tokens() as f64));
+        return Some((name("daily tokens", "team's daily tokens"), m as f64, s.usage.total_tokens() as f64));
     }
     if let Some(m) = b.max_actions.filter(|m| s.actions >= *m) {
-        return Some(("daily actions", m as f64, s.actions as f64));
+        return Some((name("daily actions", "team's daily actions"), m as f64, s.actions as f64));
     }
     let cost = s.usage.cost_usd.unwrap_or(0.0);
     match b.max_cost_usd {
-        Some(m) if s.unpriced => Some(("daily cost (this model has no known price; limit tokens instead)", m, cost)),
-        Some(m) if cost >= m => Some(("daily cost", m, cost)),
+        Some(m) if s.unpriced => Some((name("daily cost (this model has no known price; limit tokens instead)", "team's daily cost (a model in it has no known price; limit tokens instead)"), m, cost)),
+        Some(m) if cost >= m => Some((name("daily cost", "team's daily cost"), m, cost)),
         _ => None,
     }
 }

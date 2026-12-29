@@ -32,7 +32,8 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 - Containers and small virtual machines as a sandbox, and WebAssembly plugins.
 - Calling agents on other computers over A2A. They can call Stewpot.
 - MCP extensions, tasks and skills from servers.
-- Several servers at once, organisations with roles, and passkeys.
+- Passkeys.
+- Several people in one Stewpot, and several servers at once. These are not planned.
 - A signed desktop app. It is built from source.
 
 [What is built, and its tests](capabilities.md) has every requirement, with what is only partly built.

@@ -2107,6 +2107,9 @@ pub struct AgentSpec {
     /// Limits per day, shared with its subagents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily: Option<DailyBudget>,
+    /// Limits per day for it and every agent it leads, directly or through others, all together. When one is reached, none of them works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_daily: Option<DailyBudget>,
 }
 
 /// Limits per UTC day.
@@ -2123,7 +2126,7 @@ pub struct DailyBudget {
     pub max_actions: Option<u64>,
 }
 
-/// `agent/set_limits` parameters. Both settings are replaced.
+/// `agent/set_limits` parameters. All settings are replaced.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSetLimitsParams {
     /// Agent to change.
@@ -2134,6 +2137,9 @@ pub struct AgentSetLimitsParams {
     /// See [`AgentSpec::daily`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily: Option<DailyBudget>,
+    /// See [`AgentSpec::team_daily`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_daily: Option<DailyBudget>,
 }
 
 /// Who leads an agent, and how far that goes.
@@ -2173,6 +2179,9 @@ pub struct AgentInfo {
     pub usage: crate::Usage,
     /// The part of it used today (UTC), subagents included.
     pub today: crate::Usage,
+    /// What it and the agents it leads used today (UTC). Each agent counts for whoever led it at the time.
+    #[serde(default)]
+    pub team_today: crate::Usage,
     /// Creation time, RFC 3339.
     pub created_at: String,
 }

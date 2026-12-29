@@ -26,7 +26,12 @@ AfterUntrusted = Literal[
 ]
 
 
-class AgentInfo(TypedDict):
+class _AgentInfoOptional(TypedDict, total=False):
+    #: What it and the agents it leads used today (UTC). Each agent counts for whoever led it at the time.
+    team_today: Usage
+
+
+class AgentInfo(_AgentInfoOptional):
     """A named agent and what it is doing."""
 
     #: Its settings.
@@ -96,9 +101,12 @@ class _AgentSetLimitsParamsOptional(TypedDict, total=False):
     #: See [`AgentSpec::peers`].
     peers: Optional[List[str]]
 
+    #: See [`AgentSpec::team_daily`].
+    team_daily: Optional[DailyBudget]
+
 
 class AgentSetLimitsParams(_AgentSetLimitsParamsOptional):
-    """`agent/set_limits` parameters. Both settings are replaced."""
+    """`agent/set_limits` parameters. All settings are replaced."""
 
     #: Agent to change.
     name: str
@@ -116,6 +124,9 @@ class _AgentSpecOptional(TypedDict, total=False):
 
     #: Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
     peers: Optional[List[str]]
+
+    #: Limits per day for it and every agent it leads, directly or through others, all together. When one is reached, none of them works.
+    team_daily: Optional[DailyBudget]
 
 
 class AgentSpec(_AgentSpecOptional):
@@ -6797,7 +6808,10 @@ TaskColumn = Literal[
 
 
 class _TaskInfoOptional(TypedDict, total=False):
-    #: Progress from 0 to 1, when known.
+    #: What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`.
+    doing: Optional[str]
+
+    #: How far it is, from 0 to 1. Only while it works, when the last line of its output says so, as `42%` or `[12/80]` do. `task/list` and `task/get` have it, events do not.
     progress: Optional[float]
 
     #: Where the result is stored, once there is one.

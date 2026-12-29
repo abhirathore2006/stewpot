@@ -158,7 +158,7 @@ export class Agents {
   }
 
   /**
-   * Replace the daily limits of an agent, and whom it may write to.
+   * Replace the daily limits of an agent and of the team it leads, and whom it may write to.
    * `agent/set_limits`, needs the `manage_config` scope.
    */
   async setLimits(params: Methods["agent/set_limits"]["params"] | string): Promise<AgentInfo> {

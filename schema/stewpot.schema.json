@@ -59,6 +59,16 @@
           "$ref": "#/$defs/AgentState",
           "description": "State."
         },
+        "team_today": {
+          "$ref": "#/$defs/Usage",
+          "default": {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "description": "What it and the agents it leads used today (UTC). Each agent counts for whoever led it at the time."
+        },
         "today": {
           "$ref": "#/$defs/Usage",
           "description": "The part of it used today (UTC), subagents included."
@@ -155,7 +165,7 @@
       "type": "object"
     },
     "AgentSetLimitsParams": {
-      "description": "`agent/set_limits` parameters. Both settings are replaced.",
+      "description": "`agent/set_limits` parameters. All settings are replaced.",
       "properties": {
         "daily": {
           "anyOf": [
@@ -181,6 +191,17 @@
             "array",
             "null"
           ]
+        },
+        "team_daily": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DailyBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "See [`AgentSpec::team_daily`]."
         }
       },
       "required": [
@@ -235,6 +256,17 @@
         "session": {
           "$ref": "#/$defs/SessionCreateParams",
           "description": "How its session is set up: workspace, mode, model, rules and budgets. `name` and `agent`\nare filled in."
+        },
+        "team_daily": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DailyBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits per day for it and every agent it leads, directly or through others, all together. When one is reached, none of them works."
         }
       },
       "required": [
@@ -13239,12 +13271,19 @@
     "TaskInfo": {
       "description": "A background task.",
       "properties": {
+        "doing": {
+          "description": "What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "$ref": "#/$defs/TaskKind",
           "description": "Kind."
         },
         "progress": {
-          "description": "Progress from 0 to 1, when known.",
+          "description": "How far it is, from 0 to 1. Only while it works, when the last line of its output says so, as `42%` or `[12/80]` do. `task/list` and `task/get` have it, events do not.",
           "format": "double",
           "type": [
             "number",
@@ -14913,7 +14952,7 @@
       "scope": "manage_config"
     },
     "agent/set_limits": {
-      "about": "Replace the daily limits of an agent, and whom it may write to.",
+      "about": "Replace the daily limits of an agent and of the team it leads, and whom it may write to.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentSetLimitsParams"

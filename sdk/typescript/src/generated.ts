@@ -35,6 +35,8 @@ export interface AgentInfo {
   today: Usage;
   /** Creation time, RFC 3339. */
   created_at: string;
+  /** What it and the agents it leads used today (UTC). Each agent counts for whoever led it at the time. */
+  team_today?: Usage;
 }
 
 /** Who leads an agent, and how far that goes. */
@@ -65,7 +67,7 @@ export interface AgentSetLeadParams {
   lead?: AgentLead | null;
 }
 
-/** `agent/set_limits` parameters. Both settings are replaced. */
+/** `agent/set_limits` parameters. All settings are replaced. */
 export interface AgentSetLimitsParams {
   /** Agent to change. */
   name: string;
@@ -73,6 +75,8 @@ export interface AgentSetLimitsParams {
   daily?: DailyBudget | null;
   /** See [`AgentSpec::peers`]. */
   peers?: string[] | null;
+  /** See [`AgentSpec::team_daily`]. */
+  team_daily?: DailyBudget | null;
 }
 
 /** A long-running agent with a name. */
@@ -92,6 +96,8 @@ export interface AgentSpec {
   lead?: AgentLead | null;
   /** Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's. */
   peers?: string[] | null;
+  /** Limits per day for it and every agent it leads, directly or through others, all together. When one is reached, none of them works. */
+  team_daily?: DailyBudget | null;
 }
 
 /** Whether an agent may work. */
@@ -5054,7 +5060,9 @@ export interface TaskInfo {
   state: TaskState;
   /** Short description. */
   title: string;
-  /** Progress from 0 to 1, when known. */
+  /** What it does now: the last line of a command's output, or the call a subagent is at. Only while it works, in `task/list` and `task/get`. */
+  doing?: string | null;
+  /** How far it is, from 0 to 1. Only while it works, when the last line of its output says so, as `42%` or `[12/80]` do. `task/list` and `task/get` have it, events do not. */
   progress?: number | null;
   /** Where the result is stored, once there is one. */
   result_ref?: string | null;

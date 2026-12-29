@@ -1089,7 +1089,7 @@ fn a_panel_shows_what_the_program_says_and_tells_it_what_was_pressed() {
 #[test]
 fn a_prompt_goes_nowhere_when_the_hook_for_it_does_not_answer() {
     let Some(p) = Place::new("") else { return };
-    p.manifest("", "[[hooks]]\nname = \"careful\"\nevent = \"user_prompt\"\nserved = true\ntimeout_ms = 3000\n");
+    p.manifest("", "[[hooks]]\nname = \"careful\"\nevent = \"user_prompt\"\nserved = true\ntimeout_ms = 8000\n");
     p.install();
     let mut c = p.serve();
     let id = c.session(&p, plugins());

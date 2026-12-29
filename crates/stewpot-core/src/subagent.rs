@@ -475,6 +475,11 @@ pub(crate) fn asked_by(rt: &Runtime, parent: &SessionId, request: &str) -> Optio
     lock(&rt.longrun.working).values().find(|w| w.parent == *parent && w.now.borrow().asks.iter().any(|a| a.request == request)).cloned()
 }
 
+/// The session that does a background task.
+pub(crate) fn of_task(rt: &Runtime, task_id: &str) -> Option<SessionId> {
+    lock(&rt.longrun.working).values().find(|w| w.now.borrow().task.as_deref() == Some(task_id)).map(|w| w.id.clone())
+}
+
 impl Work {
     fn title(&self) -> String {
         format!("subagent {}", self.name)
@@ -507,7 +512,7 @@ impl Work {
             _ => TaskState::Failed,
         };
         let short: String = summary.chars().take(200).collect();
-        let info = TaskInfo { task_id: task_id.clone(), kind: TaskKind::Subagent, state, title: self.title(), progress: None, result_ref: None, summary: Some(short) };
+        let info = TaskInfo { task_id: task_id.clone(), kind: TaskKind::Subagent, state, title: self.title(), progress: None, doing: None, result_ref: None, summary: Some(short) };
         if followed {
             lock(&rt.longrun.tasks).remove(&task_id);
             crate::tasks::update(rt, parent, info);
