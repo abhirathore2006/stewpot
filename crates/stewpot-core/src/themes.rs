@@ -573,7 +573,7 @@ impl Sheet {
 fn sheet() -> &'static Sheet {
     static SHEET: OnceLock<Sheet> = OnceLock::new();
     SHEET.get_or_init(|| {
-        let css = include_str!("../../stewpot-server/web/theme.css");
+        let css = include_str!("themes/theme.css");
         // `theme.css` has comments between its blocks only.
         let css: String = css.split("/*").enumerate().map(|(i, p)| if i == 0 { p } else { p.split_once("*/").map_or("", |x| x.1) }).collect();
         let named = |on: &str, what: &str| on.split_once(&format!("[data-{what}=")).and_then(|x| x.1.split_once(']')).map_or("", |x| x.0).to_string();

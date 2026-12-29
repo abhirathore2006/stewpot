@@ -680,7 +680,7 @@ What each asks for: [requirements.md](requirements.md#the-web-app). How it is us
 | WEB-7 | Built | `web-theme::two states never look the same, for who sees fewer colours too`, `web-theme::nothing rests on colour in monochrome`, `tui-words::themes_are_chosen`, `look::what_means_something_else_looks_different` |
 | WEB-8 | Built | `web-theme::text and marks can be read in every theme and mode`, `web-theme::every colour is a token of theme.css`, `look::all_text_can_be_read`, `tui-words::signs_say_what_colours_say` |
 | WEB-9 | Built | `web-theme::the choice is there before the page is, and follows the system when it is left to it` |
-| WEB-10 | Built | `web-theme::the pages of the desktop app have the same colours`, `desktop-app::the_menu_and_the_look_use_names_that_the_page_knows`, `desktop-app::the_look_is_one_of_the_names_or_nothing`, `desktop-app::a_page_gets_no_camera_or_place_and_never_the_microphone_unasked`, `desktop-smoke::a hostile page in the place of a Stewpot gets nothing`. The menu of the app is on macOS only |
+| WEB-10 | Built | `web-theme::the pages of the desktop app and the core have the same colours`, `desktop-app::the_menu_and_the_look_use_names_that_the_page_knows`, `desktop-app::the_look_is_one_of_the_names_or_nothing`, `desktop-app::a_page_gets_no_camera_or_place_and_never_the_microphone_unasked`, `desktop-smoke::a hostile page in the place of a Stewpot gets nothing`. The menu of the app is on macOS only |
 
 ## Usage and inbox
 

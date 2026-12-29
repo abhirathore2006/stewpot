@@ -109,9 +109,11 @@ test("every colour is a token of theme.css", () => {
   for (const k of used) assert.ok(all.includes(k) || ['round', 'mono', 'side', 'panel', 'depth', 'w', 'tear'].includes(k), `nothing sets --${k}`);
 });
 
-test("the pages of the desktop app have the same colours", () => {
+test("the pages of the desktop app and the core have the same colours", () => {
   const desktop = new URL('../../../desktop/ui/', import.meta.url);
   for (const f of ['theme.css', 'theme.js']) assert.equal(read(f, desktop), read(f), `copy web/${f} to desktop/ui`);
+  // The core is published by itself, so it has all it needs in its own folder.
+  assert.equal(read('theme.css', new URL('../../stewpot-core/src/themes/', import.meta.url)), read('theme.css'), 'copy web/theme.css to stewpot-core/src/themes');
 });
 
 /** theme.js in a page that has only what it needs. */

@@ -3,7 +3,8 @@
 
     scripts/release.py archive <stewpot> <target> <folder>   one archive, with licences and a bill of materials
     scripts/release.py finish <folder>                       SHA256SUMS and a Homebrew formula for all archives there
-    scripts/release.py check                                 the licences only, for every target: may all this be shipped?
+    scripts/release.py check                                 the licences, for every target: may all this be shipped? And that
+                                                             each crate to publish has all it needs in its own folder
 
 The archive is the same, byte for byte, whenever the program in it is. The bill of materials is CycloneDX JSON.
 Needs cargo, git and Python 3.11.
@@ -25,19 +26,20 @@ TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-
 # Licences that allow shipping in a program under Apache 2.0, given their text or, for MPL, a pointer to the source.
 FINE = {"MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0", "BSL-1.0", "Unlicense",
         "CDLA-Permissive-2.0", "MPL-2.0", "0BSD", "CC0-1.0", "Apache-2.0 WITH LLVM-exception"}
-TEXT = re.compile(r"(licen[sc]e|copying|notification|unlicense|copyright)", re.I)
+TEXT = re.compile(r"(licen[sc]e|copying|notice|unlicense|copyright)", re.I)
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
 rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
 persons to whom the Software is furnished to do so, subject to the following conditions:
 
-The above copyright notification and this permission notification shall be included in all copies or substantial portions of the
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
 Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
 WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+MIT_IS = "fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5"
 
 
 def out(*command):
@@ -233,6 +235,26 @@ def finish(folder):
     print((folder / "SHA256SUMS").read_text(), end="")
 
 
+def packages():
+    """What `cargo package` would leave out of the crates that are published, and only fail on then."""
+    bad = [w for w in ("LICENSE", "NOTICE", "NOTICE.txt", "COPYING") if not TEXT.match(w)]
+    # A text that others wrote has to stay as they wrote it.
+    if hashlib.sha256(" ".join(MIT.split()).encode()).hexdigest() != MIT_IS:
+        bad.append("the text of the MIT licence was changed")
+    names = re.search(r"cargo package (.*)", (ROOT / "scripts/packages.sh").read_text()).group(1)
+    for folder in (ROOT / "crates" / n for n in re.findall(r"-p (\S+)", names)):
+        if not (folder / "LICENSE").is_file():
+            bad.append(f"{folder.name} has no LICENSE")
+        for f in folder.rglob("src/**/*.rs"):
+            # Tests are not built from a package.
+            code = "" if f.name == "tests.rs" else f.read_text().split("#[cfg(test)]\nmod ")[0]
+            for path in re.findall(r'include_(?:str|bytes)!\("([^"]+)"\)', code):
+                if not (f.parent / path).resolve().is_relative_to(folder):
+                    bad.append(f"{f.relative_to(ROOT)} needs {path}, which is not in its crate")
+    if bad:
+        sys.exit("not ready to be packaged:\n  " + "\n  ".join(bad))
+
+
 if __name__ == "__main__":
     do, rest = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if do == "archive" and len(rest) == 3:
@@ -242,6 +264,7 @@ if __name__ == "__main__":
     elif do == "check" and not rest:
         for t in TARGETS:
             licences(t)
-        print("all licences are fine to ship")
+        packages()
+        print("all licences are fine to ship, and the crates are complete")
     else:
         sys.exit(__doc__)
