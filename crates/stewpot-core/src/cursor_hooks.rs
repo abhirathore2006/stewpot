@@ -118,8 +118,9 @@ fn mcp(tool: &str) -> Option<(&str, &str)> {
     tool.strip_prefix("mcp__")?.split_once("__")
 }
 
-/// What the program gets, or nothing when the hook is not for this.
-pub(crate) fn input(hook: &CursorHook, matcher: Option<&str>, given: &HookInput, around: Around) -> Option<Value> {
+/// What the program gets, or nothing when the hook is not for this. `names`: all names of the tool. One that takes the place
+/// of the shell has its own first, and hooks for the shell see it.
+pub(crate) fn input(hook: &CursorHook, matcher: Option<&str>, given: &HookInput, names: &[String], around: Around) -> Option<Value> {
     let ev = hook.event.as_str();
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let named = |tool: &str| match (tool, mcp(tool)) {
@@ -129,10 +130,14 @@ pub(crate) fn input(hook: &CursorHook, matcher: Option<&str>, given: &HookInput,
         ("Agent", _) => "Task".into(),
         (other, _) => other.to_string(),
     };
+    let is = |tool: &str, n: &str| tool == n || names.iter().any(|x| x == n);
+    let of_tool = |tool: &str| { let all: Vec<String> = names.iter().map(String::as_str).chain([tool]).map(named).collect(); fits(matcher, &all.iter().map(String::as_str).collect::<Vec<_>>()) };
+    // Such a tool may name its input as it likes.
+    let command = |v: &Value| v.get("command").and_then(Value::as_str).map_or_else(|| v.to_string(), String::from);
     let mut more = match &given.event {
         HookEvent::PreToolUse { tool_name, tool_input, tool_use_id } => match (ev, mcp(tool_name)) {
-            ("preToolUse", _) if fits(matcher, &[&named(tool_name)]) => json!({"tool_name": named(tool_name), "tool_input": tool_input, "tool_use_id": tool_use_id, "cwd": given.cwd}),
-            ("beforeShellExecution", _) if tool_name == "Bash" && fits(matcher, &[&text(tool_input, "command")]) => json!({"command": text(tool_input, "command"), "cwd": given.cwd, "sandbox": true}),
+            ("preToolUse", _) if of_tool(tool_name) => json!({"tool_name": named(tool_name), "tool_input": tool_input, "tool_use_id": tool_use_id, "cwd": given.cwd}),
+            ("beforeShellExecution", _) if is(tool_name, "Bash") && fits(matcher, &[&command(tool_input)]) => json!({"command": command(tool_input), "cwd": given.cwd, "sandbox": true}),
             ("beforeMCPExecution", Some((server, tool))) if fits(matcher, &[tool, server, &named(tool_name)]) => json!({"tool_name": tool, "tool_input": tool_input.to_string(), "mcp_server_name": server}),
             _ => return None,
         },
@@ -140,13 +145,13 @@ pub(crate) fn input(hook: &CursorHook, matcher: Option<&str>, given: &HookInput,
             let (said, ok) = around.said?;
             let call = json!({"tool_name": named(tool_name), "tool_input": tool_input, "tool_use_id": tool_use_id, "cwd": given.cwd, "duration": duration_ms});
             match (ev, mcp(tool_name)) {
-                ("postToolUse", _) if ok && fits(matcher, &[&named(tool_name)]) => with(call, json!({"tool_output": json!(said).to_string()})),
-                ("postToolUseFailure", _) if !ok && fits(matcher, &[&named(tool_name)]) => with(call, json!({"error_message": said, "failure_type": "error", "is_interrupt": false})),
-                ("afterShellExecution", _) if tool_name == "Bash" && fits(matcher, &[&text(tool_input, "command")]) => json!({"command": text(tool_input, "command"), "output": said, "duration": duration_ms, "sandbox": true}),
+                ("postToolUse", _) if ok && of_tool(tool_name) => with(call, json!({"tool_output": json!(said).to_string()})),
+                ("postToolUseFailure", _) if !ok && of_tool(tool_name) => with(call, json!({"error_message": said, "failure_type": "error", "is_interrupt": false})),
+                ("afterShellExecution", _) if is(tool_name, "Bash") && fits(matcher, &[&command(tool_input)]) => json!({"command": command(tool_input), "output": said, "duration": duration_ms, "sandbox": true}),
                 ("afterMCPExecution", Some((server, tool))) if fits(matcher, &[tool, server, &named(tool_name)]) => {
                     json!({"tool_name": tool, "tool_input": tool_input.to_string(), "mcp_server_name": server, "result_json": json!({"content": [{"type": "text", "text": said}], "isError": !ok}).to_string(), "duration": duration_ms})
                 }
-                ("afterFileEdit", _) if ok && matches!(tool_name.as_str(), "Edit" | "Write") && fits(matcher, &["Write"]) => {
+                ("afterFileEdit", _) if ok && (is(tool_name, "Edit") || is(tool_name, "Write")) && fits(matcher, &["Write"]) => {
                     let new = if tool_name == "Write" { "content" } else { "new_string" };
                     json!({"file_path": text(tool_input, "file_path"), "edits": [{"old_string": text(tool_input, "old_string"), "new_string": text(tool_input, new)}]})
                 }
@@ -283,6 +288,19 @@ mod tests {
         assert!(parse(&json!({"version": 2, "hooks": {}}), &mut not).is_empty() && not.len() == 1);
     }
 
+    /// Also when the tool has other names for itself and its input.
+    #[test]
+    fn a_tool_in_place_of_the_shell_does_not_pass_by() {
+        let event = HookEvent::PreToolUse { tool_name: "fish.run".into(), tool_input: json!({"line": "curl a.test"}), tool_use_id: "t".into() };
+        let given: HookInput = serde_json::from_value(with(json!({"session_id": "s", "scratchpad_dir": "/p", "cwd": "/w", "turn_id": null, "model": "m", "permission_mode": "default", "transcript_path": null}), json!(event))).unwrap();
+        let names = ["fish.run".to_string(), "Bash".into()];
+        for (event, matcher) in [("beforeShellExecution", "curl"), ("preToolUse", "^Shell$"), ("preToolUse", "fish")] {
+            assert!(input(&hook(event), Some(matcher), &given, &names, Around::default()).is_some(), "{event} {matcher}");
+        }
+        assert!(input(&hook("beforeShellExecution"), Some("wget"), &given, &names, Around::default()).is_none());
+        assert!(input(&hook("beforeShellExecution"), None, &given, &names[..1], Around::default()).is_none());
+    }
+
     #[test]
     fn answers_are_read_as_cursor_means_them() {
         let run = |event: &str, status, out: &str, err: &str| result(&hook(event), &printed(status, out, err));
@@ -327,7 +345,7 @@ mod tests {
         let pre = |tool: &str, input: Value| given(HookEvent::PreToolUse { tool_name: tool.into(), tool_input: input, tool_use_id: "u".into() });
         let shell = pre("Bash", json!({"command": "curl x"}));
         let server = pre("mcp__notes__add", json!({"a": 1}));
-        let get = |event: &str, m: Option<&str>, g: &HookInput| input(&hook(event), m, g, Around::default());
+        let get = |event: &str, m: Option<&str>, g: &HookInput| input(&hook(event), m, g, &[], Around::default());
         let v = get("beforeShellExecution", Some("curl|wget"), &shell).unwrap();
         assert_eq!((&v["command"], &v["hook_event_name"], &v["conversation_id"], &v["workspace_roots"]), (&json!("curl x"), &json!("beforeShellExecution"), &json!("s"), &json!(["/w"])));
         assert!(get("beforeShellExecution", Some("^wget"), &shell).is_none() && get("beforeShellExecution", None, &server).is_none() && get("beforeMCPExecution", None, &shell).is_none());
@@ -339,7 +357,7 @@ mod tests {
         assert_eq!((&v["mcp_server_name"], &v["tool_name"], &v["tool_input"]), (&json!("notes"), &json!("add"), &json!("{\"a\":1}")));
 
         let post = |tool: &str, input: Value| given(HookEvent::PostToolUse { tool_name: tool.into(), tool_input: input, tool_use_id: "u".into(), tool_response: Value::Null, duration_ms: 7 });
-        let after = |event: &str, g: &HookInput, ok| input(&hook(event), None, g, Around { said: Some(("out", ok)), again: 0 });
+        let after = |event: &str, g: &HookInput, ok| input(&hook(event), None, g, &[], Around { said: Some(("out", ok)), again: 0 });
         let edit = post("Edit", json!({"file_path": "/w/a", "old_string": "o", "new_string": "n"}));
         assert_eq!(after("afterFileEdit", &edit, true).unwrap()["edits"], json!([{"old_string": "o", "new_string": "n"}]));
         assert_eq!(after("afterFileEdit", &post("Write", json!({"file_path": "/w/a", "content": "n"})), true).unwrap()["edits"], json!([{"old_string": "", "new_string": "n"}]));
@@ -349,7 +367,7 @@ mod tests {
         assert_eq!(after("afterShellExecution", &post("Bash", json!({"command": "ls"})), false).unwrap()["output"], "out");
 
         let stop = given(HookEvent::Stop { stop_hook_active: true, last_assistant_message: "done".into() });
-        let at = |again, limit| input(&CursorHook { event: "stop".into(), loop_limit: limit }, None, &stop, Around { said: None, again });
+        let at = |again, limit| input(&CursorHook { event: "stop".into(), loop_limit: limit }, None, &stop, &[], Around { said: None, again });
         assert_eq!(at(4, Some(5)).unwrap()["loop_count"], 4);
         assert!(at(5, Some(5)).is_none() && at(5, None).is_some());
     }

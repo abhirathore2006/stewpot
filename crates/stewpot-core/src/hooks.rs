@@ -385,6 +385,9 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How
     if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && matches!(event, "user_prompt" | "pre_compact" | "UserPromptSubmit" | "PermissionRequest" | "PreCompact" | "PostToolUse") {
         run.verdict = HookOutcome::Reject(format!("the hook failed, and it is set to block then: {}", run.message.take().unwrap_or_default()));
     }
+    if run.verdict == HookOutcome::Failed && hook.extra.block_on_failure && event == "SubagentStart" {
+        run.stop = Some(format!("the hook failed, and it is set to block then: {}", run.message.clone().unwrap_or_default()));
+    }
     run.name = name;
     run.event_is_shared = SHARED_EVENTS.contains(&event);
     run.duration_ms = start.elapsed().as_millis() as u64;
@@ -766,7 +769,7 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
             }
             (_, Some(shared)) if h.event == shared.name() && h.extra.cursor.is_some() => {
                 let input = shared_input(rt, s, meta, shared.clone());
-                let Some(v) = h.extra.cursor.as_ref().and_then(|c| crate::cursor_hooks::input(c, h.matcher.as_deref(), &input, m.around)) else { continue };
+                let Some(v) = h.extra.cursor.as_ref().and_then(|c| crate::cursor_hooks::input(c, h.matcher.as_deref(), &input, &m.subject, m.around)) else { continue };
                 (shared.name(), v)
             }
             (_, Some(shared)) if h.event == shared.name() => {

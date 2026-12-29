@@ -326,8 +326,8 @@ pub fn user_requests(events: &[Event]) -> Vec<String> {
     let (refused, decided) = (refused(events), decided(events));
     events
         .iter()
-        // What they left out is not said to the model in another way, and what they pinned stays anyway.
-        .filter(|e| decided.get(&e.seq).is_none_or(|d| *d == ContextItemState::Normal))
+        // What they left out is not said to the model in another way. What they pinned is kept here too, as the pin can go.
+        .filter(|e| decided.get(&e.seq) != Some(&ContextItemState::LeftOut))
         .filter(|e| e.turn_id.as_deref().is_none_or(|t| !refused.contains(t)))
         .filter_map(|e| match &e.kind {
             EventKind::TurnStarted { text, .. } => Some(told(text, of_event(e))),

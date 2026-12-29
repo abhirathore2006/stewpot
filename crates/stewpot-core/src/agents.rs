@@ -262,7 +262,15 @@ pub(crate) fn set_limits(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_proto
 
 /// Change what an agent is for, its instructions and its credentials (AON-8, CLD-13).
 pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_protocol::AgentUpdateParams) -> Result<AgentInfo, RpcError> {
+    let id = find(rt, client, &p.name)?.session_id;
+    let _one = rt.longrun.updates.lock().await;
+    // Open here, no other process changes it meanwhile. So only now is it read.
+    let was_open = rt.live(&id).is_some();
+    let s = crate::dispatch::live_session(rt, client, &id).await?;
     let r = find(rt, client, &p.name)?;
+    if r.session_id != id {
+        return Err(RpcError::conflict("the agent was replaced meanwhile"));
+    }
     let had = &r.spec.session.credentials;
     if let Some(c) = p.credentials.as_ref().filter(|c| c.iter().any(|n| !had.contains(n))) {
         crate::credentials::check(rt, client, c)?;
@@ -274,17 +282,17 @@ pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_pro
     if spec == r.spec {
         return Ok(info(rt, &r));
     }
-    // Opened here, so that no other process works in it meanwhile.
-    let was_open = rt.live(&r.session_id).is_some();
-    let s = crate::dispatch::live_session(rt, client, &r.session_id).await?;
-    if lock(&s.turn).is_some() || s.works_below() {
-        return Err(RpcError::conflict(format!("{} is working. Wait until it is done, or pause it first", p.name)));
-    }
     // It was open in this mode already, so nothing new is allowed by opening it in the same one.
     let dangerous = was_open && client.has(Scope::ChangeMode) && lock(&s.live).policy.mode() == policy::Mode::Dangerous;
     let mut what = vec![];
-    {
+    let old = {
+        // Under the lock of the turn: closed, it takes no new one from here on.
+        let turn = lock(&s.turn);
+        if turn.is_some() || s.works_below() {
+            return Err(RpcError::conflict(format!("{} is working. Wait until it is done, or pause it first", p.name)));
+        }
         let mut m = lock(&s.meta);
+        let old = m.clone();
         if m.params.credentials != spec.session.credentials {
             what.push(format!("credentials: {}", if spec.session.credentials.is_empty() { "none".into() } else { spec.session.credentials.join(", ") }));
             // What was allowed for one that it does not have any more is forgotten.
@@ -293,19 +301,30 @@ pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_pro
         if spec.description != r.spec.description || spec.session.system_prompt != r.spec.session.system_prompt {
             what.push("what the agent is for, and its instructions".into());
         }
-        (m.params.credentials, m.params.system_prompt, m.new_prompt) = (spec.session.credentials.clone(), Some(prompt_of(&spec)), true);
-    }
-    s.try_save_meta().map_err(|e| RpcError::internal(format!("could not save the session: {e}")))?;
+        (m.params.credentials, m.params.system_prompt, m.new_prompt, m.closed) = (spec.session.credentials.clone(), Some(prompt_of(&spec)), true, true);
+        old
+    };
+    let saved = s.try_save_meta().map_err(|e| RpcError::internal(format!("could not save the session: {e}"))).and_then(|()| {
+        change(rt, |all| {
+            let i = position(all, &client.owner, &p.name)?;
+            // Lead and limits can have been changed meanwhile.
+            (all[i].spec.description, all[i].spec.session) = (spec.description, spec.session);
+            Ok(all[i].clone())
+        })
+    });
+    let r = match saved {
+        Ok(r) => r,
+        Err(e) => {
+            *lock(&s.meta) = old;
+            s.save_meta();
+            return Err(e);
+        }
+    };
     s.emit(EventKind::ConfigChanged { what: what.join("; "), origin: stewpot_protocol::Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
     drop(s);
-    let r = change(rt, |all| {
-        let i = position(all, &client.owner, &p.name)?;
-        // Lead and limits can have been changed meanwhile.
-        (all[i].spec.description, all[i].spec.session) = (spec.description, spec.session);
-        Ok(all[i].clone())
-    })?;
     crate::extras::call(rt, client, "session/close", json!({"session_id": r.session_id})).await?;
-    if was_open && r.state != AgentState::Stopped {
+    // Left closed, it would get no messages any more.
+    if r.state != AgentState::Stopped {
         crate::extras::call(rt, client, "session/resume", json!({"session_id": r.session_id, "confirm_dangerous": dangerous})).await?;
     }
     Ok(info(rt, &r))

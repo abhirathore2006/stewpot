@@ -828,6 +828,25 @@ fn hooks_of_cursor_are_translated() {
     assert!(!text(&["run", "--approve-all", "--json", "--import", "cursor", "go"]).1.contains("no plums"));
 }
 
+/// `failClosed`: a subagent whose hook broke does not work.
+#[cfg(unix)]
+#[test]
+fn a_broken_hook_of_cursor_holds_a_subagent_back() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.agent", "input": {"task": "look"}}]}, {"text": "PLUM"}, {"text": "ok"}]}));
+    let ws = f.ws();
+    std::fs::create_dir_all(ws.join(".cursor")).unwrap();
+    let hooks = json!({"version": 1, "hooks": {"subagentStart": [{"command": "exit 7", "failClosed": true}]}});
+    std::fs::write(ws.join(".cursor/hooks.json"), hooks.to_string()).unwrap();
+    let text = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    text(&["trust"]);
+    text(&["hooks", "approve", "--all"]);
+    let out = text(&["run", "--approve-all", "--json", "--import", "cursor", "go"]);
+    assert!(out.contains("set to block then"), "{out}");
+}
+
 /// XH-9: the same for the MCP servers a project has for Claude Code.
 #[cfg(unix)]
 #[test]

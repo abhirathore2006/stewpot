@@ -890,14 +890,16 @@ async fn fork_from(
     }
     // The files first: an event never refers to one that is not there yet.
     crate::attachments::copy(&*rt.store, &parent.session_id, &id, events.iter().filter(|e| e.seq <= upto)).map_err(|e| RpcError::internal(format!("could not copy the attached files: {e}")))?;
+    // Events have other numbers in the copy, and a choice about the context names them.
+    let mut numbers = std::collections::HashMap::new();
     for e in events.iter().filter(|e| e.seq <= upto) {
-        if matches!(e.kind, EventKind::SessionStarted { .. } | EventKind::ConfigLoaded { .. }) {
-            continue;
-        }
-        s.emit(
-            e.kind.clone(),
-            EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone(), cause: e.cause.clone() },
-        );
+        let kind = match &e.kind {
+            EventKind::SessionStarted { .. } | EventKind::ConfigLoaded { .. } => continue,
+            EventKind::ContextChanged { seqs, state } => EventKind::ContextChanged { seqs: seqs.iter().filter_map(|n| numbers.get(n).copied()).collect(), state: *state },
+            other => other.clone(),
+        };
+        let copy = s.emit(kind, EventMeta { turn_id: e.turn_id.clone(), call_id: e.call_id.clone(), provenance: Some(e.provenance), client_id: e.client_id.clone(), cause: e.cause.clone() });
+        numbers.extend(copy.map(|c| (e.seq, c.seq)));
     }
     lock(&s.meta).copied = Some(s.log.last_seq());
     crate::agent::recover(&s, crate::agent::Cut::Fork);

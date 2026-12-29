@@ -75,6 +75,22 @@ pub(crate) fn tools(cfg: &ConfigFile) -> Result<(), String> {
     Ok(())
 }
 
+/// Put `new` where `old` stands alone. In `mcp__outside__send_mail` it is part of the name of another tool.
+fn whole(text: &str, old: &str, new: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find(old) {
+        let (before, after) = (&rest[..i], &rest[i + old.len()..]);
+        let last = before.chars().next_back().or(out.chars().next_back());
+        // `mcp.outside.send` and, in a regular expression, `mcp\\.outside\\.send`. A `.*` ends in another character.
+        let alone = !last.is_some_and(|c| part(c) || c == '.') && !after.starts_with(part);
+        out.push_str(before);
+        out.push_str(if alone { new } else { old });
+        rest = after;
+    }
+    out + rest
+}
+
 /// A config file with the new names in place of old ones, and what was changed. Comments and order stay.
 pub(crate) fn migrate(text: &str) -> Result<(String, Vec<String>), String> {
     // The error of the parser would show the line, which can hold a password.
@@ -112,7 +128,7 @@ pub(crate) fn migrate(text: &str) -> Result<(String, Vec<String>), String> {
     // Names between other things, such as `core__board|core__edit`.
     let new_matcher = |m: &str| {
         let forms = |t: &str| [t.to_string(), t.replace('.', "__"), t.replace('.', "\\.")];
-        Some(TOOLS.iter().fold(m.to_string(), |m, (old, new)| forms(old).iter().zip(forms(new)).fold(m, |m, (o, n)| m.replace(o.as_str(), &n))))
+        Some(TOOLS.iter().fold(m.to_string(), |m, (old, new)| forms(old).iter().zip(forms(new)).fold(m, |m, (o, n)| whole(&m, o, &n))))
     };
     for (list, field) in [("deny", "tool"), ("allow", "tool"), ("hooks", "matcher")] {
         for t in doc.get_mut(list).and_then(Item::as_array_of_tables_mut).into_iter().flat_map(|a| a.iter_mut()) {
@@ -194,6 +210,11 @@ mod tests {
         assert_eq!((new.replace("version = 2\n", "version = 2 \n"), did.len()), (wanted, 6), "{did:?}");
         parse_config(&new, "t").unwrap();
         assert_eq!(super::migrate(&new).unwrap(), (new.clone(), vec![]));
+        for m in ["mcp__outside__send_mail", "mcp__outside__send", "mcp.outside.send", "core__board_two", "mcp__core__board"] {
+            let text = format!("[[hooks]]\nevent = \"PreToolUse\"\nmatcher = \"{m}\"\ncommand = \"c\"\n");
+            assert_eq!(super::migrate(&text).unwrap(), (text, vec![]));
+        }
+        assert_eq!(super::whole("a|core__board|core__board.*", "core__board", "x"), "a|x|x.*");
         assert!(super::migrate("[notices]\nweb = true\n[notifications]\nweb = false").unwrap_err().contains("by hand"));
         assert!(!super::migrate("password = \"hunter2").unwrap_err().contains("hunter2"));
     }

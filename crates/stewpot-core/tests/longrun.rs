@@ -2396,6 +2396,26 @@ async fn an_agent_that_works_is_not_changed() {
     assert_eq!(h.call("agent/update", change).await.unwrap()["spec"]["description"], "tea");
 }
 
+/// One that nobody had open still gets messages afterwards, and of two changes at once neither undoes the other.
+#[tokio::test]
+async fn an_agent_that_is_not_open_is_changed_and_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let (tea, short) = (json!({"name": "ann", "description": "tea"}), json!({"name": "ann", "instructions": "Be short."}));
+    let (x, y) = tokio::join!(h.call("agent/update", tea), h.call("agent/update", short));
+    x.unwrap();
+    y.unwrap();
+    let now = h.call("agent/get", json!({"name": "ann"})).await.unwrap();
+    assert_eq!((&now["spec"]["description"], &now["spec"]["session"]["system_prompt"]), (&json!("tea"), &json!("Be short.")));
+    h.call("events/subscribe", json!({"session_id": a, "from_seq": 1})).await.unwrap();
+    h.call("message/send", json!({"to": a, "text": "a cup"})).await.unwrap();
+    h.until(20, move |e| e.session_id.0 == a && matches!(&e.kind, EventKind::MessageReceived { .. })).await;
+}
+
 #[tokio::test]
 async fn an_agent_has_so_many_tool_calls_a_day() {
     let dir = tempfile::tempdir().unwrap();

@@ -1283,6 +1283,43 @@ async fn what_is_pinned_outlives_every_summary() {
     assert!(!h.call("context/read", json!({"session_id": id})).await.unwrap().to_string().contains("PINNED"));
 }
 
+/// A choice about the context names events by their numbers, which are others in a copy.
+#[tokio::test]
+async fn a_fork_leaves_out_the_same_parts() {
+    let model = Scripted::new(vec![Message::assistant_text("PLUM"), Message::assistant_text("PEAR")]);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({})).await;
+    h.turn(&id, "first", None).await;
+    // Opened again, its log holds events that a copy does not get.
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    let last = h.call("session/get", json!({"session_id": id})).await.unwrap()["last_seq"].as_u64().unwrap();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await.unwrap();
+    h.turn(&id, "second", None).await;
+    let pear = part_with(&h, &id, "PEAR").await["seq"].clone();
+    h.call("context/set", json!({"session_id": id, "seqs": [pear], "state": "left_out"})).await.unwrap();
+    let fork = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    assert_eq!((part_with(&h, &fork, "PEAR").await["state"].clone(), part_with(&h, &fork, "second").await["state"].clone()), (json!("left_out"), json!("normal")));
+}
+
+/// A message that was pinned during a summary is still there word for word when the pin goes.
+#[tokio::test]
+async fn a_message_outlives_its_pin() {
+    let long = |w: &str| Message::assistant_text(format!("{w} {}", "x".repeat(40_000)));
+    let model = Scripted::new(vec![long("one"), Message::assistant_text("SUM"), Message::assistant_text("two")]);
+    let mut h = harness(model.clone());
+    std::fs::create_dir_all(h._dir.path().join("data")).unwrap();
+    std::fs::write(h._dir.path().join("data/config.toml"), "compact_at = 9000\n").unwrap();
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    h.turn(&id, "KEEP OUT of migrations", None).await;
+    let pin = part_with(&h, &id, "KEEP OUT").await["seq"].clone();
+    h.call("context/set", json!({"session_id": id, "seqs": [pin], "state": "pinned"})).await.unwrap();
+    let events = h.turn(&id, "b", None).await;
+    assert!(kinds(&events).contains(&"context.compacted"));
+    h.call("context/set", json!({"session_id": id, "seqs": [pin], "state": "normal"})).await.unwrap();
+    assert!(h.call("context/read", json!({"session_id": id})).await.unwrap().to_string().contains("KEEP OUT of migrations"));
+}
+
 /// Where not even the instructions fit, it says so, and does not try for ever.
 #[tokio::test]
 async fn a_model_without_room_for_anything_ends_the_turn() {
