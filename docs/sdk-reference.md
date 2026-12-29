@@ -1392,6 +1392,7 @@ client.schedules().delete("nightly").await?;
 - `workspace`, text: Workspace for new sessions.
 - `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content; what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
 - `allow`, list of `RuleSpec`, may be left out: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals in advance. What the administrator and the user deny when a run starts still wins.
+- `budgets`, `Budgets`, may be left out: What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the others add up over all runs of a session.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules for runs, besides those of the administrator and the user.
 - `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all`.
 - `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's. One of `plan`, `manual`, `auto`, `dangerous`.
@@ -1452,6 +1453,7 @@ Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `cre
 - `workspace`, text: Workspace for new sessions.
 - `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content; what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
 - `allow`, list of `RuleSpec`, may be left out: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals in advance. What the administrator and the user deny when a run starts still wins.
+- `budgets`, `Budgets`, may be left out: What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the others add up over all runs of a session.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules for runs, besides those of the administrator and the user.
 - `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all`.
 - `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's. One of `plan`, `manual`, `auto`, `dangerous`.

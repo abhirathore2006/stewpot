@@ -337,7 +337,7 @@
       "steps": [
         {"do": "client.schedules.preview", "with": {"when": "cron:0 7 * * *", "time_zone": "UTC"}, "get": {"next": ["~T07:00:00Z"]}},
         {"do": "client.schedules.create", "with": {"name": "nightly", "when": "cron:0 7 * * *", "prompt": "look", "workspace": "$workspace", "time_zone": "UTC"}, "get": {"spec": {"name": "nightly"}, "next_fire": "~T07:00:00Z"}},
-        {"do": "client.schedules.update", "with": {"name": "nightly", "when": "cron:0 7 * * *", "prompt": "look again", "workspace": "$workspace", "time_zone": "UTC"}, "get": {"spec": {"prompt": "look again"}}},
+        {"do": "client.schedules.update", "with": {"name": "nightly", "when": "cron:0 7 * * *", "prompt": "look again", "workspace": "$workspace", "time_zone": "UTC", "budgets": {"max_tokens": 9000}}, "get": {"spec": {"prompt": "look again", "budgets": {"max_tokens": 9000}}}},
         {"do": "client.schedules.pause", "with": "nightly", "get": {"paused_at": "~T", "next_fire": null}},
         {"do": "client.schedules.resume", "with": "nightly", "get": {"paused_at": null, "next_fire": "~T07"}},
         {"do": "client.schedules.run", "with": {"name": "nightly"}, "get": {"session_id": "~-"}},

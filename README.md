@@ -188,6 +188,9 @@ stewpot approvals                             # who asks, all that would run, an
 stewpot approvals answer req_…                # look at one, then allow or reject it
 ```
 
+Answer `n use the test database` to say why not, or what to do instead: the agent reads it. The web app has a field for that.
+When nobody can be asked, the agent hears that nobody answered, and not that you said no.
+
 This works next to the running service, or with `--remote`. Answers are given one at a time, by you at a terminal: not from a
 pipe, and not by a command that Stewpot started. Requests of a session you run in another terminal are asked there.
 
@@ -648,7 +651,7 @@ command that goes over one is ended with everything it started, and you and the 
 It works on macOS and Linux, with or without a sandbox, for commands, declared tools and hooks. Stewpot looks at the processes
 two to ten times a second, because neither system can limit a group of them everywhere without root. So a command that takes
 gigabytes within a tenth of a second gets further than its limit first. Local MCP servers have the limits on memory
-and processes, but none on processor time, as they run for long. On Windows only time and output are limited.
+and processes, and the one on processor time for each call, as they run for long. On Windows only time and output are limited.
 
 ## Layout
 

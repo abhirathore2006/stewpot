@@ -390,14 +390,18 @@ async fn a_crash_is_told_at_once_and_nothing_is_left_running() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_that_uses_too_much_is_ended_and_time_is_not_counted() {
+async fn a_server_that_uses_too_much_is_ended_and_time_counts_for_each_call() {
     let Some(mut p) = place() else { return };
-    p.limits = ResourceLimits { processes: Some(30), cpu_secs: Some(1), ..Default::default() };
+    p.limits = ResourceLimits { processes: Some(30), cpu_secs: Some(4), ..Default::default() };
     let tools = p.start("s", &Default::default(), &loaded(fake_spec("many", &[]))).await.unwrap();
-    // More processor time than a command may use.
-    sh(&tools, "many", "t=$(($(date +%s)+3)); while [ $(date +%s) -lt $t ]; do :; done").await.unwrap();
+    // Together more processor time than one command may use.
+    for _ in 0..3 {
+        sh(&tools, "many", "ulimit -t 2; (while :; do :; done); :").await.unwrap();
+    }
     let said = sh(&tools, "many", "for i in $(seq 60); do sleep 60 & done; wait").await.unwrap_err();
     assert!(said.contains("more than 30 processes"), "{said}");
+    let said = sh(&p.start("s", &Default::default(), &loaded(fake_spec("busy", &[]))).await.unwrap(), "busy", "while :; do :; done").await.unwrap_err();
+    assert!(said.contains("more than 4 seconds of processor time"), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

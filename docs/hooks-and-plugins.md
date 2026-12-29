@@ -29,7 +29,8 @@ stewpot run --import claude "…"    # or --import codex, --import cursor
 Stewpot reads `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` and `[hooks]` in
 `.codex/config.toml`, and `.cursor/hooks.json`, in the project and in your home folder. None of them runs before you approve it. An approval is for
 the hook as you saw it, with the content of the scripts it names in the project or your home folder: change either, and it
-stops. If a script changes during a session, the hook fails instead, which refuses the tool call. Files that a script
+does not run in new sessions, and refuses nothing there. The start of a session warns of it: "changed since you approved it". Look
+at it with `stewpot hooks` and approve it again. If a script changes during a session, the hook fails instead, which refuses the tool call. Files that a script
 loads itself are not checked, and neither are programs elsewhere on the computer.
 
 ### Or write them in Stewpot's own config

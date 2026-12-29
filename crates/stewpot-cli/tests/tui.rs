@@ -648,6 +648,11 @@ fn a_schedule_is_managed_and_its_requests_answered_from_the_command_line() {
     assert!(t.contains("untrusted content may be behind it: the MCP server github") && t.contains("risky calls ask you"), "{t}");
     assert!(ok(&["schedules", "list"]).contains("untrusted content may be behind it"));
     assert!(no(&["schedules", "change", "nightly", "--after-untrusted", "review"]).contains("less strict"));
+    let t = ok(&["schedules", "change", "nightly", "--max-cost", "0.5", "--max-tokens", "9000"]);
+    assert!(t.contains("at most 0.5 US dollars, 9000 tokens"), "{t}");
+    let t = ok(&["schedules", "change", "nightly", "--max-cost", "none"]);
+    assert!(t.contains("at most 9000 tokens"), "{t}");
+    assert!(no(&["schedules", "change", "nightly", "--max-tokens", "lots"]).contains("write a number, or none"));
     ok(&["schedules", "remove", "nightly"]);
     assert!(ok(&["schedules", "list"]).contains("no schedules"));
 }

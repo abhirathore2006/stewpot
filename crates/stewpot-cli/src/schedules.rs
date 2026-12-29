@@ -104,6 +104,20 @@ struct How {
     /// What runs may never do, written like --allow. What you deny in config.toml holds anyway.
     #[arg(long, value_name = "RULE")]
     deny: Vec<String>,
+    /// The most a run may cost, in US dollars. "none" lifts the limit.
+    #[arg(long, value_name = "USD")]
+    max_cost: Option<String>,
+    /// The most tokens a run may use. "none" lifts the limit.
+    #[arg(long, value_name = "TOKENS")]
+    max_tokens: Option<String>,
+}
+
+/// A new limit, or `none`. The service judges the number.
+fn limit<T: std::str::FromStr>(given: &str) -> Result<Option<T>> {
+    match given {
+        "none" => Ok(None),
+        n => n.parse().map(Some).map_err(|_| anyhow!("{n:?} is not a limit; write a number, or none")),
+    }
 }
 
 fn rules(given: &[String]) -> Result<Vec<RuleSpec>> {
@@ -276,6 +290,12 @@ impl How {
         if !self.deny.is_empty() {
             spec.deny = rules(&self.deny)?;
         }
+        if let Some(n) = &self.max_cost {
+            spec.budgets.max_cost_usd = limit(n)?;
+        }
+        if let Some(n) = &self.max_tokens {
+            spec.budgets.max_tokens = limit(n)?;
+        }
         Ok(())
     }
 }
@@ -323,6 +343,11 @@ fn show(i: &ScheduleInfo) {
         for r in rules {
             println!("    {what} {}", rule(r));
         }
+    }
+    let b = &s.budgets;
+    let most: Vec<String> = b.max_cost_usd.map(|c| format!("{c} US dollars")).into_iter().chain(b.max_tokens.map(|n| format!("{n} tokens"))).chain(b.max_steps_per_turn.map(|n| format!("{n} steps"))).chain(b.max_wall_secs.map(|n| format!("{n} seconds"))).collect();
+    if !most.is_empty() {
+        println!("    a run    at most {}", most.join(", "));
     }
     if let Some(v) = &s.after_untrusted {
         println!("    risky    {}", match v { AfterUntrusted::Ask => "after untrusted content, risky calls ask you", AfterUntrusted::Review => "after untrusted content, risky calls are reviewed", AfterUntrusted::Off => "untrusted content changes nothing" });

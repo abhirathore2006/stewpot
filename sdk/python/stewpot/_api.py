@@ -1378,6 +1378,7 @@ class Schedules:
         workspace: str,
         after_untrusted: Optional[AfterUntrusted] = None,
         allow: Optional[List[RuleSpec]] = None,
+        budgets: Optional[Budgets] = None,
         deny: Optional[List[RuleSpec]] = None,
         missed: Optional[str] = None,
         mode: Optional[Mode] = None,
@@ -1392,7 +1393,7 @@ class Schedules:
         """Have a prompt run at times. Only while the feature `schedules` is on.
         `schedule/create`, needs the `manage_schedules` scope.
         """
-        return cast(ScheduleInfo, await self._client.request("schedule/create", {"name": name, "when": when, "prompt": prompt, "workspace": workspace, **_given({"after_untrusted": after_untrusted, "allow": allow, "deny": deny, "missed": missed, "mode": mode, "model": model, "overlap": overlap, "resume": resume, "review_all": review_all, "time_zone": time_zone, "tools": tools, "idempotency_key": idempotency_key})}))
+        return cast(ScheduleInfo, await self._client.request("schedule/create", {"name": name, "when": when, "prompt": prompt, "workspace": workspace, **_given({"after_untrusted": after_untrusted, "allow": allow, "budgets": budgets, "deny": deny, "missed": missed, "mode": mode, "model": model, "overlap": overlap, "resume": resume, "review_all": review_all, "time_zone": time_zone, "tools": tools, "idempotency_key": idempotency_key})}))
 
     async def delete(self, name: str, *, idempotency_key: Optional[str] = None) -> None:
         """Remove a schedule.
@@ -1439,6 +1440,7 @@ class Schedules:
         workspace: str,
         after_untrusted: Optional[AfterUntrusted] = None,
         allow: Optional[List[RuleSpec]] = None,
+        budgets: Optional[Budgets] = None,
         deny: Optional[List[RuleSpec]] = None,
         missed: Optional[str] = None,
         mode: Optional[Mode] = None,
@@ -1453,7 +1455,7 @@ class Schedules:
         """Replace a schedule. Only while the feature `schedules` is on.
         `schedule/update`, needs the `manage_schedules` scope.
         """
-        return cast(ScheduleInfo, await self._client.request("schedule/update", {"name": name, "when": when, "prompt": prompt, "workspace": workspace, **_given({"after_untrusted": after_untrusted, "allow": allow, "deny": deny, "missed": missed, "mode": mode, "model": model, "overlap": overlap, "resume": resume, "review_all": review_all, "time_zone": time_zone, "tools": tools, "idempotency_key": idempotency_key})}))
+        return cast(ScheduleInfo, await self._client.request("schedule/update", {"name": name, "when": when, "prompt": prompt, "workspace": workspace, **_given({"after_untrusted": after_untrusted, "allow": allow, "budgets": budgets, "deny": deny, "missed": missed, "mode": mode, "model": model, "overlap": overlap, "resume": resume, "review_all": review_all, "time_zone": time_zone, "tools": tools, "idempotency_key": idempotency_key})}))
 
 
 class Scratch:

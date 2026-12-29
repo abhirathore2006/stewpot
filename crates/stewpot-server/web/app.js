@@ -80,7 +80,7 @@ const makeRoom = (panel) => document.body.classList.toggle('side-folded', keep.g
 // ------------------------------------------------------------------ pages of the frame
 /** The start of something new: the same box as in a session, with where and by whom below it. */
 function newScreen() {
-  let folderNow = '', mode = null, model = '', second = '', by = '', own = false, external = [], usualMode = 'manual', box = null, several = null;
+  let folderNow = '', mode = null, model = '', second = '', by = '', own = false, cost = '', external = [], usualMode = 'manual', box = null, several = null;
   return {
     /** Not drawn anew while it sends or listens. */
     holds: () => !!box?.held(),
@@ -109,18 +109,21 @@ function newScreen() {
       const copyBox = el('input', { type: 'checkbox', checked: own, 'data-key': 'own', on: { change: () => { own = copyBox.checked; } } });
       const manyBox = el('input', { type: 'checkbox', checked: !!several, 'data-key': 'several', on: { change: () => { several = manyBox.checked ? attemptPicks(external, () => {}) : null; drawPicks(); } } });
       const ownLabel = el('label', { class: 'check slim' }, copyBox, el('span', { title: 'The folder stays as it is until you bring the changes back.' }, 'Work in its own copy')), who = el('div', { class: 'several' });
+      const most = el('input', { type: 'number', min: '0.01', step: 'any', value: cost, placeholder: 'no limit', 'data-key': 'cost', 'aria-label': 'Most it may cost, in dollars', on: { input: () => { cost = most.value; } } });
+      const costLabel = el('label', { class: 'check slim cost', title: 'The session stops when it has cost this much.' }, el('span', null, 'Stop at $'), most);
       const setFolder = (w) => { folderNow = w; keep.set('new.folder', w); drawPicks(); };
       const drawPicks = () => {
         where.replaceChildren(icon('folder'), el('span', null, folderNow ? short(folderNow) : 'Choose a folder'), icon('down', 'small-icon'));
         agent.replaceChildren(icon(by ? 'agents' : 'model'), el('span', null, by || 'Stewpot'), icon('down', 'small-icon'));
-        agent.hidden = ownLabel.hidden = !!several;
+        agent.hidden = ownLabel.hidden = costLabel.hidden = !!several;
         box.node.querySelector('.pick-button.model').hidden = !!several;
         who.replaceChildren(...(several ? [several.node] : []));
         box.draw();
       };
       const send = async (text, attachments) => {
         if (!folderNow) throw new Error('Choose a folder first.');
-        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, reviewer_model: second || undefined, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
+        if (!several && !most.checkValidity()) throw new Error('The limit has to be a number of dollars, 0.01 or more.');
+        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, reviewer_model: second || undefined, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined, budgets: cost ? { max_cost_usd: numberOr(cost) } : undefined }) };
         // Not ticked leaves the copy to the user's settings, which can ask for one every time.
         const make = (more) => (attempts
           ? call('attempt/start', { session: { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] }, text, attachments, attempts, idempotency_key: onceKey() })
@@ -145,7 +148,7 @@ function newScreen() {
         lately(p.model);
         sessionsNow = [made, ...sessionsNow];
         // A choice counts for one session. Dangerous mode above all is not the next one's, too.
-        mode = null; model = ''; second = ''; by = ''; own = false;
+        mode = null; model = ''; second = ''; by = ''; own = false; cost = '';
         // The box has to be empty before the page goes.
         setTimeout(() => { location.hash = sessionLink(made.session_id); tick(); });
       };
@@ -161,7 +164,7 @@ function newScreen() {
         waits > 0 && el('section', null, el('h2', null, waits === 1 ? 'One thing needs you' : `${waits} things need you`), el('div', { class: 'tickets' }, open.questions.map((q) => questionTicket(q, refresh)), open.approvals.map((a) => approvalTicket(a, refresh)))),
         noModel(),
         may('send_turns') ? usualModel !== null && el('section', { class: 'start-box' }, el('h1', null, pot('resting'), 'What should be done?'),
-          el('div', { class: 'picks' }, where, external.length > 0 && agent, ownLabel, knows('attempt/start') && el('label', { class: 'check slim' }, manyBox, el('span', { title: 'Several models or agents do the same task at once, and you keep one.' }, 'Several attempts'))),
+          el('div', { class: 'picks' }, where, external.length > 0 && agent, ownLabel, costLabel, knows('attempt/start') && el('label', { class: 'check slim' }, manyBox, el('span', { title: 'Several models or agents do the same task at once, and you keep one.' }, 'Several attempts'))),
           who, box.node, el('p', { class: 'small quiet' }, count ? 'It keeps to the rules in your settings and those of the folder.' : 'It keeps to the rules in your settings and those of the folder. Sessions that you start with stewpot on the computer show up here too.'))
           : empty('Choose a session', 'This browser may read sessions, but not start any.'));
     },

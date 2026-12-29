@@ -222,7 +222,7 @@ fn memory_for(total: u64) -> u64 {
 /// `before` is what each of the scratchpads held before the command started.
 pub(crate) async fn watch(root: u32, limits: &ResourceLimits, before: Vec<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
     tokio::select! {
-        _ = watch_every(root, limits, over.clone(), Duration::from_millis(500)) => {}
+        _ = watch_every(root, limits, None, over.clone(), Duration::from_millis(500)) => {}
         _ = watch_scratch(root, limits.scratch.clone(), before, over.clone()) => {}
     }
 }
@@ -259,7 +259,58 @@ async fn watch_scratch(root: u32, pads: Vec<crate::scratch::Pad>, before: Vec<cr
 /// As for a command, but for a program that runs for hours, such as an MCP server: it is looked at
 /// every two seconds while it is far from its limits. `over` is set before it is ended.
 pub async fn watch_server(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>) {
-    watch_every(root, limits, over, Duration::from_secs(2)).await
+    watch_every(root, limits, None, over, Duration::from_secs(2)).await
+}
+
+/// As [`watch_server`], for one that answers calls: the processor time counts for each of them.
+pub async fn watch_calls(root: u32, limits: &ResourceLimits, calls: Arc<Calls>, over: Arc<OnceLock<Over>>) {
+    watch_every(root, limits, Some(calls), over, Duration::from_secs(2)).await
+}
+
+/// The calls that a server works on. It can run for days, so its processor time counts from the start of the oldest
+/// of them. After the last it counts on until the next one, so that a call cannot leave work without a limit behind.
+#[derive(Default)]
+pub struct Calls(std::sync::Mutex<Ids>);
+
+#[derive(Default)]
+struct Ids {
+    open: std::collections::BTreeSet<u64>,
+    last: u64,
+}
+
+/// One call, which is over when this is dropped.
+pub struct Call(Arc<Calls>, u64);
+
+impl Calls {
+    fn ids(&self) -> std::sync::MutexGuard<'_, Ids> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A call begins.
+    pub fn begin(self: &Arc<Self>) -> Call {
+        let mut ids = self.ids();
+        ids.last += 1;
+        let id = ids.last;
+        ids.open.insert(id);
+        Call(self.clone(), id)
+    }
+
+    /// The processor time that counts. `from` holds what had been used when each call was first seen here.
+    fn used(&self, from: &mut std::collections::BTreeMap<u64, Duration>, cpu: Duration) -> Duration {
+        let ids = self.ids();
+        let counts = |id: &u64| ids.open.contains(id) || (ids.open.is_empty() && *id == ids.last);
+        for id in ids.open.iter().chain([&ids.last]) {
+            from.entry(*id).or_insert(cpu);
+        }
+        from.retain(|id, _| counts(id) || *id == ids.last);
+        cpu.saturating_sub(from.iter().filter(|(id, _)| counts(id)).map(|(_, c)| *c).min().unwrap_or(cpu))
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.0.ids().open.remove(&self.1);
+    }
 }
 
 /// End a program and all it started, as far as they can be found.
@@ -322,17 +373,23 @@ pub fn on_lasting_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
     rx.recv().map_err(|_| lost.into())
 }
 
-async fn watch_every(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>, longest: Duration) {
+async fn watch_every(root: u32, limits: &ResourceLimits, calls: Option<Arc<Calls>>, over: Arc<OnceLock<Over>>, longest: Duration) {
     let l = (limits.memory_bytes, limits.cpu_secs, limits.processes);
     if root <= 1 || l == (None, None, None) {
         return std::future::pending().await;
     }
     let mut pause = Duration::from_millis(100);
+    // Its start counts like a call.
+    let mut from = std::collections::BTreeMap::from([(0, Duration::ZERO)]);
     loop {
         tokio::time::sleep(pause).await;
-        let told = over.clone();
-        let (ended, near) = tokio::task::spawn_blocking(move || {
-            let u = sys::look(root, l.0);
+        let (told, calls, mut seen) = (over.clone(), calls.clone(), std::mem::take(&mut from));
+        let (ended, near);
+        ((ended, near), from) = tokio::task::spawn_blocking(move || {
+            let mut u = sys::look(root, l.0);
+            if let Some(calls) = calls {
+                u.cpu = calls.used(&mut seen, u.cpu);
+            }
             let over = match l {
                 (Some(m), _, _) if u.memory > m => Some(Over::Memory(m)),
                 (_, Some(c), _) if u.cpu > Duration::from_secs(c) => Some(Over::Cpu(c)),
@@ -346,7 +403,7 @@ async fn watch_every(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over
                 #[cfg(test)]
                 std::thread::sleep(Duration::from_millis(30));
             }
-            (over.is_some(), l.0.is_some_and(|m| u.memory > m / 2) || l.2.is_some_and(|p| u.pids.len() as u64 > p / 2))
+            ((over.is_some(), l.0.is_some_and(|m| u.memory > m / 2) || l.2.is_some_and(|p| u.pids.len() as u64 > p / 2)), seen)
         })
         .await
         .unwrap_or_default();
@@ -555,6 +612,24 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processor_time_of_a_server_counts_for_each_call() {
+        let (calls, mut from) = (Arc::new(Calls::default()), std::collections::BTreeMap::from([(0, Duration::ZERO)]));
+        let mut used = |cpu| calls.used(&mut from, Duration::from_secs(cpu)).as_secs();
+        assert_eq!(used(3), 3, "its start");
+        let one = calls.begin();
+        assert_eq!((used(5), used(9)), (0, 4));
+        let two = calls.begin();
+        assert_eq!((used(10), used(12)), (5, 7), "the oldest that runs");
+        drop(one);
+        assert_eq!(used(13), 3);
+        drop(two);
+        assert_eq!(used(20), 10, "what it left behind");
+        // Over before anybody looked.
+        drop(calls.begin());
+        assert_eq!((used(21), used(24)), (0, 3));
+    }
 
     fn written(t: &str) -> Result<LimitsToml, String> {
         toml::from_str(t).map_err(|e: toml::de::Error| e.message().to_string())

@@ -463,7 +463,7 @@ impl std::fmt::Debug for Confined {
 pub struct ServerRun {
     /// The sandbox, unless the user turned it off or there is none.
     pub sandbox: Option<Confined>,
-    /// Memory and processes. A server runs for hours, so its time is not limited.
+    /// Memory and processes. A server runs for hours, so its processor time is only limited for each call, and not for others.
     pub limits: ResourceLimits,
     /// The files it was approved with, which are looked at each time it starts (PLG-10).
     pub seal: Option<Arc<crate::plugins::Seal>>,
@@ -475,7 +475,7 @@ impl ServerRun {
     /// Text that differs between two that may do different things, so that they share no process.
     pub fn key(&self) -> String {
         // An update of its plugin starts a new one too.
-        let l = (self.limits.memory_bytes, self.limits.processes, self.seal.as_ref().map(|s| s.hash()), &self.signed);
+        let l = (self.limits.memory_bytes, self.limits.cpu_secs, self.limits.processes, self.seal.as_ref().map(|s| s.hash()), &self.signed);
         match &self.sandbox {
             Some(c) => format!("{:?} {:?} {:?} {l:?}", SandboxProfile { refused: None, ..c.profile.clone() }, c.home, c.cwd),
             None => format!("{l:?}"),
@@ -942,9 +942,11 @@ pub(crate) fn approved(around: &Around, scratchpads: &[PathBuf], server: &mut Lo
     Ok(())
 }
 
-/// How to start `server`, a program on this computer.
+/// How to start `server`, a program on this computer. Its processor time is for one call.
 pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRun {
-    confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server, None)
+    let mut run = confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server, None);
+    run.limits.cpu_secs = around.limits.cpu_secs;
+    run
 }
 
 /// `shared`: for a part of a plugin, see [`Part::shared`].

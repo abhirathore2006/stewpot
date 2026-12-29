@@ -18,8 +18,8 @@ use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 use stewpot_core::confine::ServerRun;
 #[cfg(unix)]
-use stewpot_core::limits::{end_all, ended, watch_server};
-use stewpot_core::limits::{kill_group, on_lasting_thread, Over};
+use stewpot_core::limits::{end_all, ended, watch_calls};
+use stewpot_core::limits::{kill_group, Calls, on_lasting_thread, Over};
 use stewpot_core::sandbox::CommandSpec;
 use stewpot_protocol::McpServerSpec;
 
@@ -44,6 +44,7 @@ pub(crate) struct StdioTransport {
     pid: Option<u32>,
     shutting_down: Arc<AtomicBool>,
     told: Told,
+    calls: Arc<Calls>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -115,6 +116,7 @@ impl StdioTransport {
         let child = Arc::new(tokio::sync::Mutex::new(Some(child)));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let told = Told::default();
+        let calls: Arc<Calls> = Arc::default();
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         // Set before the server is ended, as its end may be noticed first.
         let over: Arc<OnceLock<Over>> = Arc::default();
@@ -124,6 +126,7 @@ impl StdioTransport {
         #[cfg(unix)]
         if let Some(pid) = pid {
             let (over, limits, mut done) = (over.clone(), run.limits.clone(), closed_tx.subscribe());
+            let calls = calls.clone();
             let note = stewpot_core::left_over::note(Some(pid));
             tokio::spawn(async move {
                 let _note = note;
@@ -134,7 +137,7 @@ impl StdioTransport {
                 };
                 tokio::select! {
                     _ = gone => kill_group(pid),
-                    _ = watch_server(pid, &limits, over) => {}
+                    _ = watch_calls(pid, &limits, calls, over) => {}
                     _ = done.wait_for(Option::is_some) => {}
                 }
             });
@@ -271,7 +274,7 @@ impl StdioTransport {
             });
         }
 
-        Ok(StdioTransport { stdin, pending, closed_tx, child, pid, shutting_down, told })
+        Ok(StdioTransport { stdin, pending, closed_tx, child, pid, shutting_down, told, calls })
     }
 
     fn close_message(&self) -> String {
@@ -298,6 +301,8 @@ impl Transport for StdioTransport {
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);
         let _guard = PendingGuard { pending: self.pending.clone(), id };
+        // Not what only asks after work that goes on, which would begin its time anew.
+        let _call = (msg["method"] == "tools/call").then(|| self.calls.begin());
         if self.closed_tx.borrow().is_some() {
             return Err(McpError::Closed(self.close_message()));
         }

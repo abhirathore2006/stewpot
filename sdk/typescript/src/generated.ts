@@ -4906,6 +4906,11 @@ export interface ScheduleSpec {
    * in advance. What the administrator and the user deny when a run starts still wins.
    */
   allow?: RuleSpec[];
+  /**
+   * What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the
+   * others add up over all runs of a session.
+   */
+  budgets?: Budgets;
   /** Deny rules for runs, besides those of the administrator and the user. */
   deny?: RuleSpec[];
   /** Missed-run policy: `skip`, `run_once` or `run_all`. */
