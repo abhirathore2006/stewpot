@@ -62,6 +62,8 @@ const WAIT: u64 = 600;
 const MAX_WAIT: u64 = 3600;
 /// Longest a sender keeps waiting while the other agent needs an approval.
 const APPROVAL_WAIT: Duration = Duration::from_secs(60);
+/// How often another process is looked at.
+const LOOK: Duration = Duration::from_millis(500);
 /// Added to a message whose sender waits.
 const REPLY_HINT: &str = "\n[The sender is waiting. Your last text in this turn is sent back as the answer, so do not send a message.]";
 
@@ -116,14 +118,15 @@ pub(crate) async fn post(rt: &Arc<Runtime>, owner: &str, to: &SessionMeta, id: &
     Ok(Posted::Kept)
 }
 
-/// Move the messages kept for this session into its inbox.
-pub(crate) fn collect(rt: &Arc<Runtime>, s: &Arc<Session>) {
+/// Move the messages kept for this session into its inbox. Whether there were any.
+pub(crate) fn collect(rt: &Arc<Runtime>, s: &Arc<Session>) -> bool {
     let mine = |m: &Mail| m.to == s.id;
     if !store::get_json::<Vec<Mail>>(&*rt.store, MAIL).is_some_and(|all| all.iter().any(mine)) {
-        return;
+        return false;
     }
-    let Ok(_g) = store::wait_lock(&*rt.store, "mail") else { return };
-    let Ok(mut all) = store::read_json::<Vec<Mail>>(&*rt.store, MAIL) else { return };
+    let Ok(_g) = store::wait_lock(&*rt.store, "mail") else { return false };
+    let Ok(mut all) = store::read_json::<Vec<Mail>>(&*rt.store, MAIL) else { return false };
+    let before = all.len();
     // Into the log first: after a crash in between, the message ID stops a second delivery.
     for m in all.iter().filter(|m| mine(m)) {
         crate::extras::deliver_message(rt, s, &m.id, &m.from, &m.text, m.hops, m.untrusted);
@@ -133,6 +136,7 @@ pub(crate) fn collect(rt: &Arc<Runtime>, s: &Arc<Session>) {
     if let Err(e) = store::put_json(&*rt.store, MAIL, &all) {
         tracing::error!("could not update the kept messages: {e}");
     }
+    all.len() < before
 }
 
 /// The service gives kept messages to every session that can take them now.
@@ -150,6 +154,29 @@ pub(crate) async fn hand_out(rt: &Arc<Runtime>) {
     }
 }
 
+/// A process that is not the service takes the messages kept for the sessions it has open, also while they are idle.
+pub(crate) fn watch(rt: &Arc<Runtime>) {
+    let Ok(on) = tokio::runtime::Handle::try_current() else { return };
+    if rt.cfg.service {
+        return;
+    }
+    let weak = Arc::downgrade(rt);
+    on.spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK).await;
+            let Some(rt) = weak.upgrade().filter(|rt| !rt.stopping.is_cancelled()) else { return };
+            let all: Vec<Mail> = store::get_json(&*rt.store, MAIL).unwrap_or_default();
+            let live: Vec<Arc<Session>> = lock(&rt.sessions).values().filter(|s| all.iter().any(|m| m.to == s.id)).cloned().collect();
+            for s in live.into_iter().filter(|s| !crate::agents::held(&rt, &lock(&s.meta).clone())) {
+                // Its own turn may have been first.
+                if collect(&rt, &s) {
+                    crate::extras::wake(&rt, &s, "message:kept".into(), crate::extras::MESSAGES_KEPT.into());
+                }
+            }
+        }
+    });
+}
+
 /// Count a message towards the session's budget.
 pub(crate) fn count(rt: &Runtime, s: &Session) -> Result<(), String> {
     let mut sent = lock(&rt.longrun.sent);
@@ -161,6 +188,17 @@ pub(crate) fn count(rt: &Runtime, s: &Session) -> Result<(), String> {
     Ok(())
 }
 
+/// Which sessions wait for which, in all processes.
+const ASKING: &str = "asking.json";
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Waits {
+    me: SessionId,
+    to: SessionId,
+    /// It is over then at the latest, whatever became of its process.
+    until: String,
+}
+
 /// Marks a session as waiting for another, until dropped.
 struct Asking<'a> {
     rt: &'a Runtime,
@@ -169,28 +207,101 @@ struct Asking<'a> {
 
 impl<'a> Asking<'a> {
     /// `None` when `to` is itself waiting for `me`, directly or through others: nobody would answer.
-    fn start(rt: &'a Runtime, me: &SessionId, to: &SessionId) -> Option<Self> {
-        let mut asking = lock(&rt.longrun.asking);
+    fn start(rt: &'a Runtime, me: &SessionId, to: &SessionId, wait: Duration) -> std::io::Result<Option<Self>> {
+        let _g = store::wait_lock(&*rt.store, "asking")?;
+        let now = time::OffsetDateTime::now_utc();
+        let mut all: Vec<Waits> = store::read_json(&*rt.store, ASKING)?;
+        // Its own from before a crash goes too: a session waits once at a time.
+        all.retain(|w| w.me != *me && crate::ids::parse_time(&w.until).is_some_and(|t| t > now));
         let mut at = to;
-        while let Some(next) = asking.get(at) {
-            if next == me {
-                return None;
+        // Each session is there once at most, so more steps than that would be a circle of others.
+        for _ in 0..all.len() {
+            let Some(next) = all.iter().find(|w| w.me == *at && open_somewhere(rt, at)) else { break };
+            if next.to == *me {
+                return Ok(None);
             }
-            at = next;
+            at = &next.to;
         }
-        asking.insert(me.clone(), to.clone());
-        Some(Asking { rt, me: me.clone() })
+        all.push(Waits { me: me.clone(), to: to.clone(), until: crate::ids::at_second((now + wait).unix_timestamp() + 1).unwrap_or_default() });
+        write_asking(rt, &all)?;
+        Ok(Some(Asking { rt, me: me.clone() }))
     }
+}
+
+/// Not a record that a backup has: it says what is so now.
+fn write_asking(rt: &Runtime, all: &[Waits]) -> std::io::Result<()> {
+    rt.store.put(ASKING, &serde_json::to_vec(all)?)
+}
+
+/// Whether a session is open, here or in another process.
+fn open_somewhere(rt: &Runtime, id: &SessionId) -> bool {
+    rt.live(id).is_some() || rt.store.log_is_held(id).unwrap_or(false)
 }
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        lock(&self.rt.longrun.asking).remove(&self.me);
+        let gone = || -> std::io::Result<()> {
+            let _g = store::wait_lock(&*self.rt.store, "asking")?;
+            let mut all: Vec<Waits> = store::read_json(&*self.rt.store, ASKING)?;
+            all.retain(|w| w.me != self.me);
+            write_asking(self.rt, &all)
+        };
+        if let Err(e) = gone() {
+            tracing::warn!("could not note that a session waits no more: {e}");
+        }
+    }
+}
+
+/// Where the events of the other session come from.
+enum Seen {
+    Here(tokio::sync::broadcast::Receiver<Event>),
+    Elsewhere(Followed),
+}
+
+/// The log of a session that another process has open. Only reading it again shows what is new.
+struct Followed {
+    rt: Arc<Runtime>,
+    id: SessionId,
+    /// Up to where it was read.
+    seq: u64,
+    new: std::collections::VecDeque<Event>,
+}
+
+impl Followed {
+    async fn next(&mut self) -> Result<Event, tokio::sync::broadcast::error::RecvError> {
+        let mut last = false;
+        loop {
+            if let Some(e) = self.new.pop_front() {
+                return Ok(e);
+            }
+            if last {
+                return Err(tokio::sync::broadcast::error::RecvError::Closed);
+            }
+            let began = std::time::Instant::now();
+            // Asked first: what is in the log of one that nobody has open is all there will be.
+            last = !self.rt.store.log_is_held(&self.id).unwrap_or(true);
+            let after = self.seq;
+            self.new.extend(self.rt.events(&self.id).unwrap_or_default().into_iter().filter(|e| e.seq > after));
+            self.seq = self.new.back().map_or(after, |e| e.seq);
+            if self.new.is_empty() && !last {
+                // A long log is read less often.
+                tokio::time::sleep(LOOK.max(began.elapsed() * 20)).await;
+            }
+        }
+    }
+}
+
+impl Seen {
+    async fn recv(&mut self) -> Result<Event, tokio::sync::broadcast::error::RecvError> {
+        match self {
+            Seen::Here(events) => events.recv().await,
+            Seen::Elsewhere(log) => log.next().await,
+        }
     }
 }
 
 /// Wait for the end of the turn in which the other session reads the message.
-async fn answer(events: &mut tokio::sync::broadcast::Receiver<Event>, seen_as: &str, patience: Duration) -> String {
+async fn answer(events: &mut Seen, seen_as: &str, patience: Duration) -> String {
     use tokio::sync::broadcast::error::RecvError;
     let mut turn = None;
     let mut checked = None;
@@ -300,7 +411,11 @@ impl Tool for MessageTool {
             return Ok(ToolResult::error(format!("Not sent. {why}")));
         }
         let wait = input.get("wait").and_then(Value::as_bool).unwrap_or(false);
-        let asking = if wait { Asking::start(&h.rt, &h.session.id, &target.session_id) } else { None };
+        let secs = input.get("wait_seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, MAX_WAIT);
+        let asking = match wait.then(|| Asking::start(&h.rt, &h.session.id, &target.session_id, Duration::from_secs(secs))).transpose() {
+            Ok(a) => a.flatten(),
+            Err(e) => return Ok(ToolResult::error(format!("Not sent: {e}"))),
+        };
         if wait && asking.is_none() {
             return Ok(ToolResult::error("Not sent: that session is waiting for your answer, so neither would go on. Send it without wait, or just finish your turn: your last text is the answer."));
         }
@@ -310,29 +425,40 @@ impl Tool for MessageTool {
         // Listen before sending, so a quick answer is not missed.
         let client = crate::extras::system_client(&owner, "message", vec![Scope::SendTurns]);
         let mut events = match crate::dispatch::live_session(&h.rt, &client, &target.session_id).await {
-            Ok(s) if wait => Some(s.log.subscribe()),
+            Ok(s) if wait => Some(Seen::Here(s.log.subscribe())),
+            Err(_) if wait && !target.closed && h.rt.store.log_is_held(&target.session_id).unwrap_or(false) => {
+                let seq = h.rt.events(&target.session_id).unwrap_or_default().last().map_or(0, |e| e.seq);
+                Some(Seen::Elsewhere(Followed { rt: h.rt.clone(), id: target.session_id.clone(), seq, new: Default::default() }))
+            }
             _ => None,
         };
         let sent = if wait { format!("{text}{REPLY_HINT}") } else { text.to_string() };
         let (message_id, from) = (new_id("msg"), h.session.id.0.as_str());
         let other = match post(&h.rt, &owner, &target, &message_id, from, &sent, hops, h.session.has_untrusted()).await {
             Err(e) => return Ok(ToolResult::error(format!("Not sent: {e}"))),
+            // Its own process takes it from there.
+            Ok(Posted::Kept) if matches!(events, Some(Seen::Elsewhere(_))) && !crate::agents::held(&h.rt, &target) => None,
             Ok(Posted::Kept) => return Ok(ToolResult::ok(format!("Message {message_id} is kept for {to}, who will get it later. No answer will come now."))),
             Ok(Posted::Delivered(s)) => {
                 let paused = crate::agents::held(&h.rt, &lock(&s.meta).clone());
                 if paused {
                     return Ok(ToolResult::ok(format!("Message {message_id} delivered, but {to} is paused and will read it when it is resumed.")));
                 }
-                s
+                Some(s)
             }
         };
         let Some(events) = &mut events else {
             return Ok(ToolResult::ok(format!("Message {message_id} delivered to {}.", target.session_id.0)));
         };
-        let secs = input.get("wait_seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, MAX_WAIT);
         let seen_as = crate::extras::as_input(from, &sent);
         let said = tokio::time::timeout(Duration::from_secs(secs), answer(events, &seen_as, APPROVAL_WAIT.min(Duration::from_secs(secs) / 2))).await;
-        h.session.heard(&other);
+        match &other {
+            Some(s) => h.session.heard(s),
+            None if !crate::untrusted::marks_in(&h.rt.events(&target.session_id).unwrap_or_default()).is_empty() => {
+                h.session.mark(stewpot_protocol::UntrustedKind::Session, &crate::untrusted::name_of(&target));
+            }
+            None => {}
+        }
         Ok(match said {
             // The words of another session, not of the user.
             Ok(a) => ToolResult::ok(crate::context::label_untrusted("other_session", &a)),

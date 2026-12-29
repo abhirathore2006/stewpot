@@ -74,7 +74,6 @@ pub struct LongRun {
     /// Subagents that work on something their parent gave them.
     pub(crate) working: Mutex<HashMap<SessionId, Arc<crate::subagent::Work>>>,
     /// Sessions waiting for an answer from another one.
-    pub(crate) asking: Mutex<HashMap<SessionId, SessionId>>,
     /// Scheduler state.
     pub(crate) scheduler: crate::schedule::SchedulerState,
     /// Notifications for the user.

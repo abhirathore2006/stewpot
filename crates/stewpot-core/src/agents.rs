@@ -684,21 +684,57 @@ fn publishes(argv: &[String]) -> bool {
     })
 }
 
+/// The session's agent, how it is led, and its lead if that one can be told something now.
+fn led(rt: &Runtime, s: &Session) -> Option<(Record, AgentLead, Record)> {
+    let meta = lock(&s.meta).clone();
+    let member = agent_of(rt, &meta)?;
+    let how = member.spec.lead.clone()?;
+    let all = load(rt);
+    let lead = position(&all, &member.owner, &how.agent).ok().map(|i| all[i].clone()).filter(|b| b.state == AgentState::Active)?;
+    // An external agent has no tool to answer with, so asking it would only keep the user waiting (ADP-17).
+    if rt.meta(&lead.session_id).is_none_or(|m| crate::external_agents::name_in(&m.model).is_some()) {
+        return None;
+    }
+    Some((member, how, lead))
+}
+
+/// Give the lead a message about `s`, whose words are in it, and its name to the caller.
+fn tell(rt: &Arc<Runtime>, s: &Session, member: Record, lead: Record, text: String) -> String {
+    let asked = lead.spec.name.clone();
+    let (rt, untrusted) = (rt.clone(), s.has_untrusted());
+    tokio::spawn(async move {
+        let client = crate::extras::system_client(&member.owner, "lead", vec![Scope::SendTurns]);
+        match crate::dispatch::live_session(&rt, &client, &lead.session_id).await {
+            Ok(l) => {
+                crate::extras::deliver_and_wake(&rt, &l, &new_id("msg"), &format!("agent:{}", member.spec.name), &text, 0, untrusted);
+            }
+            Err(e) => tracing::warn!(lead = %lead.spec.name, "could not ask the lead: {}", e.message),
+        }
+    });
+    asked
+}
+
+/// Put a question of a named agent to its lead. `text` gets the agent's name. Returns the lead's name.
+pub(crate) fn tell_lead(rt: &Arc<Runtime>, s: &Session, text: impl Fn(&str) -> String) -> Option<String> {
+    let (member, _, lead) = led(rt, s).filter(|(member, ..)| member.session_id == s.id)?;
+    let text = text(&member.spec.name);
+    Some(tell(rt, s, member, lead, text))
+}
+
+/// The session of an agent that `lead` leads now, and that has this question open.
+pub(crate) fn led_that_asks(rt: &Runtime, lead: &Session, request: &str) -> Option<Arc<Session>> {
+    let live: Vec<Arc<Session>> = lock(&rt.sessions).values().cloned().collect();
+    let s = live.into_iter().find(|s| crate::questions::for_lead(s, request))?;
+    led(rt, &s).filter(|(member, _, l)| l.session_id == lead.id && member.session_id == s.id).map(|_| s)
+}
+
 /// Ask the lead of the session's agent to decide an open request, if it has one that may. Returns
 /// the lead's name.
 pub(crate) fn ask_lead(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, input: &Value, reason: &str) -> Option<String> {
-    let meta = lock(&s.meta).clone();
-    let member = agent_of(rt, &meta)?;
-    let lead = member.spec.lead.clone()?;
+    let (member, how, lead) = led(rt, s)?;
     let open = lock(&s.approvals).get(request_id).map(|o| (o.action.tool.clone(), for_the_user(&o.action, o.effect)))?;
     let input = serde_json::to_string_pretty(input).unwrap_or_default();
-    if open.1 && !lead.destructive || input.len() > MAX_SHOWN {
-        return None;
-    }
-    let all = load(rt);
-    let lead_agent = position(&all, &member.owner, &lead.agent).ok().map(|i| all[i].clone()).filter(|b| b.state == AgentState::Active)?;
-    // It could not approve it, so asking it would only keep the user waiting (ADP-17).
-    if rt.meta(&lead_agent.session_id).is_none_or(|m| crate::external_agents::name_in(&m.model).is_some()) {
+    if open.1 && !how.destructive || input.len() > MAX_SHOWN {
         return None;
     }
     let text = format!(
@@ -706,18 +742,7 @@ pub(crate) fn ask_lead(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, in
          Decide with the core.decide tool. Approve only what fits the work the user wants done. If you are not sure, do nothing and the user decides.",
         member.spec.name, open.0
     );
-    let asked = lead_agent.spec.name.clone();
-    let (rt, owner, untrusted) = (rt.clone(), member.owner, s.has_untrusted());
-    tokio::spawn(async move {
-        let client = crate::extras::system_client(&owner, "lead", vec![Scope::SendTurns]);
-        match crate::dispatch::live_session(&rt, &client, &lead_agent.session_id).await {
-            Ok(l) => {
-                crate::extras::deliver_and_wake(&rt, &l, &new_id("msg"), &format!("agent:{}", member.spec.name), &text, 0, untrusted);
-            }
-            Err(e) => tracing::warn!(lead = %lead_agent.spec.name, "could not ask the lead: {}", e.message),
-        }
-    });
-    Some(asked)
+    Some(tell(rt, s, member, lead, text))
 }
 
 /// `core.decide`: a lead agent answers an approval request of an agent it leads.

@@ -1478,6 +1478,49 @@ fn team(decision: &'static str, tool: &'static str, input: Value) -> Arc<Model> 
     })
 }
 
+/// CLD-50: a lead answers a question of an agent it leads, and one that leads nobody cannot.
+#[tokio::test]
+async fn a_lead_answers_the_questions_of_the_agents_it_leads() {
+    // In the last case the lead says nothing, and an agent that leads nobody tries.
+    for (lead, by) in [(json!({"agent": "planner"}), "planner"), (Value::Null, "planner"), (json!({"agent": "planner"}), "other")] {
+        let dir = tempfile::tempdir().unwrap();
+        let model = Model::routed(move |req| {
+            let text = last_text(req).replace("\\n", "\n");
+            if answering_tool(req) {
+                return Message::assistant_text("done");
+            }
+            if !req.system.contains("You are builder,") {
+                return match text.split("request_id: ").nth(1).and_then(|t| t.lines().next()).filter(|_| req.system.contains(&format!("You are {by},"))) {
+                    Some(id) => call("d1", "core__answer", json!({"request_id": id, "answer": "the blue ones"})),
+                    None => Message::assistant_text("nothing to answer"),
+                };
+            }
+            call("w1", "core__ask", json!({"question": "Which plums?"}))
+        });
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        let mut p = h.agent("planner", json!({}), Value::Null).await.unwrap();
+        if by == "other" {
+            p = h.agent("other", json!({}), Value::Null).await.unwrap();
+        }
+        let refused = lead.is_null() || by == "other";
+        // No rule allows it anything, and it asks all the same.
+        let w = h.agent("builder", json!({}), lead.clone()).await.unwrap();
+        h.call("turn/send", json!({"session_id": w, "text": "go"})).await.unwrap();
+        let ev = h.until(10, |e| matches!(e.kind, EventKind::QuestionRequested { .. })).await;
+        let Some(EventKind::QuestionRequested { request_id, lead: asked, .. }) = ev.last().map(|e| e.kind.clone()) else { panic!() };
+        assert_eq!(asked.as_deref(), lead["agent"].as_str());
+        if refused {
+            h.turn(&p, &format!("request_id: {request_id}\n")).await;
+            assert!(model.saw("no agent you lead"));
+            h.call("question/respond", json!({"session_id": w, "request_id": request_id, "action": "accept", "content": {"answer": "green"}})).await.unwrap();
+        }
+        assert!(h.eventually(&w, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await);
+        let out = finished_outputs(&h.events(&w).await).remove(0).1;
+        let want = if refused { "The user answered: green" } else { "the blue ones" };
+        assert!(out.contains(want) && out.contains("Not the user but planner") != refused, "{out}");
+    }
+}
+
 fn edit() -> Value {
     json!({"path": "new.txt", "new_string": "hi"})
 }
@@ -2207,6 +2250,41 @@ async fn an_agent_can_ask_another_and_wait_for_the_answer() {
     h.agent("ben", free(), Value::Null).await.unwrap();
     let out = h.order(&a, "core__message", json!({"to": "ben", "text": "how many?", "wait": true})).await;
     assert!(out.contains("Answer:\nforty-two"), "{out}");
+}
+
+/// A second process with the same data, which has this session open.
+async fn elsewhere(dir: &std::path::Path, model: Arc<Model>, id: &str) -> H {
+    let h = harness_at(dir, model, false);
+    let s = h.call("session/resume", json!({"session_id": id, "confirm_dangerous": true})).await.unwrap();
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": s["last_seq"].as_u64().unwrap() + 1})).await.unwrap();
+    h
+}
+
+/// CLD-36: the terminal and the service are two processes, and their agents talk all the same.
+#[tokio::test]
+async fn an_agent_can_wait_for_one_in_another_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    h.engine.shutdown().await;
+    drop(h);
+    let there = elsewhere(dir.path(), obedient("forty-two"), &b).await;
+    let mut h = elsewhere(dir.path(), obedient("ok"), &a).await;
+    // Ben is idle, and nobody but his own process can wake him.
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": "how many?", "wait": true, "wait_seconds": 20})).await;
+    assert!(out.contains("Answer:\nforty-two"), "{out}");
+    // Neither goes on when both wait, which each can only see in what the other's process wrote down.
+    let back = format!("\ndo core__message {}", json!({"to": "ann", "text": "you first", "wait": true, "wait_seconds": 20}));
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": back, "wait": true, "wait_seconds": 20})).await;
+    assert!(out.contains("Answer:\nforty-two"), "{out}");
+    let of_ben = finished_outputs(&there.events(&b).await);
+    assert!(of_ben.last().unwrap().1.contains("waiting for your answer"), "{of_ben:?}");
+    // Nobody waits for one that is paused.
+    let paused = h.call("agent/pause", json!({"name": "ben"})).await;
+    assert!(paused.is_ok(), "{paused:?}");
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": "still there?", "wait": true, "wait_seconds": 20})).await;
+    assert!(out.contains("is kept for ben"), "{out}");
 }
 
 #[tokio::test]

@@ -68,6 +68,8 @@ pub trait AskUser: Send + Sync {
 pub struct OpenQuestion {
     answer: oneshot::Sender<Answer>,
     fields: Vec<FormField>,
+    /// An agent asks this itself, so its lead agent may answer too.
+    lead_too: bool,
     /// Tells the one who waits that the lead agent leaves it to the user. None when it has.
     pass: Option<oneshot::Sender<()>>,
 }
@@ -171,7 +173,7 @@ impl Asker {
         let (pass, mut passed) = oneshot::channel();
         let id = crate::ids::new_id("req");
         let timeout = self.rt.cfg.approval_timeout;
-        lock(&self.s.questions).insert(id.clone(), OpenQuestion { answer: tx, fields: q.fields.clone(), pass: Some(pass) });
+        lock(&self.s.questions).insert(id.clone(), OpenQuestion { answer: tx, fields: q.fields.clone(), lead_too, pass: Some(pass) });
         let mut lead = if lead_too { crate::leads::ask(&self.rt, &self.s, &id, &q) } else { None };
         if nobody && lead.is_none() {
             lock(&self.s.questions).remove(&id);
@@ -223,6 +225,11 @@ impl Asker {
         };
         answer
     }
+}
+
+/// Whether a session has this question open, and a lead agent may answer it.
+pub(crate) fn for_lead(s: &Session, request_id: &str) -> bool {
+    lock(&s.questions).get(request_id).is_some_and(|q| q.lead_too)
 }
 
 /// Take the answer of the lead agent, in words. It counts only while the question is open, so never

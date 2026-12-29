@@ -44,16 +44,16 @@ code and its tests on 27 December 2026.
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
 | [Stability](#stability) | 11 | 0 | 1 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 9 | 2 | 2 | 0 |
-| [Verification](#verification) | 3 | 2 | 0 | 1 |
+| [Verification](#verification) | 4 | 2 | 0 | 0 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
-| [Orchestration (cloud)](#orchestration-cloud) | 4 | 0 | 2 | 0 |
+| [Orchestration (cloud)](#orchestration-cloud) | 6 | 0 | 0 | 0 |
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 5 | 0 | 1 | 0 |
-| **All 527** | **469** | **16** | **35** | **7** |
+| **All 527** | **472** | **16** | **33** | **6** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -419,7 +419,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | SUB-1 | Built | `longrun::subagent_returns_its_answer_to_the_parent`, `longrun::a_subagent_can_be_described_in_the_configuration`, `subagents::a_subagent_has_a_budget_of_its_own` |
-| SUB-2 | Built | `invariants::subagent_not_looser`, `longrun::subagent_policy_is_never_looser`, `longrun::a_subagent_inherits_the_deny_list` |
+| SUB-2 | Built | `invariants::subagent_not_looser`, `invariants::a_subagent_asks_where_its_parent_does`, `longrun::subagent_policy_is_never_looser`, `longrun::a_subagent_inherits_the_deny_list` |
 | SUB-3 | Built | `longrun::a_subagent_can_be_described_in_the_configuration` |
 | SUB-4 | Built | `longrun::subagent_nesting_is_limited`, `command-limits::only_the_user_raises_a_limit` |
 | SUB-5 | Built | On request or by configuration; the shared folder stays the default. `copies::subagents_in_own_copies`, `copies::teams_in_own_copies`, `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`. Copies made by Stewpot instead of Git worktrees, so that they work without Git, hold uncommitted changes and need no access to the project's `.git`: [copies.md](copies.md). No merging inside a file |
@@ -816,7 +816,7 @@ What each asks for: [requirements.md](requirements.md#verification-strategy).
 | VER-2 | Built, not tested | The compiler forbids unsafe code there; the crate has no dependencies |
 | VER-3 | Built | `invariants::token_binds_to_its_action` |
 | VER-4 | Built | `invariants::deny_always_rejects`, `shellparse::never_panics`, `limits::never_panics`, `shell-differential::mangled_commands_list_every_program`, and eight fuzz targets |
-| VER-5 | Missing |  |
+| VER-5 | Built | With Kani in CI, for every combination of facts, modes and answers: `proofs::a_deny_rule_rejects_whatever_else_is_said`, `proofs::a_call_runs_only_when_every_step_let_it`, `proofs::a_hook_only_makes_it_stricter`, `proofs::a_subagent_is_never_looser`, `proofs::a_looser_mode_comes_from_the_user`. How the facts are found, such as whether a rule matches, has property tests. That nothing else makes a token is held by the compiler |
 | VER-6 | Built, not tested |  |
 
 ## Setup and storage (cloud)
@@ -853,12 +853,12 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#orchestration)
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-36 | Partial | `longrun::an_agent_can_ask_another_and_wait_for_the_answer`, `longrun::two_agents_cannot_wait_for_each_other`. Waiting for an answer works within one process |
+| CLD-36 | Built | `longrun::an_agent_can_ask_another_and_wait_for_the_answer`, `longrun::two_agents_cannot_wait_for_each_other`, `longrun::an_agent_can_wait_for_one_in_another_process` |
 | CLD-37 | Built | `longrun::tasks_are_claimed_finished_and_passed_on`, `longrun::agents_in_two_processes_share_tasks_and_messages` |
 | CLD-38 | Built | By an agent: `longrun::team_patterns_split_the_work`; by a program: `longrun::a_team_starts_without_a_model` |
 | CLD-39 | Built | `longrun::the_team_view_shows_who_waits_for_whom_from_any_process` |
 | CLD-40 | Built | `longrun::artifacts_stay_with_their_owner_and_workspace` |
-| CLD-50 | Partial | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. It does not answer questions of the agents it leads, only those of its own subagents (SUB-9), or decide for an agent in another process |
+| CLD-50 | Built | `longrun::a_lead_answers_for_the_user_and_is_named_in_the_log`, `longrun::a_lead_answers_the_questions_of_the_agents_it_leads`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`. For an agent that another process has open, the user decides |
 
 ## Safe auto mode (cloud)
 
@@ -1028,6 +1028,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | allow-covers | [crates/stewpot-policy/tests/allow_covers.rs](../crates/stewpot-policy/tests/allow_covers.rs) |
 | difference | [crates/stewpot-core/src/difference.rs](../crates/stewpot-core/src/difference.rs) |
 | danger | [crates/stewpot-policy/src/danger.rs](../crates/stewpot-policy/src/danger.rs) |
+| proofs | [crates/stewpot-policy/src/proofs.rs](../crates/stewpot-policy/src/proofs.rs) |
 | invariants | [crates/stewpot-policy/tests/invariants.rs](../crates/stewpot-policy/tests/invariants.rs) |
 | pattern | [crates/stewpot-policy/src/pattern.rs](../crates/stewpot-policy/src/pattern.rs) |
 | events | [crates/stewpot-protocol/src/events.rs](../crates/stewpot-protocol/src/events.rs) |

@@ -176,7 +176,8 @@ when it is resumed; pausing also reaches agents running in another Stewpot proce
 
 When an agent with a lead agent needs approval, you and the lead are both asked, and the first answer counts. The log names the lead and
 its reason. A lead agent cannot approve what its own rules refuse. Destructive commands and publishing, such as `git push`, go
-to you alone unless you add `--lead-destructive`. The lead has to run in the same Stewpot process as the agents it leads.
+to you alone unless you add `--lead-destructive`. It also gets their questions (the `core.ask` tool) and
+answers those it knows; you can always answer first. The lead has to run in the same Stewpot process as the agents it leads.
 
 Under `stewpot service`, an approval request waits up to 7 days (`--approval-wait`). It survives a restart: the call is
 checked against the current rules again, and the model is not asked twice. A subagent that waited for you goes on as a
@@ -238,8 +239,8 @@ stewpot agents limits planner --team-daily-cost 20                 # planner and
 ```
 
 Agents in one workspace share a task list (the `core.shared_tasks` tool). Only one agent can claim a task, and it gets the results
-of the tasks it waited for. Agents write to each other by name with `core.message` and can wait for the answer. Messages for
-an agent that is stopped, paused or open in another process are kept for it. `--peer` says whom an agent may write to, and `--hears`
+of the tasks it waited for. Agents write to each other by name with `core.message` and can wait for the answer. That works across processes too,
+such as from the terminal to an agent of the service. Messages for an agent that is stopped or paused are kept for it. `--peer` says whom an agent may write to, and `--hears`
 from whom it takes messages and tasks. You can always write to it.
 
 Daily limits count in UTC and include the agent's subagents. A limit is checked before each model call, so the last call can

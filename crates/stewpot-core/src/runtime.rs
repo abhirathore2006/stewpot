@@ -159,6 +159,7 @@ impl Runtime {
         crate::retention::start(&rt);
         crate::schedule::start(&rt);
         crate::servers::watch(&rt);
+        crate::messaging::watch(&rt);
         Ok(rt)
     }
 

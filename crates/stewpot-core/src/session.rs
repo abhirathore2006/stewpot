@@ -987,6 +987,8 @@ fn policy_of(cfg: &LoadedConfig, meta: &SessionMeta, deny_rules: &[policy::Rule]
     if meta.agent.is_some() && meta.parent.is_none() {
         // Naming a lead agent is the user's permission for it to answer; each answer is checked in `agents`.
         let _ = pol.add_allow(policy::Rule::new("lead-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
+        let _ = pol.add_allow(policy::Rule::new("lead-answers", policy::Layer::Session, policy::Matcher::Tool(crate::leads::ANSWER.into())));
+        crate::subagent::may_ask(&mut pol);
     }
     for r in &meta.params.allow {
         let _ = pol.add_allow(here(rule_from_spec(r, policy::Layer::Session, at_project)));
@@ -1414,6 +1416,10 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     builtins.extend(eco.builtins);
     if meta.agent.is_some() && meta.parent.is_none() {
         builtins.push(Arc::new(crate::agents::DecideTool));
+        // It may get a lead agent at any time, and until then the user answers.
+        if stewpot_protocol::flags::is_on(&flags, "subagents") {
+            builtins.push(Arc::new(crate::leads::AskTool));
+        }
         builtins.push(Arc::new(crate::shared_tasks::SharedTasksTool));
     }
     // A subagent has narrower limits than its session, which a schedule would not keep.

@@ -65,12 +65,12 @@ session log, the agent loop and the sandbox stay separate, so one can fail witho
 
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
-| CLD-36 | **Agents that message each other** | Mostly built. By name or session, with hop and message limits and lists of whom each may write to and takes messages from. An agent can wait for the answer; two that would wait for each other are refused. Messages for a stopped or paused agent, or one open in another process, are kept | Waiting for an answer across processes; an idle agent in a process that is not the service sees kept messages at its next turn |
+| CLD-36 | **Agents that message each other** | Built. By name or session, with hop and message limits and lists of whom each may write to and takes messages from. An agent can wait for the answer; two that would wait for each other are refused. All of it works between processes, such as the terminal and the service. Messages for a stopped or paused agent are kept | |
 | CLD-37 | **Shared task list** | Built. `core.shared_tasks` and `shared_task/*`: named agents in a workspace add, claim, finish, release and hand over tasks, with dependencies. A store lock makes sure only one can claim each, across processes too. In the web app | A view in the terminal interface (CLD-39) |
 | CLD-38 | **Ready-made patterns** | Built. `core.team` runs subagents as fan-out (with an optional merge), pipeline, or author and reviewer; a lead agent and the agents it leads use named agents and the task list | |
 | CLD-39 | **One view of the whole team** | Built. `agent/team`, `stewpot agents team` and `/team` show who is doing what, who waits for whom, claimed tasks, subagents and cost, whichever process they run in. `pause`, `resume` and `stop` take `--team`. The web app shows it live | |
 | CLD-40 | **Passing work by reference** | Built. Agents in one workspace read artifacts by ID; the ID gives no access from another workspace | |
-| CLD-50 | **A lead agent that takes decisions** | Built. `agent/set_lead`: a lead agent answers the approval requests of the agents it leads, within the limits below | Answer their questions, as it does for its own subagents; work across processes; assign work through the shared task list (CLD-37) |
+| CLD-50 | **A lead agent that takes decisions** | Built. `agent/set_lead`: a lead agent answers the approval requests of the agents it leads, within the limits below, and their questions, and gives them work through the shared task list (CLD-37) | Work across processes |
 
 **What a lead agent may do.** Plan, assign and reorder work, start and stop agents, answer their questions, accept or
 return results, and approve their actions inside the authority the user gave it.
@@ -164,7 +164,7 @@ Codex reviewed the code on 2026-12-26 and ranked 15 additions. Ten were already 
 | --- | --- | --- |
 | CLD-55 | **Isolated workspaces** | Several agents try the same task in separate copies; compare, and keep the changes you want |
 | CLD-56 | **Personal evaluation** | Turn past sessions into tests; compare models, prompts and rules on them before changing defaults |
-| CLD-57 | **Sandboxed extensions** | Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3) |
+| CLD-57 | **Sandboxed extensions** | Built. Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3). See [hooks-and-plugins.md](hooks-and-plugins.md#webassembly) |
 | CLD-58 | **Context inspector** | See what the model will receive and what each part costs; pin or leave out parts |
 | CLD-60 | **Standard formats for extensions** | Built. Hooks of Claude Code and Codex run unchanged once approved, and plugins in the Agent Plugins format can be installed. See [hooks-and-plugins.md](hooks-and-plugins.md) |
 | CLD-59 | **Policy simulation** | Built. `stewpot simulate`, `policy/simulate`, and a button beside the rules of a session in the web app: how calls of past sessions would have ended with other rules |

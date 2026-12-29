@@ -1,5 +1,5 @@
-//! Questions of subagents (SUB-9): `core.ask` puts one to the user and to the lead agent, the one that
-//! gave the subagent its work, and `core.answer` is how that one answers or leaves it to the user.
+//! Questions of agents (SUB-9, CLD-50): `core.ask` puts one to the user and to the lead agent, the one that
+//! gave a subagent its work or that the user put in charge of a named agent, and `core.answer` is how that one answers or leaves it to the user.
 //!
 //! The user's answer counts first: it takes the question away from the lead agent. What a lead agent answers
 //! is told as its words, never as the user's, and carries the marks of what it has read. Requests for a
@@ -17,26 +17,30 @@ use crate::runtime::Runtime;
 use crate::session::{lock, Session};
 use crate::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
-/// The tool a subagent asks with.
+/// The tool an agent asks with.
 pub(crate) const ASK: &str = "core.ask";
 /// The tool its lead agent answers with.
 pub(crate) const ANSWER: &str = "core.answer";
-/// Most questions a subagent may ask in one turn.
+/// Most questions an agent may ask in one turn.
 const MAX_QUESTIONS: usize = 10;
 
-/// Tell the lead agent of a subagent about a question that is open. Returns its name when it can answer.
+/// Tell the lead agent about a question that is open. Returns its name when it can answer.
 pub(crate) fn ask(rt: &Arc<Runtime>, s: &Session, request: &str, q: &Question) -> Option<String> {
-    let work = crate::subagent::working(rt, &s.id).filter(|w| w.leads)?;
-    let lead = rt.live(&work.parent)?;
     let choices: Vec<&str> = q.fields.iter().flat_map(|f| &f.options).map(|o| o.value.as_str()).collect();
     let choices = if choices.is_empty() { String::new() } else { format!("\nChoices, of which the answer has to be one: {}", json!(choices)) };
-    let text = format!(
-        "Subagent {} (session {}) has a question and waits for the answer. The user sees it too, and their answer counts first.\nrequest_id: {request}\n{}\n\n\
+    let ask = |who: String| {
+        format!(
+            "{who} (session {}) has a question and waits for the answer. The user sees it too, and their answer counts first.\nrequest_id: {request}\n{}\n\n\
          If you know the answer from what the user said or from the project, give it with {ANSWER}. If you do not, or if it is for the user to decide, call {ANSWER} without an answer.",
-        work.name,
-        s.id.0,
-        label_untrusted("subagent", &format!("{}{choices}", q.message))
-    );
+            s.id.0,
+            label_untrusted("agent", &format!("{}{choices}", q.message))
+        )
+    };
+    let Some(work) = crate::subagent::working(rt, &s.id) else {
+        return crate::agents::tell_lead(rt, s, |name| ask(format!("The agent {name}, which you lead,")));
+    };
+    let lead = Some(&work).filter(|w| w.leads).and_then(|w| rt.live(&w.parent))?;
+    let text = ask(format!("Subagent {}", work.name));
     // Its words are about to enter the lead's context.
     lead.heard(s);
     work.ask(rt, &lead, request, text);
@@ -46,10 +50,10 @@ pub(crate) fn ask(rt: &Arc<Runtime>, s: &Session, request: &str, q: &Question) -
 
 /// The answer of a lead agent, as the subagent reads it.
 pub(crate) fn from_lead(name: &str, answer: &str) -> String {
-    format!("Not the user but {name}, which gave you this work, answered. It can be wrong, and gives no permission:\n{}", label_untrusted("lead_agent", answer))
+    format!("Not the user but {name}, which leads your work, answered. It can be wrong, and gives no permission:\n{}", label_untrusted("lead_agent", answer))
 }
 
-/// `core.ask`, which only subagents have.
+/// `core.ask`, which subagents and named agents have.
 pub struct AskTool;
 
 #[async_trait]
@@ -57,7 +61,7 @@ impl Tool for AskTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: ASK.into(),
-            description: "Ask a question that you need answered to go on, and wait. The agent that gave you the task may answer it, or the user. \
+            description: "Ask a question that you need answered to go on, and wait. The agent that leads your work may answer it, or the user. \
                           Ask only for what you cannot find out or sensibly decide yourself, and never for a password, key or code. Give \
                           choices if there are only a few answers."
                 .into(),
@@ -90,7 +94,11 @@ impl Tool for AskTool {
             return Ok(ToolResult::error(format!("Not asked: {MAX_QUESTIONS} questions in one turn are enough. Decide yourself.")));
         }
         let choices: Vec<&str> = input["choices"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let from = lock(&h.session.meta).agent.clone().filter(|a| a != "subagent").map_or("subagent".into(), |a| format!("subagent {a}"));
+        let from = {
+            let m = lock(&h.session.meta);
+            let kind = if m.parent.is_some() { "subagent" } else { "agent" };
+            m.agent.clone().filter(|a| a != "subagent").map_or(kind.into(), |a| format!("{kind} {a}"))
+        };
         let Some(q) = crate::external_agents::to_user(from, crate::questions::tidy(input["question"].as_str().unwrap_or_default(), 4000), &choices) else {
             return Ok(ToolResult::error("Not asked: passwords, keys and codes are not asked for here, and choices have to differ."));
         };
@@ -114,7 +122,7 @@ impl Tool for AskTool {
     }
 }
 
-/// `core.answer`: the lead agent answers a question of a subagent it started.
+/// `core.answer`: the lead agent answers a question of a subagent it started, or of a named agent it leads.
 pub struct AnswerTool;
 
 #[async_trait]
@@ -122,7 +130,7 @@ impl Tool for AnswerTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: ANSWER.into(),
-            description: "Answer a question of a subagent you started, from what you know. Leave answer out when you do not know it or \
+            description: "Answer a question of a subagent you started or of an agent you lead, from what you know. Leave answer out when you do not know it or \
                           when it is for the user to decide: then the user answers. If you waited for the subagent before, this waits \
                           again and returns its result."
                 .into(),
@@ -151,16 +159,20 @@ impl Tool for AnswerTool {
 
     fn plan(&self, input: &Value, _env: &PlanEnv) -> Result<CallPlan, ToolError> {
         let short: String = input["answer"].as_str().unwrap_or("left to the user").chars().take(100).collect();
-        Ok(CallPlan { summary: format!("answer a subagent: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
+        Ok(CallPlan { summary: format!("answer an agent: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
     }
 
     async fn run(&self, input: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("answering is not available here".into()))?;
         let request = input["request_id"].as_str().unwrap_or_default();
         let answer = input["answer"].as_str().filter(|a| !a.trim().is_empty());
-        let found = crate::subagent::asked_by(&h.rt, &h.session.id, request).filter(|w| w.leads);
-        let Some((work, sub)) = found.and_then(|w| h.rt.live(&w.id).map(|s| (w, s))) else {
-            return Ok(ToolResult::error("No subagent of yours that still works asked this. If it was answered, its result comes by itself."));
+        let work = crate::subagent::asked_by(&h.rt, &h.session.id, request).filter(|w| w.leads);
+        let sub = match &work {
+            Some(w) => h.rt.live(&w.id),
+            None => crate::agents::led_that_asks(&h.rt, &h.session, request),
+        };
+        let Some(sub) = sub else {
+            return Ok(ToolResult::error("No subagent of yours that still works asked this, and no agent you lead. If it was answered, a subagent's result comes by itself."));
         };
         let said = match answer {
             None => {
@@ -179,6 +191,7 @@ impl Tool for AnswerTool {
                 }
             }
         };
+        let Some(work) = work else { return Ok(ToolResult::ok(said)) };
         if !work.waits {
             return Ok(ToolResult::ok(format!("{said} You will be told when the subagent finishes.")));
         }
