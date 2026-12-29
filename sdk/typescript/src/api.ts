@@ -1289,6 +1289,14 @@ export class SessionsBase {
   }
 
   /**
+   * Give a session other budgets, deny rules or allow rules while it goes on.
+   * `session/set_limits`, needs the `send_turns` scope.
+   */
+  async setLimits(params: Methods["session/set_limits"]["params"] | string): Promise<ConfigGetResult> {
+    return this.client.request("session/set_limits", (typeof params === "string" ? { session_id: params } : params) as Methods["session/set_limits"]["params"]);
+  }
+
+  /**
    * Use another model from the next request on.
    * `session/set_model`, needs the `send_turns` scope.
    */
@@ -1709,6 +1717,14 @@ export abstract class SessionApi {
   }
 
   /**
+   * Give a session other budgets, deny rules or allow rules while it goes on.
+   * `session/set_limits`, needs the `send_turns` scope.
+   */
+  async setLimits(params: Omit<Methods["session/set_limits"]["params"], "session_id"> = {}): Promise<ConfigGetResult> {
+    return this.client.request("session/set_limits", { ...params, session_id: this.id });
+  }
+
+  /**
    * The turns and calls of a session and its subagents as an OTLP trace, without content.
    * `session/trace`, needs the `read_events` scope.
    */
@@ -1818,6 +1834,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "session/replay": { client: "sessions.replay", session: "replay" },
   "session/resume": { client: "sessions.resume" },
   "session/rewind": { client: "sessions.rewind", session: "rewind" },
+  "session/set_limits": { client: "sessions.setLimits", session: "setLimits" },
   "session/set_model": { client: "sessions.setModel", session: "setModel" },
   "session/trace": { client: "sessions.trace", session: "trace" },
   "turn/interrupt": { client: "sessions.interrupt", session: "interrupt" },

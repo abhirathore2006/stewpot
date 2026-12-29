@@ -501,3 +501,11 @@ test("a dialog that opens as another closes keeps what is in it", () => {
     assert.equal(dialog.kids.length, 0);
   }
 });
+
+test('rules are written one in a line, and those that were there keep all they say', () => {
+  const old = [{ id: 'a', match: 'command', program: 'git', args: ['push'], after_untrusted: true }, { id: 'session.1', match: 'mcp', server: 'far', tool: '*' }];
+  const text = old.map(L.ruleText).join('\n');
+  assert.equal(text, 'command:git push\nmcp:far/*');
+  assert.deepEqual(L.rulesOf(`${text}\n\n read:workspace/*.env \ncommand:cargo test`, old, [{ id: 'session.2' }]), [...old, { id: 'session.3', match: 'read', path: 'workspace/*.env' }, { id: 'session.4', match: 'command', program: 'cargo', args: ['test'] }]);
+  for (const bad of ['cargo test', 'tool:', 'mcp:x/y', 'constructor:x', ':x']) assert.throws(() => L.rulesOf(bad, old), /is not a rule/, bad);
+});

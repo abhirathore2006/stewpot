@@ -842,6 +842,10 @@ export interface ConfigGetResult {
   flags: FlagState[];
   /** Budgets. */
   budgets: Budgets;
+  /** Allow rules of the session itself. */
+  allow?: RuleSpec[];
+  /** Deny rules of the session itself. `policy/get` names all that count. */
+  deny?: RuleSpec[];
   /** Mode. */
   mode?: Mode | null;
   /** Model. */
@@ -4788,6 +4792,29 @@ export interface SessionRewindResult {
   undo?: string | null;
 }
 
+/**
+ * `session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
+ * given replaces all the session has of it; what is left out stays. Those of the settings and of the
+ * administrator stay too.
+ */
+export interface SessionSetLimitsParams {
+  /** Session. Not a subagent: it has what the session that started it has. */
+  session_id: SessionId;
+  /** Allow rules of the session. A new one needs the answer_approvals scope. */
+  allow?: RuleSpec[] | null;
+  /**
+   * Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or
+   * lifting one needs the change_mode scope.
+   */
+  budgets?: Budgets | null;
+  /**
+   * Deny rules of the session. They count from the next call on, also for its subagents. Taking one away
+   * needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP
+   * servers, keep the sandbox they started with until the session is opened again.
+   */
+  deny?: RuleSpec[] | null;
+}
+
 /** `session/set_model` parameters. */
 export interface SessionSetModelParams {
   /** Session. */
@@ -5705,6 +5732,7 @@ export interface Methods {
   "session/replay": { params: SessionReplayParams & IdempotencyKey; result: SessionReplayResult };
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
+  "session/set_limits": { params: SessionSetLimitsParams; result: ConfigGetResult };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
   "session/trace": { params: SessionRef; result: SessionTraceResult };
   "settings/list": { params: SettingsListParams; result: SettingsListResult };
@@ -5840,6 +5868,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "session/replay": "send_turns",
   "session/resume": "send_turns",
   "session/rewind": "send_turns",
+  "session/set_limits": "send_turns",
   "session/set_model": "send_turns",
   "session/trace": "read_events",
   "settings/list": "manage_config",

@@ -1835,6 +1835,42 @@ async fn a_team_shares_one_daily_budget() {
     assert!(h.turn(&ben, "go").await.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "end_turn")));
 }
 
+/// Tool calls and cost of a team count together too, and the user hears of the team's limit after that of its lead agent.
+#[tokio::test]
+async fn a_team_shares_its_tool_calls_and_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), true);
+    h.call("notification/set", json!({"web": true})).await.unwrap();
+    let boss = h.agent("ann", free(), Value::Null).await.unwrap();
+    let ben = h.agent("ben", free(), json!({"agent": "ann"})).await.unwrap();
+    let ended = |e: &[Event]| e.iter().find_map(|e| match &e.kind { EventKind::BudgetExceeded { budget, .. } => Some(budget.clone()), _ => None });
+    h.call("agent/set_limits", json!({"name": "ann", "daily": {"max_tokens": 1}, "team_daily": {"max_actions": 2}})).await.unwrap();
+    h.turn(&boss, "go").await;
+    assert_eq!(ended(&h.turn(&boss, "go").await).as_deref(), Some("daily tokens"));
+    for _ in 0..2 {
+        h.order(&ben, "core__shell", json!({"command": "true"})).await;
+    }
+    assert_eq!(ended(&h.turn(&ben, "go").await).as_deref(), Some("team's daily actions"));
+    let told = h.call("notification/list", json!({})).await.unwrap();
+    let mut of: Vec<_> = told["notifications"].as_array().unwrap().iter().filter(|n| n["notification_type"] == "budget_exceeded").map(|n| n["message"].as_str().unwrap().contains("team")).collect();
+    of.sort();
+    assert_eq!(of, [false, true], "{told}");
+    // Nobody knows what the fake model costs, so a limit in dollars cannot be kept.
+    h.call("agent/set_limits", json!({"name": "ann", "team_daily": {"max_cost_usd": 5.0}})).await.unwrap();
+    h.turn(&ben, "go").await;
+    assert!(ended(&h.turn(&boss, "go").await).is_some_and(|b| b.starts_with("team's daily cost (a model in it has no known price")));
+
+    // The other way round: the team's limit comes first.
+    let eve = h.agent("eve", free(), Value::Null).await.unwrap();
+    h.call("agent/set_limits", json!({"name": "eve", "team_daily": {"max_tokens": 1}})).await.unwrap();
+    h.turn(&eve, "go").await;
+    h.turn(&eve, "go").await;
+    h.call("agent/set_limits", json!({"name": "eve", "daily": {"max_tokens": 1}})).await.unwrap();
+    h.turn(&eve, "go").await;
+    let told = h.call("notification/list", json!({})).await.unwrap();
+    assert_eq!(told["notifications"].as_array().unwrap().iter().filter(|n| n["agent"] == "eve").count(), 2, "{told}");
+}
+
 #[tokio::test]
 async fn an_agent_has_so_many_tool_calls_a_day() {
     let dir = tempfile::tempdir().unwrap();
@@ -2821,6 +2857,75 @@ async fn a_notification_hook_runs_with_the_shared_fields() {
     assert!(notifications_of(&h).await.notifications.is_empty(), "a hook does not turn notifications on");
 }
 
+/// Budgets and rules of a session change while it works, for its subagents too (PROTO-10).
+#[tokio::test]
+async fn a_running_session_gets_other_rules_and_budgets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let id = h.create(json!({"mode": "manual", "budgets": {"max_steps_per_turn": 9}, "allow": [{"id": "ls", "match": "command", "program": "ls", "args": []}]})).await;
+    let set = |more: Value| {
+        let mut p = json!({"session_id": id});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let no_echo = json!([{"id": "no-echo", "match": "command", "program": "echo", "args": []}]);
+    // A call waits for an answer when the rule comes. The answer does not go round it.
+    h.call("turn/send", json!({"session_id": id, "text": "do core__shell {\"command\": \"echo hi\"}"})).await.unwrap();
+    let waits = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
+    let request = waits.iter().find_map(|e| match &e.kind { EventKind::ApprovalRequested { request_id, .. } => Some(request_id.clone()), _ => None }).unwrap();
+    let now = h.call("session/set_limits", set(json!({"deny": no_echo}))).await.unwrap();
+    assert_eq!((&now["deny"], &now["budgets"]["max_steps_per_turn"], &now["allow"][0]["id"]), (&no_echo, &json!(9), &json!("ls")), "what is left out stays");
+    h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once"})).await.unwrap();
+    let rest = h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(finished_outputs(&rest)[0].1.contains("no-echo"), "{rest:?}");
+    assert!(h.events(&id).await.iter().any(|e| matches!(&e.kind, EventKind::ConfigChanged { what, .. } if what.contains("no-echo"))));
+
+    // Who may only send turns makes nothing looser.
+    let all = std::mem::replace(&mut h.client.scopes, vec![Scope::ReadEvents, Scope::SendTurns]);
+    for (looser, needs) in [
+        (json!({"deny": []}), "change_mode"),
+        (json!({"budgets": {}}), "change_mode"),
+        (json!({"budgets": {"max_steps_per_turn": 10}}), "change_mode"),
+        (json!({"allow": [{"id": "all", "match": "tool", "tool": "*"}]}), "answer_approvals"),
+    ] {
+        assert!(h.call("session/set_limits", set(looser.clone())).await.unwrap_err().message.contains(needs), "{looser}");
+    }
+    h.call("session/set_limits", set(json!({"allow": [], "budgets": {"max_steps_per_turn": 9, "max_tokens": 1}}))).await.unwrap();
+    let events = h.turn(&id, "more").await;
+    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::BudgetExceeded { budget, .. } if budget == "tokens")), "{events:?}");
+    h.client.scopes = all;
+    let kept = h.call("session/set_limits", set(json!({"budgets": {}, "deny": []}))).await.unwrap();
+    assert_eq!((&kept["budgets"], kept["deny"].as_array().map(Vec::len)), (&json!({}), Some(0)));
+    let seen = h.call("policy/get", json!({"session_id": id})).await.unwrap().to_string();
+    assert!(!seen.contains("no-echo") && !seen.contains("ls (Session)") && seen.contains("default."), "the rules that are always there stay: {seen}");
+}
+
+/// Rules that come while a subagent works count for it, and it takes no other ones itself.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn new_rules_reach_a_subagent_that_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|req| match () {
+        _ if !req.system.contains("subagent working on one task") && !answering_tool(req) => call("p1", "core__agent", json!({"task": "wait, then greet"})),
+        _ if !req.system.contains("subagent working on one task") => Message::assistant_text("fine"),
+        _ if !answering_tool(req) => call("s1", "core__shell", json!({"command": "sleep 1.5"})),
+        _ if last_text(req).contains("no-echo") => Message::assistant_text("not allowed"),
+        _ => call("s2", "core__shell", json!({"command": "echo hello"})),
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    let begun = h.until(10, |e| matches!(e.kind, EventKind::SubagentStarted { .. })).await;
+    let sub = begun.iter().find_map(|e| match &e.kind { EventKind::SubagentStarted { subagent, .. } => Some(subagent.0.clone()), _ => None }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = h.call("session/set_limits", json!({"session_id": sub, "deny": []})).await.unwrap_err();
+    assert!(refused.message.contains("change them there"), "{refused:?}");
+    h.call("session/set_limits", json!({"session_id": id, "deny": [{"id": "no-echo", "match": "command", "program": "echo", "args": []}]})).await.unwrap();
+    let main = id.clone();
+    h.until(10, move |e| e.session_id.0 == main && matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(finished_outputs(&h.events(&sub).await)[1].1.contains("no-echo"));
+}
+
 /// Who asks hears what a background task does now, without secrets, and how far it is by its own words.
 #[cfg(unix)] // runs a Unix shell command
 #[tokio::test]
@@ -2830,7 +2935,7 @@ async fn a_background_task_says_what_it_does_now() {
     let model = Model::routed(move |req| match () {
         _ if req.system.contains("subagent working on one task") && !answering_tool(req) => call("s1", "core__shell", json!({"command": "sleep 5"})),
         _ if answering_tool(req) => Message::assistant_text("fine"),
-        _ if last_text(req).contains("a command") => call("c1", "core__shell", json!({"command": format!("echo start; printf '[3/4] with {key}'; sleep 5"), "background": true})),
+        _ if last_text(req).contains("a command") => call("c1", "core__shell", json!({"command": format!("echo start; printf '[1/4]\\r[3/4] with {}\\033[31m{}\\033[0m\\n'; sleep 5", &key[..12], &key[12..]), "background": true})),
         _ if last_text(req).contains("a helper") => call("c2", "core__agent", json!({"task": "wait a bit", "background": true})),
         _ => Message::assistant_text("fine"),
     });
@@ -2848,7 +2953,7 @@ async fn a_background_task_says_what_it_does_now() {
     for _ in 0..40 {
         let got = h.call("task/list", json!({"session_id": id})).await.unwrap();
         found = got["tasks"].as_array().unwrap().clone();
-        if found.len() == 2 && found.iter().all(|t| t["doing"].as_str().is_some_and(|d| !d.contains("wait a bit"))) {
+        if found.len() == 2 && found.iter().all(|t| t["doing"].as_str().is_some_and(|d| d.contains("REDACTED") || d.contains("sleep 5"))) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2856,7 +2961,7 @@ async fn a_background_task_says_what_it_does_now() {
     let of = |kind: &str| found.iter().find(|t| t["kind"] == kind).unwrap();
     let shell = of("shell");
     assert_eq!((shell["progress"].as_f64(), shell["doing"].as_str().unwrap().starts_with("[3/4] with")), (Some(0.75), true), "{found:?}");
-    assert!(!shell["doing"].as_str().unwrap().contains("a1B2c3D4"), "{shell}");
+    assert!(shell["doing"].as_str().unwrap().ends_with(']') && !shell["doing"].as_str().unwrap().contains("a1B2c3D4"), "a colour in a key does not hide that it is one: {shell}");
     let hidden = h.call("task/list", json!({"session_id": kept})).await.unwrap();
     assert!(hidden["tasks"][0]["state"] == "working" && hidden["tasks"][0].get("doing").is_none() && hidden["tasks"][0].get("progress").is_none(), "{hidden}");
     assert_eq!((of("subagent")["doing"].as_str(), of("subagent").get("progress")), (Some("shell sleep 5"), None), "{found:?}");

@@ -445,9 +445,9 @@ const MASK_WORDS = { ask: 'you are asked about every risky action', review: 'ris
 function detailsTab(id, ctx) {
   const node = el('div', { class: 'details' });
   const get = (method, params) => (knows(method) ? call(method, params).catch(() => null) : Promise.resolve(null));
-  const slow = seldom(async () => { const [policy, config, tools] = await Promise.all([get('policy/get', { session_id: id }), get('config/explain', { session_id: id }), get('tool/list', { session_id: id })]); return { policy, config, tools: tools?.tools?.map((t) => t.name) }; });
-  const load = async () => {
-    const [info, tasks, timers, rest, context] = await Promise.all([call('session/get', { session_id: id }), get('task/list', { session_id: id }), get('timer/list', { session_id: id }), slow(), get('context/get', { session_id: id })]);
+  const slow = seldom(async () => { const [policy, own, config, tools] = await Promise.all([get('policy/get', { session_id: id }), may('manage_config') ? get('config/get', { session_id: id }) : null, get('config/explain', { session_id: id }), get('tool/list', { session_id: id })]); return { policy, own, config, tools: tools?.tools?.map((t) => t.name) }; });
+  const load = async (force) => {
+    const [info, tasks, timers, rest, context] = await Promise.all([call('session/get', { session_id: id }), get('task/list', { session_id: id }), get('timer/list', { session_id: id }), slow(force), get('context/get', { session_id: id })]);
     await readLog(id);
     const ev = logOf(id).events, last = (t) => ev.findLast((e) => e.type === t);
     return { info, context, tasks: tasks?.tasks || [], timers: timers?.timers || [], ...rest, started: last('session.started'), checks: last('checks.finished'), setup: last('setup.finished'), used: last('usage.updated')?.total };
@@ -455,9 +455,9 @@ function detailsTab(id, ctx) {
   const view = drawn(node, load, draw);
   const again = () => view.again(true);
   const TASK = { working: 'Runs', input_required: 'Waits for an answer', completed: 'Done', failed: 'Failed', cancelled: 'Stopped', lost: 'Lost when Stewpot ended' };
-  function draw({ info, context, tasks, timers, policy, config, tools, started, checks, setup, used }) {
+  function draw({ info, own, context, tasks, timers, policy, config, tools, started, checks, setup, used }) {
     const one = (name, ...value) => value.some(Boolean) && el('div', null, el('dt', null, name), el('dd', { class: 'wrap' }, value));
-    const b = started?.budgets || {}, limits = [b.max_cost_usd && `$${b.max_cost_usd}`, b.max_tokens && tokens(b.max_tokens), b.max_wall_secs && lasted(b.max_wall_secs * 1000), b.max_steps_per_turn && `${b.max_steps_per_turn} steps a turn`, b.max_turns && plural(b.max_turns, 'turn')].filter(Boolean);
+    const b = own?.budgets || started?.budgets || {}, limits = [b.max_cost_usd && `$${b.max_cost_usd}`, b.max_tokens && tokens(b.max_tokens), b.max_wall_secs && lasted(b.max_wall_secs * 1000), b.max_steps_per_turn && `${b.max_steps_per_turn} steps a turn`, b.max_turns && plural(b.max_turns, 'turn')].filter(Boolean);
     const output = async (t) => {
       const ref = String(t.result_ref || '').replace(/^scratch:/, '');
       const now = await call('task/get', { session_id: id, task_id: t.task_id });
@@ -484,6 +484,7 @@ function detailsTab(id, ctx) {
         option('again', 'Go back', 'Put files and conversation back to before something the agent did.', () => { location.hash = `#/rewind/${encodeURIComponent(id)}`; }),
         may('send_turns') && option('agents', 'Go on in a second session', 'Both have the conversation up to now, and each goes its own way.', () => fork(info)),
         may('send_turns') && option('play', 'Run it again', 'Give the same requests to another model or with other instructions, and compare the two runs.', () => runAgain(info)),
+        info.parent?.kind !== 'subagent' && knows('session/set_limits') && may('manage_config') && may('send_turns') && option('policy', 'Limits and rules', 'What it may use and do, also while it works.', async () => { if (await limitsAndRules(id)) await view.again(true); }),
         info.copy && option('copies', 'See its copy', 'What it changed there, and bring it back into the project.', () => { location.hash = `#/copy/${encodeURIComponent(info.copy.copy_id)}`; }),
         info.state !== 'closed' && may('send_turns') && option('close', 'Close it', 'Stops what runs. You can open it again by writing to it.', async () => { if (info.state !== 'running' || await ask({ title: 'Close this session?', body: el('p', null, 'It is still working. What it does now is stopped.'), action: 'Close it', danger: true })) { await call('session/close', { session_id: id }); ctx.began(); await again(); } }),
         may('manage_config') && knows('session/delete') && option('trash', 'Delete it', 'Its conversation and log are gone for good. Files stay as they are.', () => remove(info), 'bad'))),
@@ -506,6 +507,25 @@ async function fork(info) {
     work: async (v) => { made = await call('session/fork', { session_id: info.session_id, own_copy: !!v.own, idempotency_key: key }); },
   });
   if (f) location.hash = sessionLink(made.session_id);
+}
+async function limitsAndRules(id) {
+  const now = await call('config/get', { session_id: id }), b = now.budgets, lines = (rules) => rules.map(Logic.ruleText).join('\n');
+  const number = (label, name, step) => el('label', null, label, el('input', { type: 'number', name, min: step, step, value: b[name] ?? '' }));
+  const rules = (label, name) => el('label', null, label, el('textarea', { name, rows: 3, spellcheck: false, value: lines(now[name]) }));
+  return ask({
+    title: 'Limits and rules of this session', action: 'Save', wide: true,
+    fields: [
+      number('Most US dollars', 'max_cost_usd', '0.01'), number('Most tokens', 'max_tokens', '1'), number('Most turns', 'max_turns', '1'), number('Most steps in a turn', 'max_steps_per_turn', '1'),
+      rules('Never', 'deny'), rules('Without asking', 'allow'),
+      el('p', { class: 'small quiet' }, 'One rule in each line, such as read:workspace/*.env, command:git push or host:example.com. They come on top of the rules in your settings. MCP servers that run already keep to the old rules until the session is opened again.'),
+    ],
+    work: async (f) => {
+      const budgets = { ...b }, deny = Logic.rulesOf(f.deny, now.deny, now.allow);
+      for (const k of ['max_cost_usd', 'max_tokens', 'max_turns', 'max_steps_per_turn']) budgets[k] = numberOr(f[k]);
+      await call('session/set_limits', { session_id: id, budgets, deny, allow: Logic.rulesOf(f.allow, now.allow, deny) });
+      toast('Saved. It counts from the next step on.');
+    },
+  });
 }
 async function remove(info) {
   const f = await ask({

@@ -390,6 +390,10 @@ pub struct Session {
     pub(crate) page_calls: tokio::sync::Semaphore,
     /// Ends them.
     pub(crate) page_stop: Mutex<CancellationToken>,
+    /// What it is doing.
+    pub(crate) follow: Mutex<crate::team::Follow>,
+    /// Held while its rules and budgets change.
+    pub(crate) limits: Mutex<()>,
     /// Background tasks.
     pub tasks: Mutex<BTreeMap<String, TaskInfo>>,
     /// Idempotency keys for turn/send (PROTO-12).
@@ -555,6 +559,7 @@ impl Session {
                 if e.ephemeral {
                     return Some(e);
                 }
+                lock(&self.follow).take(&e);
                 if !self.telemetry.is_empty() {
                     let mut told = e.clone();
                     self.mask.event(&mut told.kind, MaskPlace::Telemetry);
@@ -871,6 +876,103 @@ pub(crate) fn deny_rules(rt: &Runtime, cfg: &LoadedConfig, session: &[stewpot_pr
     out
 }
 
+/// The policy of a session, still in manual mode.
+fn policy_of(cfg: &LoadedConfig, meta: &SessionMeta, deny_rules: &[policy::Rule], at_project: &PlanEnv, workspace: &Path) -> policy::Policy {
+    // An allow rule for the project says the same about its copy, and nothing about the project.
+    let here = |r: policy::Rule| match &meta.copy {
+        Some(place) => crate::copies::instead(r, Path::new(&place.path), &at_project.workspace),
+        None => r,
+    };
+    let mut pol = policy::Policy::new(crate::paths::to_policy_path(workspace));
+    for r in deny_rules {
+        pol.add_deny(r.clone());
+    }
+    for r in cfg.allow.iter().cloned() {
+        let _ = pol.add_allow(here(r));
+    }
+    if meta.agent.is_some() && meta.parent.is_none() {
+        // Naming a lead agent is the user's permission for it to answer; each answer is checked in `agents`.
+        let _ = pol.add_allow(policy::Rule::new("lead-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
+    }
+    for r in &meta.params.allow {
+        let _ = pol.add_allow(here(rule_from_spec(r, policy::Layer::Session, at_project)));
+    }
+    pol.set_review_all(cfg.review_all || meta.params.review_all);
+    pol
+}
+
+/// Other budgets and rules for a session that is open (PROTO-10).
+pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p: stewpot_protocol::SessionSetLimitsParams) -> Result<(), RpcError> {
+    use stewpot_protocol::Scope;
+    // Two changes at once would each put back what the other took.
+    let _one = lock(&s.limits);
+    let old = lock(&s.meta).clone();
+    if old.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent) {
+        return Err(RpcError::conflict("a subagent has the rules and budgets of the session that started it: change them there"));
+    }
+    let mut new = old.clone();
+    if let Some(b) = p.budgets {
+        new.params.budgets = b;
+    }
+    if let Some(d) = p.deny {
+        new.params.deny = d;
+    }
+    if let Some(a) = p.allow {
+        if a.iter().any(|r| !old.params.allow.contains(r)) && !client.has(Scope::AnswerApprovals) {
+            return Err(RpcError::forbidden("allow rules need the answer_approvals scope"));
+        }
+        new.params.allow = a;
+    }
+    rt.admin().map_err(RpcError::conflict)?.hold_session(&mut new, true).map_err(RpcError::forbidden)?;
+    let (was, now) = (&old.params, &new.params);
+    // As strict as before when the old ones would change nothing.
+    let mut both = now.budgets.clone();
+    both.tighten(&was.budgets);
+    let looser = both != now.budgets || was.deny.iter().any(|r| !now.deny.contains(r));
+    if looser && !client.has(Scope::ChangeMode) {
+        return Err(RpcError::forbidden("raising a budget or taking a deny rule away needs the change_mode scope"));
+    }
+    let names = |rules: &[stewpot_protocol::RuleSpec]| match rules {
+        [] => "none".to_string(),
+        _ => rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join(", "),
+    };
+    let mut what = vec![];
+    if was.budgets != now.budgets {
+        what.push(format!("budgets: {}", serde_json::to_string(&now.budgets).unwrap_or_default()));
+    }
+    if was.deny != now.deny {
+        what.push(format!("deny rules of the session: {}", names(&now.deny)));
+    }
+    if was.allow != now.allow {
+        what.push(format!("allow rules of the session: {}", names(&now.allow)));
+    }
+    if what.is_empty() {
+        return Ok(());
+    }
+    if was.deny != now.deny || was.allow != now.allow {
+        let project = normalize(Path::new(&new.workspace));
+        let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), home: rt.cfg.home.clone(), project: None };
+        let mut deny = deny_rules(rt, &s.cfg, &now.deny, &at_project);
+        if let Some(place) = &new.copy {
+            // Its changes are shown and brought back by the rules in its record.
+            rt.copies.set_deny(&place.id, &now.deny).map_err(|e| RpcError::internal(format!("the rules of the copy could not be kept: {e}")))?;
+            deny = crate::copies::rules(deny, place, &project);
+        }
+        let mut pol = policy_of(&s.cfg, &new, &deny, &at_project, &s.env.workspace);
+        let mut live = lock(&s.live);
+        pol.set_mode(live.policy.mode(), policy::Origin::User).map_err(|e| RpcError::internal(format!("{e:?}")))?;
+        (live.policy, live.deny_rules) = (pol, deny);
+    }
+    {
+        let mut m = lock(&s.meta);
+        (m.params.budgets, m.params.deny, m.params.allow) = (new.params.budgets, new.params.deny, new.params.allow);
+    }
+    s.emit(EventKind::ConfigChanged { what: what.join("; "), origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
+    s.save_meta();
+    crate::subagent::hold_below(rt, s);
+    Ok(())
+}
+
 /// Open a session: build policy, tools and prompt from its meta, and append
 /// `session.started`.
 pub async fn open_session(rt: &Arc<Runtime>, meta: SessionMeta, kind: OpenKind, client_id: Option<String>) -> Result<Arc<Session>, RpcError> {
@@ -948,27 +1050,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         meta.copy = Some(e.place.clone());
         entered = Some(e);
     }
-    // An allow rule for the project says the same about its copy, and nothing about the project.
-    let here = |r: policy::Rule| match &meta.copy {
-        Some(place) => crate::copies::instead(r, Path::new(&place.path), &project),
-        None => r,
-    };
-    let mut pol = policy::Policy::new(crate::paths::to_policy_path(&env.workspace));
-    for r in &deny_rules {
-        pol.add_deny(r.clone());
-    }
-    for r in cfg.allow.iter().cloned() {
-        let _ = pol.add_allow(here(r));
-    }
-    if meta.agent.is_some() && meta.parent.is_none() {
-        // Naming a lead agent is the user's permission for it to answer; each answer is checked in `agents`.
-        let _ = pol.add_allow(policy::Rule::new("lead-decides", policy::Layer::Session, policy::Matcher::Tool("core.decide".into())));
-    }
-    for r in &meta.params.allow {
-        let _ = pol.add_allow(here(rule_from_spec(r, policy::Layer::Session, &at_project)));
-    }
-
-    pol.set_review_all(cfg.review_all || meta.params.review_all);
+    let mut pol = policy_of(&cfg, &meta, &deny_rules, &at_project, &env.workspace);
     // Who may choose less was checked when the session was created.
     if let Some(v) = meta.params.after_untrusted {
         cfg.choose_after_untrusted(v);
@@ -1210,6 +1292,8 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         cfg,
         flags: flags.clone(),
         system_prompt: prompt.clone(),
+        follow: Default::default(),
+        limits: Default::default(),
         external: Default::default(),
         lsp: crate::lsp::Lsp::new(lsp_servers),
         servers: Default::default(),

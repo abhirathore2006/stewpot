@@ -1154,6 +1154,12 @@ class ConfigExplainResult(TypedDict):
 
 
 class _ConfigGetResultOptional(TypedDict, total=False):
+    #: Allow rules of the session itself.
+    allow: List[RuleSpec]
+
+    #: Deny rules of the session itself. `policy/get` names all that count.
+    deny: List[RuleSpec]
+
     #: Mode.
     mode: Optional[Mode]
 
@@ -6459,6 +6465,30 @@ class SessionRewindResult(_SessionRewindResultOptional):
     session: SessionInfo
 
 
+class _SessionSetLimitsParamsOptional(TypedDict, total=False):
+    #: Allow rules of the session. A new one needs the answer_approvals scope.
+    allow: Optional[List[RuleSpec]]
+
+    #: Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or
+    #: lifting one needs the change_mode scope.
+    budgets: Optional[Budgets]
+
+    #: Deny rules of the session. They count from the next call on, also for its subagents. Taking one away
+    #: needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP
+    #: servers, keep the sandbox they started with until the session is opened again.
+    deny: Optional[List[RuleSpec]]
+
+
+class SessionSetLimitsParams(_SessionSetLimitsParamsOptional):
+    """`session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
+    given replaces all the session has of it; what is left out stays. Those of the settings and of the
+    administrator stay too.
+    """
+
+    #: Session. Not a subagent: it has what the session that started it has.
+    session_id: SessionId
+
+
 class SessionSetModelParams(TypedDict):
     """`session/set_model` parameters."""
 
@@ -7682,6 +7712,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/replay": MethodSpec("SessionReplayParams", "SessionReplayResult", "send_turns"),
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
+    "session/set_limits": MethodSpec("SessionSetLimitsParams", "ConfigGetResult", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
     "session/trace": MethodSpec("SessionRef", "SessionTraceResult", "read_events"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
@@ -8241,6 +8272,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["session/rewind"], params: SessionRewindParams
     ) -> SessionRewindResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/set_limits"], params: SessionSetLimitsParams
+    ) -> ConfigGetResult: ...
 
     @overload
     async def request(

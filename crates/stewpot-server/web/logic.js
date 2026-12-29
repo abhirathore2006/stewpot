@@ -514,8 +514,28 @@ const Logic = (() => {
     return { did, by: c.by === 'user' ? c.user : `client ${c.by}`, can: can.join(' ') };
   }
 
+  /** A rule in one line, such as `command:cargo test`. */
+  const ruleText = (r) => `${r.match}:${{ command: () => [r.program, ...(r.args || [])].join(' '), mcp: () => `${r.server}/${r.tool}`, tool: () => r.tool, host: () => r.host }[r.match]?.() ?? r.path}`;
+
+  /** The rules of a text with one in each line. Those that were there stay as they are, with all they say. */
+  function rulesOf(text, old, others = []) {
+    const rules = [], taken = new Set([...old, ...others].map((r) => r.id));
+    for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      const same = old.find((r) => ruleText(r) === line && !rules.includes(r));
+      if (same) { rules.push(same); continue; }
+      const kind = line.slice(0, Math.max(0, line.indexOf(':'))), what = line.slice(kind.length + 1).trim(), words = what.split(/\s+/);
+      const rest = { command: { program: words[0], args: words.slice(1) }, tool: { tool: what }, host: { host: what }, path: { path: what }, read: { path: what }, write: { path: what } };
+      if (!what || !Object.hasOwn(rest, kind)) throw new Error(`“${line}” is not a rule. Write one like command:cargo test or read:workspace/*.env.`);
+      let n = 1;
+      while (taken.has(`session.${n}`)) n++;
+      taken.add(`session.${n}`);
+      rules.push({ id: `session.${n}`, match: kind, ...rest[kind] });
+    }
+    return rules;
+  }
+
   return {
-    serverNote, changeText, wav, base64, attemptState, fileDid, changedLines, checkWord, attemptCost,
+    ruleText, rulesOf, serverNote, changeText, wav, base64, attemptState, fileDid, changedLines, checkWord, attemptCost,
     lasted, first, folder, isSub, isWhole, rest, titleOf, lastUsed, lastWork, matches, groupSessions, verbOf, targetOf, OUTCOMES, SOURCES, countDiff, conversation, inSight, workText, FAILED,
     sumUse, byDay, KINDS, spans, nest, pick, sums, contextOf, score, search, modelsFor, typed, commandOf, commandAbout, tree, DAYS, UNITS, two, readWhen, writeWhen, findSettings,
   };

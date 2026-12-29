@@ -110,27 +110,29 @@ fn rules(given: &[String]) -> Result<Vec<RuleSpec>> {
     if given == ["none"] {
         return Ok(vec![]);
     }
-    let one = |(i, r): (usize, &String)| {
-        let (kind, what) = r.split_once(':').filter(|(_, w)| !w.trim().is_empty()).ok_or_else(|| anyhow!("{r:?} is not a rule; write one like command:cargo test"))?;
-        let what = what.trim().to_string();
-        let matcher = match kind {
-            "tool" => MatcherSpec::Tool { tool: what },
-            "command" => {
-                let mut words = what.split_whitespace().map(String::from);
-                MatcherSpec::Command { program: words.next().unwrap_or_default(), args: words.collect() }
-            }
-            "read" => MatcherSpec::Read { path: what },
-            "write" => MatcherSpec::Write { path: what },
-            "path" => MatcherSpec::Path { path: what },
-            "host" => MatcherSpec::Host { host: what },
-            _ => bail!("{kind:?} is not a kind of rule; use tool, command, read, write, path or host"),
-        };
-        Ok(RuleSpec { id: format!("schedule.{}", i + 1), after_untrusted: false, matcher })
-    };
-    given.iter().enumerate().map(one).collect()
+    given.iter().enumerate().map(|(i, r)| parse_rule(format!("schedule.{}", i + 1), r)).collect()
 }
 
-fn rule(r: &RuleSpec) -> String {
+/// A rule in one line, such as `command:cargo test`.
+pub(crate) fn parse_rule(id: String, r: &str) -> Result<RuleSpec> {
+    let (kind, what) = r.split_once(':').filter(|(_, w)| !w.trim().is_empty()).ok_or_else(|| anyhow!("{r:?} is not a rule; write one like command:cargo test"))?;
+    let what = what.trim().to_string();
+    let matcher = match kind {
+        "tool" => MatcherSpec::Tool { tool: what },
+        "command" => {
+            let mut words = what.split_whitespace().map(String::from);
+            MatcherSpec::Command { program: words.next().unwrap_or_default(), args: words.collect() }
+        }
+        "read" => MatcherSpec::Read { path: what },
+        "write" => MatcherSpec::Write { path: what },
+        "path" => MatcherSpec::Path { path: what },
+        "host" => MatcherSpec::Host { host: what },
+        _ => bail!("{kind:?} is not a kind of rule; use tool, command, read, write, path or host"),
+    };
+    Ok(RuleSpec { id, after_untrusted: false, matcher })
+}
+
+pub(crate) fn rule(r: &RuleSpec) -> String {
     clean(&match &r.matcher {
         MatcherSpec::Tool { tool } => format!("tool:{tool}"),
         MatcherSpec::Command { program, args } => format!("command:{program} {}", args.join(" ")).trim_end().to_string(),

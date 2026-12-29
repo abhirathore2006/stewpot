@@ -3,6 +3,7 @@
 mod commands;
 pub mod form;
 mod input;
+mod limits;
 mod screen;
 mod speak;
 pub mod text;
@@ -431,6 +432,21 @@ impl Ui {
             "status" => {
                 let rows = self.app.status_rows();
                 self.app.table(&rows);
+            }
+            "limits" | "rules" => {
+                let mut now = serde_json::from_value(self.call("config/get", json!({"session_id": id})).await?)?;
+                if !arg.trim().is_empty() {
+                    let (key, value) = match name {
+                        "limits" => ("budgets", limits::new_limits(&now, arg.trim())?),
+                        _ => limits::new_rules(&now, arg.trim()).and_then(|(list, rules)| Ok((list, serde_json::to_value(rules)?)))?,
+                    };
+                    now = serde_json::from_value(self.call("session/set_limits", json!({"session_id": id, key: value})).await?)?;
+                }
+                match (name, limits::rule_rows(&now)) {
+                    ("limits", _) => self.app.table(&limits::limit_rows(&now)?),
+                    (_, rows) if rows.is_empty() => self.app.note("This session has no rules of its own. Those of your settings count."),
+                    (_, rows) => self.app.table(&rows),
+                }
             }
             "team" => {
                 let rows = crate::team::rows(&serde_json::from_value(self.call("agent/team", json!({})).await?)?);

@@ -518,6 +518,27 @@ pub struct SessionSetModelParams {
     pub model: String,
 }
 
+/// `session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
+/// given replaces all the session has of it; what is left out stays. Those of the settings and of the
+/// administrator stay too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSetLimitsParams {
+    /// Session. Not a subagent: it has what the session that started it has.
+    pub session_id: SessionId,
+    /// Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or
+    /// lifting one needs the change_mode scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<Budgets>,
+    /// Deny rules of the session. They count from the next call on, also for its subagents. Taking one away
+    /// needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP
+    /// servers, keep the sandbox they started with until the session is opened again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny: Option<Vec<RuleSpec>>,
+    /// Allow rules of the session. A new one needs the answer_approvals scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<RuleSpec>>,
+}
+
 /// `session/ask` parameters: a side question (SID-13).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionAskParams {
@@ -1377,6 +1398,12 @@ pub struct ConfigGetResult {
     pub flags: Vec<FlagState>,
     /// Budgets.
     pub budgets: Budgets,
+    /// Deny rules of the session itself. `policy/get` names all that count.
+    #[serde(default)]
+    pub deny: Vec<RuleSpec>,
+    /// Allow rules of the session itself.
+    #[serde(default)]
+    pub allow: Vec<RuleSpec>,
 }
 
 /// `flags/list` result.
@@ -3141,6 +3168,7 @@ methods! {
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
+    SessionSetLimits = "session/set_limits", Some(Scope::SendTurns), SessionSetLimitsParams => ConfigGetResult;
     SessionAsk = "session/ask", Some(Scope::SendTurns), SessionAskParams => SessionAskResult;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;

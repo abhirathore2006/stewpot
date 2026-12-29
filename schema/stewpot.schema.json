@@ -2298,9 +2298,25 @@
     "ConfigGetResult": {
       "description": "`config/get` result: the caller's own configuration only (SDK-17).",
       "properties": {
+        "allow": {
+          "default": [],
+          "description": "Allow rules of the session itself.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
         "budgets": {
           "$ref": "#/$defs/Budgets",
           "description": "Budgets."
+        },
+        "deny": {
+          "default": [],
+          "description": "Deny rules of the session itself. `policy/get` names all that count.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
         },
         "flags": {
           "description": "Flags.",
@@ -12539,6 +12555,50 @@
       ],
       "type": "object"
     },
+    "SessionSetLimitsParams": {
+      "description": "`session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is\ngiven replaces all the session has of it; what is left out stays. Those of the settings and of the\nadministrator stay too.",
+      "properties": {
+        "allow": {
+          "description": "Allow rules of the session. A new one needs the answer_approvals scope.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or\nlifting one needs the change_mode scope."
+        },
+        "deny": {
+          "description": "Deny rules of the session. They count from the next call on, also for its subagents. Taking one away\nneeds the change_mode scope, and running subagents keep it. Programs that run already, such as MCP\nservers, keep the sandbox they started with until the session is opened again.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session. Not a subagent: it has what the session that started it has."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
     "SessionSetModelParams": {
       "description": "`session/set_model` parameters.",
       "properties": {
@@ -16004,6 +16064,17 @@
       },
       "result": {
         "$ref": "#/$defs/SessionRewindResult"
+      },
+      "scope": "send_turns"
+    },
+    "session/set_limits": {
+      "about": "Give a session other budgets, deny rules or allow rules while it goes on.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SessionSetLimitsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ConfigGetResult"
       },
       "scope": "send_turns"
     },

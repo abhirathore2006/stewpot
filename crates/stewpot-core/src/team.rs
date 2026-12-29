@@ -8,11 +8,12 @@ use stewpot_protocol::{Activity, AgentState, SharedTaskState, Event, EventKind, 
 
 use crate::engine::ClientCtx;
 use crate::runtime::Runtime;
+use crate::session::lock;
 
 /// Longest text shown of a task or a call.
 const SHOWN: usize = 160;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Now {
     activity: Activity,
     detail: String,
@@ -53,67 +54,85 @@ fn started_by(cause: Option<&str>, sender: &str) -> Option<String> {
     Some(what.into())
 }
 
-/// What a session is doing, from the events of its latest turn.
-fn now(events: Vec<Event>) -> Now {
-    let last = events.last().map(|e| e.ts.clone());
-    let mut n = Now::default();
-    let mut calls: BTreeMap<u64, (Option<String>, String, Option<String>, String)> = BTreeMap::new();
-    let mut asked: Vec<(String, String, String, String)> = vec![];
-    let mut sender = String::new();
-    for e in events {
-        match e.kind {
-            EventKind::MessageReceived { from, .. } => sender = from,
+/// What a session is doing, from the events of its latest turn. They are taken one by one.
+#[derive(Default)]
+pub(crate) struct Follow {
+    n: Now,
+    calls: BTreeMap<u64, Call>,
+    asked: Vec<(String, String, String, String)>,
+    sender: String,
+}
+
+/// Its ID, what it is, whom it waits for, and since when it runs.
+type Call = (Option<String>, String, Option<String>, String);
+
+impl Follow {
+    pub(crate) fn take(&mut self, e: &Event) {
+        let Follow { n, calls, asked, sender } = self;
+        n.last = Some(e.ts.clone());
+        match &e.kind {
+            EventKind::MessageReceived { from, .. } => sender.clone_from(from),
             EventKind::TurnStarted { text, .. } => {
-                (calls, asked) = (BTreeMap::new(), vec![]);
-                n = Now { activity: Activity::Working, detail: started_by(e.cause.as_deref(), &sender).unwrap_or_else(|| short(&text)), since: Some(e.ts), ..Now::default() };
+                (*calls, *asked) = (BTreeMap::new(), vec![]);
+                *n = Now { activity: Activity::Working, detail: started_by(e.cause.as_deref(), sender).unwrap_or_else(|| short(text)), since: Some(e.ts.clone()), last: n.last.take(), ..Now::default() };
             }
             EventKind::TurnFinished { .. } => {
                 // Subagents in the background go on after the turn.
-                n = Now { subagents: n.subagents, since: Some(e.ts), ..Now::default() };
-                (calls, asked) = (BTreeMap::new(), vec![]);
+                *n = Now { subagents: std::mem::take(&mut n.subagents), since: Some(e.ts.clone()), last: n.last.take(), ..Now::default() };
+                (*calls, *asked) = (BTreeMap::new(), vec![]);
             }
             EventKind::ToolRequested { tool, input, .. } => {
                 let answer_from = (tool == "core.message" && input["wait"] == true).then(|| input["to"].as_str().unwrap_or_default().to_string());
-                calls.insert(e.seq, (e.call_id, call(&tool, &input), answer_from, e.ts));
+                calls.insert(e.seq, (e.call_id.clone(), call(tool, input), answer_from, e.ts.clone()));
             }
             EventKind::ToolFinished { .. } => calls.retain(|_, c| c.0 != e.call_id),
             EventKind::ApprovalRequested { request_id, summary, lead, .. } => {
-                asked.retain(|a| a.0 != request_id);
-                asked.push((request_id, short(&summary), lead.map_or("you".into(), |l| format!("you or {l}")), e.ts));
+                asked.retain(|a| a.0 != *request_id);
+                asked.push((request_id.clone(), short(summary), lead.as_ref().map_or("you".into(), |l| format!("you or {l}")), e.ts.clone()));
             }
             EventKind::QuestionRequested { request_id, question, lead, .. } => {
-                asked.retain(|a| a.0 != request_id);
-                asked.push((request_id, short(&question), lead.map_or("you".into(), |l| format!("you or {l}")), e.ts));
+                asked.retain(|a| a.0 != *request_id);
+                asked.push((request_id.clone(), short(question), lead.as_ref().map_or("you".into(), |l| format!("you or {l}")), e.ts.clone()));
             }
-            EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => asked.retain(|a| a.0 != request_id),
-            EventKind::SubagentStarted { subagent, name, task } => n.subagents.push((subagent, name, short(&task))),
-            EventKind::SubagentFinished { subagent, .. } => n.subagents.retain(|w| w.0 != subagent),
+            EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => asked.retain(|a| a.0 != *request_id),
+            EventKind::SubagentStarted { subagent, name, task } => n.subagents.push((subagent.clone(), name.clone(), short(task))),
+            EventKind::SubagentFinished { subagent, .. } => n.subagents.retain(|w| w.0 != *subagent),
             _ => {}
         }
     }
-    n.last = last;
-    if n.activity == Activity::Working {
-        if let Some((_, what, who, at)) = asked.pop() {
+
+    fn now(&self) -> Now {
+        let mut n = self.n.clone();
+        if n.activity != Activity::Working {
+            return n;
+        }
+        if let Some((_, what, who, at)) = self.asked.last().cloned() {
             (n.activity, n.detail, n.waiting_for, n.since) = (Activity::Waiting, what, Some(who), Some(at));
-        } else if let Some((_, (_, what, answer_from, at))) = calls.pop_last() {
+        } else if let Some((_, what, answer_from, at)) = self.calls.values().last().cloned() {
             (n.detail, n.since) = (what, Some(at));
             if let Some(who) = answer_from {
                 (n.activity, n.waiting_for) = (Activity::Waiting, Some(who));
             }
         }
+        n
     }
-    n
 }
 
-/// What a session is at, if it is at something.
+fn now(events: Vec<Event>) -> Now {
+    let mut f = Follow::default();
+    events.iter().for_each(|e| f.take(e));
+    f.now()
+}
+
+/// What an open session is at, if it is at something.
 pub(crate) fn doing(rt: &Runtime, id: &SessionId) -> Option<String> {
-    let n = now(rt.events(id).unwrap_or_default());
-    match (n.activity, n.waiting_for) {
-        (Activity::Idle, _) => None,
-        (_, Some(who)) => Some(format!("waits for {who}: {}", n.detail)),
-        _ => Some(n.detail),
-    }
-    .filter(|d| !d.is_empty())
+    let n = lock(&rt.live(id)?.follow).now();
+    let what = match (n.activity, n.waiting_for) {
+        (Activity::Idle, _) => return None,
+        (_, Some(who)) => format!("waits for {}: {}", short(&who), n.detail),
+        _ => n.detail,
+    };
+    Some(crate::tasks::plain(&what)).filter(|d| !d.is_empty())
 }
 
 fn subagents(rt: &Runtime, found: Vec<(SessionId, String, String)>, depth: usize) -> Vec<TeamSubagent> {

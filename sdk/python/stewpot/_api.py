@@ -1407,6 +1407,19 @@ class SessionsBase:
         """
         return cast(SessionRewindResult, await self._client.request("session/rewind", {"session_id": session_id, "checkpoint_id": checkpoint_id, **_given({"overwrite": overwrite, "preview": preview, "idempotency_key": idempotency_key})}))
 
+    async def set_limits(
+        self,
+        session_id: SessionId,
+        *,
+        allow: Optional[List[RuleSpec]] = None,
+        budgets: Optional[Budgets] = None,
+        deny: Optional[List[RuleSpec]] = None,
+    ) -> ConfigGetResult:
+        """Give a session other budgets, deny rules or allow rules while it goes on.
+        `session/set_limits`, needs the `send_turns` scope.
+        """
+        return cast(ConfigGetResult, await self._client.request("session/set_limits", {"session_id": session_id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
+
     async def set_model(self, *, session_id: SessionId, model: str) -> SessionInfo:
         """Use another model from the next request on.
         `session/set_model`, needs the `send_turns` scope.
@@ -1827,6 +1840,18 @@ class SessionApi:
         """
         return cast(SessionRewindResult, await self._client.request("session/rewind", {"session_id": self._id, "checkpoint_id": checkpoint_id, **_given({"overwrite": overwrite, "preview": preview, "idempotency_key": idempotency_key})}))
 
+    async def set_limits(
+        self,
+        *,
+        allow: Optional[List[RuleSpec]] = None,
+        budgets: Optional[Budgets] = None,
+        deny: Optional[List[RuleSpec]] = None,
+    ) -> ConfigGetResult:
+        """Give a session other budgets, deny rules or allow rules while it goes on.
+        `session/set_limits`, needs the `send_turns` scope.
+        """
+        return cast(ConfigGetResult, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
+
     async def trace(self) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.
         `session/trace`, needs the `read_events` scope.
@@ -1935,6 +1960,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "session/replay": ("sessions.replay", "replay"),
     "session/resume": ("sessions.resume", None),
     "session/rewind": ("sessions.rewind", "rewind"),
+    "session/set_limits": ("sessions.set_limits", "set_limits"),
     "session/set_model": ("sessions.set_model", "set_model"),
     "session/trace": ("sessions.trace", "trace"),
     "turn/interrupt": ("sessions.interrupt", "interrupt"),

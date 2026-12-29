@@ -391,8 +391,12 @@ fn waits_for_user(rt: &Arc<Runtime>, s: &Arc<Session>, request_id: &str, kind: N
 fn lately(q: &[Queued], kind: NotificationType, agent: Option<&str>, session: Option<&SessionId>) -> bool {
     let since = OffsetDateTime::now_utc() - QUIET;
     let same = |n: &NotificationInfo| if agent.is_some() { n.agent.as_deref() == agent } else { n.session_id.as_ref() == session };
-    q.iter().map(|n| &n.notification).filter(|n| n.notification_type == kind && same(n)).any(|n| parse_time(&n.created_at).is_some_and(|t| t > since))
+    // That a team stopped does not say that its lead agent did, nor the other way round.
+    q.iter().filter(|n| !n.key.starts_with(TEAM)).map(|n| &n.notification).filter(|n| n.notification_type == kind && same(n)).any(|n| parse_time(&n.created_at).is_some_and(|t| t > since))
 }
+
+/// How the keys of notifications about a team's budget start.
+const TEAM: &str = "team:";
 
 /// A budget ended a turn. `daily` is the agent's limit for the day, which ends every turn until
 /// tomorrow.
@@ -403,16 +407,22 @@ pub(crate) fn budget_reached(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &str, da
         return;
     }
     // That of a team is told once, by the name of who leads it, and not for each agent in it.
-    let of = if team.is_some() { "team" } else { "daily" };
+    let of = if team.is_some() { TEAM } else { "daily:" };
     let text = team.as_deref().map(|t| (format!("The team of {} reached a daily limit", plain(t)), "A team reached a daily limit".to_string()));
+    let of_team = text.as_ref().map(|t| t.0.clone());
     let agent = team.or_else(|| name_of(rt, &meta));
-    let key = if daily { format!("{of}:{}:{}", agent.as_deref().unwrap_or_default(), &now()[..10]) } else { turn.to_string() };
+    let key = if daily { format!("{of}{}:{}", agent.as_deref().unwrap_or_default(), &now()[..10]) } else { turn.to_string() };
     let shown = agent.as_deref().map(plain);
     let raised = Raised { kind: NotificationType::BudgetExceeded, owner: &meta.owner, agent: agent.clone(), session: Some(s.id.clone()), key, text };
-    raise(rt, raised, |q| lately(q, NotificationType::BudgetExceeded, shown.as_deref(), Some(&s.id)));
+    raise(rt, raised, |q| of_team.is_none() && lately(q, NotificationType::BudgetExceeded, shown.as_deref(), Some(&s.id)));
     let s = s.clone();
     let rt = rt.clone();
-    tokio::spawn(async move { hooks(&rt, &s, NotificationType::BudgetExceeded, agent.as_deref()).await });
+    tokio::spawn(async move {
+        match of_team {
+            Some(text) => hooks_say(&rt, &s, NotificationType::BudgetExceeded, text).await,
+            None => hooks(&rt, &s, NotificationType::BudgetExceeded, agent.as_deref()).await,
+        }
+    });
 }
 
 /// The program of a plugin has something to say.

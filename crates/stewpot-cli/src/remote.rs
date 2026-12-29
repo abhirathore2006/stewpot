@@ -225,7 +225,7 @@ fn repeatable(method: &str) -> bool {
     method_info(method).is_some_and(|m| m.scope == Some(Scope::ReadEvents))
         || matches!(
             method,
-            "session/resume" | "session/close" | "session/set_model" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set"
+            "session/resume" | "session/close" | "session/set_model" | "session/set_limits" | "turn/interrupt" | "approval/respond" | "question/respond" | "mode/set"
                 | "schedule/update" | "agent/set_lead" | "agent/set_limits" | "agent/pause" | "agent/resume" | "agent/stop" | "agent/pause_all" | "artifact/unpublish" | "review/uncomment" | "inbox/seen" | "dictation/get"
         )
 }

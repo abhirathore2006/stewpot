@@ -11,7 +11,7 @@ code and its tests on 27 December 2026.
 | Area | Built | Built, not tested | Partial | Missing |
 | --- | ---: | ---: | ---: | ---: |
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
-| [Core protocol](#core-protocol) | 11 | 0 | 1 | 0 |
+| [Core protocol](#core-protocol) | 12 | 0 | 0 | 0 |
 | [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
 | [SDKs](#sdks) | 16 | 0 | 3 | 1 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 6 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 527** | **430** | **16** | **59** | **22** |
+| **All 527** | **431** | **16** | **58** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -129,7 +129,7 @@ What each asks for: [requirements.md](requirements.md#core-protocol).
 | PROTO-7 | Built | `eventlog::append_read_and_chain`, `engine::several_clients_see_the_same_events` |
 | PROTO-8 | Built | `engine::several_clients_see_the_same_events` |
 | PROTO-9 | Built | `longrun::an_unanswered_request_ends_as_a_no`, `engine::client_side_tools_round_trip` |
-| PROTO-10 | Partial | Mode and model can be changed in a running session, with an event: `acp::mode_and_model_are_options`. Rules and budgets cannot |
+| PROTO-10 | Built | Mode, model, budgets and rules change in a running session, each with an event that names who did it: `acp::mode_and_model_are_options`, `longrun::a_running_session_gets_other_rules_and_budgets`, `longrun::new_rules_reach_a_subagent_that_works` |
 | PROTO-11 | Built | `rust-framing::error_responses_decode_into_rpc_errors`, `connection::rate_limit_applies_per_connection` |
 | PROTO-12 | Built | `connection::requests_before_initialize_are_unauthenticated`, `websocket::non_loopback_bind_without_tls_is_refused`, `repeat::the_same_call_happens_once_also_after_a_restart` |
 

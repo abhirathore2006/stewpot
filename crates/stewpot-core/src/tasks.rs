@@ -67,46 +67,97 @@ fn tail(text: &str, max: usize) -> &str {
 /// Longest line of output that is shown as what a command does now.
 const DOING: usize = 200;
 
+/// So many pieces of output may wait to be looked at. A command can print faster than that is done.
+const BEHIND: usize = 256;
+
+/// Output without colours and other codes. They come out before anything is masked: a key with a colour in
+/// the middle is still a key.
+#[derive(Default)]
+enum Codes {
+    #[default]
+    Text,
+    Escape,
+    Control,
+    /// Text for the terminal itself, such as a title.
+    Told,
+    ToldEscape,
+}
+
+impl Codes {
+    fn take(&mut self, piece: &str) -> String {
+        let mut out = String::with_capacity(piece.len());
+        for c in piece.chars() {
+            let (next, keep) = match (&*self, c) {
+                (_, '\n' | '\r') => (Codes::Text, Some(c)),
+                (Codes::Text, '\x1b') => (Codes::Escape, None),
+                (Codes::Text, '\t') => (Codes::Text, Some(' ')),
+                (Codes::Text, _) => (Codes::Text, Some(c).filter(|c| !c.is_control())),
+                (Codes::Escape, '[') => (Codes::Control, None),
+                (Codes::Escape, ']' | 'P' | '_' | '^') => (Codes::Told, None),
+                (Codes::Escape, ' '..='/') => (Codes::Escape, None),
+                // To the start of a line, or to another one.
+                (Codes::Control, 'A' | 'E' | 'F' | 'G' | 'H' | 'f') => (Codes::Text, Some('\r')),
+                (Codes::Control, ' '..='?') => (Codes::Control, None),
+                (Codes::Told, '\x1b') => (Codes::ToldEscape, None),
+                (Codes::Told, c) if c != '\x07' => (Codes::Told, None),
+                _ => (Codes::Text, None),
+            };
+            *self = next;
+            out.extend(keep);
+        }
+        out
+    }
+}
+
 /// What a command says while it runs. Bars and counters write over their own line, so a carriage return ends one too.
 #[derive(Default)]
 struct Said {
     line: String,
     last: String,
+    /// The last line is one that is written over.
+    over: bool,
 }
 
 impl Said {
     fn take(&mut self, text: &str) {
         for c in text.chars() {
-            match c {
-                '\n' | '\r' => self.end(),
-                // A line without an end is not kept whole.
-                _ if self.line.len() < 4 * DOING => self.line.push(c),
-                _ => {}
+            if !matches!(c, '\n' | '\r') {
+                self.line.push(c);
+                // Of a line without an end only the newest part is of interest.
+                if self.line.len() > 8 * DOING {
+                    self.line = end_of(&self.line, 2 * DOING).to_string();
+                }
+                continue;
             }
-        }
-    }
-
-    fn end(&mut self) {
-        let line = std::mem::take(&mut self.line);
-        if let Some(l) = plain(&line) {
-            self.last = l;
+            let line = tidy(&std::mem::take(&mut self.line));
+            if !line.is_empty() {
+                (self.last, self.over) = (line, c == '\r');
+            }
         }
     }
 
     /// What it said last, and how far it is by that.
     fn now(&self) -> (Option<String>, Option<f64>) {
-        let last = plain(&self.line).unwrap_or_else(|| self.last.clone());
-        let far = far(&last);
-        ((!last.is_empty()).then_some(last), far)
+        let open = tidy(&self.line);
+        // The number of a counter comes a moment after the words before it.
+        let old = open.is_empty() || self.over && far(&open).is_none() && far(&self.last).is_some();
+        let line = if old { &self.last } else { &open };
+        ((!line.is_empty()).then(|| end_of(line, DOING).to_string()), far(line))
     }
 }
 
-/// A line without colours and other control characters, unless nothing is left.
-fn plain(line: &str) -> Option<String> {
-    static CODES: OnceLock<Regex> = OnceLock::new();
-    let line = CODES.get_or_init(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)").unwrap()).replace_all(line, "");
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(DOING).collect::<String>();
-    (!line.is_empty()).then_some(line)
+fn tidy(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The last characters of a line.
+fn end_of(line: &str, most: usize) -> &str {
+    line.char_indices().rev().nth(most.saturating_sub(1)).map_or(line, |(i, _)| &line[i..])
+}
+
+/// A line that is safe to show: no control characters, and not too long.
+pub(crate) fn plain(line: &str) -> String {
+    tidy(&Codes::default().take(line)).chars().take(DOING).collect()
 }
 
 /// How far something is, if the line says so: `42%`, `[12/80]` or `(12/80)`. Nothing is guessed from other numbers.
@@ -118,37 +169,68 @@ fn far(line: &str) -> Option<f64> {
     (share <= 1.0).then_some(share)
 }
 
+/// Follow the output of a command. `show` hears what it says now.
+async fn follow(mut from: mpsc::UnboundedReceiver<String>, mask: &Arc<crate::masking::Masker>, show: impl Fn(&Said)) {
+    let said = Mutex::new(Said::default());
+    let (mut codes, mut cleaner, mut skip) = (Codes::default(), mask.stream(), false);
+    let take = |text: String| {
+        let mut said = lock(&said);
+        said.take(&text);
+        show(&said);
+    };
+    while let Some(piece) = crate::agent::next_piece(&mut from, &mut cleaner, take).await {
+        if from.len() > BEHIND {
+            // Nothing is lost by this: the whole output is kept elsewhere. What comes next may start in
+            // the middle of a secret, so it counts from the next line on.
+            for _ in 0..from.len() {
+                let _ = from.try_recv();
+            }
+            (codes, cleaner, skip) = (Codes::default(), mask.stream(), true);
+            *lock(&said) = Said::default();
+            continue;
+        }
+        let mut text = codes.take(&piece);
+        if skip {
+            let Some(end) = text.find(['\n', '\r']) else { continue };
+            text.drain(..=end);
+            skip = false;
+        }
+        take(cleaner.push(&text));
+    }
+}
+
 /// Keep what a background command says last with its task.
 fn listen(s: &Arc<Session>, task_id: &str) -> mpsc::UnboundedSender<String> {
-    let (to, mut from) = mpsc::unbounded_channel::<String>();
+    let (to, from) = mpsc::unbounded_channel::<String>();
     let (s, id) = (s.clone(), task_id.to_string());
     tokio::spawn(async move {
-        let said = Mutex::new(Said::default());
-        let show = |text: String| {
-            let (doing, progress) = {
-                let mut said = lock(&said);
-                said.take(&text);
-                said.now()
-            };
+        follow(from, &s.mask, |said| {
+            let now = said.now();
             if let Some(t) = lock(&s.tasks).get_mut(&id).filter(|t| t.state == TaskState::Working) {
-                (t.doing, t.progress) = (doing, progress);
+                (t.doing, t.progress) = now;
             }
-        };
-        let mut cleaner = s.mask.stream();
-        while let Some(piece) = crate::agent::next_piece(&mut from, &mut cleaner, show).await {
-            show(cleaner.push(&piece));
-        }
+        })
+        .await;
     });
     to
 }
 
-/// The session's tasks, with what those that work do now.
-pub(crate) fn list(rt: &Runtime, s: &Session) -> Vec<TaskInfo> {
-    let mut all: Vec<TaskInfo> = lock(&s.tasks).values().cloned().collect();
-    for t in all.iter_mut().filter(|t| t.kind == TaskKind::Subagent && t.state == TaskState::Working) {
+/// A task as it is now: with what it does, if it is a subagent that works.
+fn now(rt: &Runtime, mut t: TaskInfo) -> TaskInfo {
+    if t.kind == TaskKind::Subagent && t.state == TaskState::Working {
         t.doing = crate::subagent::of_task(rt, &t.task_id).and_then(|id| crate::team::doing(rt, &id));
     }
-    all
+    t
+}
+
+pub(crate) fn get(rt: &Runtime, s: &Session, id: &str) -> Option<TaskInfo> {
+    let t = lock(&s.tasks).get(id).cloned()?;
+    Some(now(rt, t))
+}
+
+pub(crate) fn list(rt: &Runtime, s: &Session) -> Vec<TaskInfo> {
+    let all: Vec<TaskInfo> = lock(&s.tasks).values().cloned().collect();
+    all.into_iter().map(|t| now(rt, t)).collect()
 }
 
 /// Start an approved shell command as a background task. The call returns at once
@@ -237,14 +319,59 @@ mod tests {
             assert_eq!(far(line), want, "{line}");
         }
         let mut s = Said::default();
-        s.take("compiling\n 10%\r \x1b[32m20%\x1b[0m");
+        s.take("compiling\n 10%\r 20%");
         assert_eq!(s.now(), (Some("20%".into()), Some(0.2)));
         s.take("\r\n\n");
         assert_eq!(s.now().1, Some(0.2), "an empty line says nothing");
         s.take("linking\n");
         assert_eq!(s.now(), (Some("linking".into()), None));
-        s.take(&"x".repeat(9000));
-        assert_eq!(s.now().0.unwrap().len(), DOING);
-        assert!(s.line.len() <= 4 * DOING);
+        // The number of the newest line is still held back.
+        s.take("Downloading 43%\rDownloading ");
+        assert_eq!(s.now(), (Some("Downloading 43%".into()), Some(0.43)));
+        s.take("44%\nunpacking ");
+        assert_eq!(s.now(), (Some("unpacking".into()), None));
+        s.take(&format!("\n{} 10%{} 90%", "x".repeat(9000), "é.".repeat(2000)));
+        assert_eq!((s.now().0.unwrap().chars().count(), s.now().1), (DOING, Some(0.9)), "the end of a long line counts");
+        assert!(s.line.len() <= 8 * DOING + 2);
+    }
+
+    #[test]
+    fn codes_come_out_of_the_output() {
+        for (pieces, want) in [
+            (vec!["\x1b[1;32mgr", "een\x1b[0m\tx"], "green x"),
+            (vec!["a\x1b", "[3", "1mb"], "ab"),
+            (vec!["\x1b]0;a title\x07b\x1b]0;other\x1b\\c"], "bc"),
+            (vec!["\x1b(Bd\u{8}\u{0}e"], "de"),
+            (vec!["10%\x1b[1G20%\x1b[2K"], "10%\r20%"),
+            (vec!["\x1b]no end\nnext"], "\nnext"),
+        ] {
+            let mut codes = Codes::default();
+            assert_eq!(pieces.iter().map(|p| codes.take(p)).collect::<String>(), want, "{pieces:?}");
+        }
+        assert_eq!(plain(" shell\x1b[2J  ls\u{7}\n-la "), "shell ls -la");
+    }
+
+    /// A command that prints faster than its output can be looked at fills no memory, and what comes after counts again.
+    #[tokio::test]
+    async fn output_that_comes_too_fast_is_passed_over() {
+        let mask = Arc::new(crate::masking::Masker::new(Arc::new(crate::secrets::EnvSecrets::new()), crate::masking::Rules::none(), [0; 32]));
+        let (to, from) = mpsc::unbounded_channel();
+        for n in 0..20 * BEHIND {
+            to.send(format!("line {n}\n")).unwrap();
+        }
+        let (looked, last) = (std::sync::atomic::AtomicUsize::new(0), Mutex::new(None));
+        let work = follow(from, &mask, |s| {
+            looked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *lock(&last) = s.now().0;
+        });
+        let feed = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            to.send("half of a line".into()).unwrap();
+            to.send(" and its end\nthe next one \n".into()).unwrap();
+            drop(to);
+        };
+        tokio::join!(work, feed);
+        assert_eq!(lock(&last).as_deref(), Some("the next one"));
+        assert!(looked.into_inner() < BEHIND);
     }
 }

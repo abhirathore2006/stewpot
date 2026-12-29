@@ -1088,6 +1088,12 @@ impl Sessions<'_> {
         self.client.ask("session/rewind", serde_json::to_value(params)?).await
     }
 
+    /// Give a session other budgets, deny rules or allow rules while it goes on.
+    /// `session/set_limits`, needs the `send_turns` scope.
+    pub async fn set_limits(&self, params: p::SessionSetLimitsParams) -> Result<p::ConfigGetResult, Error> {
+        self.client.ask("session/set_limits", serde_json::to_value(params)?).await
+    }
+
     /// Use another model from the next request on.
     /// `session/set_model`, needs the `send_turns` scope.
     pub async fn set_model(&self, params: p::SessionSetModelParams) -> Result<p::SessionInfo, Error> {
@@ -1669,6 +1675,12 @@ impl Session {
         self.client().ask("session/rewind", with_session(self.id(), &params)?).await
     }
 
+    /// Give a session other budgets, deny rules or allow rules while it goes on.
+    /// `session/set_limits`, needs the `send_turns` scope.
+    pub async fn set_limits(&self, params: args::SetLimits) -> Result<p::ConfigGetResult, Error> {
+        self.client().ask("session/set_limits", with_session(self.id(), &params)?).await
+    }
+
     /// The turns and calls of a session and its subagents as an OTLP trace, without content.
     /// `session/trace`, needs the `read_events` scope.
     pub async fn trace(&self) -> Result<p::SessionTraceResult, Error> {
@@ -1857,6 +1869,23 @@ pub mod args {
         #[serde(default)]
         pub preview: bool,
     }
+
+    /// Parameters of `session.set_limits`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct SetLimits {
+        /// Allow rules of the session. A new one needs the answer_approvals scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub allow: Option<Vec<p::RuleSpec>>,
+        /// Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or
+        /// lifting one needs the change_mode scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub budgets: Option<p::Budgets>,
+        /// Deny rules of the session. They count from the next call on, also for its subagents. Taking one away
+        /// needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP
+        /// servers, keep the sandbox they started with until the session is opened again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub deny: Option<Vec<p::RuleSpec>>,
+    }
 }
 
 /// The function of each method: on a client, and on a session for those that need one.
@@ -1960,6 +1989,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("session/replay", "sessions.replay", Some("replay")),
     ("session/resume", "sessions.resume", None),
     ("session/rewind", "sessions.rewind", Some("rewind")),
+    ("session/set_limits", "sessions.set_limits", Some("set_limits")),
     ("session/set_model", "sessions.set_model", Some("set_model")),
     ("session/trace", "sessions.trace", Some("trace")),
     ("turn/interrupt", "sessions.interrupt", Some("interrupt")),

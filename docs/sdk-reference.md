@@ -498,7 +498,7 @@ Returns `ConfigExplainResult`: `items`, `skipped`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
-Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `mode`, `model`.
+Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `allow`, `deny`, `mode`, `model`.
 
 ## context
 
@@ -1510,6 +1510,15 @@ Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `cre
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `SessionRewindResult`: `files`, `session`, `changes`, `left_out`, `undo`.
+
+**`client.sessions.set_limits`, `session.set_limits`**: Give a session other budgets, deny rules or allow rules while it goes on. Needs `send_turns`.
+
+- `session_id`, `SessionId`: Session. Not a subagent: it has what the session that started it has. A session fills it in.
+- `allow`, list of `RuleSpec`, may be left out: Allow rules of the session. A new one needs the answer_approvals scope.
+- `budgets`, `Budgets`, may be left out: Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or lifting one needs the change_mode scope.
+- `deny`, list of `RuleSpec`, may be left out: Deny rules of the session. They count from the next call on, also for its subagents. Taking one away needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP servers, keep the sandbox they started with until the session is opened again.
+
+Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `allow`, `deny`, `mode`, `model`.
 
 **`client.sessions.set_model`, `session.set_model`**: Use another model from the next request on. Needs `send_turns`.
 

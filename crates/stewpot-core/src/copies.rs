@@ -602,6 +602,13 @@ impl Copies {
         put(&self.file(&r.place.id, "json"), &serde_json::to_vec(r)?)
     }
 
+    /// Other deny rules for the session of a copy.
+    pub(crate) fn set_deny(&self, id: &str, deny: &[RuleSpec]) -> io::Result<()> {
+        let Some(mut r) = self.record(id)? else { return Ok(()) };
+        r.deny = deny.to_vec();
+        self.save(&r)
+    }
+
     fn base(&self, id: &str) -> io::Result<Files> {
         let bad = |e: String| say(format!("nobody can tell what changed, because the list of its files at the start is lost: {e}"));
         std::fs::read(self.file(id, "files")).map_err(|e| bad(e.to_string())).and_then(|b| serde_json::from_slice(&b).map_err(|e| bad(e.to_string())))

@@ -75,6 +75,12 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             }
             ok(s.info())
         }
+        "session/set_limits" => {
+            let r: SessionSetLimitsParams = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::session::set_limits(rt, &s, client, r)?;
+            ok(config_of(&s))
+        }
         "copy/apply" | "copy/discard" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "copy/list" => ok(CopyListResult { copies: crate::copies::copies(rt, client, params::<CopyListParams>(p)?.workspace).await? }),
         "copy/diff" => {
@@ -284,15 +290,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "policy/explain" => ok(policy_explain(rt, client, params(p)?).await?),
         "config/get" => {
             let r: SessionRef = params(p)?;
-            let s = live_session(rt, client, &r.session_id).await?;
-            let m = lock(&s.meta).clone();
-            ok(ConfigGetResult {
-                sources: m.params.config_sources.clone(),
-                mode: Some(m.mode),
-                model: Some(m.model.clone()),
-                flags: s.flags.clone(),
-                budgets: m.params.budgets.clone(),
-            })
+            ok(config_of(&*live_session(rt, client, &r.session_id).await?))
         }
         "config/explain" => {
             let r: SessionRef = params(p)?;
@@ -340,7 +338,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "task/get" => {
             let r: TaskRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            let t = crate::tasks::list(rt, &s).into_iter().find(|t| t.task_id == r.task_id).ok_or_else(|| RpcError::not_found("no such task"))?;
+            let t = crate::tasks::get(rt, &s, &r.task_id).ok_or_else(|| RpcError::not_found("no such task"))?;
             ok(t)
         }
         "task/cancel" => {
@@ -596,6 +594,12 @@ pub(crate) async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: S
     crate::untrusted::enter(rt, &s);
     crate::subagent::collect(rt, &s);
     Ok(s)
+}
+
+fn config_of(s: &Session) -> ConfigGetResult {
+    let m = lock(&s.meta).clone();
+    let p = m.params;
+    ConfigGetResult { sources: p.config_sources, mode: Some(m.mode), model: Some(m.model), flags: s.flags.clone(), budgets: p.budgets, deny: p.deny, allow: p.allow }
 }
 
 fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcError> {

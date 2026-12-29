@@ -132,6 +132,18 @@ fn limit(rt: &Runtime, parent: &Session, sub: &Session) {
     live.deny_rules = pdeny;
 }
 
+/// The rules of a session changed. Those that work for it now get them too, from the top down.
+pub(crate) fn hold_below(rt: &Runtime, s: &Session) {
+    let open: Vec<Arc<Session>> = lock(&rt.sessions).values().cloned().collect();
+    let mut below: Vec<_> = open.iter().filter_map(|o| {
+        let meta = Some(lock(&o.meta).clone()).filter(is_subagent)?;
+        let ids = ids_above(rt, &meta);
+        ids.contains(&s.id).then_some((ids.len(), o))
+    }).collect();
+    below.sort_by_key(|(depth, _)| *depth);
+    below.iter().for_each(|(_, o)| hold(rt, o));
+}
+
 /// A subagent was opened again. Its rules, mode and tools are not those it had, but what it may have now.
 pub(crate) fn hold(rt: &Runtime, s: &Session) {
     let meta = lock(&s.meta).clone();

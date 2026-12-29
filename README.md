@@ -476,6 +476,7 @@ work as usual.
 | | |
 | --- | --- |
 | `/model` | Choose from the models of your providers; type to narrow the list down. `/model provider/name` changes it at once |
+| `/limits cost=5 tokens=200000`, `/rules deny read:workspace/*.env` | What this session may use and do, changed while it works. Alone they show what counts now; `none` lifts a limit, `/rules allow command:cargo test` lets something happen without asking, and `/rules remove 1` takes a rule away |
 | `/btw why this library?` | Ask something on the side, also while the agent works. The session's model answers from what the session knows, without tools, and the agent sees neither the question nor the answer. It counts for the session's budget and is in its log |
 | `/review`, `/comment a.rs:12 text` | [What the session changed](docs/review.md), file by file, and comments on lines, which go to the agent as one message |
 | `/rewind` | Go back to before a change, with [files and conversation](docs/rewind.md) |

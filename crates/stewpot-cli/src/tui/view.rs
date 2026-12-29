@@ -29,6 +29,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("dictate", "Speak instead of typing; the words go into the box (ctrl+t)"),
     ("mode", "Choose how much Stewpot may do without asking"),
     ("model", "Choose the model, or name it: /model provider/name"),
+    ("limits", "What this session may use: /limits cost=5 tokens=200000"),
+    ("rules", "Rules of this session: /rules deny read:workspace/*.env"),
     ("btw", "Ask something on the side; the agent does not see it"),
     ("review", "What the session changed, file by file, with your comments"),
     ("comment", "Comment on a line of a change: /comment a.rs:12 text"),

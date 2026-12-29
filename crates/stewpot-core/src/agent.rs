@@ -501,10 +501,8 @@ pub async fn run_turn(
     for c in said {
         s.queue(c, Provenance::Hook, None);
     }
-    let budgets = lock(&s.meta).params.budgets.clone();
     let model_spec = lock(&s.meta).model.clone();
     let started = Instant::now();
-    let max_steps = budgets.max_steps_per_turn.unwrap_or(DEFAULT_MAX_STEPS);
     let mut steps = 0u32;
     let mut schema_retries = 0u32;
     let mut recent = Watch::default();
@@ -541,7 +539,9 @@ pub async fn run_turn(
         if crate::agents::held(&rt, &meta) {
             break 'turn ("paused", Some("This agent was paused.".into()), None);
         }
-        // Budgets (CTX-5).
+        // Budgets (CTX-5). They may have changed since the last step.
+        let budgets = meta.params.budgets.clone();
+        let max_steps = budgets.max_steps_per_turn.unwrap_or(DEFAULT_MAX_STEPS);
         crate::agents::count_actions(&rt, &s, &meta);
         let own = check_budgets(&s, &budgets, steps, max_steps, started).or_else(|| crate::subagent::over_shared(&rt, &s));
         let daily = own.is_none();
@@ -1629,7 +1629,9 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
                         }
                         None => ReviewerVerdict::Escalate("no reviewer model is configured".into()),
                     };
-                    let d = p.resolve(&pol, verdict);
+                    // The rules may have changed while it looked.
+                    let current = lock(&s.live).policy.clone();
+                    let d = p.resolve(&current, verdict);
                     emit_decision(s, &meta, &spec.name, &d, effect);
                     d
                 }
