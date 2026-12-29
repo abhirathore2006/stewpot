@@ -1905,6 +1905,30 @@ async fn work_below_an_idle_or_closed_session_goes_on() {
     }
 }
 
+/// What the user had one do goes on when Stewpot gives up on the one above it.
+#[tokio::test]
+async fn giving_up_leaves_the_users_own_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = started_again(dir.path(), obedient("ok")).await;
+    let id = h.create(json!({"mode": "manual", "allow": [{"id": "all", "match": "tool", "tool": "core.agent"}]})).await;
+    let below = |events: Vec<Event>| events.iter().find_map(|e| if let EventKind::SubagentStarted { subagent, .. } = &e.kind { Some(subagent.0.clone()) } else { None }).unwrap();
+    h.order(&id, "core__agent", json!({"task": "first"})).await;
+    let middle = below(h.events(&id).await);
+    h.call("session/resume", json!({"session_id": middle})).await.unwrap();
+    h.call("events/subscribe", json!({"session_id": middle})).await.unwrap();
+    h.order(&middle, "core__agent", json!({"task": "second"})).await;
+    let last = below(h.events(&middle).await);
+    h.call("session/resume", json!({"session_id": last})).await.unwrap();
+    h.call("turn/send", json!({"session_id": last, "text": format!("do core__edit {}", edit())})).await.unwrap();
+    assert_eq!(one_asked(&h).await.unwrap()["session_id"], last);
+    h.engine.shutdown().await;
+    drop(h);
+    edit_meta(dir.path(), &middle, json!({"crashes": 2, "unfinished": true, "goes_on": true}));
+    let h = started_again(dir.path(), obedient("ok")).await;
+    assert_eq!(one_asked(&h).await.expect("nobody asks")["session_id"], last);
+    assert_eq!(meta_of(dir.path(), &middle)["closed"], json!(true));
+}
+
 /// Nobody waits for the subagent of a lead that was closed.
 #[tokio::test]
 async fn a_subagent_of_a_closed_lead_ends() {

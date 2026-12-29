@@ -912,6 +912,8 @@ pub(crate) async fn reopen(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<Back
 async fn again(rt: &Arc<Runtime>, client: &crate::ClientCtx, m: SessionMeta, dangerous: bool, tell: &(dyn Fn(String) + Send + Sync)) -> Option<Back> {
     let (id, name) = (m.session_id.clone(), m.agent.clone().unwrap_or_else(|| "subagent".into()));
     let coming = Coming::new(rt, &id)?;
+    // It may have ended since it was looked up.
+    let m = rt.meta(&id).filter(|m| goes_on(rt, m))?;
     // Started since Stewpot runs again.
     if working(rt, &id).is_some() || rt.live(&id).is_some_and(|s| lock(&s.turn).is_some()) {
         return None;
@@ -953,9 +955,10 @@ async fn again(rt: &Arc<Runtime>, client: &crate::ClientCtx, m: SessionMeta, dan
     Some(Back { by_user: is_by_user(&events), sub: Started { session: sub, name, copy: None, coming: Some(coming) }, first, below })
 }
 
-/// Whether the user had a subagent do what it did last, and not whoever started it.
+/// Whether the user had a subagent do what it did last, and not whoever started it. What woke it since then, such as a
+/// restart or the end of a command, belongs to that.
 fn is_by_user(events: &[stewpot_protocol::Event]) -> bool {
-    let last = events.iter().rfind(|e| matches!(e.kind, EventKind::TurnStarted { .. }) && !e.cause.as_deref().is_some_and(|c| c.starts_with("restart")));
+    let last = events.iter().rfind(|e| matches!(e.kind, EventKind::TurnStarted { .. }) && e.provenance != Provenance::System);
     last.is_some_and(|e| e.provenance == Provenance::User)
 }
 
@@ -963,6 +966,8 @@ fn is_by_user(events: &[stewpot_protocol::Event]) -> bool {
 /// waits for it.
 pub(crate) async fn go_on_alone(rt: &Arc<Runtime>, m: SessionMeta) {
     let client = crate::extras::system_client(&m.owner, DONE, vec![Scope::SendTurns]);
+    // It may have ended since it was looked up.
+    let Some(m) = rt.meta(&m.session_id).filter(|m| goes_on(rt, m)) else { return };
     if !is_by_user(&rt.events(&m.session_id).unwrap_or_default()) {
         return end(rt, &client, &m.session_id).await;
     }
@@ -977,9 +982,22 @@ fn by_itself(rt: &Arc<Runtime>, b: Back) {
     let_work(rt, &b.sub.session, b.below);
 }
 
-/// Close a subagent that does not go on, and before it all below it, which nobody would open again.
+/// Close a subagent that does not go on, and before it all below it, which nobody would open again. What the user had
+/// one of those do goes on.
 async fn end(rt: &Arc<Runtime>, client: &crate::ClientCtx, id: &SessionId) {
-    for id in crate::dispatch::with_subagents(&rt.all_meta(), id).into_iter().rev() {
+    let all = rt.all_meta();
+    let ids = crate::dispatch::with_subagents(&all, id);
+    let mut stay = std::collections::HashSet::new();
+    let mut theirs = vec![];
+    // From the top down, so one below another of them goes on with that one.
+    for id in ids.iter().skip(1) {
+        let Some(m) = all.iter().find(|m| m.session_id == *id).filter(|_| !stay.contains(id)) else { continue };
+        if goes_on(rt, m) && is_by_user(&rt.events(id).unwrap_or_default()) {
+            stay.extend(crate::dispatch::with_subagents(&all, id));
+            theirs.push(m.clone());
+        }
+    }
+    for id in ids.into_iter().rev().filter(|id| !stay.contains(id)) {
         // The user goes on with that one, here or in another process.
         if rt.live(&id).map_or_else(|| rt.store.log_is_held(&id).unwrap_or(true), |s| lock(&s.turn).is_some()) {
             continue;
@@ -987,6 +1005,9 @@ async fn end(rt: &Arc<Runtime>, client: &crate::ClientCtx, id: &SessionId) {
         if let Err(e) = crate::extras::call(rt, client, "session/close", json!({"session_id": id})).await {
             tracing::error!(session = %id, "could not close a subagent: {}", e.message);
         }
+    }
+    for m in theirs {
+        Box::pin(go_on_alone(rt, m)).await;
     }
 }
 
@@ -1317,5 +1338,25 @@ impl Tool for AgentTool {
         }
         let news = follow(&h.rt, &h.session, &work).await;
         Ok(told(&work, news))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What woke a subagent since the user had it do something belongs to that.
+    #[test]
+    fn what_the_user_had_it_do_stays_theirs() {
+        let of = |turns: &[(&str, &str)]| {
+            let e = |(n, (from, cause)): (usize, &(&str, &str))| {
+                let (from, cause) = (from.to_string(), (!cause.is_empty()).then(|| cause.to_string()));
+                serde_json::from_value(json!({"schema_version": 1, "seq": n + 1, "ts": "2026-01-01T00:00:00Z", "session_id": "s", "provenance": from, "cause": cause, "type": "turn.started", "text": "x"})).unwrap()
+            };
+            is_by_user(&turns.iter().enumerate().map(e).collect::<Vec<stewpot_protocol::Event>>())
+        };
+        assert!(of(&[("other_session", "session:a"), ("user", ""), ("system", "task:b"), ("system", "restart")]));
+        assert!(!of(&[("user", ""), ("other_session", "session:a"), ("system", "task:b")]));
+        assert!(!of(&[]));
     }
 }
