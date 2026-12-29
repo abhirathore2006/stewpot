@@ -7,6 +7,7 @@ computer. A project you trust can have one too.
 stewpot config show                  # every setting that counts here, where it comes from, and whether you can change it
 stewpot config check                 # looks for mistakes in the files that are in use
 stewpot config check new.toml        # looks at an administrator's file before you put it in place
+stewpot config features              # what can be turned on and off, whether it is on here, and who decided that
 stewpot config show --with new.toml  # what would count with it; nothing uses it
 ```
 

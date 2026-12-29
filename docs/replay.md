@@ -43,7 +43,8 @@ work on files, and little about work with servers.
 - **Requests:** all requests of the session in their order, with what was added while a turn ran. `--request` replaces
   the first. The later ones are sent as they are, even where they no longer fit the new answers.
 - **Rules:** the deny rules of now hold. Clients can add more with `deny`.
-- **Mode:** if you name none, calls that were allowed then are allowed now, and so is everything that is confined to the copy. If you
+- **Mode:** if you name none, calls that were allowed then are allowed now. When the session was in manual or dangerous mode, so is
+  everything that is confined to the copy. If you
   name one, its policy decides as it would for a new session. Dangerous mode is refused, and a session that was in it is replayed in
   manual mode.
 - **Nobody is asked.** A call that needs a person is refused and counted, unless a person allowed the same call in the record.

@@ -505,7 +505,8 @@ work as usual.
 | `/rewind` | Go back to before a change, with [files and conversation](docs/rewind.md) |
 | `/copies` | [Own copies](docs/copies.md) of the project: see what differs, bring it back, or delete one |
 | `/fork`, `/fork copy` | Go on in a new session that knows all until here; with `copy`, in an own copy of the project |
-| `/usage` | Tokens and cost, by model and purpose, and how full the context is |
+| `/usage`, `/context` | Tokens and cost, by model and purpose, and how full the context is; what fills it, part by part |
+| `/inbox` | Sessions of all projects that wait for you, failed or are done |
 | `/dictate`, `ctrl+t` | [Speak instead of typing](docs/dictation.md), with a program or server you name. The text goes into the box, and nothing is sent |
 | `/sessions`, `/output` | Switch sessions; see all output of the last step |
 

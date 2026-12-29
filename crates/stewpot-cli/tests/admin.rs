@@ -996,6 +996,13 @@ fn features_are_set_by_the_environment_and_told_at_the_start() {
     let show = c.cmd().env("STEWPOT_FLAGS", "lsp=off").args(["config", "show"]).output().unwrap();
     let show = String::from_utf8_lossy(&show.stdout).into_owned();
     assert!(show.lines().any(|l| l.contains("flags.lsp") && l.contains("false") && l.contains("environment")), "{show}");
+    let all = c.cmd().env("STEWPOT_FLAGS", "lsp=off").args(["config", "features"]).output().unwrap();
+    let all = String::from_utf8_lossy(&all.stdout).into_owned();
+    let line = |name: &str| all.lines().find(|l| l.split_whitespace().nth(1) == Some(name)).unwrap_or_else(|| panic!("{name}: {all}"));
+    for (name, on, who) in [("skills", "on ", "(administrator, locked)"), ("tools.search", "on ", "(user)"), ("memory", "off", "(user)"), ("lsp", "off", "(environment)"), ("timers", "on ", "(built-in)")] {
+        assert!(line(name).starts_with(on) && line(name).ends_with(who), "{}", line(name));
+    }
+    assert!(line("tools.search").contains("experimental") && line("timers").contains("beta"));
     let o = c.cmd().env("STEWPOT_FLAGS", "skils=off").args(["config", "show"]).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("there is no feature"));
 }

@@ -38,6 +38,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("copies", "Own copies of this project: look, bring back, delete"),
     ("fork", "Go on in a new session from here; /fork copy: in an own copy"),
     ("usage", "Tokens, cost, and how full the context is"),
+    ("context", "What fills the context: instructions, tools, messages, results"),
+    ("inbox", "Sessions of all projects that wait for you or have ended"),
     ("theme", "Choose light, dark, high contrast or a theme of your own"),
     ("vision", "Choose colors for color blindness"),
     ("sessions", "Switch to another session in this folder, or to a subagent"),
@@ -1634,17 +1636,13 @@ impl App {
             return None;
         }
         if self.writing.is_some() && self.asks.front().is_none_or(|a| a.why.is_none()) {
-            if self.asks.is_empty() && self.questions.is_empty() {
-                self.writing = None;
-            } else {
-                // The request ended while the user wrote why not. Those words answer no other one.
-                if self.writing == Some(false) {
-                    self.note("The request ended while you wrote, so your words were not sent. Press enter to answer the next one.");
-                }
-                self.writing = (!matches!(k, Key::Enter | Key::Esc)).then_some(true);
-                self.next(now);
-                return None;
+            // The request ended while the user wrote why not. Those words answer no other one, also none that comes later.
+            if self.writing == Some(false) {
+                self.note("The request ended while you wrote, so your words were not sent. Press enter to go on.");
             }
+            self.writing = (!matches!(k, Key::Enter | Key::Esc)).then_some(true);
+            self.next(now);
+            return None;
         }
         if let Some(a) = self.asks.front_mut() {
             if let Some(why) = &mut a.why {
