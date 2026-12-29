@@ -74,7 +74,7 @@ pub const OWN_EVENTS: &[&str] = &[
 ];
 
 /// Longest text taken from a hook, in characters: the limit Claude Code has.
-const MAX_TEXT: usize = 10_000;
+pub(crate) const MAX_TEXT: usize = 10_000;
 /// Most output read from a hook. It can hold a whole changed input.
 const MAX_OUTPUT: usize = 1024 * 1024;
 /// How long a program that a hook left running may keep the hook's output open.
@@ -109,6 +109,8 @@ pub struct HookExtra {
     pub seal: Option<std::sync::Arc<crate::plugins::Seal>>,
     /// The program of its plugin answers it (PLG-15).
     pub served: bool,
+    /// It is written for Cursor, whose events, input and answers are others.
+    pub cursor: Option<crate::cursor_hooks::CursorHook>,
 }
 
 /// The result of running one hook.
@@ -186,7 +188,7 @@ impl HookRun {
     }
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_string(),
@@ -334,12 +336,12 @@ fn time_limit(hook: &HookDef, event: &str) -> Duration {
 }
 
 /// What a hook's program printed and how it ended.
-struct Printed {
-    status: Option<i32>,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Printed {
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
     /// Both together, in the order they came.
-    both: String,
+    pub both: String,
 }
 
 /// What a hook without a name is called: its program, and nothing else of the command, which can hold a
@@ -358,6 +360,7 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How
     let mut run = match printed {
         Err(why) => HookRun::failed(why),
         Ok(p) if hook.extra.portable => portable_result(event, &p),
+        Ok(p) if hook.extra.cursor.is_some() => hook.extra.cursor.as_ref().map(|c| crate::cursor_hooks::result(c, &p)).unwrap_or_else(|| HookRun::failed("")),
         Ok(p) if SHARED_EVENTS.contains(&event) => shared_result(event, &p),
         Ok(p) => own_result(&p, &name),
     };
@@ -469,7 +472,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
     Ok(Printed { status: out.status, stdout: text(&stdout), stderr: text(&stderr), both: out.output })
 }
 
-fn ended(status: Option<i32>, stderr: &str) -> String {
+pub(crate) fn ended(status: Option<i32>, stderr: &str) -> String {
     let code = status.map_or("it was killed".to_string(), |c| format!("exit code {c}"));
     match stderr.trim() {
         "" => code,
@@ -674,6 +677,8 @@ pub(crate) struct Moment<'a> {
     pub call: Option<&'a Value>,
     /// The input for Agent Plugins hooks beyond their common fields, if they have this event.
     pub portable: Option<Value>,
+    /// What Cursor's hooks get besides.
+    pub around: crate::cursor_hooks::Around<'a>,
 }
 
 fn joined(mut base: Value, more: &Value) -> Value {
@@ -758,6 +763,11 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
                 let name = shared.name();
                 let base = json!({"hook_event_name": name, "session_id": root_of(rt, s), "cwd": s.env.workspace.display().to_string()});
                 (name, joined(base, more))
+            }
+            (_, Some(shared)) if h.event == shared.name() && h.extra.cursor.is_some() => {
+                let input = shared_input(rt, s, meta, shared.clone());
+                let Some(v) = h.extra.cursor.as_ref().and_then(|c| crate::cursor_hooks::input(c, h.matcher.as_deref(), &input, m.around)) else { continue };
+                (shared.name(), v)
             }
             (_, Some(shared)) if h.event == shared.name() => {
                 let name = shared.name();

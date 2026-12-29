@@ -508,7 +508,7 @@ pub async fn run_turn(
     let mut recent = Watch::default();
     // How often in a row, without a tool call in between, a hook had the agent go on.
     let mut continued = 0u32;
-    let mut held_back = false;
+    let mut held_back = 0u32;
     let mut max_tokens = DEFAULT_MAX_TOKENS;
     let mut too_long = 0;
     let mut checked = crate::checks::Turn::default();
@@ -826,7 +826,7 @@ async fn answered(
     final_text: &str,
     output_schema: &Option<Value>,
     schema_retries: &mut u32,
-    held_back: &mut bool,
+    held_back: &mut u32,
     continued: &mut u32,
     checked: &mut crate::checks::Turn,
 ) -> Option<(&'static str, Option<String>, Option<Value>)> {
@@ -853,7 +853,7 @@ async fn answered(
     }
     if stop_hooks(rt, s, tmeta, cancel, final_text, (*held_back, *continued)).await {
         *continued += 1;
-        *held_back = true;
+        *held_back += 1;
         return None;
     }
     // Last, so that they look at the files as they stay.
@@ -932,16 +932,17 @@ pub(crate) async fn prompt_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &Eve
     refused.map_or(Ok(said), Err)
 }
 
-/// Hooks for the end of the agent's work. True when one has it go on. `held_back` says that one did
+/// Hooks for the end of the agent's work. True when one has it go on. `held_back` says how often one did
 /// before in this turn, `continued` how often since the last tool call.
-async fn stop_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, text: &str, (held_back, continued): (bool, u32)) -> bool {
+async fn stop_hooks(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, cancel: &CancellationToken, text: &str, (times, continued): (u32, u32)) -> bool {
+    let held_back = times > 0;
     let sub = hooks::is_subagent(s);
     let (stop_hook_active, last_assistant_message) = (held_back, text.to_string());
     let shared = if sub { HookEvent::SubagentStop { stop_hook_active, last_assistant_message, agent_transcript_path: None } } else { HookEvent::Stop { stop_hook_active, last_assistant_message } };
     let subject = if sub { vec![hooks::agent_type(s)] } else { vec![] };
     let own = sub.then(|| OwnHookEvent::SubagentStop { agent: hooks::agent_type(s) });
     let portable = (!sub).then(|| json!({"continuation_active": held_back}));
-    let runs = hooks::fire(rt, s, meta, cancel, Moment { own, shared: Some(shared), subject, portable, ..Default::default() }).await;
+    let runs = hooks::fire(rt, s, meta, cancel, Moment { own, shared: Some(shared), subject, portable, around: crate::cursor_hooks::Around { said: None, again: times }, ..Default::default() }).await;
     if cancel.is_cancelled() || runs.iter().any(|r| r.stop.is_some()) {
         return false;
     }
@@ -1485,6 +1486,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
             subject: call.names.clone(),
             call: Some(&call.input),
             portable: Some(portable),
+            ..Default::default()
         };
         let mut wanted: Vec<(String, Value, bool)> = vec![];
         let mut runs = hooks::fire(rt, s, &meta, cancel, moment).await;
@@ -1821,6 +1823,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
         subject: call.names.clone(),
         call: Some(&call.input),
         portable: Some(result),
+        around: crate::cursor_hooks::Around { said: Some((&output, ok)), again: 0 },
     };
     for run in hooks::fire(rt, s, &meta, cancel, moment).await {
         if let Some(c) = run.add_context {

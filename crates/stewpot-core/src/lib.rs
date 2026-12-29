@@ -81,6 +81,7 @@ pub mod themes;
 pub mod tool;
 pub mod tools;
 pub mod user_config;
+pub mod cursor_hooks;
 pub mod webhooks;
 
 mod code;

@@ -288,10 +288,8 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
         "cursor" => {
             load_instructions(out, ws, ".cursorrules", &format!("{origin}:.cursorrules"));
             load_rules(out, ws, ".cursor/rules", &["md", "mdc"], &origin, Dialect::Cursor);
+            imported_hooks(out, ecosystem, ws, env, approvals);
             imported_servers(out, ecosystem, ws, env, approvals);
-            if ws.join(".cursor/hooks.json").exists() {
-                skipped(out, "hook", ".cursor/hooks.json", &origin, "Cursor's hooks have their own names and input, which Stewpot does not translate");
-            }
         }
         other => skipped(out, "import", other, &origin, "unknown ecosystem"),
     }
@@ -369,6 +367,7 @@ pub fn find_hooks(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundHook>, V
     let files: Vec<PathBuf> = match ecosystem {
         "claude" => vec![ws.join(".claude/settings.json"), ws.join(".claude/settings.local.json"), home.join(".claude/settings.json")],
         "codex" => [ws, home].iter().flat_map(|d| [d.join(".codex/hooks.json"), d.join(".codex/config.toml")]).collect(),
+        "cursor" => [ws, home].iter().map(|d| d.join(".cursor/hooks.json")).collect(),
         _ => vec![],
     };
     let mut values = vec![];
@@ -393,8 +392,13 @@ pub fn find_hooks(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundHook>, V
     }
     for (file, v) in &values {
         if let Some(hooks) = v.get("hooks") {
-            for def in parse_hooks(hooks, &mut not) {
-                let def = HookDef { extra: HookExtra { origin: format!("import:{ecosystem}"), pinned: files_run(&def, ws, home), ..def.extra.clone() }, ..def };
+            let cursor = ecosystem == "cursor";
+            // Cursor starts the user's own hooks in its folder there.
+            let cwd = file.parent().filter(|_| cursor && *file != ws.join(".cursor/hooks.json")).map(Path::to_path_buf);
+            let env: std::collections::BTreeMap<String, String> = if cursor { [("CURSOR_PROJECT_DIR".to_string(), ws.display().to_string())].into() } else { Default::default() };
+            for def in if cursor { crate::cursor_hooks::parse(v, &mut not) } else { parse_hooks(hooks, &mut not) } {
+                let pinned = files_run(&def, cwd.as_deref().unwrap_or(ws), ws, home);
+                let def = HookDef { extra: HookExtra { origin: format!("import:{ecosystem}"), pinned, cwd: cwd.clone(), env: env.clone(), ..def.extra.clone() }, ..def };
                 let id = hook_id(&def, ws, file);
                 // The script is what tells hooks apart in a log.
                 let script = def.extra.pinned.first().and_then(|(f, _)| f.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -408,18 +412,21 @@ pub fn find_hooks(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundHook>, V
 
 fn hook_id(h: &HookDef, ws: &Path, file: &Path) -> String {
     let x = &h.extra;
-    let all = json!([ws, file, h.event, h.matcher, h.command, h.args, h.timeout_ms, x.condition, x.background, x.block_on_failure, x.pinned]);
+    let mut all = json!([ws, file, h.event, h.matcher, h.command, h.args, h.timeout_ms, x.condition, x.background, x.block_on_failure, x.pinned]);
+    if let (Some(c), Some(all)) = (&x.cursor, all.as_array_mut()) {
+        all.push(json!([c.event, c.loop_limit]));
+    }
     sha256_hex(all.to_string().as_bytes())
 }
 
-/// The files in the project or the user's folder that a hook's command names, with their hashes.
-fn files_run(h: &HookDef, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
+/// The files in the project or the user's folder that a hook's command names, with their hashes. `at` is where it starts.
+fn files_run(h: &HookDef, at: &Path, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
     let mut words: Vec<String> = h.args.clone().unwrap_or_default();
     words.push(h.command.clone());
     if h.args.is_none() {
         words.extend(words_in(&h.command));
     }
-    files_of(words, ws, ws, home)
+    files_of(words, at, ws, home)
 }
 
 /// The words of a command line, as a shell takes it apart and as it looks.
@@ -435,7 +442,7 @@ fn files_of(words: Vec<String>, at: &Path, ws: &Path, home: &Path) -> Vec<(PathB
     let (project, user) = (ws.display().to_string(), home.display().to_string());
     let mut out: Vec<(PathBuf, String)> = vec![];
     for w in words {
-        let w = w.replace("${CLAUDE_PROJECT_DIR}", &project).replace("$CLAUDE_PROJECT_DIR", &project).replace("${HOME}", &user).replace("$HOME", &user);
+        let w = w.replace("${CLAUDE_PROJECT_DIR}", &project).replace("$CLAUDE_PROJECT_DIR", &project).replace("${CURSOR_PROJECT_DIR}", &project).replace("$CURSOR_PROJECT_DIR", &project).replace("${HOME}", &user).replace("$HOME", &user);
         let p = crate::paths::normalize(&match w.strip_prefix("~/") {
             Some(rest) => home.join(rest),
             None => at.join(&w),

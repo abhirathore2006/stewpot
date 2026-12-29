@@ -20,7 +20,7 @@ code and its tests on 27 December 2026.
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 27 | 2 | 4 | 0 |
 | [MCP](#mcp) | 21 | 0 | 3 | 9 |
-| [Other harnesses' files](#other-harnesses-files) | 8 | 1 | 3 | 0 |
+| [Other harnesses' files](#other-harnesses-files) | 9 | 1 | 2 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 24 | 1 | 2 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 1 | 0 | 5 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 3 | 0 | 1 | 2 |
-| **All 527** | **437** | **16** | **52** | **22** |
+| **All 527** | **438** | **16** | **51** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -372,7 +372,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
 | XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
 | XH-10 | Built | `import::claude_patterns`, `invariants::imported_config_cannot_add_allow_rules` |
-| XH-11 | Partial | Claude Code and Codex: `import::reads_the_shared_hook_format`. Cursor's hooks are only reported |
+| XH-11 | Built | Claude Code and Codex: `import::reads_the_shared_hook_format`. Cursor: `cli::hooks_of_cursor_are_translated`, `cursor_hooks::a_hook_gets_the_calls_it_is_for_in_cursors_words`, `cursor_hooks::answers_are_read_as_cursor_means_them`, `cursor_hooks::what_cannot_be_translated_is_reported` |
 | XH-12 | Built | `ecosystem::skills_respect_trust_imports_and_flags`, `import::imports_claude_files_read_only` |
 
 ## Models, context, memory and scratchpads

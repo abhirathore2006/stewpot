@@ -795,6 +795,39 @@ fn hooks_of_a_project_are_approved_by_hand() {
     assert!(!run().contains("blocked by the hook"));
 }
 
+/// XH-11: Cursor's hooks, in its own words: one refuses a command, one has the agent go on, twice at most.
+#[cfg(unix)]
+#[test]
+fn hooks_of_cursor_are_translated() {
+    let shell = |c: &str| json!({"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": c}}]});
+    let f = Fixture::new(json!({"steps": [shell("echo plums > secret.txt"), {"text": "one"}, {"text": "two"}, {"text": "three"}, {"text": "four"}]}));
+    let ws = f.ws();
+    std::fs::create_dir_all(ws.join(".cursor/hooks")).unwrap();
+    let guard = "cat > seen.json\nprintf '{\"permission\":\"deny\",\"agent_message\":\"no plums from %s\"}' \"$(basename \"$CURSOR_PROJECT_DIR\")\"\n";
+    std::fs::write(ws.join(".cursor/hooks/guard.sh"), guard).unwrap();
+    let hooks = json!({"version": 1, "hooks": {
+        "beforeShellExecution": [{"command": "sh .cursor/hooks/guard.sh", "matcher": "secret"}],
+        "beforeReadFile": [{"command": "cat"}],
+        "stop": [{"command": "cat >> stops.txt; echo '{\"followup_message\":\"and the pears?\"}'", "loop_limit": 2}]}});
+    std::fs::write(ws.join(".cursor/hooks.json"), hooks.to_string()).unwrap();
+    let text = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let list = text(&["hooks"]).1;
+    assert!(list.contains("beforeShellExecution secret") && list.contains("guard.sh") && list.contains("not usable: beforeReadFile"), "{list}");
+    assert!(text(&["trust"]).0 && text(&["hooks", "approve", "--all"]).0);
+    let out = text(&["run", "--approve-all", "--json", "--import", "cursor", "go"]).1;
+    assert!(out.contains(&format!("no plums from {}", ws.file_name().unwrap().to_string_lossy())) && !ws.join("secret.txt").exists(), "{out}");
+    let seen: Value = serde_json::from_str(&std::fs::read_to_string(ws.join("seen.json")).unwrap()).unwrap();
+    assert_eq!((&seen["hook_event_name"], &seen["command"]), (&json!("beforeShellExecution"), &json!("echo plums > secret.txt")));
+    assert!(out.contains("and the pears?"), "{out}");
+    assert_eq!(std::fs::read_to_string(ws.join("stops.txt")).unwrap().matches("loop_count").count(), 2, "{out}");
+    // Another script needs another approval.
+    std::fs::write(ws.join(".cursor/hooks/guard.sh"), format!("{guard}\n")).unwrap();
+    assert!(!text(&["run", "--approve-all", "--json", "--import", "cursor", "go"]).1.contains("no plums"));
+}
+
 /// XH-9: the same for the MCP servers a project has for Claude Code.
 #[cfg(unix)]
 #[test]

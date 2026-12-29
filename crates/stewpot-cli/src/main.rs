@@ -1378,7 +1378,7 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
     let approvals = Approvals::new(&cfg.data_dir);
     let mut all: Vec<(&str, FoundHook)> = vec![];
     let mut not = vec![];
-    for eco in ["claude", "codex"] {
+    for eco in ["claude", "codex", "cursor"] {
         let (found, skipped) = find_hooks(eco, &ws, &cfg.home);
         all.extend(found.into_iter().map(|h| (eco, h)));
         not.extend(skipped);
@@ -1401,12 +1401,12 @@ async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf
     }
     let approved = approvals.list();
     if all.is_empty() && not.is_empty() {
-        println!("no hooks of Claude Code or Codex found for {}", ws.display());
+        println!("no hooks of Claude Code, Codex or Cursor found for {}", ws.display());
     }
     let clean = one_line;
     for (eco, h) in &all {
         let state = if approved.contains(&h.id) { "approved" } else { "not approved" };
-        println!("{}  {} {}  ({state})", &h.id[..12], h.def.event, clean(h.def.matcher.as_deref().unwrap_or("*")));
+        println!("{}  {} {}  ({state})", &h.id[..12], h.def.extra.cursor.as_ref().map_or(&h.def.event, |c| &c.event), clean(h.def.matcher.as_deref().unwrap_or("*")));
         println!("    runs   {}", clean(&[vec![h.def.command.clone()], h.def.args.clone().unwrap_or_default()].concat().join(" ")));
         for (file, _) in &h.def.extra.pinned {
             println!("    file   {}", clean(&file.display().to_string()));

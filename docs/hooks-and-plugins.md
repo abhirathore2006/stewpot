@@ -6,6 +6,7 @@ Stewpot follows formats that other agents use, so that what you wrote for them w
 | --- | --- | --- |
 | Hooks of Claude Code | [Hooks reference](https://code.claude.com/docs/en/hooks.md) | 13 events, command hooks. See below. |
 | Hooks of Codex | [Hooks](https://learn.chatgpt.com/docs/hooks) and its [schemas](https://github.com/openai/codex/tree/main/codex-rs/hooks/schema/generated) | The same events. Tool names and inputs are Claude Code's. |
+| Hooks of Cursor | [Hooks](https://cursor.com/docs/agent/hooks) | 14 of its 21 events, command hooks. See [below](#hooks-of-cursor). |
 | Agent Plugins | [Specification](https://agent-plugins.org/specification) | Versions 1.0.0 and 1.1.0: skills, MCP servers and hooks. See [below](#plugins). |
 
 One rule holds for all of them: **a hook can refuse, have you asked, or add context. It can never allow.** The deny
@@ -16,17 +17,17 @@ same rule.
 
 ## Hooks
 
-### Use a project's Claude Code or Codex hooks
+### Use a project's Claude Code, Codex or Cursor hooks
 
 ```sh
 stewpot trust                      # once per project
 stewpot hooks                      # what is there, what it runs, and from which file
 stewpot hooks approve 651a4c54e7a8 # or --all
-stewpot run --import claude "…"    # or --import codex
+stewpot run --import claude "…"    # or --import codex, --import cursor
 ```
 
 Stewpot reads `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` and `[hooks]` in
-`.codex/config.toml`, in the project and in your home folder. None of them runs before you approve it. An approval is for
+`.codex/config.toml`, and `.cursor/hooks.json`, in the project and in your home folder. None of them runs before you approve it. An approval is for
 the hook as you saw it, with the content of the scripts it names in the project or your home folder: change either, and it
 stops. If a script changes during a session, the hook fails instead, which refuses the tool call. Files that a script
 loads itself are not checked, and neither are programs elsewhere on the computer.
@@ -60,7 +61,30 @@ timeout_ms = 5000
 **Not supported**, and reported when a file has them: all other events of Claude Code, such as `PostToolUseFailure` (failed
 calls go to `PostToolUse`, as in Codex), `StopFailure`, `PermissionDenied`, `Setup`, `PreModelSwitch`, `FileChanged` and
 `WorktreeCreate`; Codex's `PreModelRequest` and `PostModelRequest`; handlers of type `http`, `mcp_tool`, `prompt` and
-`agent`; and Cursor's hooks.
+`agent`.
+
+### Hooks of Cursor
+
+They keep Cursor's names, input and answers; Stewpot puts them on its own events:
+
+| Cursor's event | When | What a hook can do |
+| --- | --- | --- |
+| `sessionStart`, `sessionEnd` | As `SessionStart` and `SessionEnd` | At the start: `additional_context`. Not `env` |
+| `beforeSubmitPrompt` | As `UserPromptSubmit` | `continue: false` refuses it |
+| `preToolUse`, `beforeShellExecution`, `beforeMCPExecution` | As `PreToolUse` | `permission`: `deny` or `ask`. `preToolUse` also `updated_input` |
+| `postToolUse`, `postToolUseFailure` | As `PostToolUse`, for calls that worked or failed | `additional_context`. Not `updated_mcp_tool_output` |
+| `afterShellExecution`, `afterMCPExecution`, `afterFileEdit` | As `PostToolUse` | Watch |
+| `subagentStart` | As `SubagentStart` | `permission: deny` ends its turn |
+| `stop`, `subagentStop` | As `Stop`, when the work is done, not when it was stopped | `followup_message` has it go on, up to `loop_limit` times in a turn (5 when absent) |
+
+Tools are called `Shell`, `Read`, `Write`, `Grep`, `Task` and `MCP:<tool>`. The fields of `tool_input` are those of the table
+[below](#tool-names). These are missing in the input: Cursor's version, your email, and the address or command of an MCP server;
+use `mcp_server_name`. **A `preToolUse`, `beforeShellExecution` or `beforeMCPExecution` hook that fails refuses the call**, also without
+`failClosed`.
+
+Not supported, and reported: `beforeReadFile`, because a hook that looks for keys in a content it does not get would let everything
+pass, `preCompact`, `afterAgentResponse`, `afterAgentThought`, `workspaceOpen`, the two for Tab, hooks of type `prompt`, and the hooks
+of a company or a team.
 
 ### Tool names
 
