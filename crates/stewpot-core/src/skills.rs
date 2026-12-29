@@ -206,6 +206,18 @@ fn bytes_of(file: &Path) -> Result<Vec<u8>, String> {
     if bytes.len() > MAX_SKILL_BYTES { Err(too_long()) } else { Ok(bytes) }
 }
 
+/// What Codex keeps beside a skill: how it shows it, and whether the model may choose it by itself.
+const CODEX: &str = "agents/openai.yaml";
+
+/// Whether the file for Codex lets the model use the skill. None: there is no such file.
+fn for_codex(dir: &Path) -> Option<bool> {
+    let file = dir.join(CODEX);
+    let small = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_SKILL_BYTES as u64);
+    let text = std::fs::read_to_string(file).ok().filter(|_| small)?;
+    let no = |l: &str| l.split('#').next().unwrap_or_default().trim().strip_prefix("allow_implicit_invocation:").is_some_and(|v| v.trim() == "false");
+    Some(!text.lines().any(no))
+}
+
 /// Read and parse one SKILL.md.
 pub fn read_skill(file: &Path, origin: &str) -> Result<Skill, String> {
     let bytes = bytes_of(file)?;
@@ -226,7 +238,8 @@ pub fn read_skill(file: &Path, origin: &str) -> Result<Skill, String> {
         .collect();
     let extra: BTreeMap<String, String> =
         fm.fields.iter().filter(|(k, _)| k != "name" && k != "description").map(|(k, v)| (k.clone(), v.clone())).collect();
-    let user_only = extra.get("disable-model-invocation").is_some_and(|v| v.trim() == "true");
+    let codex = file.parent().and_then(for_codex);
+    let user_only = extra.get("disable-model-invocation").is_some_and(|v| v.trim() == "true") || codex == Some(false);
     let dir = file.parent().map(|p| p.display().to_string());
     Ok(Skill {
         info: SkillInfo {
@@ -235,7 +248,7 @@ pub fn read_skill(file: &Path, origin: &str) -> Result<Skill, String> {
             origin: origin.to_string(),
             hash,
             path: dir,
-            extra_fields: extra.keys().cloned().collect(),
+            extra_fields: extra.keys().cloned().chain(codex.map(|_| CODEX.to_string())).collect(),
         },
         file: file.to_path_buf(),
         extra,
@@ -307,7 +320,7 @@ pub fn discover(
                 note.push_str(&format!("; extra fields: {}", skill.info.extra_fields.join(", ")));
             }
             if skill.user_only {
-                note.push_str("; disable-model-invocation: not offered to the model");
+                note.push_str("; it says that the model may not choose it: not offered");
             }
             items.push(item("skill", &name, origin, Some(note)));
             out.push(skill);
@@ -720,6 +733,13 @@ mod tests {
         assert!(skills[1].user_only);
         assert!(items[0].note.as_ref().unwrap().contains("x-custom"));
         assert_eq!(skipped.len(), 2, "{skipped:?}");
+        // The same said for Codex.
+        std::fs::create_dir_all(t.path().join("a/one/agents")).unwrap();
+        std::fs::write(t.path().join("a/one/agents/openai.yaml"), "interface:\n  display_name: One\n").unwrap();
+        let one = |t: &Path| read_skill(&t.join("a/one/SKILL.md"), "project").unwrap();
+        assert!(!one(t.path()).user_only && one(t.path()).info.extra_fields.contains(&"agents/openai.yaml".to_string()));
+        std::fs::write(t.path().join("a/one/agents/openai.yaml"), "policy:\n  allow_implicit_invocation: false # by hand\n").unwrap();
+        assert!(one(t.path()).user_only);
         let local = LocalSkills::new(skills);
         assert!(local.load_skill("two").is_err(), "user-only skills are not loadable by the model");
         let (_, body) = local.load_skill("one").unwrap();

@@ -5,6 +5,7 @@
 //! go on: their rules are read with the new name.
 
 use stewpot_policy::glob_match;
+use toml_edit::{value, DocumentMut, Item, Key, Value};
 
 use crate::config::ConfigFile;
 use crate::hooks::shared_match;
@@ -31,13 +32,13 @@ pub(crate) fn settings(text: &str) -> Result<(), String> {
     // What is not TOML is reported by whoever reads it for good.
     let Ok(file) = toml::from_str::<toml::Table>(text) else { return Ok(()) };
     if let Some((old, new)) = file.keys().find_map(|k| Some((k, setting(k)?))) {
-        return Err(format!("[{old}] is now called [{new}]; change the name in this file"));
+        return Err(format!("[{old}] is now called [{new}]; change the name in this file, or run `stewpot config migrate`"));
     }
     let admin = file.get("admin").and_then(toml::Value::as_table);
     for list in ["locked", "limited"] {
         let keys = admin.and_then(|a| a.get(list)).and_then(toml::Value::as_array);
         if let Some((old, new)) = keys.into_iter().flatten().filter_map(toml::Value::as_str).find_map(|k| Some((k, setting(k)?))) {
-            return Err(format!("[admin] {list} names {old:?}, which is now called {new:?}; change the name in this file"));
+            return Err(format!("[admin] {list} names {old:?}, which is now called {new:?}; change the name in this file, or run `stewpot config migrate`"));
         }
     }
     Ok(())
@@ -52,7 +53,7 @@ fn stale(fits: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
 pub(crate) fn tools(cfg: &ConfigFile) -> Result<(), String> {
     use stewpot_protocol::MatcherSpec;
     let glob = |place: &str, p: &str| match stale(|t| glob_match(p, t)) {
-        Some((old, new)) => Err(format!("{place}: the tool {old} is now called {new}, and {p:?} does not fit it; change the name in this file")),
+        Some((old, new)) => Err(format!("{place}: the tool {old} is now called {new}, and {p:?} does not fit it; change the name in this file, or run `stewpot config migrate`")),
         None => Ok(()),
     };
     for (place, rules) in [("[[deny]]", &cfg.deny), ("[[allow]]", &cfg.allow)] {
@@ -68,10 +69,67 @@ pub(crate) fn tools(cfg: &ConfigFile) -> Result<(), String> {
         glob("[[hooks]]", m)?;
         // Hooks with shared names compare in another way, and also with the name as models see it.
         if let Some((old, new)) = stale(|t| shared_match(Some(m), &[t.to_string(), t.replace('.', "__")])) {
-            return Err(format!("[[hooks]]: the tool {old} is now called {new}, and {m:?} does not fit it; change the name in this file"));
+            return Err(format!("[[hooks]]: the tool {old} is now called {new}, and {m:?} does not fit it; change the name in this file, or run `stewpot config migrate`"));
         }
     }
     Ok(())
+}
+
+/// A config file with the new names in place of old ones, and what was changed. Comments and order stay.
+pub(crate) fn migrate(text: &str) -> Result<(String, Vec<String>), String> {
+    // The error of the parser would show the line, which can hold a password.
+    let mut doc: DocumentMut = text.parse().map_err(|_| "it is not TOML")?;
+    let mut did = vec![];
+    for (old, new) in SETTINGS {
+        let Some((key, item)) = doc.remove_entry(old) else { continue };
+        if doc.contains_key(new) {
+            return Err(format!("it has both [{old}] and [{new}], which are the same now; put them together by hand"));
+        }
+        let key = Key::new(new).with_leaf_decor(key.leaf_decor().clone()).with_dotted_decor(key.dotted_decor().clone());
+        doc.insert_formatted(&key, item);
+        did.push(format!("[{old}] is now [{new}]"));
+    }
+    let mut change = |v: Option<&mut Value>, new: &dyn Fn(&str) -> Option<String>| {
+        let texts: Vec<&mut Value> = match v {
+            Some(Value::Array(a)) => a.iter_mut().collect(),
+            Some(v) => vec![v],
+            None => vec![],
+        };
+        for v in texts {
+            let Some((old, new)) = v.as_str().and_then(|o| Some((o.to_string(), new(o)?))).filter(|(o, n)| o != n) else { continue };
+            did.push(format!("{old:?} is now {new:?}"));
+            let decor = v.decor().clone();
+            *v = Value::from(new);
+            *v.decor_mut() = decor;
+        }
+    };
+    if let Some(admin) = doc.get_mut("admin").and_then(Item::as_table_like_mut) {
+        for list in ["locked", "limited"] {
+            change(admin.get_mut(list).and_then(Item::as_value_mut), &setting);
+        }
+    }
+    let new_tool = |t: &str| Some(tool(t));
+    // Names between other things, such as `core__board|core__edit`.
+    let new_matcher = |m: &str| {
+        let forms = |t: &str| [t.to_string(), t.replace('.', "__"), t.replace('.', "\\.")];
+        Some(TOOLS.iter().fold(m.to_string(), |m, (old, new)| forms(old).iter().zip(forms(new)).fold(m, |m, (o, n)| m.replace(o.as_str(), &n))))
+    };
+    for (list, field) in [("deny", "tool"), ("allow", "tool"), ("hooks", "matcher")] {
+        for t in doc.get_mut(list).and_then(Item::as_array_of_tables_mut).into_iter().flat_map(|a| a.iter_mut()) {
+            change(t.get_mut(field).and_then(Item::as_value_mut), if field == "tool" { &new_tool } else { &new_matcher });
+        }
+    }
+    let rules = doc.get_mut("guardrails").and_then(Item::as_table_like_mut).and_then(|g| g.get_mut("rule")).and_then(Item::as_array_of_tables_mut);
+    for t in rules.into_iter().flat_map(|a| a.iter_mut()) {
+        change(t.get_mut("tools").and_then(Item::as_value_mut), &new_tool);
+    }
+    for (_, a) in doc.get_mut("agents").and_then(Item::as_table_like_mut).into_iter().flat_map(|t| t.iter_mut()) {
+        change(a.as_table_like_mut().and_then(|a| a.get_mut("tools")).and_then(Item::as_value_mut), &new_tool);
+    }
+    if !did.is_empty() && doc.contains_key("version") {
+        doc["version"] = value(i64::from(crate::config::CONFIG_VERSION));
+    }
+    Ok((doc.to_string(), did))
 }
 
 /// What a stored rule or list says, with the new name of a tool.
@@ -124,6 +182,20 @@ mod tests {
         for fine in ["[[deny]]\nid = \"a\"\nmatch = \"tool\"\ntool = \"core.*\"", "[[deny]]\nid = \"a\"\nmatch = \"tool\"\ntool = \"*\"", "[[hooks]]\nevent = \"PreToolUse\"\nmatcher = \"core.*\"\ncommand = \"true\"", "[admin]\nlocked = [\"notifications\"]"] {
             parse_config(fine, "here").unwrap();
         }
+    }
+
+    /// STB-9: a file of an earlier version is brought up to date, and nothing else in it changes.
+    #[test]
+    fn a_config_file_is_migrated_with_its_comments() {
+        let old = "# mine\nversion = 1 \nmodel = \"a/b\" # fast\n\n# told\n[notices]\nweb = true # yes\n\n[admin]\nlocked = [\"mode\", \"notices.kinds\"]\n\n[[deny]]\nid = \"a\" # first\nmatch = \"tool\"\ntool = \"outside.*\" # all\n\n[[hooks]]\nevent = \"PreToolUse\"\nmatcher = \"core__board|core__edit\"\ncommand = \"true\"\n\n[agents.a]\ndescription = \"a\"\ntools = [\"core.read\", \"core.board\"]\n\n[[guardrails.rule]]\nname = \"a\"\nat = [\"call\"]\ntools = [\"core.board\"]\nwords = [\"x\"]\nthen = \"refuse\"\n";
+        assert!(parse_config(old, "t").unwrap_err().contains("stewpot config migrate"));
+        let (new, did) = super::migrate(old).unwrap();
+        let wanted = old.replace("version = 1 ", "version = 2 ").replace("[notices]", "[notifications]").replace("notices.kinds", "notifications.kinds").replace("outside.*", "external.*").replace("core__board", "core__shared_tasks").replace("core.board", "core.shared_tasks");
+        assert_eq!((new.replace("version = 2\n", "version = 2 \n"), did.len()), (wanted, 6), "{did:?}");
+        parse_config(&new, "t").unwrap();
+        assert_eq!(super::migrate(&new).unwrap(), (new.clone(), vec![]));
+        assert!(super::migrate("[notices]\nweb = true\n[notifications]\nweb = false").unwrap_err().contains("by hand"));
+        assert!(!super::migrate("password = \"hunter2").unwrap_err().contains("hunter2"));
     }
 
     #[test]

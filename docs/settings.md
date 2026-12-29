@@ -19,7 +19,9 @@ A mistake in it stops new sessions, with the line it is on: without the file, yo
 
 The same goes for settings and tools that had another name in earlier versions: `[notices]` is `[notifications]`, `[outside_agents]` is
 `[external_agents]`, and the tool `core.board` is `core.shared_tasks`. A file with an old name, also one that locks it, is refused with a
-message that says the new one. What Stewpot stored by itself, such as sessions, is read with the names it had.
+message that says the new one. `stewpot config migrate` writes the new names, and `--dry-run` only shows them; it keeps comments and
+order, and the earlier file as `config.toml.before`. An administrator names the file: `stewpot config migrate /etc/stewpot/config.toml`. A file may
+say `version = 2`, the current one; Stewpot refuses one with a higher number instead of passing over what it does not know. What Stewpot stored by itself, such as sessions, is read with the names it had.
 
 Keys are never in it. It names them where that is needed, and they are kept in the `auth` folder, which no tool can read:
 

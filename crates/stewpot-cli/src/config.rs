@@ -43,6 +43,15 @@ pub enum ConfigCmd {
         #[arg(long = "as", value_enum, default_value = "administrator", requires = "file")]
         whose: Whose,
     },
+    /// Bring a file of an earlier version up to date: old names of settings and tools become the new ones. Comments stay,
+    /// and the earlier file is kept beside it, as `config.toml.before`.
+    Migrate {
+        /// The file (default: your own settings).
+        file: Option<PathBuf>,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn read(file: &Path) -> Result<String> {
@@ -123,6 +132,20 @@ pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
                 }
             }
             println!("\nYour settings: {}. An option, a variable or a client can choose otherwise for one session, except what is locked.", clean(&mine.display().to_string()));
+            Ok(ExitCode::SUCCESS)
+        }
+        ConfigCmd::Migrate { file, dry_run } => {
+            let f = file.unwrap_or_else(|| mine.clone());
+            let at = clean(&f.display().to_string());
+            let did = stewpot_core::user_config::migrate(&cfg.data_dir, &f, dry_run).with_context(|| at.clone())?;
+            for d in &did {
+                println!("{}", clean(d));
+            }
+            match (did.is_empty(), dry_run) {
+                (true, _) => println!("{at} is up to date."),
+                (_, true) => println!("Nothing was written."),
+                _ => println!("{at} is up to date now. The earlier one is beside it, with the ending .before."),
+            }
             Ok(ExitCode::SUCCESS)
         }
         ConfigCmd::Check { file: Some(f), whose } => {

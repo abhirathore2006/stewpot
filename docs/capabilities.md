@@ -20,7 +20,7 @@ code and its tests on 27 December 2026.
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 27 | 2 | 4 | 0 |
 | [MCP](#mcp) | 21 | 0 | 3 | 9 |
-| [Other harnesses' files](#other-harnesses-files) | 9 | 1 | 2 | 0 |
+| [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 24 | 1 | 2 | 1 |
@@ -42,7 +42,7 @@ code and its tests on 27 December 2026.
 | [Language servers](#language-servers) | 9 | 0 | 0 | 0 |
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
-| [Stability](#stability) | 9 | 0 | 3 | 0 |
+| [Stability](#stability) | 10 | 0 | 2 | 0 |
 | [Feature flags and releases](#feature-flags-and-releases) | 5 | 2 | 5 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 1 | 0 | 5 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 3 | 0 | 1 | 2 |
-| **All 527** | **438** | **16** | **51** | **22** |
+| **All 527** | **440** | **16** | **49** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -367,7 +367,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-3 | Built | `skills::discovery_precedence_dedupe_and_extras`, `ecosystem::skills_respect_trust_imports_and_flags` |
 | XH-4 | Built | `skills::discovery_precedence_dedupe_and_extras` |
 | XH-5 | Built, not tested |  |
-| XH-6 | Partial | For skills: `skills::discovery_precedence_dedupe_and_extras`. Not for rules files |
+| XH-6 | Built | `skills::discovery_precedence_dedupe_and_extras`, `import::rules_files_keep_fields_that_stewpot_does_not_use` |
 | XH-7 | Built | `aside::rules_for_some_files_are_given_when_the_agent_comes_to_one`, `path_rules::each_harness_reads_patterns_in_its_own_way` |
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
 | XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
@@ -781,7 +781,7 @@ What each asks for: [requirements.md](requirements.md#stability-and-resilience).
 | STB-6 | Built | `engine::an_interrupt_ends_a_running_command`, `live-output::an_interrupt_gives_what_was_kept_back`. Before this list was written, programs a command had started went on |
 | STB-7 | Built | `engine::second_writer_is_refused`, `rewind::two_sessions_do_not_overwrite_each_other`, `external-agents::what_it_wrote_twice_is_no_change_by_somebody_else`, `shared::marks_and_locks_end_with_their_holder`. What a command writes without naming it is noticed afterwards. Between processes only with the same data folder |
 | STB-8 | Built | The session goes on: `engine::mcp_sharing_flag_controls_instances`, `provider::what_may_pass_is_tried_again_and_then_the_next_one_answers`. One that dies later: `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`, `broker::a_server_that_cannot_be_started_again_is_told_and_so_is_its_return` |
-| STB-9 | Partial | `config::unknown_keys_are_errors`. The version is checked, but there are no migrations |
+| STB-9 | Built | `config::unknown_keys_are_errors`, `renamed::a_config_file_is_migrated_with_its_comments`, `admin::an_old_file_is_brought_up_to_date_by_a_command` |
 | STB-10 | Built | `eventlog::logs_from_older_builds_still_open`, `events::events_with_the_old_names_are_read`, `store::a_record_with_an_old_name_is_read_until_the_new_one_is_there`, `untrusted::an_older_session_keeps_its_rules_and_its_external_agent` |
 | STB-11 | Built | `engine::an_interrupt_ends_a_running_command`, `longrun::old_scratchpads_go_when_stewpot_starts`. Copies of projects: `copies::after_a_crash`. Programs of a Stewpot that was killed: `left-over::only_programs_of_a_stewpot_that_is_gone_are_ended`, `cli::a_command_of_a_killed_stewpot_ends_with_the_next_start` |
 | STB-12 | Partial | `schema::document_has_every_method_and_event` and all others run on Linux and macOS. On Windows a failure is only reported |

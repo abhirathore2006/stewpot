@@ -23,7 +23,7 @@ use crate::admin::Admin;
 use crate::tool::{expand_host_scope, expand_path_scope, PlanEnv};
 
 /// Current config schema version (STB-9).
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 
 /// Largest instruction file loaded (CTX-6).
 pub const MAX_INSTRUCTIONS: usize = 64 * 1024;

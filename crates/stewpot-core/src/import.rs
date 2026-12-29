@@ -72,8 +72,15 @@ fn load_rules(out: &mut LoadedConfig, ws: &Path, dir: &str, exts: &[&str], origi
         };
         read += text.len();
         let header = crate::skills::parse_frontmatter(&text).map(|p| p.0);
+        let unused = path_rules::unused(header.as_ref(), dialect);
         match path_rules::when(header.as_ref(), dialect, &mut work) {
-            When::Always => add_instructions(out, [f, real], text, &origin),
+            When::Always => {
+                let had = out.items.len();
+                add_instructions(out, [f, real], text, &origin);
+                if let (Some(more), Some(i)) = (unused, out.items.get_mut(had)) {
+                    i.note = Some(i.note.take().map_or_else(|| more.clone(), |n| format!("{n}; {more}")));
+                }
+            }
             When::Named => skipped(out, "instructions", &name, &origin, "it names no files and is to be used only when somebody asks for it"),
             When::For(written, patterns) => {
                 let written: String = written.chars().take(200).collect();
@@ -82,7 +89,7 @@ fn load_rules(out: &mut LoadedConfig, ws: &Path, dir: &str, exts: &[&str], origi
                     skipped(out, "instructions", &name, &origin, &format!("{why}: {written}"));
                     continue;
                 }
-                let note = format!("given when the agent comes to files like {written}");
+                let note = format!("given when the agent comes to files like {written}") + &unused.map(|u| format!("; {u}")).unwrap_or_default();
                 out.items.push(ConfigItem { kind: "instructions".into(), name: name.clone(), origin, note: Some(note) });
                 out.path_rules.push(PathRule::new(name, patterns));
             }
@@ -731,6 +738,22 @@ mod tests {
             assert!(e.contains(why), "{bad}: {e}");
         }
         assert_eq!(of(json!({"type": "stdio", "command": "a", "timeout": 5})).unwrap().command.as_deref(), Some("a"));
+    }
+
+    /// XH-6: fields that only another harness knows stay in the text, and are named.
+    #[test]
+    fn rules_files_keep_fields_that_stewpot_does_not_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = &crate::paths::normalize(dir.path());
+        std::fs::create_dir_all(ws.join(".claude/rules")).unwrap();
+        std::fs::write(ws.join(".claude/rules/a.md"), "---\nowner: orchard\nmodel: x\n---\nalways").unwrap();
+        std::fs::write(ws.join(".claude/rules/b.md"), "---\npaths: \"*.ts\"\nowner: orchard\n---\nsome").unwrap();
+        std::fs::write(ws.join(".claude/rules/c.md"), "---\npaths: \"*.ts\"\n---\nnone").unwrap();
+        let mut out = LoadedConfig::default();
+        load_rules(&mut out, ws, ".claude/rules", &["md"], "import:claude", Dialect::Claude);
+        let notes: Vec<_> = out.items.iter().map(|i| i.note.clone().unwrap_or_default()).collect();
+        assert_eq!(notes, ["extra fields: owner, model", "given when the agent comes to files like *.ts; extra fields: owner", "given when the agent comes to files like *.ts"]);
+        assert!(out.instructions[0].1.contains("owner: orchard"));
     }
 
     #[test]

@@ -81,6 +81,11 @@ fn rewrite<E: From<io::Error>>(data_dir: &Path, path: &Path, look: impl Fn() -> 
     let new = doc.to_string();
     parse_config(&new, "config.toml").map_err(bad)?;
     good(&text, &new)?;
+    replace(path, &new, look)
+}
+
+/// Put a file in the place of another one. `look` has the last word.
+fn replace<E: From<io::Error>>(path: &Path, new: &str, look: impl Fn() -> Result<(), E>) -> Result<(), E> {
     let part = path.with_file_name(format!(".config.toml.{}", uuid::Uuid::now_v7().simple()));
     let write = || -> Result<(), E> {
         let mut o = std::fs::OpenOptions::new();
@@ -101,6 +106,23 @@ fn rewrite<E: From<io::Error>>(data_dir: &Path, path: &Path, look: impl Fn() -> 
         Ok(std::fs::rename(&part, path)?)
     };
     write().inspect_err(|_| _ = std::fs::remove_file(&part))
+}
+
+/// Bring a config file of an earlier version up to date (STB-9): what was changed. With `only_look` nothing is written.
+/// The earlier file is kept beside it.
+pub fn migrate(data_dir: &Path, path: &Path, only_look: bool) -> io::Result<Vec<String>> {
+    let path = path.canonicalize()?;
+    let _alone = crate::store::wait_lock(&FileStore::new(data_dir.join("auth")), "config")?;
+    let text = std::fs::read_to_string(&path)?;
+    let (new, did) = crate::renamed::migrate(&text).map_err(bad)?;
+    parse_config(&new, &path.display().to_string()).map_err(bad)?;
+    if did.is_empty() || only_look {
+        return Ok(did);
+    }
+    let kept = path.with_extension("toml.before");
+    replace(&kept, &text, || Ok::<(), io::Error>(()))?;
+    replace(&path, &new, || if std::fs::read_to_string(&path)? == text { Ok(()) } else { Err(bad("the file was changed in the meantime")) })?;
+    Ok(did)
 }
 
 /// The table `name`, made at the end when it is not there.

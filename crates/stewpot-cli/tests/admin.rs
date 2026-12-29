@@ -271,6 +271,28 @@ fn older_settings_are_taken_over_and_comments_stay() {
 }
 
 #[test]
+fn an_old_file_is_brought_up_to_date_by_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("config.toml");
+    let old = "# mine\n[notices]\nweb = true\n";
+    std::fs::write(&file, old).unwrap();
+    let go = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_stewpot")).arg("--data-dir").arg(&data).arg("config").args(args).current_dir(dir.path()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = go(&["check"]);
+    assert!(!ok && said.contains("config migrate"), "{said}");
+    assert!(go(&["migrate", "--dry-run"]).1.contains("[notices] is now [notifications]"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+    assert!(go(&["migrate"]).0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n[notifications]\nweb = true\n");
+    assert_eq!(std::fs::read_to_string(data.join("config.toml.before")).unwrap(), old);
+    assert!(go(&["check"]).0 && go(&["migrate"]).1.contains("up to date"));
+}
+
+#[test]
 fn a_mistake_in_the_users_file_is_no_missing_file() {
     let c = Computer::new("");
     c.user("[[deny]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"core.shell\"\n");

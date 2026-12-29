@@ -71,6 +71,16 @@ pub fn when(header: Option<&Frontmatter>, dialect: Dialect, work: &mut usize) ->
     When::For(all.join(", "), out)
 }
 
+/// Fields of a rules file that mean nothing to Stewpot. The model gets them as they are, with the rest of the file (XH-6).
+pub fn unused(header: Option<&Frontmatter>, dialect: Dialect) -> Option<String> {
+    let used: &[&str] = match dialect {
+        Dialect::Claude => &["paths"],
+        Dialect::Cursor => &["description", "globs", "alwaysApply"],
+    };
+    let names: Vec<&str> = header?.fields.iter().map(|(k, _)| k.as_str()).filter(|k| !used.contains(k)).collect();
+    (!names.is_empty()).then(|| format!("extra fields: {}", names.join(", ").chars().take(200).collect::<String>()))
+}
+
 /// A YAML list, or patterns with commas between them.
 fn list(raw: &str) -> Vec<String> {
     let clean = |v: &str| Some(unquote(v)).filter(|v| !v.is_empty());
