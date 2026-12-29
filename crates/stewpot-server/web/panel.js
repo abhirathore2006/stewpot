@@ -510,19 +510,21 @@ async function fork(info) {
 }
 async function limitsAndRules(id) {
   const now = await call('config/get', { session_id: id }), b = now.budgets, lines = (rules) => rules.map(Logic.ruleText).join('\n');
-  const number = (label, name, step) => el('label', null, label, el('input', { type: 'number', name, min: step, step, value: b[name] ?? '' }));
+  const number = (label, name, step) => el('label', null, label, el('input', { type: 'number', name, min: step === 'any' ? '0.0001' : step, step, value: b[name] ?? '' }));
   const rules = (label, name) => el('label', null, label, el('textarea', { name, rows: 3, spellcheck: false, value: lines(now[name]) }));
   return ask({
     title: 'Limits and rules of this session', action: 'Save', wide: true,
     fields: [
-      number('Most US dollars', 'max_cost_usd', '0.01'), number('Most tokens', 'max_tokens', '1'), number('Most turns', 'max_turns', '1'), number('Most steps in a turn', 'max_steps_per_turn', '1'),
+      number('Most US dollars', 'max_cost_usd', 'any'), number('Most tokens', 'max_tokens', '1'), number('Most turns', 'max_turns', '1'), number('Most steps in a turn', 'max_steps_per_turn', '1'),
       rules('Never', 'deny'), rules('Without asking', 'allow'),
       el('p', { class: 'small quiet' }, 'One rule in each line, such as read:workspace/*.env, command:git push or host:example.com. They come on top of the rules in your settings. MCP servers that run already keep to the old rules until the session is opened again.'),
     ],
     work: async (f) => {
-      const budgets = { ...b }, deny = Logic.rulesOf(f.deny, now.deny, now.allow);
-      for (const k of ['max_cost_usd', 'max_tokens', 'max_turns', 'max_steps_per_turn']) budgets[k] = numberOr(f[k]);
-      await call('session/set_limits', { session_id: id, budgets, deny, allow: Logic.rulesOf(f.allow, now.allow, deny) });
+      const budgets = { ...b }, deny = Logic.rulesOf(f.deny, now.deny, now.allow), allow = Logic.rulesOf(f.allow, now.allow, deny);
+      const names = ['max_cost_usd', 'max_tokens', 'max_turns', 'max_steps_per_turn'], other = (a, was) => JSON.stringify(a) !== JSON.stringify(was);
+      for (const k of names) budgets[k] = numberOr(f[k]);
+      // Only what was changed here, as somebody else can have changed the rest meanwhile.
+      await call('session/set_limits', { session_id: id, budgets: names.some((k) => budgets[k] !== (b[k] ?? undefined)) ? budgets : undefined, deny: other(deny, now.deny) ? deny : undefined, allow: other(allow, now.allow) ? allow : undefined });
       toast('Saved. It counts from the next step on.');
     },
   });

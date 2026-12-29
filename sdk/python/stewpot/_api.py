@@ -1414,11 +1414,11 @@ class SessionsBase:
         allow: Optional[List[RuleSpec]] = None,
         budgets: Optional[Budgets] = None,
         deny: Optional[List[RuleSpec]] = None,
-    ) -> ConfigGetResult:
+    ) -> SessionInfo:
         """Give a session other budgets, deny rules or allow rules while it goes on.
         `session/set_limits`, needs the `send_turns` scope.
         """
-        return cast(ConfigGetResult, await self._client.request("session/set_limits", {"session_id": session_id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
+        return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": session_id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
 
     async def set_model(self, *, session_id: SessionId, model: str) -> SessionInfo:
         """Use another model from the next request on.
@@ -1846,11 +1846,11 @@ class SessionApi:
         allow: Optional[List[RuleSpec]] = None,
         budgets: Optional[Budgets] = None,
         deny: Optional[List[RuleSpec]] = None,
-    ) -> ConfigGetResult:
+    ) -> SessionInfo:
         """Give a session other budgets, deny rules or allow rules while it goes on.
         `session/set_limits`, needs the `send_turns` scope.
         """
-        return cast(ConfigGetResult, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
+        return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
 
     async def trace(self) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.

@@ -1518,7 +1518,7 @@ Returns `SessionRewindResult`: `files`, `session`, `changes`, `left_out`, `undo`
 - `budgets`, `Budgets`, may be left out: Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or lifting one needs the change_mode scope.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules of the session. They count from the next call on, also for its subagents. Taking one away needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP servers, keep the sandbox they started with until the session is opened again.
 
-Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `allow`, `deny`, `mode`, `model`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
 **`client.sessions.set_model`, `session.set_model`**: Use another model from the next request on. Needs `send_turns`.
 

@@ -46,14 +46,14 @@ code and its tests on 27 December 2026.
 | [Feature flags and releases](#feature-flags-and-releases) | 5 | 2 | 5 | 1 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
-| [Always-on agents (cloud)](#always-on-agents-cloud) | 4 | 0 | 3 | 0 |
+| [Always-on agents (cloud)](#always-on-agents-cloud) | 5 | 0 | 2 | 0 |
 | [Orchestration (cloud)](#orchestration-cloud) | 3 | 0 | 3 | 0 |
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 6 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 527** | **431** | **16** | **58** | **22** |
+| **All 527** | **432** | **16** | **57** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -842,7 +842,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#always-on-agen
 | CLD-13 | Partial | `longrun::a_paused_agent_keeps_its_messages_and_works_again_when_resumed`. No credentials of its own, and most settings are fixed once it exists |
 | CLD-10 | Built | `longrun::schedule_crud_and_run_now`, `tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`, `remote::schedules_and_requests_of_the_other_computer` |
 | CLD-11 | Built | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::what_was_saved_is_worked_on_once_after_a_crash` |
-| CLD-9 | Partial | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. Requests of subagents and scripts do not survive a restart |
+| CLD-9 | Built | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::a_subagent_that_waits_for_the_user_goes_on_after_a_restart`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. A request of a script ends with the script, which cannot go on in the middle |
 | CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notifications_go_where_the_user_says_and_nowhere_else`. Finished work: `longrun::finished_work_is_told_to_whoever_chose_it_and_once`, `longrun::finished_work_that_is_no_news_makes_no_notification`. Web Push: `web::a_browser_gets_encrypted_notifications_until_it_is_signed_out`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`. No real push service or phone was tried, and there are no formats for chat services |
 | CLD-14 | Built | Per agent: `longrun::a_daily_budget_covers_subagents_and_restarts`. Per team: `longrun::a_team_shares_one_daily_budget`. Kill switch: `longrun::pausing_everything_stops_running_work_and_outlives_a_restart` |
 | CLD-4 | Built | `longrun::a_crashed_turn_is_continued_a_few_times`, `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at` |

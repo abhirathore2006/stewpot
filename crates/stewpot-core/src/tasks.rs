@@ -116,6 +116,8 @@ struct Said {
     last: String,
     /// The last line is one that is written over.
     over: bool,
+    /// Something before this was passed over.
+    lost: bool,
 }
 
 impl Said {
@@ -142,6 +144,10 @@ impl Said {
         // The number of a counter comes a moment after the words before it.
         let old = open.is_empty() || self.over && far(&open).is_none() && far(&self.last).is_some();
         let line = if old { &self.last } else { &open };
+        // Perhaps a line of a private key whose first one nobody saw.
+        if self.lost && line.len() >= 32 && line.chars().all(|c| c.is_ascii_alphanumeric() || "+/=_-".contains(c)) {
+            return (None, None);
+        }
         ((!line.is_empty()).then(|| end_of(line, DOING).to_string()), far(line))
     }
 }
@@ -186,7 +192,7 @@ async fn follow(mut from: mpsc::UnboundedReceiver<String>, mask: &Arc<crate::mas
                 let _ = from.try_recv();
             }
             (codes, cleaner, skip) = (Codes::default(), mask.stream(), true);
-            *lock(&said) = Said::default();
+            *lock(&said) = Said { lost: true, ..Said::default() };
             continue;
         }
         let mut text = codes.take(&piece);
@@ -372,6 +378,9 @@ mod tests {
         };
         tokio::join!(work, feed);
         assert_eq!(lock(&last).as_deref(), Some("the next one"));
+        let key = &"Ab1+".repeat(10);
+        assert_eq!(Said { lost: true, last: key.into(), ..Default::default() }.now().0, None);
+        assert_eq!(Said { last: key.into(), ..Default::default() }.now().0.as_ref(), Some(key));
         assert!(looked.into_inner() < BEHIND);
     }
 }

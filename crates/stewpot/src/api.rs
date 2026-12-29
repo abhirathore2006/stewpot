@@ -1090,7 +1090,7 @@ impl Sessions<'_> {
 
     /// Give a session other budgets, deny rules or allow rules while it goes on.
     /// `session/set_limits`, needs the `send_turns` scope.
-    pub async fn set_limits(&self, params: p::SessionSetLimitsParams) -> Result<p::ConfigGetResult, Error> {
+    pub async fn set_limits(&self, params: p::SessionSetLimitsParams) -> Result<p::SessionInfo, Error> {
         self.client.ask("session/set_limits", serde_json::to_value(params)?).await
     }
 
@@ -1677,7 +1677,7 @@ impl Session {
 
     /// Give a session other budgets, deny rules or allow rules while it goes on.
     /// `session/set_limits`, needs the `send_turns` scope.
-    pub async fn set_limits(&self, params: args::SetLimits) -> Result<p::ConfigGetResult, Error> {
+    pub async fn set_limits(&self, params: args::SetLimits) -> Result<p::SessionInfo, Error> {
         self.client().ask("session/set_limits", with_session(self.id(), &params)?).await
     }
 

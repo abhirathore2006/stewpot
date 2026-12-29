@@ -115,6 +115,16 @@ pub fn name_in(model: &str) -> Option<&str> {
     model.strip_prefix(PREFIX).filter(|n| !n.is_empty())
 }
 
+/// Saying yes to these calls of an external agent opens nothing, and who has to answer a question need not
+/// be asked whether it may be asked. Deny rules and hooks still count.
+pub(crate) fn may_ask(cfg: &crate::config::LoadedConfig, meta: &crate::session::SessionMeta, policy: &mut policy::Policy) {
+    if name_in(&meta.model).and_then(|n| cfg.external_agents.agents.get(n)).is_some_and(|a| a.remote.is_none()) {
+        for (id, tool) in [("own-tools-are-checked-when-called", OWN), ("questions-are-for-the-user", ASK)] {
+            let _ = policy.add_allow(policy::Rule::new(id, policy::Layer::Session, policy::Matcher::Tool(tool.into())));
+        }
+    }
+}
+
 /// Whether the administrator lets this agent be used. In `[approved]` it is the model `external/NAME`
 /// of the provider `external` (NET-4).
 pub(crate) fn approved(name: &str) -> Result<(), String> {
@@ -2394,13 +2404,6 @@ async fn work(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, name: &str,
         {
             let mut live = lock(&s.live);
             let tools: &[&'static str] = if agent.remote.is_some() { &[SEND] } else { &[PERMISSION, READ, WRITE, OWN, ASK] };
-            // Saying yes to these opens nothing, and who has to answer a question need not be asked whether it
-            // may be asked. Deny rules and hooks still count.
-            if agent.remote.is_none() {
-                for (id, tool) in [("own-tools-are-checked-when-called", OWN), ("questions-are-for-the-user", ASK)] {
-                    let _ = live.policy.add_allow(policy::Rule::new(id, policy::Layer::Session, policy::Matcher::Tool(tool.into())));
-                }
-            }
             for &tool in tools {
                 live.tools.insert(tool.into(), Arc::new(Request { name: tool, slots: slots.clone() }));
             }

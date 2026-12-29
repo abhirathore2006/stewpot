@@ -527,6 +527,32 @@ async fn a_lead_uses_it_like_any_subagent() {
     assert_eq!(codex["enabled"], false, "known, but only the user turns it on");
 }
 
+/// Other rules for a session take nothing from an agent that works in it, or below it.
+#[tokio::test]
+async fn it_works_on_when_the_rules_change() {
+    let steps = json!([{"sleep": 2}, {"may": {"call": {"toolCallId": "1", "title": "Look", "kind": "execute", "rawInput": {"command": "ls"}}}}]);
+    let model = vec![call("c1", "core.agent", json!({"agent": "helper", "task": task(steps), "own_copy": false})), Message::assistant_text("Thanks.")];
+    let p = place(Setting { model, ..Default::default() });
+    let no_curl = json!([{"id": "no-curl", "match": "command", "program": "curl", "args": []}]);
+    let mine = p.create(json!({"mode": "manual"})).await.unwrap();
+    p.send(&mine, &task(json!([{"cwd": 0}]))).await;
+    p.ended(&mine, 1).await;
+    p.call("session/set_limits", json!({"session_id": mine, "deny": no_curl})).await.unwrap();
+    // It asks whether it may call a tool of ours. The user is not asked about that, only about the call.
+    p.send(&mine, &task(json!([{"may": {"call": {"toolCallId": "5", "title": "OUR-SERVER: memory_read", "kind": "other", "rawInput": {"query": "x"}}}}]))).await;
+    let end = p.ended(&mine, 2).await;
+    assert!(said(&end).contains("yes") && all(&p.log(&mine), "approval.requested").is_empty(), "{end} {:?}", all(&p.log(&mine), "approval.requested"));
+
+    let lead = p.create(json!({"model": "fake/m1", "mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
+    p.send(&lead, "go").await;
+    p.until(&lead, "subagent", |l| !all(l, "subagent.started").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    p.call("session/set_limits", json!({"session_id": lead, "deny": no_curl})).await.unwrap();
+    p.ended(&lead, 1).await;
+    let out = all(&p.log(&lead), "tool.finished")[0]["output"].to_string();
+    assert!(out.contains("yes"), "{out}");
+}
+
 #[tokio::test]
 async fn nothing_that_is_made_from_a_session_calls_it_again() {
     let p = place(Setting::default());

@@ -229,6 +229,8 @@ pub fn waiting_calls(events: &[Event]) -> Vec<OpenCall> {
                     open[i].request = Some((request_id.clone(), e.ts.clone(), *timeout_ms));
                 }
             }
+            // It only waits for the answer, so it can ask again.
+            (EventKind::QuestionRequested { .. }, Some(i)) if open[i].name.replace("__", ".") == crate::leads::ASK => open[i].waiting = true,
             (EventKind::ApprovalResolved { .. }, Some(i)) => {
                 open[i].waiting = false;
                 open[i].request = None;

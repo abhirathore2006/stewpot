@@ -1,7 +1,7 @@
 //! End-to-end tests for long-running agents (M5): subagents, background tasks,
 //! messaging, timers and schedules, driven with scripted models.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1573,6 +1573,86 @@ async fn an_open_approval_survives_a_restart_and_runs_once_answered() {
     }
 }
 
+/// A subagent that waits for the user goes on after restarts, whatever it waits for and however deep it is, and its lead agent hears the end (CLD-9).
+#[tokio::test]
+async fn a_subagent_that_waits_for_the_user_goes_on_after_a_restart() {
+    for (deep, question) in [(false, false), (false, true), (true, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        // The task says who is who: the lead gives "work", and "manage" gives "work" to one below.
+        let model = Model::routed(move |req| {
+            let all: String = req.messages.iter().flat_map(|m| m.content.iter().map(block_text)).collect::<Vec<_>>().join("\n");
+            let sub = req.system.contains("subagent working on one task");
+            match () {
+                _ if !sub && !answering_tool(req) && !all.contains("Background") && !all.contains("restarted") => call("p1", "core__agent", json!({"task": if deep { "manage" } else { "work" }})),
+                _ if !sub => Message::assistant_text(if all.contains("finished:") { "all done" } else { "I wait" }),
+                _ if all.contains(r#""text":"manage""#) && !answering_tool(req) && !all.contains("restarted") => call("m1", "core__agent", json!({"task": "work"})),
+                _ if all.contains(r#""text":"manage""#) => Message::assistant_text(if all.contains("finished:") { "managed" } else { "I wait too" }),
+                _ if answering_tool(req) => Message::assistant_text(format!("worked: {}", last_text(req))),
+                _ if question => call("s1", "core__ask", json!({"question": "red or blue?"})),
+                _ => call("s1", "core__edit", edit()),
+            }
+        });
+        let mut cfg = engine_cfg(dir.path(), model.clone(), true);
+        cfg.approval_timeout = Duration::from_secs(60);
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        h.engine = Engine::new(cfg.clone()).unwrap();
+        let id = h.create(json!({"mode": "manual", "allow": [{"id": "team", "match": "tool", "tool": "core.agent"}]})).await;
+        h.call("turn/send", json!({"session_id": id, "text": "have it done"})).await.unwrap();
+        let mut first = None;
+        for round in 0..3 {
+            let mut now = None;
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let (mut waits, mut times) = (BTreeMap::new(), 0);
+                for s in std::fs::read_dir(dir.path().join("data/sessions")).unwrap() {
+                    for e in h.events(&s.unwrap().file_name().to_string_lossy()).await {
+                        match e.kind {
+                            EventKind::ApprovalRequested { request_id, .. } | EventKind::QuestionRequested { request_id, .. } => {
+                                // A question is written down again when it goes from the lead to the user.
+                                if waits.insert(request_id, e.session_id.0).is_none() || !question {
+                                    times += 1;
+                                }
+                            }
+                            EventKind::ApprovalResolved { request_id, .. } | EventKind::QuestionResolved { request_id, .. } => drop(waits.remove(&request_id)),
+                            _ => {}
+                        }
+                    }
+                }
+                // Each start of the service asks once more.
+                now = waits.pop_first().filter(|_| times == round + 1);
+                if now.is_some() {
+                    break;
+                }
+            }
+            let (request, sub) = now.unwrap_or_else(|| { for s in std::fs::read_dir(dir.path().join("data/sessions")).unwrap() { let p = s.unwrap().path(); println!("== {}", p.display()); for l in std::fs::read_to_string(p.join("events.jsonl")).unwrap_or_default().lines() { let v: Value = serde_json::from_str(l).unwrap(); println!("  {} {} {}", v["type"], v["cause"], ["reason","tool","outcome","text","output","message","request_id"].iter().map(|k| v[*k].to_string().chars().take(130).collect::<String>()).collect::<Vec<_>>().join("|")); } println!("{}", std::fs::read_to_string(p.join("meta.json")).unwrap().lines().filter(|l| l.contains("unfinished") || l.contains("crashes") || l.contains("closed")).collect::<String>()); } panic!("deep {deep}, question {question}: nothing is asked in round {round}") });
+            let was = first.get_or_insert((sub.clone(), request.clone()));
+            assert_eq!(was.0, sub, "the same subagent");
+            assert!(question || was.1 == request, "the same request");
+            if round == 2 {
+                h.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+                match question {
+                    true => h.call("question/respond", json!({"session_id": sub, "request_id": request, "action": "accept", "content": {"answer": "blue"}})).await.unwrap(),
+                    false => h.call("approval/respond", json!({"session_id": sub, "request_id": request, "decision": "allow_once"})).await.unwrap(),
+                };
+                let main = id.clone();
+                h.until(20, move |e| e.session_id.0 == main && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "all done")).await;
+                let heard: Vec<String> = model.seen.lock().unwrap().last().unwrap().messages.iter().flat_map(|m| m.content.iter().map(block_text)).collect();
+                let whole = heard.join("\n");
+                assert!(whole.contains(if deep { "managed" } else if question { "blue" } else { "worked: " }) && whole.contains("goes on as background task"), "{whole}");
+                assert_eq!(h.ws.join("new.txt").exists(), !question);
+            }
+            h.engine.shutdown().await;
+            // The next one is the service only once this one is gone.
+            drop(h);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            h = harness_at(dir.path(), model.clone(), false);
+            h.engine = Engine::new(cfg.clone()).unwrap();
+        }
+        let begun = h.events(&id).await.iter().filter(|e| matches!(e.kind, EventKind::SubagentStarted { .. })).count();
+        assert_eq!(begun, 1, "none was started a second time");
+    }
+}
+
 #[tokio::test]
 async fn time_the_service_was_down_counts_and_a_new_message_drops_the_call() {
     let dir = tempfile::tempdir().unwrap();
@@ -2873,7 +2953,8 @@ async fn a_running_session_gets_other_rules_and_budgets() {
     h.call("turn/send", json!({"session_id": id, "text": "do core__shell {\"command\": \"echo hi\"}"})).await.unwrap();
     let waits = h.until(10, |e| matches!(e.kind, EventKind::ApprovalRequested { .. })).await;
     let request = waits.iter().find_map(|e| match &e.kind { EventKind::ApprovalRequested { request_id, .. } => Some(request_id.clone()), _ => None }).unwrap();
-    let now = h.call("session/set_limits", set(json!({"deny": no_echo}))).await.unwrap();
+    h.call("session/set_limits", set(json!({"deny": no_echo}))).await.unwrap();
+    let now = h.call("config/get", json!({"session_id": id})).await.unwrap();
     assert_eq!((&now["deny"], &now["budgets"]["max_steps_per_turn"], &now["allow"][0]["id"]), (&no_echo, &json!(9), &json!("ls")), "what is left out stays");
     h.call("approval/respond", json!({"session_id": id, "request_id": request, "decision": "allow_once"})).await.unwrap();
     let rest = h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
@@ -2894,10 +2975,52 @@ async fn a_running_session_gets_other_rules_and_budgets() {
     let events = h.turn(&id, "more").await;
     assert!(events.iter().any(|e| matches!(&e.kind, EventKind::BudgetExceeded { budget, .. } if budget == "tokens")), "{events:?}");
     h.client.scopes = all;
-    let kept = h.call("session/set_limits", set(json!({"budgets": {}, "deny": []}))).await.unwrap();
+    h.call("session/set_limits", set(json!({"budgets": {}, "deny": []}))).await.unwrap();
+    let kept = h.call("config/get", json!({"session_id": id})).await.unwrap();
     assert_eq!((&kept["budgets"], kept["deny"].as_array().map(Vec::len)), (&json!({}), Some(0)));
     let seen = h.call("policy/get", json!({"session_id": id})).await.unwrap().to_string();
     assert!(!seen.contains("no-echo") && !seen.contains("ls (Session)") && seen.contains("default."), "the rules that are always there stay: {seen}");
+}
+
+/// Limits and rules that come during a turn count in that turn, also while a model reviews a call.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_and_rules_count_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(|_| call("c", "core__shell", json!({"command": "sleep 0.4"})));
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    h.until(10, |e| matches!(e.kind, EventKind::ToolStarted { .. })).await;
+    h.call("session/set_limits", json!({"session_id": id, "budgets": {"max_steps_per_turn": 2}})).await.unwrap();
+    let rest = h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(rest.iter().any(|e| matches!(e.kind, EventKind::BudgetExceeded { .. })) && finished_outputs(&rest).len() <= 2, "{rest:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (looks, go) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (looks2, go2) = (looks.clone(), go.clone());
+    let model = Model::routed(move |req| match () {
+        _ if req.system.starts_with("You review actions") => {
+            looks2.fetch_add(1, Ordering::SeqCst);
+            let begun = std::time::Instant::now();
+            while go2.load(Ordering::SeqCst) == 0 && begun.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Message::assistant_text(r#"{"verdict":"allow","reason":"ok"}"#)
+        }
+        _ if answering_tool(req) => Message::assistant_text("done"),
+        _ => call("c1", "core__edit", edit()),
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({"mode": "auto"})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "write it"})).await.unwrap();
+    while looks.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.call("session/set_limits", json!({"session_id": id, "deny": [{"id": "not-new", "match": "path", "path": h.ws.join("new.txt")}]})).await.unwrap();
+    go.store(1, Ordering::SeqCst);
+    let rest = h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(!h.ws.join("new.txt").exists() && finished_outputs(&rest)[0].1.contains("not-new"), "{rest:?}");
 }
 
 /// Rules that come while a subagent works count for it, and it takes no other ones itself.
@@ -2921,6 +3044,8 @@ async fn new_rules_reach_a_subagent_that_works() {
     let refused = h.call("session/set_limits", json!({"session_id": sub, "deny": []})).await.unwrap_err();
     assert!(refused.message.contains("change them there"), "{refused:?}");
     h.call("session/set_limits", json!({"session_id": id, "deny": [{"id": "no-echo", "match": "command", "program": "echo", "args": []}]})).await.unwrap();
+    // It is written down too, for when it is opened again.
+    assert_eq!(h.call("config/get", json!({"session_id": sub})).await.unwrap()["deny"][0]["id"], "no-echo");
     let main = id.clone();
     h.until(10, move |e| e.session_id.0 == main && matches!(e.kind, EventKind::TurnFinished { .. })).await;
     assert!(finished_outputs(&h.events(&sub).await)[1].1.contains("no-echo"));
@@ -2932,8 +3057,10 @@ async fn new_rules_reach_a_subagent_that_works() {
 async fn a_background_task_says_what_it_does_now() {
     let dir = tempfile::tempdir().unwrap();
     let key = "ghp_".to_string() + &"a1B2c3D4e5F6".repeat(3);
+    // The key has a colour in the middle here too.
+    let slow = format!("sleep 5; : {}\u{1b}[31m{}", &key[..12], &key[12..]);
     let model = Model::routed(move |req| match () {
-        _ if req.system.contains("subagent working on one task") && !answering_tool(req) => call("s1", "core__shell", json!({"command": "sleep 5"})),
+        _ if req.system.contains("subagent working on one task") && !answering_tool(req) => call("s1", "core__shell", json!({"command": slow})),
         _ if answering_tool(req) => Message::assistant_text("fine"),
         _ if last_text(req).contains("a command") => call("c1", "core__shell", json!({"command": format!("echo start; printf '[1/4]\\r[3/4] with {}\\033[31m{}\\033[0m\\n'; sleep 5", &key[..12], &key[12..]), "background": true})),
         _ if last_text(req).contains("a helper") => call("c2", "core__agent", json!({"task": "wait a bit", "background": true})),
@@ -2964,7 +3091,8 @@ async fn a_background_task_says_what_it_does_now() {
     assert!(shell["doing"].as_str().unwrap().ends_with(']') && !shell["doing"].as_str().unwrap().contains("a1B2c3D4"), "a colour in a key does not hide that it is one: {shell}");
     let hidden = h.call("task/list", json!({"session_id": kept})).await.unwrap();
     assert!(hidden["tasks"][0]["state"] == "working" && hidden["tasks"][0].get("doing").is_none() && hidden["tasks"][0].get("progress").is_none(), "{hidden}");
-    assert_eq!((of("subagent")["doing"].as_str(), of("subagent").get("progress")), (Some("shell sleep 5"), None), "{found:?}");
+    let does = of("subagent")["doing"].as_str().unwrap();
+    assert!(does.starts_with("shell sleep 5; : [") && !does.contains("a1B2c3D4") && of("subagent").get("progress").is_none(), "{found:?}");
     for t in &found {
         h.call("task/cancel", json!({"session_id": id, "task_id": t["task_id"]})).await.unwrap();
         let after = h.call("task/get", json!({"session_id": id, "task_id": t["task_id"]})).await.unwrap();

@@ -382,6 +382,25 @@ async fn a_copy_opens_nothing() {
     assert!(!serde_json::to_string(&d).unwrap().contains("made-up"));
 }
 
+/// Deny rules that come later count for all copies of the session, and no other session in one takes them away.
+#[tokio::test(flavor = "multi_thread")]
+async fn later_rules_count_in_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    let (s, id, _) = h.copied(json!({})).await;
+    h.fine(&s, &[&agent(&[&write("k", "sub"), &write("free2", "sub")], json!({"own_copy": true})), &write("k", "x"), &write("y", "x"), &write("free", "x")]).await;
+    let below = h.copies().await.into_iter().find(|c| c.copy_id != id).unwrap().copy_id;
+    let names = |d: &CopyDiffResult| seen(&d.changes).into_iter().map(|c| c.0.to_string()).collect::<Vec<_>>();
+    assert_eq!((names(&h.diff(&id).await), names(&h.diff(&below).await)), (vec!["free".to_string(), "k".into(), "y".into()], vec!["free2".to_string(), "k".into()]));
+    let fork = h.call("session/fork", json!({"session_id": s.session_id})).await.unwrap()["session_id"].clone();
+    let no = |p: &str| json!([{"id": p, "match": "path", "path": h.ws.join(p)}]);
+    h.call("session/set_limits", json!({"session_id": s.session_id, "deny": no("k")})).await.unwrap();
+    h.call("session/set_limits", json!({"session_id": fork, "deny": no("y")})).await.unwrap();
+    assert_eq!((names(&h.diff(&id).await), names(&h.diff(&below).await)), (vec!["free".to_string()], vec!["free2".to_string()]));
+    h.apply(&id, json!({})).await;
+    assert_eq!((h.read("free").as_deref(), h.read("k"), h.read("y")), (Some("x"), None, None));
+}
+
 /// Allow rules move to the copy, so they do not allow more than before, nor less.
 #[tokio::test(flavor = "multi_thread")]
 async fn allow_rules_move_along() {

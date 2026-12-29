@@ -153,7 +153,8 @@ fn what_is_locked_or_limited_holds_for_every_way_to_start_a_session() {
         let got = a.call("config/get", json!({"session_id": id})).unwrap();
         assert_eq!(got["budgets"]["max_turns"], 3, "{got}");
         assert!(a.call("policy/get", json!({"session_id": id})).unwrap()["allow"].as_array().unwrap().is_empty());
-        let set = a.call("session/set_limits", json!({"session_id": id, "budgets": {"max_turns": 50}, "deny": [{"id": "x", "match": "tool", "tool": "core.edit"}]})).unwrap();
+        a.call("session/set_limits", json!({"session_id": id, "budgets": {"max_turns": 50}, "deny": [{"id": "x", "match": "tool", "tool": "core.edit"}]})).unwrap();
+        let set = a.call("config/get", json!({"session_id": id})).unwrap();
         assert_eq!(set["budgets"]["max_turns"], 3, "{set}");
         assert!(a.call("session/set_limits", json!({"session_id": id, "allow": [{"id": "all", "match": "tool", "tool": "*"}]})).unwrap_err().contains("locked the allow rules"));
         assert!(a.call("mode/set", json!({"session_id": id, "mode": "auto"})).unwrap_err().contains("no mode looser"));

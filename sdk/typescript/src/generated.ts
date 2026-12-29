@@ -5732,7 +5732,7 @@ export interface Methods {
   "session/replay": { params: SessionReplayParams & IdempotencyKey; result: SessionReplayResult };
   "session/resume": { params: SessionResumeParams; result: SessionInfo };
   "session/rewind": { params: SessionRewindParams & IdempotencyKey; result: SessionRewindResult };
-  "session/set_limits": { params: SessionSetLimitsParams; result: ConfigGetResult };
+  "session/set_limits": { params: SessionSetLimitsParams; result: SessionInfo };
   "session/set_model": { params: SessionSetModelParams; result: SessionInfo };
   "session/trace": { params: SessionRef; result: SessionTraceResult };
   "settings/list": { params: SettingsListParams; result: SettingsListResult };

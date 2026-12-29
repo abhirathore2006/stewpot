@@ -848,18 +848,22 @@ fn unfinished_runs(rt: &Runtime) -> Vec<(String, String, SessionId)> {
 }
 
 /// Crashes in a row after which a turn is given up on.
-const MAX_CRASHES: u32 = 3;
+pub(crate) const MAX_CRASHES: u32 = 3;
 
 /// How long a turn waits before it is tried again: not at all after one stop, which may have been meant.
 fn crash_pause(crashes: u32) -> Duration {
     Duration::from_secs(if crashes < 2 { 0 } else { 5 << (crashes - 2).min(6) })
 }
 
-/// Continue turns this service was running when it stopped or crashed. Subagents are left
-/// alone: their parent continues and starts new ones if it still needs them.
+/// What an agent is told whose turn a restart cut short.
+pub(crate) const GO_ON: &str = "[Stewpot restarted while you were working. Continue from where you stopped. A call that was cancelled or \
+     whose outcome is unknown may have run: check before you repeat anything that has side effects.]";
+
+/// Continue turns this service was running when it stopped or crashed. Of subagents only those go on that
+/// waited for the user: for the others, their parent starts new ones if it still needs them.
 async fn continue_turns(rt: &Arc<Runtime>) {
     let cut_short = |m: &crate::session::SessionMeta| {
-        m.unfinished && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
+        !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent) && (m.unfinished || crate::subagent::left_waiting(rt, &m.session_id))
     };
     for m in rt.all_meta().into_iter().filter(cut_short).filter(|m| !crate::agents::held(rt, m)) {
         let client = crate::extras::system_client(&m.owner, "restart", vec![Scope::SendTurns]);
@@ -870,6 +874,10 @@ async fn continue_turns(rt: &Arc<Runtime>) {
                 continue;
             }
         };
+        if !lock(&s.meta).unfinished {
+            crate::subagent::take_back(rt, &s).await;
+            continue;
+        }
         // Counted before any work and reset when a turn ends, so a turn that takes the service
         // down with it is not continued forever.
         let crashes = {
@@ -885,6 +893,7 @@ async fn continue_turns(rt: &Arc<Runtime>) {
             s.emit(EventKind::Error { code: ErrorCode::Unavailable, message, retryable: false }, EventMeta::default());
             continue;
         }
+        crate::subagent::take_back(rt, &s).await;
         if crate::context::waiting_calls(&s.log.read_from(1).unwrap_or_default()).iter().any(|c| c.waiting) {
             crate::extras::wake(rt, &s, crate::context::WAITED.into(), String::new());
             continue;
@@ -893,9 +902,7 @@ async fn continue_turns(rt: &Arc<Runtime>) {
             rt,
             s,
             "restart".into(),
-            "[Stewpot restarted while you were working. Continue from where you stopped. A call that was cancelled or \
-             whose outcome is unknown may have run: check before you repeat anything that has side effects.]"
-                .into(),
+            GO_ON.into(),
         );
         // Whatever took the service down may need a moment to go away (AON-2).
         let pause = crash_pause(crashes);

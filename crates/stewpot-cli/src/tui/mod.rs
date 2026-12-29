@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
-use stewpot_protocol::{CommandListResult, ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionListResult, SessionState};
+use stewpot_protocol::{CommandListResult, ConfigGetResult, ErrorCode, Event, EventKind, EventNotification, Notification, ParentKind, SessionInfo, SessionListResult, SessionState};
 use tokio::sync::mpsc;
 
 use crate::attach::{self, Message, Reader};
@@ -434,13 +434,14 @@ impl Ui {
                 self.app.table(&rows);
             }
             "limits" | "rules" => {
-                let mut now = serde_json::from_value(self.call("config/get", json!({"session_id": id})).await?)?;
+                let mut now: ConfigGetResult = serde_json::from_value(self.call("config/get", json!({"session_id": id})).await?)?;
                 if !arg.trim().is_empty() {
                     let (key, value) = match name {
                         "limits" => ("budgets", limits::new_limits(&now, arg.trim())?),
                         _ => limits::new_rules(&now, arg.trim()).and_then(|(list, rules)| Ok((list, serde_json::to_value(rules)?)))?,
                     };
-                    now = serde_json::from_value(self.call("session/set_limits", json!({"session_id": id, key: value})).await?)?;
+                    self.call("session/set_limits", json!({"session_id": id, key: value})).await?;
+                    now = serde_json::from_value(self.call("config/get", json!({"session_id": id})).await?)?;
                 }
                 match (name, limits::rule_rows(&now)) {
                     ("limits", _) => self.app.table(&limits::limit_rows(&now)?),

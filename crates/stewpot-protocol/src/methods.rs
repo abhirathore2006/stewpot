@@ -3168,7 +3168,7 @@ methods! {
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
-    SessionSetLimits = "session/set_limits", Some(Scope::SendTurns), SessionSetLimitsParams => ConfigGetResult;
+    SessionSetLimits = "session/set_limits", Some(Scope::SendTurns), SessionSetLimitsParams => SessionInfo;
     SessionAsk = "session/ask", Some(Scope::SendTurns), SessionAskParams => SessionAskResult;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;

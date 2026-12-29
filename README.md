@@ -177,8 +177,8 @@ its reason. A lead agent cannot approve what its own rules refuse. Destructive c
 to you alone unless you add `--lead-destructive`. The lead has to run in the same Stewpot process as the agents it leads.
 
 Under `stewpot service`, an approval request waits up to 7 days (`--approval-wait`). It survives a restart: the call is
-checked against the current rules again, and the model is not asked twice. A request made by a subagent is not kept across a
-restart.
+checked against the current rules again, and the model is not asked twice. A subagent that waited for you goes on as a
+background task of the agent that started it. A request of a script ends with the script.
 
 ```sh
 stewpot approvals                             # who asks, all that would run, and until when it waits

@@ -302,6 +302,23 @@ async fn a_failure_is_told_and_nothing_stops() {
     }
 }
 
+/// A deny rule that comes while it runs is still there when it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_that_comes_meanwhile_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path(), "[setup.a]\nrun = \"touch $STEWPOT_ROOT_PATH/../started; while ! test -e $STEWPOT_ROOT_PATH/../go; do sleep 0.1; done\"\n");
+    let s = h.open(json!({})).await;
+    h.send(&s, "true").await;
+    let root = h.root.clone();
+    until(|| root.join("started").exists()).await;
+    h.call("session/set_limits", json!({"session_id": s.id, "deny": [{"id": "hid", "match": "path", "path": h.ws("hid")}]})).await.unwrap();
+    std::fs::write(root.join("go"), "").unwrap();
+    h.rest(&s).await;
+    std::fs::write(s.path.join("hid"), "x").unwrap();
+    std::fs::write(s.path.join("shown"), "x").unwrap();
+    assert_eq!(h.differs(&s.copy).await, ["shown"]);
+}
+
 /// An interrupt ends it with everything it started, and before the next turn it runs again.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_one_runs_again() {

@@ -79,7 +79,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: SessionSetLimitsParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
             crate::session::set_limits(rt, &s, client, r)?;
-            ok(config_of(&s))
+            ok(s.info())
         }
         "copy/apply" | "copy/discard" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "copy/list" => ok(CopyListResult { copies: crate::copies::copies(rt, client, params::<CopyListParams>(p)?.workspace).await? }),

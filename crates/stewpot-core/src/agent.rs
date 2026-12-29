@@ -1574,6 +1574,8 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
     let (mut care, mut taken) = look();
     // Which state of a file the user saw the change of.
     let mut shown = None;
+    // Only a service comes back to a call, and only to one the model made itself.
+    let keep_open = rt.cfg.service && turn.call_id.is_none();
     let decision = loop {
         let with_care = care.is_some();
         let pol = lock(&s.live).policy.clone().with_care(care);
@@ -1682,9 +1684,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
                             None => reason,
                         };
                         let only_person = p.by_hook() || p.care().is_some();
-                        // Only a service comes back to the call, and only to one the model made itself.
-                        let keep = rt.cfg.service && turn.call_id.is_none() && lock(&s.meta).parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent);
-                        let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, only_person, risk.clone()), cancel, keep, Some(&tool)).await;
+                        let asked = ask_user(rt, s, &meta, &spec, (&action, effect), &plan.summary, &input, (&reason, only_person, risk.clone()), cancel, keep_open, Some(&tool)).await;
                         let Ok(asked) = asked else {
                             return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
                         };
@@ -1790,6 +1790,10 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
     } else {
         execute(rt, s, &meta, tool, &spec, input.clone(), (token, shown), cancel).await
     };
+    // A question is asked again when the service is back.
+    if keep_open && spec.name == crate::leads::ASK && outcome == ToolOutcome::Cancelled && rt.stopping.is_cancelled() {
+        return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
+    }
     let ran = running.elapsed();
     let ok = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Task);
     if ok {

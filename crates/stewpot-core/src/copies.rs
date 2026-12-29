@@ -503,6 +503,8 @@ pub(crate) struct Copies {
     records: PathBuf,
     /// One copy is made at a time: it is the disk that takes the time.
     making: Mutex<()>,
+    /// Held while a record is written.
+    writing: Mutex<()>,
     /// Hashes of files that attempts changed, by copy.
     read: Mutex<std::collections::HashMap<String, Arc<Mutex<Files>>>>,
 }
@@ -552,7 +554,7 @@ fn left_out(root: &Path, skipped: &Skipped) -> Vec<LeftOut> {
 
 impl Copies {
     pub fn new(cfg: &crate::EngineConfig) -> Self {
-        Copies { dir: normalize(&cfg.copies_dir), records: cfg.data_dir.join("copies"), making: Mutex::new(()), read: Default::default() }
+        Copies { dir: normalize(&cfg.copies_dir), records: cfg.data_dir.join("copies"), making: Mutex::new(()), writing: Mutex::new(()), read: Default::default() }
     }
 
     /// Where a new copy of `source` would be. `above` is the copy that `source` is, if it is one.
@@ -598,15 +600,18 @@ impl Copies {
         self.all().iter().any(|o| o.ready && !o.discarded && o.source() == Path::new(&r.place.path))
     }
 
+    /// The rules in it stay those on the disk: they can have changed while the setup ran.
     fn save(&self, r: &Record) -> io::Result<()> {
-        put(&self.file(&r.place.id, "json"), &serde_json::to_vec(r)?)
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let deny = self.record(&r.place.id)?.map_or_else(|| r.deny.clone(), |old| old.deny);
+        put(&self.file(&r.place.id, "json"), &serde_json::to_vec(&Record { deny, ..r.clone() })?)
     }
 
-    /// Other deny rules for the session of a copy.
-    pub(crate) fn set_deny(&self, id: &str, deny: &[RuleSpec]) -> io::Result<()> {
-        let Some(mut r) = self.record(id)? else { return Ok(()) };
-        r.deny = deny.to_vec();
-        self.save(&r)
+    /// Other deny rules for the sessions of a copy.
+    pub(crate) fn set_deny(&self, id: &str, deny: Vec<RuleSpec>) -> io::Result<()> {
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(r) = self.record(id)? else { return Ok(()) };
+        put(&self.file(id, "json"), &serde_json::to_vec(&Record { deny, ..r })?)
     }
 
     fn base(&self, id: &str) -> io::Result<Files> {

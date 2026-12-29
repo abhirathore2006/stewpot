@@ -1292,7 +1292,7 @@ export class SessionsBase {
    * Give a session other budgets, deny rules or allow rules while it goes on.
    * `session/set_limits`, needs the `send_turns` scope.
    */
-  async setLimits(params: Methods["session/set_limits"]["params"] | string): Promise<ConfigGetResult> {
+  async setLimits(params: Methods["session/set_limits"]["params"] | string): Promise<SessionInfo> {
     return this.client.request("session/set_limits", (typeof params === "string" ? { session_id: params } : params) as Methods["session/set_limits"]["params"]);
   }
 
@@ -1720,7 +1720,7 @@ export abstract class SessionApi {
    * Give a session other budgets, deny rules or allow rules while it goes on.
    * `session/set_limits`, needs the `send_turns` scope.
    */
-  async setLimits(params: Omit<Methods["session/set_limits"]["params"], "session_id"> = {}): Promise<ConfigGetResult> {
+  async setLimits(params: Omit<Methods["session/set_limits"]["params"], "session_id"> = {}): Promise<SessionInfo> {
     return this.client.request("session/set_limits", { ...params, session_id: this.id });
   }
 

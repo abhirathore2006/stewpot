@@ -126,13 +126,16 @@ fn now(events: Vec<Event>) -> Now {
 
 /// What an open session is at, if it is at something.
 pub(crate) fn doing(rt: &Runtime, id: &SessionId) -> Option<String> {
-    let n = lock(&rt.live(id)?.follow).now();
+    let s = rt.live(id)?;
+    let n = lock(&s.follow).now();
     let what = match (n.activity, n.waiting_for) {
         (Activity::Idle, _) => return None,
         (_, Some(who)) => format!("waits for {}: {}", short(&who), n.detail),
         _ => n.detail,
     };
-    Some(crate::tasks::plain(&what)).filter(|d| !d.is_empty())
+    // Once more, as a key with a colour in it was none before.
+    let what = s.mask.at(stewpot_protocol::MaskPlace::Stored).text(&crate::tasks::plain(&what)).into_owned();
+    Some(what).filter(|d| !d.is_empty())
 }
 
 fn subagents(rt: &Runtime, found: Vec<(SessionId, String, String)>, depth: usize) -> Vec<TeamSubagent> {

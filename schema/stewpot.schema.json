@@ -16074,7 +16074,7 @@
         "$ref": "#/$defs/SessionSetLimitsParams"
       },
       "result": {
-        "$ref": "#/$defs/ConfigGetResult"
+        "$ref": "#/$defs/SessionInfo"
       },
       "scope": "send_turns"
     },

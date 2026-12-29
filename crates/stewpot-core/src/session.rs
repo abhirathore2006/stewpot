@@ -898,6 +898,7 @@ fn policy_of(cfg: &LoadedConfig, meta: &SessionMeta, deny_rules: &[policy::Rule]
         let _ = pol.add_allow(here(rule_from_spec(r, policy::Layer::Session, at_project)));
     }
     pol.set_review_all(cfg.review_all || meta.params.review_all);
+    crate::external_agents::may_ask(cfg, meta, &mut pol);
     pol
 }
 
@@ -949,15 +950,16 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
     if what.is_empty() {
         return Ok(());
     }
+    let mut below = vec![];
     if was.deny != now.deny || was.allow != now.allow {
         let project = normalize(Path::new(&new.workspace));
         let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), home: rt.cfg.home.clone(), project: None };
         let mut deny = deny_rules(rt, &s.cfg, &now.deny, &at_project);
         if let Some(place) = &new.copy {
-            // Its changes are shown and brought back by the rules in its record.
-            rt.copies.set_deny(&place.id, &now.deny).map_err(|e| RpcError::internal(format!("the rules of the copy could not be kept: {e}")))?;
             deny = crate::copies::rules(deny, place, &project);
         }
+        below = crate::subagent::below(rt, &s.id, now);
+        rules_of_copies(rt, below.iter().chain([&new])).map_err(|e| RpcError::internal(format!("the rules of the copy could not be kept: {e}")))?;
         let mut pol = policy_of(&s.cfg, &new, &deny, &at_project, &s.env.workspace);
         let mut live = lock(&s.live);
         pol.set_mode(live.policy.mode(), policy::Origin::User).map_err(|e| RpcError::internal(format!("{e:?}")))?;
@@ -969,7 +971,30 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
     }
     s.emit(EventKind::ConfigChanged { what: what.join("; "), origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
     s.save_meta();
-    crate::subagent::hold_below(rt, s);
+    crate::subagent::hold_below(rt, below);
+    Ok(())
+}
+
+/// The changes in a copy are shown and brought back by the rules in its record. These are the rules of all
+/// sessions that work in it, of which `changed` have new ones.
+fn rules_of_copies<'a>(rt: &Runtime, changed: impl Iterator<Item = &'a SessionMeta> + Clone) -> std::io::Result<()> {
+    let id = |m: &SessionMeta| m.copy.as_ref().map(|c| c.id.clone());
+    let copies: std::collections::BTreeSet<String> = changed.clone().filter_map(id).collect();
+    let mut all = if copies.is_empty() { vec![] } else { rt.all_meta() };
+    all.retain(|m| changed.clone().all(|c| c.session_id != m.session_id));
+    for copy in copies {
+        let mut deny: Vec<stewpot_protocol::RuleSpec> = vec![];
+        let mut add = |m: &SessionMeta| {
+            for r in m.params.deny.iter().filter(|_| id(m).as_ref() == Some(&copy)) {
+                if !deny.contains(r) {
+                    deny.push(r.clone());
+                }
+            }
+        };
+        all.iter().for_each(&mut add);
+        changed.clone().for_each(&mut add);
+        rt.copies.set_deny(&copy, deny)?;
+    }
     Ok(())
 }
 

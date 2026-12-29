@@ -7712,7 +7712,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/replay": MethodSpec("SessionReplayParams", "SessionReplayResult", "send_turns"),
     "session/resume": MethodSpec("SessionResumeParams", "SessionInfo", "send_turns"),
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
-    "session/set_limits": MethodSpec("SessionSetLimitsParams", "ConfigGetResult", "send_turns"),
+    "session/set_limits": MethodSpec("SessionSetLimitsParams", "SessionInfo", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
     "session/trace": MethodSpec("SessionRef", "SessionTraceResult", "read_events"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
@@ -8276,7 +8276,7 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["session/set_limits"], params: SessionSetLimitsParams
-    ) -> ConfigGetResult: ...
+    ) -> SessionInfo: ...
 
     @overload
     async def request(
