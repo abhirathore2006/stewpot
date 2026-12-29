@@ -552,6 +552,19 @@ fn only_approved_models_and_servers_are_used() {
     assert!(s.call("session/create", json!({"workspace": c.at("ws")})).is_err());
 }
 
+/// CLD-26: what is remembered goes to no model that the administrator did not approve.
+#[test]
+fn memory_is_searched_only_by_approved_models() {
+    let c = Computer::new("[approved]\nmodels = [\"fake/good-*\"]\n");
+    c.user("[memory]\nsearch_model = \"fake/other\"\n");
+    assert!(c.say(&["memory", "add", "soup on Mondays"]).0);
+    let (ok, said) = c.say(&["memory", "list", "soup"]);
+    assert!(ok && said.contains("soup on Mondays") && said.contains("administrator"), "{said}");
+    c.user("[memory]\nsearch_model = \"fake/good-one\"\n");
+    let (_, said) = c.say(&["memory", "list", "soup"]);
+    assert!(said.contains("cannot compare texts by meaning") && !said.contains("administrator"), "{said}");
+}
+
 /// A plugin's subagent does not bring a model that is not approved, nor itself where subagents are locked (PLG-1).
 #[test]
 fn a_plugins_subagent_keeps_to_the_administrators_models_and_locks() {

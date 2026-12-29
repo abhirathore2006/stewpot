@@ -2520,6 +2520,19 @@ async fn an_agent_remembers_for_itself_and_the_user_can_correct_it() {
     assert_eq!(h.call("memory/list", list).await.unwrap()["entries"].as_array().unwrap().len(), 1);
 }
 
+/// CLD-24: of an agent that is changed often, the newest versions stay.
+#[tokio::test]
+async fn an_agent_keeps_so_many_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    h.agent("ann", free(), Value::Null).await.unwrap();
+    for i in 2..=52 {
+        h.call("agent/update", json!({"name": "ann", "description": format!("job {i}")})).await.unwrap();
+    }
+    let all = h.call("agent/versions", json!({"name": "ann"})).await.unwrap()["versions"].as_array().unwrap().clone();
+    assert_eq!((all.len(), &all[0]["version"], &all[49]["description"]), (50, &json!(3), &json!("job 52")));
+}
+
 /// CLD-26: with a model for it, other words for the same thing are found as well.
 #[tokio::test]
 async fn memory_is_found_by_what_it_means() {

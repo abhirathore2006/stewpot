@@ -879,6 +879,9 @@ mod shared_hooks {
         assert!(stop["agent_id"].is_string() && stop["agent_id"] != id.as_str());
         assert!(told(&model, 1).contains("be brief"));
         assert_eq!(log(&h, "PreToolUse")[0]["tool_input"]["prompt"], "look around");
+        let copy = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].clone();
+        h.call("session/close", json!({"session_id": copy})).await.unwrap();
+        assert_eq!(log(&h, "SessionEnd").len(), 0, "the turn was another session's");
         h.call("session/close", json!({"session_id": id})).await.unwrap();
         assert_eq!(log(&h, "SessionEnd")[0]["reason"], "other");
         // One that never had a turn did not start for hooks.
