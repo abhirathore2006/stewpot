@@ -99,6 +99,12 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   if (changes.length && (await ask(`Take over ${changes.length} files?`))) await client.copies.apply(copy.copy_id);
   await own.close();
   await client.copies.discard({ copy_id: copy.copy_id, unmerged: true });
+  // -- snapshots
+  const kept = await client.snapshots.create({ workspace, name: "before the move" });
+  // Later: what going back would change. The present is kept too, so going back can be undone.
+  const back = (await client.snapshots.diff(kept.snapshot_id)).changes;
+  if (back.length && (await ask(`Go back? ${back.length} files change.`))) console.log("undo with", (await client.snapshots.restore(kept.snapshot_id)).undo);
+  await client.snapshots.delete(kept.snapshot_id);
   // -- artifacts
   const { artifacts } = await client.artifacts.list({ workspace });
   for (const a of artifacts) {

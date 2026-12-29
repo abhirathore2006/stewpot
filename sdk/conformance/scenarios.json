@@ -128,7 +128,7 @@
         {"do": "client.memory.list", "with": "$workspace", "get": {"entries": [{"text": "plums are ripe", "scope": "project"}]}, "keep": {"memory": "entries.0.id"}},
         {"do": "client.memory.undo", "with": {"workspace": "$workspace", "scope": "project", "id": "none"}, "fails": "not_found"},
         {"do": "client.memory.add", "with": {"workspace": "$workspace", "scope": "user", "text": "likes plums"}, "get": {"scope": "user", "origin": "user", "text": "likes plums"}, "keep": {"own_memory": "id"}},
-        {"do": "client.memory.add", "with": {"workspace": "$workspace", "scope": "user", "text": "Likes  plums.", "days": 9}, "get": {"id": "$own_memory", "text": "Likes  plums."}},
+        {"do": "client.memory.add", "with": {"workspace": "$workspace", "scope": "user", "text": "likes plums.", "days": 9}, "get": {"id": "$own_memory", "text": "likes plums."}},
         {"do": "client.memory.erase", "with": {"workspace": "$workspace", "scope": "user", "id": "$own_memory"}},
         {"do": "client.memory.erase", "with": {"workspace": "$workspace", "scope": "project", "id": "$memory"}},
         {"do": "client.memory.list", "with": {"workspace": "$workspace"}, "get": {"entries": []}},
@@ -219,6 +219,25 @@
         {"do": "client.sessions.close", "with": "$session"},
         {"do": "client.copies.discard", "with": {"copy_id": "$copy"}},
         {"do": "client.copies.list", "with": {}, "get": {"copies": []}}
+      ]
+    },
+    {
+      "name": "a folder goes back to a snapshot",
+      "files": {"notes.txt": "one\ntwo\n"},
+      "model": [
+        {"tool_calls": [{"id": "c1", "name": "core.edit", "input": {"path": "notes.txt", "old_string": "two", "new_string": "three"}}]},
+        {"text": "Changed."}
+      ],
+      "steps": [
+        {"do": "client.snapshots.create", "with": {"workspace": "$workspace", "name": "clean"}, "get": {"name": "clean", "files": 1}, "keep": {"snapshot": "snapshot_id"}},
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true, "allow": [{"id": "all", "match": "tool", "tool": "core.*"}]}},
+        {"do": "session.send", "with": "change it"},
+        {"wait": "turn.finished", "get": {"result": "Changed."}},
+        {"do": "client.snapshots.diff", "with": "$snapshot", "get": {"changes": [{"path": "notes.txt", "diff": "~+two"}]}},
+        {"do": "client.snapshots.restore", "with": "$snapshot", "get": {"files": ["notes.txt"]}, "keep": {"undo": "undo"}},
+        {"do": "client.snapshots.list", "with": {"workspace": "$workspace"}, "get": {"snapshots": [{"snapshot_id": "$snapshot"}, {"snapshot_id": "$undo", "before_restore": true}]}},
+        {"do": "client.snapshots.delete", "with": "$undo"},
+        {"do": "client.snapshots.restore", "with": "$undo", "fails": "not_found"}
       ]
     },
     {

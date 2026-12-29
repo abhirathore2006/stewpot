@@ -891,6 +891,106 @@ pub struct CopyDiscardParams {
     pub unmerged: bool,
 }
 
+/// `snapshot/create` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotCreateParams {
+    /// The folder, as an absolute path.
+    pub workspace: String,
+    /// What to call it, such as `before the move`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A snapshot of a folder: its files as they were at one moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotInfo {
+    /// Snapshot ID.
+    pub snapshot_id: String,
+    /// What somebody called it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The folder.
+    pub workspace: String,
+    /// When it was taken, RFC 3339.
+    pub created_at: String,
+    /// It was taken by itself before somebody went back to the one with this name. Only the newest of these stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_restore: bool,
+    /// Files and links in it.
+    pub files: u64,
+    /// Size of its files together. Where the disk can share space between files, it takes much less.
+    pub bytes: u64,
+}
+
+/// `snapshot/list` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotListParams {
+    /// Only snapshots of this folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// `snapshot/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotListResult {
+    /// Snapshots, oldest first.
+    pub snapshots: Vec<SnapshotInfo>,
+}
+
+/// `snapshot/diff` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotDiffParams {
+    /// Snapshot ID.
+    pub snapshot_id: String,
+    /// Only these files. Empty means all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+/// `snapshot/diff` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotDiffResult {
+    /// The snapshot.
+    pub snapshot: SnapshotInfo,
+    /// What going back to it would change in the folder, with diffs from now to the snapshot.
+    pub changes: Vec<CopyChange>,
+    /// What stays as it is, as snapshots do not have it.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+}
+
+/// `snapshot/restore` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotRestoreParams {
+    /// Snapshot ID.
+    pub snapshot_id: String,
+    /// Only these files. Empty means all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+/// `snapshot/restore` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotRestoreResult {
+    /// Files that are as in the snapshot now.
+    pub files: Vec<String>,
+    /// What became of each file that differed.
+    pub changes: Vec<CopyChange>,
+    /// What stays as it is, as snapshots do not have it.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+    /// The snapshot of the folder as it was before. Going back to that one undoes this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
+}
+
+/// Parameters naming one snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotRef {
+    /// Snapshot ID.
+    pub snapshot_id: String,
+}
+
 /// `untrusted/list` parameters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UntrustedListParams {
@@ -3409,6 +3509,11 @@ methods! {
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;
     CopyDiscard = "copy/discard", Some(Scope::ManageConfig), CopyDiscardParams => Empty;
+    SnapshotCreate = "snapshot/create", Some(Scope::SendTurns), SnapshotCreateParams => SnapshotInfo;
+    SnapshotList = "snapshot/list", Some(Scope::ReadEvents), SnapshotListParams => SnapshotListResult;
+    SnapshotDiff = "snapshot/diff", Some(Scope::ReadEvents), SnapshotDiffParams => SnapshotDiffResult;
+    SnapshotRestore = "snapshot/restore", Some(Scope::AnswerApprovals), SnapshotRestoreParams => SnapshotRestoreResult;
+    SnapshotDelete = "snapshot/delete", Some(Scope::ManageConfig), SnapshotRef => Empty;
     AttemptStart = "attempt/start", Some(Scope::SendTurns), AttemptStartParams => AttemptsInfo;
     AttemptList = "attempt/list", Some(Scope::ReadEvents), AttemptListParams => AttemptListResult;
     AttemptGet = "attempt/get", Some(Scope::ReadEvents), AttemptGetParams => AttemptsInfo;

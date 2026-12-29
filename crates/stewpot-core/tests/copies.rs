@@ -853,3 +853,174 @@ async fn refused_places() {
     h.call("session/resume", json!({"session_id": s.session_id})).await.unwrap();
     assert_eq!(text(path.join("a")), "agent\n");
 }
+
+// ------------------------------------------------------------------ snapshots of a project
+
+impl H {
+    async fn snapshot(&self, name: &str) -> SnapshotInfo {
+        as_(self.call("snapshot/create", json!({"workspace": self.ws, "name": name})).await.unwrap())
+    }
+
+    async fn restore(&self, id: &str, files: &[&str]) -> Result<SnapshotRestoreResult, RpcError> {
+        self.call("snapshot/restore", json!({"snapshot_id": id, "files": files})).await.map(as_)
+    }
+
+    async fn snapshots(&self) -> Vec<SnapshotInfo> {
+        as_::<SnapshotListResult>(self.call("snapshot/list", json!({"workspace": self.ws})).await.unwrap()).snapshots
+    }
+}
+
+/// CLD-6: a project goes back to how it was, whoever changed it, and that can be undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_goes_back_to_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = at(dir.path());
+    git(&h.ws, &["init", "-q", "."]);
+    h.write("a", "one\n");
+    h.write("sub/b", "b\n");
+    h.write("place", "a file\n");
+    h.write("same", "same\n");
+    let s = h.snapshot(" first ").await;
+    assert_eq!((s.name.as_deref(), s.files, s.bytes, s.before_restore), (Some("first"), 4, 18, false));
+
+    h.write("a", "two\n");
+    std::fs::remove_dir_all(h.ws.join("sub")).unwrap();
+    std::fs::remove_file(h.ws.join("place")).unwrap();
+    h.write("place/inner", "now a folder\n");
+    h.write("new/file", "new\n");
+    let head = text(h.ws.join(".git/HEAD"));
+    let d: SnapshotDiffResult = as_(h.call("snapshot/diff", json!({"snapshot_id": s.snapshot_id})).await.unwrap());
+    use RewindAction::{Create, Remove, Replace};
+    let all = [("a", Replace, false), ("new/file", Remove, false), ("place", Create, false), ("place/inner", Remove, false), ("sub/b", Create, false)];
+    assert_eq!(seen(&d.changes), all);
+    assert!(d.changes[0].diff.as_ref().unwrap().contains("-two\n+one\n"), "{:?}", d.changes[0]);
+
+    // One file alone, then the rest.
+    let r = h.restore(&s.snapshot_id, &["a"]).await.unwrap();
+    assert_eq!((r.files, h.read("a").as_deref(), h.read("new/file").as_deref()), (vec!["a".to_string()], Some("one\n"), Some("new\n")));
+    let r = h.restore(&s.snapshot_id, &[]).await.unwrap();
+    assert_eq!(seen(&r.changes), all[1..]);
+    assert_eq!((h.read("place").as_deref(), h.read("sub/b").as_deref()), (Some("a file\n"), Some("b\n")));
+    assert!(!h.ws.join("new").exists() && text(h.ws.join(".git/HEAD")) == head);
+    // Undone: all is as it was before that.
+    h.restore(&r.undo.unwrap(), &[]).await.unwrap();
+    assert_eq!((h.read("place/inner").as_deref(), h.read("new/file").as_deref(), h.read("sub/b"), h.read("a").as_deref()), (Some("now a folder\n"), Some("new\n"), None, Some("one\n")));
+
+    // Nothing to do leaves no snapshot behind, and neither does a refusal.
+    let there = h.snapshots().await.len();
+    let now = h.snapshot("now").await.snapshot_id;
+    let r = h.restore(&now, &[]).await.unwrap();
+    assert!(r.files.is_empty() && r.undo.is_none());
+    assert!(h.restore(&now, &["same"]).await.unwrap_err().message.contains("does not differ"));
+    assert_eq!(h.snapshots().await.len(), there + 1);
+
+    // Of those that were taken before going back, five stay. Those that somebody took stay all.
+    for i in 0..7 {
+        h.write("a", &format!("{i}\n"));
+        h.restore(&s.snapshot_id, &["a"]).await.unwrap();
+    }
+    let all = h.snapshots().await;
+    assert_eq!((all.iter().filter(|s| s.before_restore).count(), all.iter().filter(|s| !s.before_restore).count()), (5, 2));
+    h.call("snapshot/delete", json!({"snapshot_id": now})).await.unwrap();
+    assert!(h.restore(&now, &[]).await.unwrap_err().message.contains("no such snapshot"));
+    assert_eq!(std::fs::read_dir(h.root.join("data/project-snapshots")).unwrap().count(), 6);
+}
+
+/// What a snapshot does not have was not looked at, so it is not taken for new or for gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_leaves_alone_what_it_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = at(dir.path());
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    h.write("made/CACHEDIR.TAG", tag);
+    h.write("made/file", "kept\n");
+    h.write("later/file", "one\n");
+    h.write("hollow", "a file\n");
+    let s = h.snapshot("s").await;
+    assert_eq!(s.files, 2);
+    std::fs::remove_file(h.ws.join("made/CACHEDIR.TAG")).unwrap();
+    h.write("later/CACHEDIR.TAG", tag);
+    h.write("later/file", "two\n");
+    std::fs::remove_file(h.ws.join("hollow")).unwrap();
+    std::fs::create_dir(h.ws.join("hollow")).unwrap();
+    let r = h.restore(&s.snapshot_id, &[]).await.unwrap();
+    assert_eq!(r.files, ["hollow"]);
+    assert!(r.changes.iter().any(|c| c.path == "later/file" && c.conflict.as_ref().unwrap().contains("nobody can look")), "{r:?}");
+    assert_eq!((h.read("made/file").as_deref(), h.read("later/file").as_deref(), h.read("hollow").as_deref()), (Some("kept\n"), Some("two\n"), Some("a file\n")));
+
+    // No ID leads out of the folder of snapshots.
+    let about = text(h.root.join("data/project-snapshots").join(&s.snapshot_id).join("about.json"));
+    put(&h.root.join("data/aside/about.json"), &about.replace(&s.snapshot_id, "../aside"));
+    assert!(h.call("snapshot/delete", json!({"snapshot_id": "../aside"})).await.is_err() && h.root.join("data/aside/about.json").exists());
+}
+
+/// What a rule closes is neither kept, nor shown, nor written. Nobody else sees a snapshot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_keeps_to_the_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    let rule = |m: &str, p: &str| format!("[[deny]]\nid = \"r-{p}\"\nmatch = \"{m}\"\npath = \"workspace/{p}\"\n");
+    put(&h.root.join("data/config.toml"), &rule("read", "closed"));
+    for f in ["closed", "later", "kept", "free"] {
+        h.write(f, "made-up one\n");
+    }
+    let s = h.snapshot("s").await;
+    assert_eq!(s.files, 3);
+    put(&h.root.join("data/config.toml"), &(rule("read", "closed") + &rule("read", "later") + &rule("write", "kept")));
+    for f in ["closed", "later", "kept", "free"] {
+        h.write(f, "made-up two\n");
+    }
+    let d: SnapshotDiffResult = as_(h.call("snapshot/diff", json!({"snapshot_id": s.snapshot_id})).await.unwrap());
+    let later = d.changes.iter().find(|c| c.path == "later").unwrap();
+    assert!(later.diff.is_none() && later.conflict.is_some(), "{later:?}");
+    assert!(d.left_out.iter().any(|l| l.path.ends_with("closed")) && !d.changes.iter().any(|c| c.path == "closed"), "{d:?}");
+    let r = h.restore(&s.snapshot_id, &[]).await.unwrap();
+    assert_eq!(r.files, ["free"]);
+    for f in ["closed", "later", "kept"] {
+        assert_eq!(h.read(f).unwrap(), "made-up two\n", "{f}");
+    }
+    // Rules that cannot be read are not taken for none.
+    put(&h.root.join("data/config.toml"), "[[deny]]\n");
+    assert!(h.call("snapshot/create", json!({"workspace": h.ws})).await.is_err());
+    put(&h.root.join("data/config.toml"), "");
+
+    let me = h.client.clone();
+    h.client.owner = "somebody".into();
+    assert!(h.snapshots().await.is_empty());
+    assert!(h.restore(&s.snapshot_id, &[]).await.unwrap_err().message.contains("no such snapshot"));
+    h.client = ClientCtx { sessions: Some(Default::default()), ..me.clone() };
+    assert!(h.call("snapshot/list", json!({})).await.unwrap_err().message.contains("limited to some sessions"));
+    h.client = me;
+    for (p, why) in [(json!({"workspace": "ws"}), "is not a folder"), (json!({"workspace": h.ws, "name": "a\nb"}), "a name is one line"), (json!({"workspace": h.root}), "Stewpot's own data")] {
+        let e = h.call("snapshot/create", p).await.unwrap_err();
+        assert!(e.message.contains(why), "{}", e.message);
+    }
+}
+
+/// Nothing is put back under a session that is at work, and what was untrusted then is so again.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_waits_for_sessions_and_keeps_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    let s = h.open(json!({"untrusted_input": true})).await;
+    h.fine(&s, &[&write("page", "from the web\n")]).await;
+    let marked = json!({"workspace": h.ws});
+    assert!(h.call("untrusted/list", marked.clone()).await.unwrap().to_string().contains("page"));
+    let first = h.snapshot("first").await.snapshot_id;
+    h.call("untrusted/forget", marked.clone()).await.unwrap();
+    h.write("page", "mine\n");
+    h.call("turn/send", json!({"session_id": s.session_id, "text": "do:\nsh sleep 3"})).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let e = h.restore(&first, &[]).await.unwrap_err();
+    assert!(e.message.contains("is working in this folder") && h.read("page").unwrap() == "mine\n", "{}", e.message);
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(60), h.rx.recv()).await.unwrap().unwrap();
+        if matches!(as_::<EventNotification>(n.params).event.kind, EventKind::TurnFinished { .. }) {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.restore(&first, &[]).await.unwrap().files, ["page"]);
+    assert!(h.call("untrusted/list", marked).await.unwrap().to_string().contains("page"));
+}

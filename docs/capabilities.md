@@ -51,9 +51,9 @@ code and its tests on 27 December 2026.
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
-| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 3 | 0 | 4 | 4 |
+| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 4 | 0 | 4 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **445** | **16** | **46** | **20** |
+| **All 527** | **446** | **16** | **46** | **19** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -904,7 +904,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-47 | Partial | `desktop-smoke::the app starts the service, and signs in without a link being copied`, `desktop-watch::a_finished_turn_is_told_once_and_not_for_subagents`. Built from source and unsigned. On macOS only the unit tests run in CI; Windows is not tried |
 | CLD-48 | Missing |  |
 | CLD-28 | Missing |  |
-| CLD-6 | Missing | Checkpoints of the project's files only |
+| CLD-6 | Built | `copies::a_project_goes_back_to_a_snapshot`, `copies::a_snapshot_keeps_to_the_rules`, `copies::a_snapshot_leaves_alone_what_it_does_not_know`, `copies::a_snapshot_waits_for_sessions_and_keeps_marks`, `cli::a_folder_goes_back_to_a_snapshot_from_the_command_line`. Not Git's data |
 | CLD-23 | Missing |  |
 | CLD-16 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. The audit log goes as logs: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content` |
 | CLD-24 | Built | `credentials::an_agent_gets_and_loses_credentials_of_its_own`. Description, instructions and credentials; not its model, rules and limits |

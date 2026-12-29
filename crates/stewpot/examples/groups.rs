@@ -135,6 +135,15 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     }
     own.close().await?;
     client.copies().discard(CopyDiscardParams { copy_id, unmerged: true }).await?;
+    // -- snapshots
+    let kept = client.snapshots().create(SnapshotCreateParams { workspace: workspace.into(), name: Some("before the move".into()) }).await?;
+    // Later: what going back would change. The present is kept too, so going back can be undone.
+    let back = client.snapshots().diff(SnapshotDiffParams { snapshot_id: kept.snapshot_id.clone(), ..Default::default() }).await?.changes;
+    if !back.is_empty() && ask(&format!("Go back? {} files change.", back.len())) {
+        let done = client.snapshots().restore(SnapshotRestoreParams { snapshot_id: kept.snapshot_id.clone(), ..Default::default() }).await?;
+        said.push(format!("undo with {:?}", done.undo));
+    }
+    client.snapshots().delete(&kept.snapshot_id).await?;
     // -- artifacts
     for a in client.artifacts().list(ArtifactListParams { workspace: Some(workspace.into()) }).await?.artifacts {
         let page = client.artifacts().read(ArtifactReadParams { id: a.id, ..Default::default() }).await?;

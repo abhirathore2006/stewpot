@@ -339,7 +339,7 @@ pub(crate) fn lasts(days: Option<u32>) -> Result<Option<String>, String> {
 /// its place, and what agents say makes it last as long as they ask. Gives the entry, and whether it was there.
 pub(crate) async fn add(store: &dyn MemoryStore, mut new: MemoryEntry) -> anyhow::Result<(MemoryEntry, bool)> {
     // No more than a full stop may differ: `git branch -d` is not `-D`, and `git add .` is not `git add`.
-    let same = |t: &str| t.trim().strip_suffix('.').filter(|r| r.ends_with(char::is_alphanumeric)).unwrap_or(t.trim()).to_string();
+    let same = |t: &str| t.trim().strip_suffix('.').unwrap_or(t.trim()).to_string();
     let (text, user) = (same(&new.text), new.origin == "user");
     // Origins are not mixed: what was saved after untrusted content was read neither gains nor takes away trust.
     let odd = |o: &str| crate::untrusted::in_memory(o) || of_external(o);
@@ -817,11 +817,17 @@ mod tests {
         s.write(until("over", None)).await.unwrap();
         s.write(until("over", Some("2020-01-01".into()))).await.unwrap();
         s.write(until("undone", Some("2020-01-01T00:00:00Z".into()))).await.unwrap();
-        assert!(!s.undo("user", "over").await.unwrap(), "not for good again");
+        let folder = s.scope_dir("user").unwrap();
+        // Time goes by: what it was before it had an end does not come back for good.
+        let day = crate::ids::in_days(3).unwrap();
+        s.write(until("passed", None)).await.unwrap();
+        s.write(until("passed", Some(day.clone()))).await.unwrap();
+        let file = folder.join("passed.md");
+        std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&day, "2020-01-01")).unwrap();
+        assert!(!s.undo("user", "passed").await.unwrap());
         s.write(until("over", None)).await.unwrap();
         s.write(until("over", Some("2020-01-01".into()))).await.unwrap();
         s.write(until("undone", Some("2020-01-01T00:00:00Z".into()))).await.unwrap();
-        let folder = s.scope_dir("user").unwrap();
         std::fs::rename(folder.join("undone.md"), folder.join(".old/undone.md")).unwrap();
         assert_eq!((s.list("user").await.unwrap().len(), s.search("tea", 9).await.unwrap().len()), (3, 3));
         assert!(s.get("user", "over").is_none() && !s.undo("user", "undone").await.unwrap());
@@ -864,5 +870,6 @@ mod tests {
         // A date that a person wrote counts, and is not made shorter.
         s.write(MemoryEntry { expires_at: Some("2999-01-01".into()), ..new("h", "by hand", "agent", None) }).await.unwrap();
         assert_eq!(add(&s, new("i", "by hand", "agent", Some(1))).await.unwrap().0.expires_at.as_deref(), Some("2999-01-01"));
+        assert_eq!(add(&s, new("j", "by hand", "agent", None)).await.unwrap().0.expires_at, None);
     }
 }

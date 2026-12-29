@@ -1219,6 +1219,44 @@ impl SharedTasks<'_> {
     }
 }
 
+/// `client.snapshots()`
+#[derive(Clone, Copy, Debug)]
+pub struct Snapshots<'a> {
+    pub(crate) client: &'a Client,
+}
+
+impl Snapshots<'_> {
+    /// Keep the files of a folder as they are now.
+    /// `snapshot/create`, needs the `send_turns` scope.
+    pub async fn create(&self, params: p::SnapshotCreateParams) -> Result<p::SnapshotInfo, Error> {
+        self.client.ask("snapshot/create", serde_json::to_value(params)?).await
+    }
+
+    /// Delete a snapshot.
+    /// `snapshot/delete`, needs the `manage_config` scope.
+    pub async fn delete(&self, snapshot_id: impl Into<String>) -> Result<(), Error> {
+        self.client.ask("snapshot/delete", json!({"snapshot_id": Into::<String>::into(snapshot_id)})).await.map(|_: p::Empty| ())
+    }
+
+    /// What going back to a snapshot would change.
+    /// `snapshot/diff`, needs the `read_events` scope.
+    pub async fn diff(&self, params: p::SnapshotDiffParams) -> Result<p::SnapshotDiffResult, Error> {
+        self.client.ask("snapshot/diff", serde_json::to_value(params)?).await
+    }
+
+    /// The snapshots of a folder, or of all.
+    /// `snapshot/list`, needs the `read_events` scope.
+    pub async fn list(&self, params: p::SnapshotListParams) -> Result<p::SnapshotListResult, Error> {
+        self.client.ask("snapshot/list", serde_json::to_value(params)?).await
+    }
+
+    /// Go back to a snapshot. The present is kept as a snapshot too.
+    /// `snapshot/restore`, needs the `answer_approvals` scope.
+    pub async fn restore(&self, params: p::SnapshotRestoreParams) -> Result<p::SnapshotRestoreResult, Error> {
+        self.client.ask("snapshot/restore", serde_json::to_value(params)?).await
+    }
+}
+
 /// `client.tasks()`
 #[derive(Clone, Copy, Debug)]
 pub struct Tasks<'a> {
@@ -1579,6 +1617,11 @@ impl Client {
     /// The functions about shared tasks.
     pub fn shared_tasks(&self) -> SharedTasks<'_> {
         SharedTasks { client: self }
+    }
+
+    /// The functions about snapshots.
+    pub fn snapshots(&self) -> Snapshots<'_> {
+        Snapshots { client: self }
     }
 
     /// The functions about tasks.
@@ -2099,6 +2142,11 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("shared_task/list", "shared_tasks.list", None),
     ("shared_task/release", "shared_tasks.release", None),
     ("shared_task/remove", "shared_tasks.remove", None),
+    ("snapshot/create", "snapshots.create", None),
+    ("snapshot/delete", "snapshots.delete", None),
+    ("snapshot/diff", "snapshots.diff", None),
+    ("snapshot/list", "snapshots.list", None),
+    ("snapshot/restore", "snapshots.restore", None),
     ("task/cancel", "tasks.cancel", Some("tasks.cancel")),
     ("task/get", "tasks.get", Some("tasks.get")),
     ("task/list", "tasks.list", Some("tasks.list")),

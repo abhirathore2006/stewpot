@@ -32,6 +32,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
 | `stewpot review [id]` | Every file a session changed. Comment on lines, send the comments to its agent as one message, commit what is good, push it and open a pull request (`review pr`). See [docs/review.md](docs/review.md). |
 | `stewpot copies [list\|diff\|apply\|discard]` | With `run --own-copy` an agent works in its own copy of the project; this shows its changes and brings them back. See [docs/copies.md](docs/copies.md). |
+| `stewpot snapshots [list\|create\|diff\|restore\|delete]` | Keeps all files of a folder as they are now, and goes back to them later. See [docs/snapshots.md](docs/snapshots.md) |
 | `stewpot attempts "task" --model a/b --model c/d` | Give one task to several models or external agents at once, compare what they did, and keep one. See [docs/attempts.md](docs/attempts.md). |
 | `stewpot replay <id> --model <model>` | Run a recorded session again with another model, prompt or mode, in a copy and without reaching anything outside, and show how the two differ. See [docs/replay.md](docs/replay.md). |
 | `stewpot eval run <folder>` | Give agents your own tasks several times and measure how often the checks hold, with tokens, cost and time. Fails in CI when it got worse. See [docs/evaluation.md](docs/evaluation.md). |
@@ -673,6 +674,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `docs/review.md` | Everything a session changed, comments on it for the agent, commits, pushes and pull requests |
 | `docs/attachments.md` | Pictures and PDFs in a request: how to add them, limits, what a model gets, where they are kept |
 | `docs/copies.md` | Agents that work in their own copy of a project, and bringing their work back |
+| `docs/snapshots.md` | Keeping the files of a project as they are, and going back to them |
 | `docs/attempts.md` | One task for several models or agents at once, compared side by side |
 | `docs/work-board.md` | The work board: a queue of tasks, a view of where each stands, and what starts the next one |
 | `docs/replay.md` | Running a recorded session again with changes: what runs, and what comes from the record |

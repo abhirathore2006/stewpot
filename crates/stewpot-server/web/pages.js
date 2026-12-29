@@ -199,6 +199,88 @@ const copy = (id) => {
   };
 };
 
+// ------------------------------------------------------------------ snapshots of a folder
+const snapshotName = (s) => (s.before_restore ? `Before going back${s.name ? ` to “${s.name}”` : ''}` : s.name || 'Snapshot');
+const snapshots = (() => {
+  let of = '';
+  return {
+    title: 'Snapshots',
+    load: async () => {
+      const { workspaces } = await places();
+      const workspace = of || workspaces[0] || '';
+      return { workspaces, workspace, all: workspace ? (await call('snapshot/list', { workspace })).snapshots : [] };
+    },
+    draw: ({ workspaces, workspace, all }) => {
+      if (!workspace) return [head('Snapshots'), el('div', { class: 'empty' }, el('h2', null, 'No folders yet'), el('p', null, 'A snapshot keeps the files of a folder as they are, so that you can go back to them. Folders show up here after the first session.'))];
+      const take = () => ask({
+        title: `Take a snapshot of ${folder(workspace)}`, action: 'Take snapshot',
+        body: el('p', null, 'It keeps all files as they are now, but for Git data, folders that tools make, and files that your rules close.'),
+        fields: el('label', null, 'Name', el('input', { name: 'name', maxlength: 100, placeholder: 'Before the move' })),
+        work: async (v) => { await call('snapshot/create', { workspace, name: v.name || undefined }); toast('Snapshot taken'); refresh(true); },
+      });
+      const remove = (s) => async () => {
+        const f = await ask({ title: 'Delete this snapshot?', body: el('p', null, 'You can then no longer go back to it. The files in the folder stay as they are.'), action: 'Delete', danger: true, work: () => call('snapshot/delete', { snapshot_id: s.snapshot_id }) });
+        if (f) { toast('Deleted'); refresh(true); }
+      };
+      return [
+        head('Snapshots', may('send_turns') && button('Take snapshot', take, 'main', 'take')),
+        el('div', { class: 'filters' }, el('label', null, 'Folder', el('select', { 'data-key': 'folder', on: { change: (e) => { of = e.target.value; refresh(true); } } }, workspaces.map((w) => el('option', { value: w, selected: w === workspace }, short(w)))))),
+        all.length
+          ? el('ul', { class: 'list' }, [...all].reverse().map((s) => el('li', { class: 'entry' },
+            el('a', { class: 'open wrap', href: `#/snapshot/${s.snapshot_id}`, 'data-key': s.snapshot_id }, el('h3', null, snapshotName(s)),
+              el('p', { class: 'small quiet' }, `${ago(s.created_at)}, ${plural(s.files, 'file')}, ${size(s.bytes)}`)),
+            may('manage_config') && button('Delete', remove(s), 'danger', `d${s.snapshot_id}`))))
+          : el('div', { class: 'empty' }, el('h2', null, 'No snapshots of this folder'), el('p', null, 'Take one before something big. You can then go back to it, whoever changed the files.')),
+      ];
+    },
+  };
+})();
+
+const snapshot = (id) => {
+  const chosen = new Set(); // files that stay as they are now
+  return {
+    title: 'Snapshot',
+    load: seldom(() => call('snapshot/diff', { snapshot_id: id })),
+    draw: (d) => {
+      const s = d.snapshot, can = d.changes.filter((c) => !c.conflict), take = () => can.filter((c) => !chosen.has(c.path));
+      const restore = async () => {
+        const now = await call('snapshot/diff', { snapshot_id: id });
+        if (JSON.stringify(now.changes) !== JSON.stringify(d.changes)) { await refresh(true); throw new Error('Something changed since this was shown. Look at it again first.'); }
+        const go = take(), key = onceKey();
+        const group = (title, action) => { const l = go.filter((c) => c.action === action); return l.length > 0 && el('div', null, el('h3', null, `${title}: ${plural(l.length, 'file')}`), pathList(l.map((c) => c.path), title)); };
+        let r;
+        const f = await ask({
+          title: `Put back ${plural(go.length, 'file')}?`, action: 'Put back', danger: true,
+          body: [el('p', { class: 'wrap' }, `In ${short(s.workspace)}. The files as they are now are kept as a snapshot too, so you can undo this.`), group('Come back', 'create'), group('Get their earlier content', 'replace'), group('Were not there then, and are removed', 'remove')],
+          work: async () => { r = await call('snapshot/restore', { snapshot_id: id, files: go.length === d.changes.length ? [] : go.map((c) => c.path), idempotency_key: key }); },
+        });
+        if (!f) return;
+        toast(`Put back ${plural(r.files.length, 'file')}`);
+        const left = r.changes.filter((c) => c.conflict);
+        if (left.length) tell('Some files stay as they are', pathList(left.map((c) => `${c.path} (${c.conflict})`), 'Files that stay as they are'));
+        location.hash = '#/snapshots';
+      };
+      const main = button('', restore, 'main', 'restore');
+      const count = () => { const n = take().length; main.textContent = n ? `Put back ${plural(n, 'file')}` : 'Put back'; main.disabled = !n; };
+      count();
+      const row = (c) => {
+        const box = el('input', { type: 'checkbox', checked: !c.conflict && !chosen.has(c.path), disabled: !!c.conflict, 'aria-label': `Put back ${c.path}`, 'data-key': `b${c.path}`, on: { change: () => { if (box.checked) chosen.delete(c.path); else chosen.add(c.path); count(); } } });
+        const inside = el('div');
+        const show = (e) => { if (e.currentTarget.open && !inside.childNodes.length) inside.append(c.diff ? Code.diff({ path: c.path, text: c.diff }) : el('p', { class: 'small quiet' }, 'A rule closes this file, so it is not shown.')); };
+        return el('li', { class: 'change' }, box, el('details', { 'data-key': `f${c.path}`, on: { toggle: show } },
+          el('summary', null, el('span', { class: 'wrap' }, c.path), ' ', el('span', { class: 'small quiet' }, { create: 'comes back', replace: 'changes', remove: 'is removed' }[c.action]), c.conflict && el('span', { class: 'small bad wrap' }, ` Stays as it is: ${c.conflict}`)), inside));
+      };
+      return [
+        head(snapshotName(s), d.changes.length > 0 && may('answer_approvals') && main),
+        el('p', { class: 'wrap' }, `Taken ${ago(s.created_at)} of ${short(s.workspace)}. This is what going back to it changes in the folder.`), el('br'),
+        d.changes.length ? el('ul', { class: 'list' }, d.changes.slice(0, 2000).map(row)) : el('p', { class: 'quiet' }, 'No file differs from the folder.'),
+        d.changes.length > 2000 && el('p', { class: 'small quiet' }, `${d.changes.length - 2000} more are not shown, and are put back too.`),
+        el('br'), notCovered(d.left_out),
+      ];
+    },
+  };
+};
+
 // ------------------------------------------------------------------ files with untrusted content
 const untrusted = {
   title: 'Untrusted content',

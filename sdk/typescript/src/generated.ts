@@ -5252,6 +5252,88 @@ export interface SimulatedCall {
   rule?: string | null;
 }
 
+/** `snapshot/create` parameters. */
+export interface SnapshotCreateParams {
+  /** The folder, as an absolute path. */
+  workspace: string;
+  /** What to call it, such as `before the move`. */
+  name?: string | null;
+}
+
+/** `snapshot/diff` parameters. */
+export interface SnapshotDiffParams {
+  /** Snapshot ID. */
+  snapshot_id: string;
+  /** Only these files. Empty means all. */
+  files?: string[];
+}
+
+/** `snapshot/diff` result. */
+export interface SnapshotDiffResult {
+  /** The snapshot. */
+  snapshot: SnapshotInfo;
+  /** What going back to it would change in the folder, with diffs from now to the snapshot. */
+  changes: CopyChange[];
+  /** What stays as it is, as snapshots do not have it. */
+  left_out?: LeftOut[];
+}
+
+/** A snapshot of a folder: its files as they were at one moment. */
+export interface SnapshotInfo {
+  /** Snapshot ID. */
+  snapshot_id: string;
+  /** The folder. */
+  workspace: string;
+  /** When it was taken, RFC 3339. */
+  created_at: string;
+  /** Files and links in it. */
+  files: number;
+  /** Size of its files together. Where the disk can share space between files, it takes much less. */
+  bytes: number;
+  /** It was taken by itself before somebody went back to the one with this name. Only the newest of these stay. */
+  before_restore?: boolean;
+  /** What somebody called it. */
+  name?: string | null;
+}
+
+/** `snapshot/list` parameters. */
+export interface SnapshotListParams {
+  /** Only snapshots of this folder. */
+  workspace?: string | null;
+}
+
+/** `snapshot/list` result. */
+export interface SnapshotListResult {
+  /** Snapshots, oldest first. */
+  snapshots: SnapshotInfo[];
+}
+
+/** Parameters naming one snapshot. */
+export interface SnapshotRef {
+  /** Snapshot ID. */
+  snapshot_id: string;
+}
+
+/** `snapshot/restore` parameters. */
+export interface SnapshotRestoreParams {
+  /** Snapshot ID. */
+  snapshot_id: string;
+  /** Only these files. Empty means all. */
+  files?: string[];
+}
+
+/** `snapshot/restore` result. */
+export interface SnapshotRestoreResult {
+  /** Files that are as in the snapshot now. */
+  files: string[];
+  /** What became of each file that differed. */
+  changes: CopyChange[];
+  /** What stays as it is, as snapshots do not have it. */
+  left_out?: LeftOut[];
+  /** The snapshot of the folder as it was before. Going back to that one undoes this. */
+  undo?: string | null;
+}
+
 /** Why the model stopped. */
 export type StopReason =
   | "end_turn" // Finished its answer.
@@ -5950,6 +6032,11 @@ export interface Methods {
   "shared_task/list": { params: SharedTaskListParams; result: SharedTaskListResult };
   "shared_task/release": { params: SharedTaskRef & IdempotencyKey; result: SharedTask };
   "shared_task/remove": { params: SharedTaskRef & IdempotencyKey; result: Empty };
+  "snapshot/create": { params: SnapshotCreateParams; result: SnapshotInfo };
+  "snapshot/delete": { params: SnapshotRef; result: Empty };
+  "snapshot/diff": { params: SnapshotDiffParams; result: SnapshotDiffResult };
+  "snapshot/list": { params: SnapshotListParams; result: SnapshotListResult };
+  "snapshot/restore": { params: SnapshotRestoreParams; result: SnapshotRestoreResult };
   "task/cancel": { params: TaskRef & IdempotencyKey; result: Empty };
   "task/get": { params: TaskRef; result: TaskInfo };
   "task/list": { params: SessionRef; result: TaskListResult };
@@ -6091,6 +6178,11 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "shared_task/list": "read_events",
   "shared_task/release": "send_turns",
   "shared_task/remove": "send_turns",
+  "snapshot/create": "send_turns",
+  "snapshot/delete": "manage_config",
+  "snapshot/diff": "read_events",
+  "snapshot/list": "read_events",
+  "snapshot/restore": "answer_approvals",
   "task/cancel": "send_turns",
   "task/get": "read_events",
   "task/list": "read_events",

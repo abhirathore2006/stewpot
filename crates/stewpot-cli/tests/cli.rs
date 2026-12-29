@@ -1161,6 +1161,34 @@ fn a_commit_is_made_in_the_sandbox_and_asks_a_person() {
     git(&["fsck", "--strict"]);
 }
 
+/// CLD-6.
+#[test]
+fn a_folder_goes_back_to_a_snapshot_from_the_command_line() {
+    let f = Fixture::new(json!({"steps": []}));
+    let go = |args: &[&str]| {
+        let o = f.cmd().arg("snapshots").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let read = || std::fs::read_to_string(f.ws().join("README.md")).unwrap();
+    assert!(go(&[]).1.contains("no snapshots of this folder"));
+    let (ok, said) = go(&["create", "clean"]);
+    assert!(ok && said.contains("  clean\n") && said.contains("snap_"), "{said}");
+    std::fs::write(f.ws().join("README.md"), "changed\n").unwrap();
+    let (ok, said) = go(&["diff", "clean"]);
+    assert!(ok && said.contains("== would be changed: README.md") && said.contains("-changed\n+hello"), "{said}");
+    let (ok, said) = go(&["restore", "clean"]);
+    assert!(!ok && said.contains("nothing was changed; add --yes") && read() == "changed\n", "{said}");
+    let (ok, said) = go(&["restore", "clean", "--yes"]);
+    assert!(ok && read() == "hello from the pot\n", "{said}");
+    let undo = said.split("snapshots restore ").nth(1).unwrap().trim();
+    assert!(go(&["restore", undo, "--yes"]).0 && read() == "changed\n");
+    assert!(go(&[]).1.contains("  (taken before going back to clean)"));
+    go(&["create", "clean"]);
+    let (ok, said) = go(&["delete", "clean"]);
+    assert!(!ok && said.contains("2 snapshots of this folder are called clean"), "{said}");
+    assert!(go(&["delete", undo]).0 && !go(&["list", "--all"]).1.contains(undo));
+}
+
 /// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the
 /// project even where the user opened the folder around it, and the user decides what comes back.
 #[cfg(unix)]

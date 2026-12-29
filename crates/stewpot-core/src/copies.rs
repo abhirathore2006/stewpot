@@ -10,6 +10,7 @@
 //! copy with work in it that was not brought back is only ever removed when somebody says so.
 
 pub(crate) mod git;
+pub(crate) mod saved;
 pub(crate) mod start;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -956,30 +957,36 @@ impl Copies {
             k.copy_from(&format!("{n}/{}", i.path), theirs, &i.path, None)?;
             kept = Some(folder);
         }
-        match &i.mine {
-            State::Absent => {
-                theirs.remove(&i.path)?;
-                // Folders that are empty now, unless the copy has them too.
-                let mut up = i.path.as_str();
-                while let Some((d, _)) = up.rsplit_once('/') {
-                    if mine.meta(d)?.is_some_and(|m| m.kind == Kind::Dir) || theirs.remove_dir(d).is_err() {
-                        break;
-                    }
-                    up = d;
-                }
-            }
-            State::File { hash, .. } => {
-                make_parents(theirs, &i.path)?;
-                theirs.copy_from(&i.path, mine, &i.path, Some(hash))?;
-            }
-            State::Link { to } => {
-                make_parents(theirs, &i.path)?;
-                theirs.put_link(&i.path, to)?;
-            }
-            State::Dir | State::Uncovered { .. } => return Err(say("it is not a file")),
-        }
+        place_file(i, mine, theirs)?;
         Ok(kept)
     }
+}
+
+/// Make a file in `theirs` what it is in `mine`.
+fn place_file(i: &Item, mine: &Root, theirs: &Root) -> io::Result<()> {
+    match &i.mine {
+        State::Absent => {
+            theirs.remove(&i.path)?;
+            // Folders that are empty now, unless the copy has them too.
+            let mut up = i.path.as_str();
+            while let Some((d, _)) = up.rsplit_once('/') {
+                if mine.meta(d)?.is_some_and(|m| m.kind == Kind::Dir) || theirs.remove_dir(d).is_err() {
+                    break;
+                }
+                up = d;
+            }
+        }
+        State::File { hash, .. } => {
+            make_parents(theirs, &i.path)?;
+            theirs.copy_from(&i.path, mine, &i.path, Some(hash))?;
+        }
+        State::Link { to } => {
+            make_parents(theirs, &i.path)?;
+            theirs.put_link(&i.path, to)?;
+        }
+        State::Dir | State::Uncovered { .. } => return Err(say("it is not a file")),
+    }
+    Ok(())
 }
 
 fn make_parents(root: &Root, path: &str) -> io::Result<()> {
@@ -1076,7 +1083,7 @@ impl Wanted {
         let named = |list: &[String], p: &str| list.iter().any(|n| n.trim_start_matches("./") == p || *n == shown(source, p));
         for n in self.files.iter().chain(&self.overwrite) {
             if !items.iter().any(|i| named(std::slice::from_ref(n), &i.path)) {
-                return Err(say(format!("{n} does not differ between the copy and the project")));
+                return Err(say(format!("{n} does not differ")));
             }
         }
         if !self.files.is_empty() {

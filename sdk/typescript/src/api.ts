@@ -71,6 +71,10 @@ import type {
   SettingsListResult,
   SharedTask,
   SharedTaskListResult,
+  SnapshotDiffResult,
+  SnapshotInfo,
+  SnapshotListResult,
+  SnapshotRestoreResult,
   TaskInfo,
   TaskListResult,
   TeamListResult,
@@ -1454,6 +1458,51 @@ export class SharedTasks {
   }
 }
 
+/** `client.snapshots` */
+export class Snapshots {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Keep the files of a folder as they are now.
+   * `snapshot/create`, needs the `send_turns` scope.
+   */
+  async create(params: Methods["snapshot/create"]["params"] | string): Promise<SnapshotInfo> {
+    return this.client.request("snapshot/create", (typeof params === "string" ? { workspace: params } : params) as Methods["snapshot/create"]["params"]);
+  }
+
+  /**
+   * Delete a snapshot.
+   * `snapshot/delete`, needs the `manage_config` scope.
+   */
+  async delete(params: Methods["snapshot/delete"]["params"] | string): Promise<void> {
+    await this.client.request("snapshot/delete", (typeof params === "string" ? { snapshot_id: params } : params) as Methods["snapshot/delete"]["params"]);
+  }
+
+  /**
+   * What going back to a snapshot would change.
+   * `snapshot/diff`, needs the `read_events` scope.
+   */
+  async diff(params: Methods["snapshot/diff"]["params"] | string): Promise<SnapshotDiffResult> {
+    return this.client.request("snapshot/diff", (typeof params === "string" ? { snapshot_id: params } : params) as Methods["snapshot/diff"]["params"]);
+  }
+
+  /**
+   * The snapshots of a folder, or of all.
+   * `snapshot/list`, needs the `read_events` scope.
+   */
+  async list(params: Methods["snapshot/list"]["params"] = {}): Promise<SnapshotListResult> {
+    return this.client.request("snapshot/list", params);
+  }
+
+  /**
+   * Go back to a snapshot. The present is kept as a snapshot too.
+   * `snapshot/restore`, needs the `answer_approvals` scope.
+   */
+  async restore(params: Methods["snapshot/restore"]["params"] | string): Promise<SnapshotRestoreResult> {
+    return this.client.request("snapshot/restore", (typeof params === "string" ? { snapshot_id: params } : params) as Methods["snapshot/restore"]["params"]);
+  }
+}
+
 /** `client.tasks` */
 export class Tasks {
   constructor(protected readonly client: Caller) {}
@@ -1692,6 +1741,7 @@ export abstract class ClientApi implements Caller {
   readonly scratch: Scratch = new Scratch(this);
   readonly settings: Settings = new Settings(this);
   readonly sharedTasks: SharedTasks = new SharedTasks(this);
+  readonly snapshots: Snapshots = new Snapshots(this);
   readonly tasks: Tasks = new Tasks(this);
   readonly telemetry: Telemetry = new Telemetry(this);
   readonly themes: Themes = new Themes(this);
@@ -1917,6 +1967,11 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "shared_task/list": { client: "sharedTasks.list" },
   "shared_task/release": { client: "sharedTasks.release" },
   "shared_task/remove": { client: "sharedTasks.remove" },
+  "snapshot/create": { client: "snapshots.create" },
+  "snapshot/delete": { client: "snapshots.delete" },
+  "snapshot/diff": { client: "snapshots.diff" },
+  "snapshot/list": { client: "snapshots.list" },
+  "snapshot/restore": { client: "snapshots.restore" },
   "task/cancel": { client: "tasks.cancel", session: "tasks.cancel" },
   "task/get": { client: "tasks.get", session: "tasks.get" },
   "task/list": { client: "tasks.list", session: "tasks.list" },

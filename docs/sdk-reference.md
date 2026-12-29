@@ -1695,6 +1695,69 @@ Returns `SharedTask`: `id`, `title`, `workspace`, `state`, `created_by`, `create
 
 Returns nothing.
 
+## snapshots
+
+```ts
+const kept = await client.snapshots.create({ workspace, name: "before the move" });
+// Later: what going back would change. The present is kept too, so going back can be undone.
+const back = (await client.snapshots.diff(kept.snapshot_id)).changes;
+if (back.length && (await ask(`Go back? ${back.length} files change.`))) console.log("undo with", (await client.snapshots.restore(kept.snapshot_id)).undo);
+await client.snapshots.delete(kept.snapshot_id);
+```
+
+```python
+kept = await client.snapshots.create(workspace=workspace, name="before the move")
+# Later: what going back would change. The present is kept too, so going back can be undone.
+changes = (await client.snapshots.diff(kept["snapshot_id"]))["changes"]
+if changes and await ask(f"Go back? {len(changes)} files change."):
+    print("undo with", (await client.snapshots.restore(kept["snapshot_id"])).get("undo"))
+await client.snapshots.delete(kept["snapshot_id"])
+```
+
+```rust,ignore
+let kept = client.snapshots().create(SnapshotCreateParams { workspace: workspace.into(), name: Some("before the move".into()) }).await?;
+// Later: what going back would change. The present is kept too, so going back can be undone.
+let back = client.snapshots().diff(SnapshotDiffParams { snapshot_id: kept.snapshot_id.clone(), ..Default::default() }).await?.changes;
+if !back.is_empty() && ask(&format!("Go back? {} files change.", back.len())) {
+    let done = client.snapshots().restore(SnapshotRestoreParams { snapshot_id: kept.snapshot_id.clone(), ..Default::default() }).await?;
+    said.push(format!("undo with {:?}", done.undo));
+}
+client.snapshots().delete(&kept.snapshot_id).await?;
+```
+
+**`client.snapshots.create`**: Keep the files of a folder as they are now. Needs `send_turns`.
+
+- `workspace`, text: The folder, as an absolute path.
+- `name`, text, may be left out: What to call it, such as `before the move`.
+
+Returns `SnapshotInfo`: `snapshot_id`, `workspace`, `created_at`, `files`, `bytes`, `before_restore`, `name`.
+
+**`client.snapshots.delete`**: Delete a snapshot. Needs `manage_config`.
+
+- `snapshot_id`, text: Snapshot ID.
+
+Returns nothing.
+
+**`client.snapshots.diff`**: What going back to a snapshot would change. Needs `read_events`.
+
+- `snapshot_id`, text: Snapshot ID.
+- `files`, list of text, may be left out: Only these files. Empty means all.
+
+Returns `SnapshotDiffResult`: `snapshot`, `changes`, `left_out`.
+
+**`client.snapshots.list`**: The snapshots of a folder, or of all. Needs `read_events`.
+
+- `workspace`, text, may be left out: Only snapshots of this folder.
+
+Returns `SnapshotListResult`: `snapshots`.
+
+**`client.snapshots.restore`**: Go back to a snapshot. The present is kept as a snapshot too. Needs `answer_approvals`.
+
+- `snapshot_id`, text: Snapshot ID.
+- `files`, list of text, may be left out: Only these files. Empty means all.
+
+Returns `SnapshotRestoreResult`: `files`, `changes`, `left_out`, `undo`.
+
 ## tasks
 
 ```ts

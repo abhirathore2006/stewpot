@@ -7086,6 +7086,123 @@ class SimulatedCall(_SimulatedCallOptional):
     reason: str
 
 
+class _SnapshotCreateParamsOptional(TypedDict, total=False):
+    #: What to call it, such as `before the move`.
+    name: Optional[str]
+
+
+class SnapshotCreateParams(_SnapshotCreateParamsOptional):
+    """`snapshot/create` parameters."""
+
+    #: The folder, as an absolute path.
+    workspace: str
+
+
+class _SnapshotDiffParamsOptional(TypedDict, total=False):
+    #: Only these files. Empty means all.
+    files: List[str]
+
+
+class SnapshotDiffParams(_SnapshotDiffParamsOptional):
+    """`snapshot/diff` parameters."""
+
+    #: Snapshot ID.
+    snapshot_id: str
+
+
+class _SnapshotDiffResultOptional(TypedDict, total=False):
+    #: What stays as it is, as snapshots do not have it.
+    left_out: List[LeftOut]
+
+
+class SnapshotDiffResult(_SnapshotDiffResultOptional):
+    """`snapshot/diff` result."""
+
+    #: The snapshot.
+    snapshot: SnapshotInfo
+
+    #: What going back to it would change in the folder, with diffs from now to the snapshot.
+    changes: List[CopyChange]
+
+
+class _SnapshotInfoOptional(TypedDict, total=False):
+    #: It was taken by itself before somebody went back to the one with this name. Only the newest of these stay.
+    before_restore: bool
+
+    #: What somebody called it.
+    name: Optional[str]
+
+
+class SnapshotInfo(_SnapshotInfoOptional):
+    """A snapshot of a folder: its files as they were at one moment."""
+
+    #: Snapshot ID.
+    snapshot_id: str
+
+    #: The folder.
+    workspace: str
+
+    #: When it was taken, RFC 3339.
+    created_at: str
+
+    #: Files and links in it.
+    files: int
+
+    #: Size of its files together. Where the disk can share space between files, it takes much less.
+    bytes: int
+
+
+class SnapshotListParams(TypedDict, total=False):
+    """`snapshot/list` parameters."""
+
+    #: Only snapshots of this folder.
+    workspace: Optional[str]
+
+
+class SnapshotListResult(TypedDict):
+    """`snapshot/list` result."""
+
+    #: Snapshots, oldest first.
+    snapshots: List[SnapshotInfo]
+
+
+class SnapshotRef(TypedDict):
+    """Parameters naming one snapshot."""
+
+    #: Snapshot ID.
+    snapshot_id: str
+
+
+class _SnapshotRestoreParamsOptional(TypedDict, total=False):
+    #: Only these files. Empty means all.
+    files: List[str]
+
+
+class SnapshotRestoreParams(_SnapshotRestoreParamsOptional):
+    """`snapshot/restore` parameters."""
+
+    #: Snapshot ID.
+    snapshot_id: str
+
+
+class _SnapshotRestoreResultOptional(TypedDict, total=False):
+    #: What stays as it is, as snapshots do not have it.
+    left_out: List[LeftOut]
+
+    #: The snapshot of the folder as it was before. Going back to that one undoes this.
+    undo: Optional[str]
+
+
+class SnapshotRestoreResult(_SnapshotRestoreResultOptional):
+    """`snapshot/restore` result."""
+
+    #: Files that are as in the snapshot now.
+    files: List[str]
+
+    #: What became of each file that differed.
+    changes: List[CopyChange]
+
+
 # Why the model stopped.
 StopReason = Literal[
     "end_turn",  # Finished its answer.
@@ -8009,6 +8126,11 @@ METHODS: Dict[str, MethodSpec] = {
     "shared_task/list": MethodSpec("SharedTaskListParams", "SharedTaskListResult", "read_events"),
     "shared_task/release": MethodSpec("SharedTaskRef", "SharedTask", "send_turns"),
     "shared_task/remove": MethodSpec("SharedTaskRef", "Empty", "send_turns"),
+    "snapshot/create": MethodSpec("SnapshotCreateParams", "SnapshotInfo", "send_turns"),
+    "snapshot/delete": MethodSpec("SnapshotRef", "Empty", "manage_config"),
+    "snapshot/diff": MethodSpec("SnapshotDiffParams", "SnapshotDiffResult", "read_events"),
+    "snapshot/list": MethodSpec("SnapshotListParams", "SnapshotListResult", "read_events"),
+    "snapshot/restore": MethodSpec("SnapshotRestoreParams", "SnapshotRestoreResult", "answer_approvals"),
     "task/cancel": MethodSpec("TaskRef", "Empty", "send_turns"),
     "task/get": MethodSpec("TaskRef", "TaskInfo", "read_events"),
     "task/list": MethodSpec("SessionRef", "TaskListResult", "read_events"),
@@ -8626,6 +8748,31 @@ class TypedRequests:
     async def request(
         self, method: Literal["shared_task/remove"], params: SharedTaskRef
     ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["snapshot/create"], params: SnapshotCreateParams
+    ) -> SnapshotInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["snapshot/delete"], params: SnapshotRef
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["snapshot/diff"], params: SnapshotDiffParams
+    ) -> SnapshotDiffResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["snapshot/list"], params: Optional[SnapshotListParams] = None
+    ) -> SnapshotListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["snapshot/restore"], params: SnapshotRestoreParams
+    ) -> SnapshotRestoreResult: ...
 
     @overload
     async def request(

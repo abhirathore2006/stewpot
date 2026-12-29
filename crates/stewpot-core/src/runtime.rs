@@ -47,6 +47,8 @@ pub struct Runtime {
     snapshots: PathBuf,
     /// Own copies of projects that sessions work in.
     pub(crate) copies: crate::copies::Copies,
+    /// Snapshots of whole projects.
+    pub(crate) saved: crate::copies::saved::Snapshots,
     /// What scratchpads hold, and their limits.
     pub scratch: Arc<crate::scratch::Quota>,
     /// Calls with an idempotency key.
@@ -112,6 +114,7 @@ impl Runtime {
             shared: Default::default(),
             snapshots,
             copies: crate::copies::Copies::new(&cfg),
+            saved: crate::copies::saved::Snapshots::new(&cfg),
             scratch: Arc::new(crate::scratch::Quota::new(&cfg.scratch_dir, cfg.scratch_limits)),
             cfg,
             store,

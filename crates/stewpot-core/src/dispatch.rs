@@ -39,7 +39,7 @@ fn is_wider(method: &str) -> bool {
         "shared_task/list", "shared_task/add", "shared_task/release", "shared_task/remove", "board/list", "board/get",
         "board/set", "board/move_task", "board/edit_task", "untrusted/list", "untrusted/forget",
     ];
-    const GROUPS: [&str; 4] = ["schedule/", "notification/", "artifact/", "memory/"];
+    const GROUPS: [&str; 5] = ["schedule/", "notification/", "artifact/", "memory/", "snapshot/"];
     METHODS.contains(&method) || GROUPS.iter().any(|g| method.starts_with(g))
 }
 
@@ -52,7 +52,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
     match method.split('/').next().unwrap_or_default() {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
         "session" => Box::pin(of_sessions(rt, client, method, p)).await,
-        "turn" | "attempt" | "review" | "copy" | "events" | "attachment" | "approval" | "question" | "message" | "task" => Box::pin(of_work(rt, client, method, p)).await,
+        "turn" | "attempt" | "review" | "copy" | "snapshot" | "events" | "attachment" | "approval" | "question" | "message" | "task" => Box::pin(of_work(rt, client, method, p)).await,
         "tool" | "hook" | "panel" | "program" | "mode" | "policy" | "mcp" | "guardrails" | "masking" | "untrusted" | "file" | "scratch" => Box::pin(of_tools(rt, client, method, p)).await,
         "config" | "settings" | "change" | "plugin" | "telemetry" | "flags" | "command" | "theme" | "dictation" | "model" | "context" | "usage" | "external_agent" => Box::pin(of_setup(rt, client, method, p)).await,
         "timer" | "schedule" | "inbox" | "notification" | "agent" | "shared_task" | "board" | "artifact" | "memory" => Box::pin(of_agents(rt, client, method, p)).await,
@@ -134,6 +134,17 @@ async fn of_work(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) 
         "copy/discard" => {
             let r: CopyDiscardParams = params(p)?;
             crate::copies::discard(rt, client, &r.copy_id, r.unmerged).await?;
+            ok(Empty {})
+        }
+        "snapshot/create" => ok(crate::copies::saved::create(rt, client, params(p)?).await?),
+        "snapshot/list" => ok(SnapshotListResult { snapshots: crate::copies::saved::listed(rt, client, params::<SnapshotListParams>(p)?.workspace).await? }),
+        "snapshot/diff" => {
+            let r: SnapshotDiffParams = params(p)?;
+            ok(crate::copies::saved::differences(rt, client, &r.snapshot_id, r.files).await?)
+        }
+        "snapshot/restore" => ok(crate::copies::saved::restore(rt, client, params(p)?).await?),
+        "snapshot/delete" => {
+            crate::copies::saved::delete(rt, client, &params::<SnapshotRef>(p)?.snapshot_id).await?;
             ok(Empty {})
         }
         "attempt/start" => ok(crate::attempts::start(rt, client, params(p)?).await?),

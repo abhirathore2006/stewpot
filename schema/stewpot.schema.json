@@ -13834,6 +13834,224 @@
       ],
       "type": "object"
     },
+    "SnapshotCreateParams": {
+      "description": "`snapshot/create` parameters.",
+      "properties": {
+        "name": {
+          "description": "What to call it, such as `before the move`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "The folder, as an absolute path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "SnapshotDiffParams": {
+      "description": "`snapshot/diff` parameters.",
+      "properties": {
+        "files": {
+          "description": "Only these files. Empty means all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "snapshot_id": {
+          "description": "Snapshot ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshot_id"
+      ],
+      "type": "object"
+    },
+    "SnapshotDiffResult": {
+      "description": "`snapshot/diff` result.",
+      "properties": {
+        "changes": {
+          "description": "What going back to it would change in the folder, with diffs from now to the snapshot.",
+          "items": {
+            "$ref": "#/$defs/CopyChange"
+          },
+          "type": "array"
+        },
+        "left_out": {
+          "default": [],
+          "description": "What stays as it is, as snapshots do not have it.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/SnapshotInfo",
+          "description": "The snapshot."
+        }
+      },
+      "required": [
+        "snapshot",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "SnapshotInfo": {
+      "description": "A snapshot of a folder: its files as they were at one moment.",
+      "properties": {
+        "before_restore": {
+          "description": "It was taken by itself before somebody went back to the one with this name. Only the newest of these stay.",
+          "type": "boolean"
+        },
+        "bytes": {
+          "description": "Size of its files together. Where the disk can share space between files, it takes much less.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "description": "When it was taken, RFC 3339.",
+          "type": "string"
+        },
+        "files": {
+          "description": "Files and links in it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "What somebody called it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "description": "Snapshot ID.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshot_id",
+        "workspace",
+        "created_at",
+        "files",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "SnapshotListParams": {
+      "description": "`snapshot/list` parameters.",
+      "properties": {
+        "workspace": {
+          "description": "Only snapshots of this folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SnapshotListResult": {
+      "description": "`snapshot/list` result.",
+      "properties": {
+        "snapshots": {
+          "description": "Snapshots, oldest first.",
+          "items": {
+            "$ref": "#/$defs/SnapshotInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "snapshots"
+      ],
+      "type": "object"
+    },
+    "SnapshotRef": {
+      "description": "Parameters naming one snapshot.",
+      "properties": {
+        "snapshot_id": {
+          "description": "Snapshot ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshot_id"
+      ],
+      "type": "object"
+    },
+    "SnapshotRestoreParams": {
+      "description": "`snapshot/restore` parameters.",
+      "properties": {
+        "files": {
+          "description": "Only these files. Empty means all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "snapshot_id": {
+          "description": "Snapshot ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshot_id"
+      ],
+      "type": "object"
+    },
+    "SnapshotRestoreResult": {
+      "description": "`snapshot/restore` result.",
+      "properties": {
+        "changes": {
+          "description": "What became of each file that differed.",
+          "items": {
+            "$ref": "#/$defs/CopyChange"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "Files that are as in the snapshot now.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "left_out": {
+          "default": [],
+          "description": "What stays as it is, as snapshots do not have it.",
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "undo": {
+          "description": "The snapshot of the folder as it was before. Going back to that one undoes this.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "files",
+        "changes"
+      ],
+      "type": "object"
+    },
     "StopReason": {
       "description": "Why the model stopped.",
       "oneOf": [
@@ -16804,6 +17022,61 @@
         "$ref": "#/$defs/Empty"
       },
       "scope": "send_turns"
+    },
+    "snapshot/create": {
+      "about": "Keep the files of a folder as they are now.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SnapshotCreateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SnapshotInfo"
+      },
+      "scope": "send_turns"
+    },
+    "snapshot/delete": {
+      "about": "Delete a snapshot.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SnapshotRef"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      },
+      "scope": "manage_config"
+    },
+    "snapshot/diff": {
+      "about": "What going back to a snapshot would change.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SnapshotDiffParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SnapshotDiffResult"
+      },
+      "scope": "read_events"
+    },
+    "snapshot/list": {
+      "about": "The snapshots of a folder, or of all.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SnapshotListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SnapshotListResult"
+      },
+      "scope": "read_events"
+    },
+    "snapshot/restore": {
+      "about": "Go back to a snapshot. The present is kept as a snapshot too.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/SnapshotRestoreParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SnapshotRestoreResult"
+      },
+      "scope": "answer_approvals"
     },
     "task/cancel": {
       "about": "Stop one of them.",

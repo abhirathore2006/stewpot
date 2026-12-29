@@ -42,6 +42,7 @@ mod run;
 mod schedules;
 mod sessions;
 mod setup;
+mod snapshots;
 mod storage;
 mod team;
 mod telemetry;
@@ -422,6 +423,11 @@ enum Cmd {
     Copies {
         #[command(subcommand)]
         cmd: Option<copies::CopiesCmd>,
+    },
+    /// Keep the files of this folder as they are now, and go back to them later.
+    Snapshots {
+        #[command(subcommand)]
+        cmd: Option<snapshots::SnapshotsCmd>,
     },
     /// Print a session's events as NDJSON.
     Events {
@@ -996,6 +1002,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Rewind(a) => rewind::rewind(&common, a).await,
         Cmd::Attempts(a) => attempts::attempts(&common, a).await,
         Cmd::Copies { cmd } => copies::copies(&common, cmd).await,
+        Cmd::Snapshots { cmd } => snapshots::snapshots(&common, cmd).await,
         Cmd::Events { session, from } => {
             let backend = setup::Backend::open(&common, setup::Patience::Waiting).await?.0;
             let r = backend

@@ -133,6 +133,13 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
         await client.copies.apply(copy_id)
     await own.close()
     await client.copies.discard(copy_id, unmerged=True)
+    # -- snapshots
+    kept = await client.snapshots.create(workspace=workspace, name="before the move")
+    # Later: what going back would change. The present is kept too, so going back can be undone.
+    changes = (await client.snapshots.diff(kept["snapshot_id"]))["changes"]
+    if changes and await ask(f"Go back? {len(changes)} files change."):
+        print("undo with", (await client.snapshots.restore(kept["snapshot_id"])).get("undo"))
+    await client.snapshots.delete(kept["snapshot_id"])
     # -- artifacts
     for a in (await client.artifacts.list(workspace=workspace))["artifacts"]:
         page = await client.artifacts.read(a["id"])

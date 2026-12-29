@@ -125,7 +125,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-47 | **Desktop app**, using the same API as the web app; works with a local or a remote Stewpot | Built for macOS and Linux, to be built from source ([docs/desktop.md](desktop.md)). It finds or starts the service, signs in by itself, shows notifications and a count, and can pause all agents. Unsigned; Windows not tried |
 | CLD-48 | **Mini apps:** artifacts with a backend. Each needs its own sandbox, data, limits, permissions and off switch | Missing |
 | CLD-28 | **Chat and email:** Slack first; approvals need an explicit choice, not free text | Missing |
-| CLD-6 | **Snapshots of a whole workspace** | Missing; checkpoints of the project's files only |
+| CLD-6 | **Snapshots of a whole workspace** | Built. `stewpot snapshots` keeps all files of a folder and goes back to them, see [snapshots.md](snapshots.md) |
 | CLD-27 | **Retention rules and encrypted deletion** | Partial; sessions are deleted after a number of days if you say so |
 | CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Missing |
 | CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked, and the audit log as logs with `--audit-log` |

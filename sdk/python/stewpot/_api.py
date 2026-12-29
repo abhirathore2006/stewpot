@@ -92,6 +92,10 @@ from ._generated import (
     SettingsListResult,
     SharedTask,
     SharedTaskListResult,
+    SnapshotDiffResult,
+    SnapshotInfo,
+    SnapshotListResult,
+    SnapshotRestoreResult,
     TaskColumn,
     TaskInfo,
     TaskListResult,
@@ -1608,6 +1612,43 @@ class SharedTasks:
         await self._client.request("shared_task/remove", {"id": id, **_given({"idempotency_key": idempotency_key})})
 
 
+class Snapshots:
+    """``client.snapshots``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def create(self, workspace: str, *, name: Optional[str] = None) -> SnapshotInfo:
+        """Keep the files of a folder as they are now.
+        `snapshot/create`, needs the `send_turns` scope.
+        """
+        return cast(SnapshotInfo, await self._client.request("snapshot/create", {"workspace": workspace, **_given({"name": name})}))
+
+    async def delete(self, snapshot_id: str) -> None:
+        """Delete a snapshot.
+        `snapshot/delete`, needs the `manage_config` scope.
+        """
+        await self._client.request("snapshot/delete", {"snapshot_id": snapshot_id})
+
+    async def diff(self, snapshot_id: str, *, files: Optional[List[str]] = None) -> SnapshotDiffResult:
+        """What going back to a snapshot would change.
+        `snapshot/diff`, needs the `read_events` scope.
+        """
+        return cast(SnapshotDiffResult, await self._client.request("snapshot/diff", {"snapshot_id": snapshot_id, **_given({"files": files})}))
+
+    async def list(self, *, workspace: Optional[str] = None) -> SnapshotListResult:
+        """The snapshots of a folder, or of all.
+        `snapshot/list`, needs the `read_events` scope.
+        """
+        return cast(SnapshotListResult, await self._client.request("snapshot/list", _given({"workspace": workspace})))
+
+    async def restore(self, snapshot_id: str, *, files: Optional[List[str]] = None) -> SnapshotRestoreResult:
+        """Go back to a snapshot. The present is kept as a snapshot too.
+        `snapshot/restore`, needs the `answer_approvals` scope.
+        """
+        return cast(SnapshotRestoreResult, await self._client.request("snapshot/restore", {"snapshot_id": snapshot_id, **_given({"files": files})}))
+
+
 class Tasks:
     """``client.tasks``"""
 
@@ -1839,6 +1880,7 @@ class ClientApi:
         self.scratch = Scratch(client)
         self.settings = Settings(client)
         self.shared_tasks = SharedTasks(client)
+        self.snapshots = Snapshots(client)
         self.tasks = Tasks(client)
         self.telemetry = Telemetry(client)
         self.themes = Themes(client)
@@ -2060,6 +2102,11 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "shared_task/list": ("shared_tasks.list", None),
     "shared_task/release": ("shared_tasks.release", None),
     "shared_task/remove": ("shared_tasks.remove", None),
+    "snapshot/create": ("snapshots.create", None),
+    "snapshot/delete": ("snapshots.delete", None),
+    "snapshot/diff": ("snapshots.diff", None),
+    "snapshot/list": ("snapshots.list", None),
+    "snapshot/restore": ("snapshots.restore", None),
     "task/cancel": ("tasks.cancel", "tasks.cancel"),
     "task/get": ("tasks.get", "tasks.get"),
     "task/list": ("tasks.list", "tasks.list"),
