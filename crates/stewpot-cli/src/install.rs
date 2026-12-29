@@ -446,7 +446,7 @@ fn left_out() -> Vec<String> {
         .filter(|k| ["ANTHROPIC_", "OPENAI_", "STEWPOT_"].iter().any(|p| k.starts_with(p)))
         .filter(|k| !KEPT_ENV.contains(&k.as_str()))
         // These became options, or are for this command only.
-        .filter(|k| !["STEWPOT_DATA_DIR", "STEWPOT_SCRATCH_DIR", "STEWPOT_COPIES_DIR", "STEWPOT_LOG", "STEWPOT_REMOTE", "STEWPOT_REQUIRE_SANDBOX"].contains(&k.as_str()))
+        .filter(|k| !["STEWPOT_DATA_DIR", "STEWPOT_SCRATCH_DIR", "STEWPOT_COPIES_DIR", "STEWPOT_SANDBOX_PROGRAM", "STEWPOT_LOG", "STEWPOT_REMOTE", "STEWPOT_REQUIRE_SANDBOX"].contains(&k.as_str()))
         .collect();
     names.sort();
     names
@@ -511,7 +511,7 @@ pub fn main(common: &Common, cmd: ServiceCmd, cli: Command) -> Result<ExitCode> 
                 println!("Nothing was written.");
                 return Ok(ExitCode::SUCCESS);
             }
-            if let Some(why) = stewpot_sandbox::problem().filter(|_| plan.env.contains(&("STEWPOT_REQUIRE_SANDBOX".into(), "1".into()))) {
+            if let Some(why) = crate::setup::sandbox_problem(common)?.filter(|_| plan.env.contains(&("STEWPOT_REQUIRE_SANDBOX".into(), "1".into()))) {
                 bail!("the service would not start without a sandbox.\n{why}\nTo let agents' commands do everything your user may do, set STEWPOT_REQUIRE_SANDBOX=0 for this command.");
             }
             manager.usable()?;

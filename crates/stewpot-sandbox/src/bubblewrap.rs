@@ -57,7 +57,7 @@ fn loads_code(name: &str) -> bool {
     PREFIXES.iter().any(|p| name.starts_with(p)) || matches!(name, "ENV" | "SHELLOPTS" | "BASHOPTS" | "PS4" | "IFS")
 }
 
-fn path_string(p: &Path) -> Result<String, SandboxError> {
+pub(crate) fn path_string(p: &Path) -> Result<String, SandboxError> {
     p.to_str()
         .map(str::to_string)
         .ok_or_else(|| SandboxError(format!("non-UTF-8 path cannot be sandboxed: {}", p.display())))
@@ -235,7 +235,7 @@ const MOST_MATCHES: usize = 2000;
 
 /// What denied patterns match now, and whether that is closed for writing only. An error when not all
 /// of it can be found or hidden: a command would then read what a rule closes.
-fn matches(profile: &SandboxProfile, budget: Budget) -> Result<BTreeMap<PathBuf, bool>, SandboxError> {
+pub(crate) fn matches(profile: &SandboxProfile, budget: Budget) -> Result<BTreeMap<PathBuf, bool>, SandboxError> {
     if profile.denied.paths.is_empty() {
         return Ok(BTreeMap::new());
     }

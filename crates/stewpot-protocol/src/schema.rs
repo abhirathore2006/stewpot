@@ -18,6 +18,7 @@ pub fn document() -> serde_json::Value {
     let notification = gen.subschema_for::<EventNotification>();
     let asked = gen.subschema_for::<crate::ProgramAsked>();
     let dropped = gen.subschema_for::<crate::ProgramDropped>();
+    let sandbox = gen.subschema_for::<crate::SandboxRequest>();
     let request = gen.subschema_for::<Request>();
     let response = gen.subschema_for::<Response>();
     let error_code = gen.subschema_for::<ErrorCode>();
@@ -38,6 +39,7 @@ pub fn document() -> serde_json::Value {
         "jsonrpc": { "request": request, "response": response },
         "errorCode": error_code,
         "hooks": hooks,
+        "sandboxRequest": sandbox,
         "flags": registry(),
         "$defs": defs,
     })

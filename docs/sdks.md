@@ -70,6 +70,12 @@ let price = ClientTool::new("app.price", "Price of a kilo of fruit", input, Capa
 session.register_tool(price).await?;
 ```
 
+## A sandbox of yours
+
+A program can confine what agents run, in place of the sandbox of the system: `sandboxProgram` of `Stewpot.spawn` (`sandbox_program` in Python and Rust).
+Stewpot starts it once for each command, and `sandboxRequest()` (`sandbox_request`) tells it what to run and what that may touch.
+[More about it](sandbox.md).
+
 ## Hooks of yours
 
 A hook has a function that is asked before a tool call, one that is told after it, or both. It sees the calls of the session and of

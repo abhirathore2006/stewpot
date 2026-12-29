@@ -287,6 +287,33 @@ fn the_scratchpad_can_be_written_in_the_default_sandbox() {
     assert!(said.contains("refused") || cfg!(target_os = "linux"), "{said}");
 }
 
+/// SDK-8: a program of the user confines the commands in place of the sandbox of the system. One that does not hold ends it.
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_user_can_be_the_sandbox() {
+    if !stewpot_sandbox::detect().is_enforcing() || !Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let example = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdk/python/examples/sandbox.py")).unwrap();
+    let step = json!({"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": "echo plums > made && cat made; python3 -c \"open(chr(46)*2+chr(47)+chr(46)*2+chr(47)+'made','w')\" || echo refused; test -n \"$STEWPOT_SANDBOX_REQUEST\" || echo unseen"}}]});
+    let f = Fixture::new(json!({"steps": [step, {"text": "hi"}]}));
+    let run = |options: &[&str]| {
+        let out = f.cmd().args(options).args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (ok, said) = run(&["--sandbox-program", &example.display().to_string()]);
+    assert!(ok && ["\"sandbox\":\"program\"", "plums\\n", "refused\\nunseen"].iter().all(|w| said.contains(w)), "{said}");
+    // The settings name one too.
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), format!("[sandbox]\nprogram = {:?}\n", example.display().to_string())).unwrap();
+    assert!(run(&[]).1.contains("\"sandbox\":\"program\""));
+    let doctor = f.cmd().arg("doctor").output().unwrap();
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("your own sandbox program"));
+    let (ok, said) = run(&["--sandbox-program", "/usr/bin/true"]);
+    assert!(!ok && said.contains("/usr/bin/true is not used, because"), "{said}");
+}
+
 /// SCR-8: in the sandbox a shared scratchpad is open to a command that has the name of its folder, and closed to others.
 #[cfg(unix)]
 #[test]

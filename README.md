@@ -575,7 +575,7 @@ When something goes wrong:
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
-  session scratchpad, network off unless a host is allowed. Hooks may do the same. Each local MCP server has
+  session scratchpad, network off unless a host is allowed. [A program of your own](docs/sandbox.md) can take their place. Hooks may do the same. Each local MCP server has
   [only its own folder and what you give it](docs/mcp.md#what-a-server-on-this-computer-may-use).
 - **Limits.** A command and all it starts may use only so much memory, processor time and processes,
   [as below](#what-one-command-may-use), and an agent that goes in circles is told so, then stopped.

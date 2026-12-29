@@ -762,6 +762,7 @@ class Stewpot(TypedRequests, ClientApi):
         env: Optional[Mapping[str, str]] = None,
         fake_model: Optional[str] = None,
         data_dir: Optional[str] = None,
+        sandbox_program: Optional[str] = None,
         cwd: Optional[str] = None,
         stderr: Optional[int] = None,
         client_name: Optional[str] = None,
@@ -770,13 +771,16 @@ class Stewpot(TypedRequests, ClientApi):
         """Spawn the core as ``stewpot serve --stdio`` and connect over its pipes.
 
         The core gets a clean environment: PATH, HOME and ``env`` only (CSEC-15).
-        Pass provider keys in ``env``. ``stderr`` takes ``subprocess.DEVNULL`` etc.
+        Pass provider keys in ``env``. ``sandbox_program`` is a program that confines the
+        commands of agents (see :func:`stewpot.sandbox_request`). ``stderr`` takes ``subprocess.DEVNULL`` etc.
         """
         argv = ["serve", "--stdio"]
         if fake_model:
             argv += ["--fake-model", fake_model]
         if data_dir:
             argv += ["--data-dir", data_dir]
+        if sandbox_program:
+            argv += ["--sandbox-program", os.path.abspath(sandbox_program)]
         argv += list(args)
         transport = await StdioTransport.spawn(binary or "stewpot", argv, clean_env(env), cwd=cwd, stderr=stderr)
         return await cls.open(transport, client_name=client_name, on_approval=on_approval)

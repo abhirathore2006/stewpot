@@ -44,6 +44,27 @@ pub fn engine_config(common: &Common) -> Result<EngineConfig> {
     Ok(cfg)
 }
 
+/// What confines the commands of agents: the program that the option, the user or the administrator names, or else the
+/// sandbox of the system. One that does not hold is an error: nothing else takes its place unasked.
+pub fn sandbox(cfg: &EngineConfig, option: Option<&std::path::Path>) -> Result<Arc<dyn stewpot_core::sandbox::Sandbox>> {
+    let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
+    if option.is_some() && admin.locked("sandbox.program") {
+        bail!("the administrator of this computer locked sandbox.program, so --sandbox-program cannot be used");
+    }
+    let theirs = admin.cfg.sandbox.program.clone();
+    let users = || stewpot_core::config::user_file(&cfg.data_dir, &admin).map(|f| f.sandbox.program).map_err(anyhow::Error::msg);
+    let (program, administrators) = match option {
+        Some(p) => (Some(std::path::absolute(p)?), false),
+        None => match users()? {
+            Some(p) => (Some(p.into()), false),
+            None => (theirs.map(std::path::PathBuf::from), true),
+        },
+    };
+    let Some(program) = program else { return Ok(stewpot_sandbox::detect()) };
+    let program = program.strip_prefix("~").map(|p| cfg.home.join(p)).unwrap_or(program);
+    Ok(Arc::new(stewpot_sandbox::ProgramSandbox::open(&program, administrators).map_err(anyhow::Error::msg)?))
+}
+
 /// Model providers from the environment, or the fake when scripted.
 pub fn providers(common: &Common) -> Result<ProviderRegistry> {
     let mut reg = ProviderRegistry::new();
@@ -138,7 +159,7 @@ pub fn engine_for_changes(mut cfg: EngineConfig) -> Result<Engine> {
     for to in stewpot_server::OtlpSettings::all(&cfg.data_dir, &admin, &cfg.admin).context("telemetry")? {
         if to.signals.contains(&stewpot_core::config::Signal::Logs) {
             if to.plugin.is_some() {
-                cfg.sandbox = stewpot_sandbox::detect();
+                cfg.sandbox = sandbox(&cfg, None)?;
             }
             cfg.telemetry.push(stewpot_server::Otlp::start(to, cfg.secrets.clone(), keys(&cfg.data_dir)));
         }
@@ -160,7 +181,7 @@ pub fn engine(common: &Common) -> Result<Engine> {
 pub fn config_for_evaluation(common: &Common) -> Result<EngineConfig> {
     let mut cfg = engine_config(common)?;
     cfg.providers = providers(common)?;
-    cfg.sandbox = stewpot_sandbox::detect();
+    cfg.sandbox = sandbox(&cfg, common.sandbox_program.as_deref())?;
     let sign_ins = stewpot_mcp::SignIns::new(&cfg.data_dir);
     cfg.secrets = Arc::new(Secrets { env: Default::default(), sign_ins, credentials: crate::credentials::Stored(cfg.data_dir.clone()) });
     cfg.reviewer = Some(Arc::new(ModelReviewer::for_session(cfg.providers.clone())));
@@ -183,7 +204,7 @@ fn engine_with(common: &Common, service: bool, approval_wait: Option<std::time::
         cfg.shutdown_grace = std::time::Duration::from_secs(20);
     }
     cfg.providers = providers(common)?;
-    cfg.sandbox = stewpot_sandbox::detect();
+    cfg.sandbox = sandbox(&cfg, common.sandbox_program.as_deref())?;
     if sandbox_required() && !cfg.sandbox.is_enforcing() {
         cfg.refuse_without_sandbox = stewpot_sandbox::problem();
     }
@@ -305,6 +326,12 @@ impl Backend {
             engine.shutdown().await;
         }
     }
+}
+
+/// Why commands are not confined, if they are not.
+pub fn sandbox_problem(common: &Common) -> Result<Option<String>> {
+    let sandbox = sandbox(&engine_config(common)?, common.sandbox_program.as_deref())?;
+    Ok(if sandbox.is_enforcing() { None } else { stewpot_sandbox::problem() })
 }
 
 /// Set in the container image: no session may run without a sandbox.

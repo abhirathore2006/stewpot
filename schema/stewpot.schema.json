@@ -11926,6 +11926,186 @@
       },
       "type": "object"
     },
+    "SandboxNetwork": {
+      "description": "What a command may reach.",
+      "oneOf": [
+        {
+          "description": "Nothing, not even this computer.",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Only Stewpot's proxy on this computer, which decides about each host. Its address is in `env` as well.",
+          "properties": {
+            "kind": {
+              "const": "proxy",
+              "type": "string"
+            },
+            "port": {
+              "description": "The port on 127.0.0.1.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Everything.",
+          "properties": {
+            "kind": {
+              "const": "any",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SandboxOpen": {
+      "description": "A place inside of what is closed.",
+      "properties": {
+        "path": {
+          "description": "Where.",
+          "type": "string"
+        },
+        "write": {
+          "description": "For writing too.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "write"
+      ],
+      "type": "object"
+    },
+    "SandboxRequest": {
+      "description": "One command, and what it may touch. The program runs the command so that it can do no more, with its own standard\ninput and output, and ends as the command does. For a path, the longest listed path that it is or lies in decides.",
+      "properties": {
+        "closed": {
+          "description": "What it may neither read nor write. Some of it may not exist.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "The command and its arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cpu_secs": {
+          "description": "Processor seconds of the command and all it starts. Stewpot looks at its own processes only, so a program that\nruns the command elsewhere holds it to these three.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The folder it runs in.",
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "All of its environment. That of the program itself is not for it.",
+          "type": "object"
+        },
+        "memory_bytes": {
+          "description": "Bytes of memory of the command and all it starts.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "network": {
+          "$ref": "#/$defs/SandboxNetwork",
+          "description": "The network."
+        },
+        "open": {
+          "description": "What is open after all, inside of what is closed.",
+          "items": {
+            "$ref": "#/$defs/SandboxOpen"
+          },
+          "type": "array"
+        },
+        "processes": {
+          "description": "Processes at once.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "read": {
+          "description": "What it may read, besides what programs of the system need. Without it, everything.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "read_only": {
+          "description": "What it may only read, inside of what it may write.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Always 1 for now. A program refuses another one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "write": {
+          "description": "What it may read and write.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "command",
+        "cwd",
+        "env",
+        "write",
+        "closed",
+        "read_only",
+        "open",
+        "network"
+      ],
+      "type": "object"
+    },
     "ScheduleInfo": {
       "description": "A schedule and its state (SCH-9).",
       "properties": {
@@ -17390,5 +17570,8 @@
     }
   },
   "protocolVersion": "0.1",
+  "sandboxRequest": {
+    "$ref": "#/$defs/SandboxRequest"
+  },
   "title": "Stewpot client protocol"
 }

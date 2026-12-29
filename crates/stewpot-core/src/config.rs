@@ -73,6 +73,9 @@ pub struct SandboxConfig {
     /// What MCP servers and hooks of projects and plugins may use besides what they get anyway.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<AllowToml>,
+    /// A program that confines commands in place of the sandbox of the system, with its whole path or from `~/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 /// Where state is kept. Read from the user's and the system's config only. Folders may start
@@ -1024,7 +1027,8 @@ impl Loader<'_> {
                 let env = std::env::var(stewpot_protocol::flags::ENV).unwrap_or_default();
                 rest.flags.extend(stewpot_protocol::flags::from_env(&env).unwrap_or_default());
                 let last: BTreeMap<_, _> = rest.flags.iter().map(|f| (&f.name, f)).collect();
-                out.flags.extend(last.into_values().filter(|f| !f.enabled).cloned());
+                let off: Vec<_> = last.into_values().filter(|f| !f.enabled && !out.flags.contains(f)).cloned().collect();
+                out.flags.extend(off);
             }
             out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;
@@ -1084,6 +1088,11 @@ impl Loader<'_> {
             }
         }
         crate::plugins::finish_load(&mut out, sources, self.data_dir, self.env);
+        if !wants_user {
+            // Those of plugins that this session does not have are no mistake of the user.
+            let there: Vec<_> = out.plugin_flags.iter().map(|f| f.def.name.clone()).collect();
+            out.flags.retain(|f| !f.name.starts_with(stewpot_protocol::flags::PLUGIN) || there.contains(&f.name));
+        }
         self.admin.hold_loaded(&mut out);
         // Where the model is locked, no other one may work here either.
         if !self.admin.locked("model") {

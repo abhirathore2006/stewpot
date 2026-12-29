@@ -1281,6 +1281,8 @@ fn a_plugin_has_flags_of_its_own() {
     config("data/config.toml", "[flags]\n\"plugin.acme.kind\" = false\n\"plugin.acme.fast\" = true\n");
     let (fast, kind, _) = here(&mut c, limits, json!([]));
     assert_eq!((fast, kind), (false, false));
+    let id = c.ok("session/create", json!({"workspace": p.at("ws"), "config_sources": [{"kind": "user_limits"}]}))["session_id"].clone();
+    assert!(!c.ok("events/read", json!({"session_id": id})).to_string().contains("unknown flag"));
     config("data/config.toml", "[flags]\n\"plugin.acme.fast\" = false\n");
     let (ok, said) = p.cli(&["config", "show"]);
     assert!(ok && said.contains("tool plugin.acme.book: the feature plugin.acme.fast is off"), "{said}");
@@ -1375,15 +1377,22 @@ fn a_model_and_memory_hear_the_flags_of_the_session() {
 #[test]
 fn a_flag_takes_out_only_what_its_plugin_brought() {
     let Some(p) = Place::new("") else { return };
-    for (name, server, flag) in [("a", "b_c", ""), ("a_b", "c", "flag = \"fast\"\n[flags.fast]\nabout = \"d\"\n")] {
+    let flag = "flag = \"fast\"\n[flags.fast]\nabout = \"d\"\n";
+    // Whichever of them is loaded first.
+    for (name, server, flag, there) in [("a", "b_c", "", "a"), ("a_b", "c", flag, "a"), ("a", "b_c", flag, ""), ("a_b", "c", "", "a_b")] {
         let dir = p.at(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("stewpot-plugin.toml"), format!("api_version = 2\nname = \"{name}\"\nversion = \"1\"\n[mcp_servers.{server}]\nurl = \"https://{name}.example/mcp\"\n{flag}")).unwrap();
         let (ok, said) = p.cli(&["plugin", "install", &dir.display().to_string(), "--yes"]);
         assert!(ok, "{said}");
+        let (ok, said) = p.cli(&["mcp", "list"]);
+        let here: Vec<_> = ["a", "a_b"].into_iter().filter(|n| said.contains(&format!("https://{n}.example/mcp"))).collect();
+        assert!(ok && here.concat() == there, "{name}: {said}");
     }
-    let (ok, said) = p.cli(&["mcp", "list"]);
-    assert!(ok && said.contains("https://a.example/mcp"), "{said}");
+    // When both are there, it is the first one.
+    std::fs::write(p.at("data/config.toml"), "[flags]\n\"plugin.a.fast\" = true\n").unwrap();
+    let (_, said) = p.cli(&["mcp", "list"]);
+    assert!(said.contains("https://a.example/mcp") && !said.contains("https://a_b.example/mcp"), "{said}");
 }
 
 #[test]

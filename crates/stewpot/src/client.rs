@@ -39,6 +39,8 @@ pub struct SpawnOptions {
     pub fake_model: Option<PathBuf>,
     /// State directory, passed as `--data-dir`.
     pub data_dir: Option<PathBuf>,
+    /// A program that confines the commands of agents, passed as `--sandbox-program`. See [`crate::sandbox_request`].
+    pub sandbox_program: Option<PathBuf>,
 }
 
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>;
@@ -237,6 +239,9 @@ impl Client {
         }
         if let Some(d) = &opts.data_dir {
             cmd.arg("--data-dir").arg(d);
+        }
+        if let Some(p) = &opts.sandbox_program {
+            cmd.arg("--sandbox-program").arg(p);
         }
         cmd.args(&opts.args);
         cmd.env_clear();

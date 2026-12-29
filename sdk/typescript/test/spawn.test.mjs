@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Stewpot, TransportError, cleanEnv } from "../dist/index.js";
+import { Stewpot, TransportError, cleanEnv, sandboxRequest } from "../dist/index.js";
 import { fakeModelScript } from "../dist/testing.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-core.mjs", import.meta.url));
@@ -17,6 +17,13 @@ function fakeBinary(dir) {
   return bin;
 }
 
+test("a sandbox request has a version", () => {
+  const ask = (version) => ({ STEWPOT_SANDBOX_REQUEST: JSON.stringify({ version, command: ["ls"] }) });
+  assert.deepEqual(sandboxRequest(ask(1)).command, ["ls"]);
+  assert.throws(() => sandboxRequest(ask(2)), /not 2/);
+  assert.throws(() => sandboxRequest({}), /not set/);
+});
+
 test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "stewpot-spawn-"));
   const record = join(dir, "record.json");
@@ -27,6 +34,7 @@ test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", 
       binary: fakeBinary(dir),
       fakeModel: script,
       dataDir: join(dir, "data"),
+      sandboxProgram: "/opt/box",
       args: ["--verbose"],
       env: { FAKE_CORE_RECORD: record, ANTHROPIC_API_KEY: "sk-test" },
       stderr: "ignore",
@@ -38,7 +46,7 @@ test("spawn runs `serve --stdio` with flags and a clean environment (CSEC-15)", 
     delete process.env.STEWPOT_TEST_SECRET;
   }
   const { argv, env } = JSON.parse(readFileSync(record, "utf8"));
-  assert.deepEqual(argv, ["serve", "--stdio", "--fake-model", script, "--data-dir", join(dir, "data"), "--verbose"]);
+  assert.deepEqual(argv, ["serve", "--stdio", "--fake-model", script, "--data-dir", join(dir, "data"), "--sandbox-program", "/opt/box", "--verbose"]);
   assert.equal(env.STEWPOT_TEST_SECRET, undefined);
   assert.equal(env.ANTHROPIC_API_KEY, "sk-test");
   assert.equal(env.PATH, process.env.PATH);

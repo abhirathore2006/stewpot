@@ -127,7 +127,7 @@ fn with_reach(common: &Common, workspace: Option<PathBuf>) -> Result<(PathBuf, V
     loaded.settle_flags(&loaded.flags.clone());
     let mut deny = stewpot_core::paths::closed(&cfg.home, &cfg.data_dir);
     deny.extend(loaded.deny.iter().cloned());
-    let (sandbox, owner) = (stewpot_sandbox::detect(), stewpot_server::current_user());
+    let (sandbox, owner) = (setup::sandbox(&cfg, common.sandbox_program.as_deref())?, stewpot_server::current_user());
     let around = Around { sandbox: &sandbox, home: &cfg.home, workspace: &env.workspace, data_dir: &cfg.data_dir, owner: &owner, deny: &deny, limits: loaded.command_limits() };
     let servers = loaded.mcp_servers.iter().map(|s| {
         if let Err(why) = admin.check_server(&s.spec) {

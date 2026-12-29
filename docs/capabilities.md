@@ -13,7 +13,7 @@ code and its tests on 27 December 2026.
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 12 | 0 | 0 | 0 |
 | [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
-| [SDKs](#sdks) | 16 | 0 | 3 | 1 |
+| [SDKs](#sdks) | 16 | 0 | 4 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **460** | **16** | **42** | **9** |
+| **All 527** | **460** | **16** | **43** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -166,7 +166,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-5 | Built | Hooks, asked before a tool call and told after it: `engine::a_client_hook_decides_before_a_call`, `engine::a_client_hook_is_only_ever_stricter`, `engine::a_client_hook_that_does_not_answer_refuses`, `engine::a_client_hook_holds_for_subagents`, `engine::a_client_hook_does_not_see_what_is_masked`, `engine::client_hooks_have_limits`; in each language: `ts-hooks::functions of a program decide before calls and are told after them`, `py-hooks::test_functions_of_a_program_decide_before_calls_and_are_told_after_them`, `sdk-hooks::functions_of_a_program_decide_before_calls_and_are_told_after_them`. Approvals: `py-session::test_approval_handler`. A hook before each call is the policy callback; there is none that replaces the policy |
 | SDK-6 | Built | `rust-framing::run_folds_deltas_and_waits_for_turn_finished`, `ts-fold::deltas fold into the partial text and complete at model.message`, `py-fold::test_deltas_fold_and_complete` |
 | SDK-7 | Built | `engine::output_schema_is_enforced_with_retry` |
-| SDK-8 | Missing |  |
+| SDK-8 | Partial | A sandbox: `sandbox-program::a_program_confines_commands`, `sandbox-program::a_program_that_does_not_hold_is_not_used`, `sandbox-program::a_program_is_told_what_counts`, `cli::a_program_of_the_user_can_be_the_sandbox`. Models, memory and reviewer from a client are missing |
 | SDK-9 | Built | A stand-in core and replay in each: `ts-session::replayCore replays a recording deterministically`, `py-session::test_replay_core_is_deterministic`, `rs-testing::a_recording_plays_the_same_each_time` |
 | SDK-10 | Built | `rust-framing::initialize_result_is_kept`, `py-session::test_version_mismatch`, `ts-session::a major-version mismatch fails the connection` |
 | SDK-11 | Built | `cli::run_prints_the_answer_and_exits_zero`, `cli::run_without_approval_rejects_and_the_model_hears_it` |
@@ -234,7 +234,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| SBX-1 | Partial | None and OS-native only. No container, microVM or remote backend |
+| SBX-1 | Partial | None, OS-native and [a program of the user](sandbox.md), which can use a container. None of its own for containers, microVMs or other computers |
 | SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
 | SBX-4 | Built, not tested | Tests cover that a project's tool cannot declare more (`ecosystem::project_tools_cannot_widen_the_sandbox`), not the profile itself |
@@ -1048,6 +1048,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | mcp-questions | [crates/stewpot-mcp/src/questions.rs](../crates/stewpot-mcp/src/questions.rs) |
 | mcp-fair | [crates/stewpot-mcp/src/fair.rs](../crates/stewpot-mcp/src/fair.rs) |
 | mcp-tools | [crates/stewpot-mcp/src/tools.rs](../crates/stewpot-mcp/src/tools.rs) |
+| sandbox-program | [crates/stewpot-sandbox/tests/program.rs](../crates/stewpot-sandbox/tests/program.rs) |
 | bubblewrap | [crates/stewpot-sandbox/tests/bubblewrap_linux.rs](../crates/stewpot-sandbox/tests/bubblewrap_linux.rs) |
 | denied | [crates/stewpot-sandbox/tests/denied.rs](../crates/stewpot-sandbox/tests/denied.rs) |
 | proxy | [crates/stewpot-sandbox/src/proxy.rs](../crates/stewpot-sandbox/src/proxy.rs) |

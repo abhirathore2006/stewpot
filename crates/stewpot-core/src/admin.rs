@@ -86,6 +86,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("sandbox.network", Kind::Plain),
     ("sandbox.write", Kind::Plain),
     ("sandbox.allow", Kind::Plain),
+    ("sandbox.program", Kind::Plain),
     ("storage.sessions", Kind::Plain),
     ("storage.scratch", Kind::Plain),
     ("storage.memory", Kind::Plain),

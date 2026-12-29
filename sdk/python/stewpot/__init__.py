@@ -38,6 +38,7 @@ from .errors import StewpotError, TransportError
 from .extension import CommandCall, Extension, GuardrailLook, ModelStream, PanelCall, RetryLater, SpeechCall
 from .fold import FoldedMessage, MessageFolder, fold_messages
 from .link import LinkConnection
+from .sandbox import sandbox_request
 from .router import EventRouter
 from .rpc import RpcConnection
 from .transport import StdioTransport, Transport, WebSocketTransport
@@ -80,6 +81,7 @@ __all__ = [
     "clean_env",
     "fold_activity",
     "fold_messages",
+    "sandbox_request",
     "testing",
     "tool",
 ]

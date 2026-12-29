@@ -55,8 +55,34 @@ pub use session::{attachment, ApprovalAnswer, ClientHook, ClientTool, HookAnswer
 /// The protocol types this SDK speaks, re-exported so callers need no second dependency.
 pub use stewpot_protocol as protocol;
 
+/// What a sandbox program of yours is asked to run, and what that may touch (SDK-8). The program runs the command with
+/// `env` as all of its environment, so that it can do no more, and ends as the command does.
+pub fn sandbox_request() -> Result<protocol::SandboxRequest, String> {
+    let text = std::env::var(protocol::SANDBOX_ENV).map_err(|_| format!("{} is not set: Stewpot starts this program", protocol::SANDBOX_ENV))?;
+    read_sandbox_request(&text)
+}
+
+fn read_sandbox_request(text: &str) -> Result<protocol::SandboxRequest, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    // What a newer one leaves out or adds could matter.
+    if v["version"] != 1 {
+        return Err(format!("this SDK knows version 1 of a sandbox request, not {}", v["version"]));
+    }
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
 /// Protocol version this SDK speaks (SDK-10).
 pub const PROTOCOL_VERSION: &str = stewpot_protocol::PROTOCOL_VERSION;
 
 /// Name this SDK reports in `initialize`.
 pub const CLIENT_NAME: &str = "stewpot-rust";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_sandbox_request_has_a_version() {
+        let ask = |v: u32| format!(r#"{{"version":{v},"command":["ls"],"cwd":"/w","env":{{}},"write":["/w"],"closed":[],"read_only":[],"open":[],"network":{{"kind":"proxy","port":9}}}}"#);
+        assert_eq!(super::read_sandbox_request(&ask(1)).unwrap().network, super::protocol::SandboxNetwork::Proxy { port: 9 });
+        assert!(super::read_sandbox_request(&ask(2)).unwrap_err().contains("not 2") && super::read_sandbox_request("{}").is_err());
+    }
+}

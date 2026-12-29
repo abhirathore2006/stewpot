@@ -4518,6 +4518,73 @@ export interface SandboxGrant {
   write?: string[];
 }
 
+/** Nothing, not even this computer. */
+export interface SandboxNetworkNone {
+  kind: "none";
+}
+
+/** Only Stewpot's proxy on this computer, which decides about each host. Its address is in `env` as well. */
+export interface SandboxNetworkProxy {
+  kind: "proxy";
+  /** The port on 127.0.0.1. */
+  port: number;
+}
+
+/** Everything. */
+export interface SandboxNetworkAny {
+  kind: "any";
+}
+
+/** What a command may reach. */
+export type SandboxNetwork =
+  | SandboxNetworkNone
+  | SandboxNetworkProxy
+  | SandboxNetworkAny;
+
+/** A place inside of what is closed. */
+export interface SandboxOpen {
+  /** Where. */
+  path: string;
+  /** For writing too. */
+  write: boolean;
+}
+
+/**
+ * One command, and what it may touch. The program runs the command so that it can do no more, with its own standard
+ * input and output, and ends as the command does. For a path, the longest listed path that it is or lies in decides.
+ */
+export interface SandboxRequest {
+  /** Always 1 for now. A program refuses another one. */
+  version: number;
+  /** The command and its arguments. */
+  command: string[];
+  /** The folder it runs in. */
+  cwd: string;
+  /** All of its environment. That of the program itself is not for it. */
+  env: { [key: string]: string };
+  /** What it may read and write. */
+  write: string[];
+  /** What it may neither read nor write. Some of it may not exist. */
+  closed: string[];
+  /** What it may only read, inside of what it may write. */
+  read_only: string[];
+  /** What is open after all, inside of what is closed. */
+  open: SandboxOpen[];
+  /** The network. */
+  network: SandboxNetwork;
+  /**
+   * Processor seconds of the command and all it starts. Stewpot looks at its own processes only, so a program that
+   * runs the command elsewhere holds it to these three.
+   */
+  cpu_secs?: number | null;
+  /** Bytes of memory of the command and all it starts. */
+  memory_bytes?: number | null;
+  /** Processes at once. */
+  processes?: number | null;
+  /** What it may read, besides what programs of the system need. Without it, everything. */
+  read?: string[] | null;
+}
+
 /** A schedule and its state (SCH-9). */
 export interface ScheduleInfo {
   /** Definition. */

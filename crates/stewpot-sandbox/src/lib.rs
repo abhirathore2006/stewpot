@@ -2,6 +2,7 @@
 //!
 //! - [`SeatbeltSandbox`] (`seatbelt`): macOS, through `/usr/bin/sandbox-exec`.
 //! - [`BubblewrapSandbox`] (`bubblewrap`): Linux, through `bwrap`.
+//! - [`ProgramSandbox`] (`program`): a program of the user or the administrator.
 //! - [`HostFilterProxy`]: the egress filter that enforces `NetworkAccess::Hosts`.
 //! - [`detect`] picks the best backend for this machine and [`availability_report`] says
 //!   what is and is not available.
@@ -22,6 +23,7 @@ mod intercept;
 #[cfg(target_os = "linux")]
 mod netns;
 mod paths;
+mod program;
 mod proxy;
 mod search;
 mod seatbelt;
@@ -34,6 +36,7 @@ use stewpot_core::sandbox::{NoSandbox, Sandbox};
 
 pub use bubblewrap::{find_bwrap, BubblewrapSandbox};
 pub use paths::canonicalize_lossy;
+pub use program::ProgramSandbox;
 #[cfg(fuzzing)]
 pub use proxy::fuzz_request;
 pub use proxy::{HostAllowlist, HostFilterProxy, ProxyHandle, ProxyPool, PROXY_USER};

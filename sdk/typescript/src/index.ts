@@ -29,6 +29,7 @@ export { Extension, RetryLater, type ChannelNotification, type CommandCall, type
 export { ActivityFolder, foldActivity, type Activity, type FoldedCall, type FoldedModelCall, type FoldedTurn, type Waiting } from "./activity.js";
 export { MessageFolder, foldMessages, type FoldedMessage } from "./fold.js";
 export { LinkConnection, type LinkOptions } from "./link.js";
+export { sandboxRequest } from "./sandbox.js";
 export { RpcConnection, type Connection } from "./rpc.js";
 export {
   Session,

@@ -1063,6 +1063,13 @@ impl LoadedConfig {
             }
             self.plugin_flags.push(f);
         }
+        // Of two servers with one name that are both there after all, the first one stays.
+        let mut names = std::collections::BTreeSet::new();
+        for s in self.mcp_servers.extract_if(.., |s| !names.insert(crate::tool::name_segment(&s.spec.name)) && matches!(s.from, Whose::Plugin(_))).collect::<Vec<_>>() {
+            let (name, origin) = (&s.spec.name, s.from.origin());
+            self.items.retain(|i| i.kind != "mcp_server" || i.name != *name || i.origin != origin);
+            self.skipped.push(item("mcp_server", name, &origin, Some(TAKEN.into())));
+        }
         (states, unknown)
     }
 
@@ -1380,12 +1387,16 @@ fn free(out: &mut LoadedConfig, required: bool, name: &str, origin: &str) -> boo
         insist(out, ("mcp_servers", "mcp_server"), name, origin);
         return true;
     }
-    let taken = out.mcp_servers.iter().any(same);
+    // One that goes with a flag may not stay. Then `settle_flags` decides between them.
+    let may_go = |x: &Loaded| out.plugin_flags.iter().any(|f| f.origin == x.from.origin() && f.parts.contains(&("mcp_server", x.spec.name.clone())));
+    let taken = out.mcp_servers.iter().any(|x| same(x) && !may_go(x));
     if taken {
-        out.skipped.push(item("mcp_server", name, origin, Some("a server with this name is already configured".into())));
+        out.skipped.push(item("mcp_server", name, origin, Some(TAKEN.into())));
     }
     !taken
 }
+
+const TAKEN: &str = "a server with this name is already configured";
 
 /// Keep a part of a required plugin, whatever others say about it before or after. `kind`: as the settings call
 /// it, and as lists do.

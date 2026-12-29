@@ -6137,6 +6137,93 @@ class SandboxGrant(TypedDict, total=False):
     write: List[str]
 
 
+class SandboxNetworkNone(TypedDict):
+    """Nothing, not even this computer."""
+
+    kind: Literal["none"]
+
+
+class SandboxNetworkProxy(TypedDict):
+    """Only Stewpot's proxy on this computer, which decides about each host. Its address is in `env` as well."""
+
+    kind: Literal["proxy"]
+
+    #: The port on 127.0.0.1.
+    port: int
+
+
+class SandboxNetworkAny(TypedDict):
+    """Everything."""
+
+    kind: Literal["any"]
+
+
+# What a command may reach.
+SandboxNetwork = Union[
+    "SandboxNetworkNone",
+    "SandboxNetworkProxy",
+    "SandboxNetworkAny",
+]
+
+
+class SandboxOpen(TypedDict):
+    """A place inside of what is closed."""
+
+    #: Where.
+    path: str
+
+    #: For writing too.
+    write: bool
+
+
+class _SandboxRequestOptional(TypedDict, total=False):
+    #: Processor seconds of the command and all it starts. Stewpot looks at its own processes only, so a program that
+    #: runs the command elsewhere holds it to these three.
+    cpu_secs: Optional[int]
+
+    #: Bytes of memory of the command and all it starts.
+    memory_bytes: Optional[int]
+
+    #: Processes at once.
+    processes: Optional[int]
+
+    #: What it may read, besides what programs of the system need. Without it, everything.
+    read: Optional[List[str]]
+
+
+class SandboxRequest(_SandboxRequestOptional):
+    """One command, and what it may touch. The program runs the command so that it can do no more, with its own standard
+    input and output, and ends as the command does. For a path, the longest listed path that it is or lies in decides.
+    """
+
+    #: Always 1 for now. A program refuses another one.
+    version: int
+
+    #: The command and its arguments.
+    command: List[str]
+
+    #: The folder it runs in.
+    cwd: str
+
+    #: All of its environment. That of the program itself is not for it.
+    env: Dict[str, str]
+
+    #: What it may read and write.
+    write: List[str]
+
+    #: What it may neither read nor write. Some of it may not exist.
+    closed: List[str]
+
+    #: What it may only read, inside of what it may write.
+    read_only: List[str]
+
+    #: What is open after all, inside of what is closed.
+    open: List[SandboxOpen]
+
+    #: The network.
+    network: SandboxNetwork
+
+
 class _ScheduleInfoOptional(TypedDict, total=False):
     #: Recent runs, newest first.
     history: List[ScheduleRun]

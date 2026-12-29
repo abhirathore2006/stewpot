@@ -500,7 +500,7 @@ pub fn parse(doc: &Value) -> Result<Model> {
     let root = obj(doc, "#")?;
     let known_top = [
         "$schema", "$id", "title", "protocolVersion", "methods", "notifications", "event", "eventTypes", "jsonrpc",
-        "errorCode", "hooks", "flags", "$defs",
+        "errorCode", "hooks", "sandboxRequest", "flags", "$defs",
     ];
     for k in root.keys() {
         ensure!(known_top.contains(&k.as_str()), "#: unknown top-level key `{k}`");
@@ -537,6 +537,9 @@ pub fn parse(doc: &Value) -> Result<Model> {
             let named = matches!(parse_ty(ty, &at)?, Ty::Ref(r) if defs.iter().any(|d| d.name == r));
             ensure!(named, "{at}: must be a named definition");
         }
+    }
+    if let Some(ty) = root.get("sandboxRequest") {
+        ensure!(matches!(parse_ty(ty, "sandboxRequest")?, Ty::Ref(r) if defs.iter().any(|d| d.name == r)), "sandboxRequest: must be a named definition");
     }
     let event = match parse_ty(root.get("event").context("#: missing event")?, "event")? {
         Ty::Ref(r) => r,
