@@ -118,8 +118,7 @@ stewpot trust --list     # what you trust
 stewpot trust --remove   # take trust back
 ```
 
-> **Warning: loss of protection.** Do not write `stewpot trust .` with a dot. In this version it trusts **every** folder. Use `stewpot trust` without a path, or the full path. If
-> `stewpot trust --list` shows an empty line, every folder is trusted: `stewpot trust --remove .` takes that back.
+`stewpot trust PATH` trusts another folder. Relative paths start in the current folder.
 
 ## Next steps
 

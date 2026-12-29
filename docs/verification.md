@@ -68,6 +68,7 @@ and `docker`, the page about it was among the first four results. The lists of h
 | Start screen, asking before a change, `y`, the summary line, `/quit` | By hand in a terminal | As written |
 | `review`, `rewind` with preview, `resume last "…"` | Ran | As written |
 | `trust`, `--list`, `--remove` | Ran | As written |
+| `trust` with a relative path | Ran: a name such as `sub` and `./sub` are right. `.` trusted every folder in the program that was run. The page describes the repaired behaviour | **To be run again** with the repaired program |
 | Exit codes and behaviour without a terminal | Ran; read `exit_for` in `run.rs` | As written |
 
 ## permissions.md and auto-mode.md
@@ -473,6 +474,33 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Limits | Read `lsp.rs`, `lsp/folders.rs` | 10 errors, 300 characters, 3 s and 60 s, 900 s, 3 min, a day |
 | rust-analyzer, gopls, pyright, typescript-language-server; Windows | **Not tried** | |
 
+## work-board.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `board`, `add`, `--after`, `set`, `on`, `off`, `queue`, `ideas`, `remove`, `done`; the service starts tasks in order; a task about the same file waits; accepting work that is still in its copy is refused | Ran them with a scripted model and the service | Output as shown |
+| Only a person queues; three failures pause; a changed project pauses; a task that asks gives up its slot; no dangerous mode | Read `board::only_a_person_puts_a_task_in_the_queue`, `board::a_fault_is_tried_once_more_and_three_failures_pause_the_queue`, `board::the_queue_pauses_when_the_projects_settings_change`, `board::a_task_that_asks_gives_its_place_to_another`, `board::a_board_has_a_budget_and_no_more_rights_than_a_session` | As written |
+| Limits | Read `board.rs` | 2 to 16 slots, 3 to 50 in review, 5 and 25 million tokens, 5 GiB, 50 files, once a second |
+| Dragging cards in the web app, `/board` in the terminal interface | **Not tried** | |
+
+## webhooks.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `service --webhooks`, `401` for an unknown webhook, an open address without TLS, a second service, `webhook add` without a terminal | Ran them | As written |
+| Signature, age, repeats, new secrets, a crash, what an event cannot do, an agent, an idea, the table of answers | Read `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::an_event_is_taken_once_also_after_a_restart`, `incoming::what_was_saved_is_worked_on_once_after_a_crash`, `incoming::an_event_is_data_and_cannot_loosen_approve_or_choose`, `incoming::an_agent_gets_events_one_by_one_and_after_a_pause`, `incoming::an_event_can_be_an_idea_that_nobody_works_on`, `incoming::limits_hold_and_unwatched_auto_runs_need_a_sandbox`, `untrusted::an_event_of_a_webhook_marks_the_run` | As written |
+| Limits | Read `webhooks.rs`, `incoming.rs` | 50 webhooks, 100 waiting, 4 runs, 50 kept, 10,000 remembered, 64 KiB, a day, 64 connections |
+| `webhook add` at a terminal and what it prints, a real event of GitHub, a proxy | **Not tried** | |
+
+## notifications.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `app`, `send-to` with and without `--allow-internal`, `test`, `kind`, `show`, `browsers`, `off`; the headers and the body; a notification for a call that waited | Ran them with a small receiver on this computer | As written. The kind `board` was missing on the page |
+| Content, tries after a failure, `410`, once an hour, finished work, who may change the address, the hook | Read `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `longrun::a_receiver_that_is_gone_gets_nothing_more`, `longrun::failed_runs_and_limits_make_one_notification_an_hour`, `longrun::finished_work_that_is_no_news_makes_no_notification`, `longrun::many_that_finish_together_are_one_notification`, `longrun::only_the_user_says_where_notifications_go`, `longrun::a_notification_hook_runs_with_the_shared_fields` | As written |
+| Times of the tries, Web Push limits | Read `notifications.rs`, `push.rs`, `webhook.rs` | As written |
+| A real phone, the push services, steps on iPhone and Android, channels of plugins | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -481,7 +509,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Group | Pages |
 | --- | --- |
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
-| Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
+| Agents and automation | artifacts, replay, evaluation |
 | SDKs | . `sdk-reference` is generated |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
