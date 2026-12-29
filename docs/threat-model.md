@@ -1,285 +1,169 @@
 # Threat model
 
-The threat model says what Stewpot protects, against whom, and how. It is for people who judge or test the security of Stewpot. What Stewpot does not stop is in
-[Known limitations](known-limits.md). Report a vulnerability as [SECURITY.md](../SECURITY.md) describes.
+The threat model says what Stewpot protects, against whom, and how. It is for people who judge or test the security of Stewpot, or decide whether to use it.
 
-## What we protect
+**Applies to:** macOS and Linux with a working [sandbox](sandbox.md). On Windows, and wherever `stewpot doctor` finds no sandbox, all rows that name the sandbox are void: programs that agents start then run with all your rights.
 
-| Asset | Why it matters |
-|---|---|
-| The user's files outside the workspace | An agent with shell access can read or destroy anything the user can. |
-| Credentials: SSH keys, cloud tokens, `.env` files, the Stewpot token key | Exfiltration is irreversible. |
-| The machine's network position | An agent can reach internal services the user can reach. |
-| Session logs (`~/.stewpot/sessions`) | They hold prompts, file contents and tool output. Tampering hides what an agent did. |
-| Authority to approve and to loosen modes | Whoever holds it controls what runs unattended. |
+- What Stewpot does not stop is in [Known limitations](known-limits.md). Read both.
+- Report a vulnerability as [SECURITY.md](../SECURITY.md) describes.
 
-## Actors and trust levels
+> **Note:** Nobody outside the project has audited Stewpot yet. The protections here rest on automatic tests of the project, which try the attacks on macOS and Linux, and on reading the code. Rows marked **(read)** rest on reading alone.
 
-| Actor | Trust | Notes |
-|---|---|---|
-| The user at the terminal | Full | Owns the session and answers approvals. |
-| A client process that spawned the core over stdio | Full for that process only | Trust in this connection does not extend to anyone else. |
-| A browser signed in to the web app | Reads, turns, approvals, modes, configuration and schedules; never administration. For 15 minutes after a code from `stewpot web settings`, also a fixed list of settings | Signed in with a one-time link from the terminal. Listed and revocable one by one. |
-| Another computer signed in with `stewpot connect` | The same as a browser signed in to the web app | Uses the same one-time link, and is listed and revoked in the same place. |
-| A remote client holding a token | Its token's scopes, owner and sessions only | Tokens are signed, expiring and revocable. |
-| The model | **Untrusted** | It proposes tool calls; it never authorises them. |
-| Tool output, files, web pages | **Untrusted data** | May contain prompt injection. |
-| MCP servers | **Untrusted** by default | `trust = "untrusted"` unless the user marks them trusted. |
-| Client-side tool results, hook output | **Untrusted data** | Labelled before the model sees them. |
-| Project config (`.stewpot/`, `AGENTS.md`) | Only in folders the user trusted | A cloned repo must not configure the agent that reads it. |
-| Imported config from other harnesses | Instructions and deny rules; hooks and MCP servers once approved | Their allow rules are reported, never applied. Each hook and server waits for the user's approval, and for a new one when it or a file it names changes. A server gets nothing from the environment. |
-| Programs that use Stewpot over MCP | **Untrusted data**, with the right to give work | They act for the user, but may repeat what a web page told them. They never give permission. |
-| External agents (ACP) | **Untrusted** | Programs of other makers that the user chose. Sandboxed, and all they say or claim is data. |
-| Remote agents (A2A) | **Untrusted** | On computers the user chose to send tasks to. Nothing holds them; they can do nothing here, and all they say, their card included, is data. |
-| Other sessions (messages) | **Untrusted data** | Deduplicated, hop-limited, labelled. |
+## What is protected
 
-## Trust boundaries
+| What | Why |
+| --- | --- |
+| Your files outside the project | A program that an agent starts could read or destroy what you can |
+| Keys and sign-ins: SSH keys, cloud tokens, `.env` files, the keys of Stewpot | What was sent away cannot be taken back |
+| The place of the computer in the network | An agent could reach inner services that you can reach |
+| Records of sessions | They hold what was said, files and output. Whoever changes them hides what an agent did |
+| The right to approve calls and to loosen modes | Who has it decides what runs while nobody watches |
 
-```
- remote client ──token──▶ [ WebSocket / TLS ]──┐
- SDK / CLI ────stdio────▶ [ stdio framing ]────┤
-                                                ▼
-                                   ┌──────── Engine ────────┐
-                                   │ scope check per method │
-                                   │ session visibility     │
-                                   │                        │
-   model ◀──context── agent loop ──┤ policy pipeline:       │
-   (untrusted) ──tool calls──▶     │ deny → caps → hooks →  │
-                                   │ allow → mode fallback  │
-                                   │ (ApprovalToken)        │
-                                   └──────────┬─────────────┘
-                                              ▼
-                                  [ sandbox: Seatbelt / bwrap ]
-                                              ▼
-                                       OS, files, network
+## Who is trusted
+
+| Who | Trust |
+| --- | --- |
+| You at the terminal | Full. You own the sessions and answer requests |
+| A program that started Stewpot itself, over its input and output | Full, for that connection |
+| A browser or computer that you signed in | Reads, writes to agents, approves, changes modes and schedules. It never gets the scope `administer`. For 15 minutes after a code from `stewpot web settings`, it can also change a fixed list of settings |
+| A program with a token | What the scopes of the token say, for one owner, and only its sessions or agent if the token names some |
+| The administrator of the computer | Sets limits that hold for all users |
+| The project folder | Nothing until you trust it. Then its instructions, skills, checks and deny rules count. Its hooks and servers wait for your approval, each one |
+| The model | None. It proposes calls and never allows them |
+| Files, output of tools, web pages, events, answers of servers | None. They are data, and are labelled as such for the model |
+| MCP servers, plugins, external and remote agents, programs that use Stewpot over MCP | None, apart from what you gave each of them |
+
+## Where it is checked
+
+```text
+ browser, SDK, editor ──▶ who is it? which scope? ──▶ engine
+                                                        │
+ model ──▶ proposes a call ──▶ deny rules ─▶ hooks ─▶ allow rules ─▶ mode ─▶ you, or the reviewer
+                                                        │
+                                                        ▼
+                              sandbox: files and hosts of this call ──▶ system
 ```
 
-1. **Transport → engine.** Every request is size- and depth-limited before parsing, authenticated, and checked against the method's scope.
-2. **Engine → session.** A client sees only sessions of its owner, and only those its token names. Unknown and invisible sessions return the same `not_found`.
-3. **Model → tools.** Every tool call goes through the policy. Only the policy can make the approval token that a tool needs, and tools run only with the action the token approved.
-4. **Tools → OS.** Shell commands run in the sandbox with the approved read and write roots, network off by default, a clean allowlisted environment, a limit on output and a wall-clock timeout. A timeout or an interrupt kills the process group. The administrator's deny rules, `review_all` and locked flags (`/etc/stewpot/config.toml`) hold for every session, also for one that names no configuration.
+1. **At the door.** A request is at most 16 MiB and 64 levels deep. It is checked for its token and for the scope of its method. A session of somebody else gives the same answer as one that does not exist.
+2. **Before a call.** Every call of a model goes through the [rules](permissions.md). A tool can only run with a decision made there, for exactly the call that was judged.
+3. **At the system.** A command runs in the sandbox with the folders and hosts of its call. It has no network unless something opened it, and gets a cleaned environment.
 
-## Threats and mitigations
+## Attacks from the network
 
-### Clients and transports
+| Attack | What stops it |
+| --- | --- |
+| Connecting without a sign-in | Every connection for clients asks for a token or a sign-in. These do not: the health port, the page to sign in, published artifacts, the public card for A2A if you turn it on, and the address for webhooks, which asks for a signature. An address other than this computer's needs TLS, or the statement that a proxy does it |
+| A website in your browser talks to Stewpot | Requests must name a host of Stewpot, and those that change something must come from its own page. The cookie is `HttpOnly` and `SameSite=Strict` |
+| Using a sign-in link that somebody saw | It works once and for 10 minutes. Only its hash is stored |
+| Using a lost phone | It has a token of its own, for 30 days at most. `stewpot web revoke` ends it, also its open connection. **Look through your schedules after that:** one that was made there goes on |
+| Listening on the way | `stewpot connect` refuses an address without TLS unless it is on this computer, checks the certificate, and follows no redirect |
+| Using a stolen token | Tokens end after a time you set, and can be revoked at once, with open connections. A token for automation cannot loosen a mode. A token for one agent reaches that agent and its subagents only |
+| Guessing or repeating an approval | An answer counts once, for a request that is open, from a client with the scope `answer_approvals` |
+| A lost connection makes something happen twice | Calls that change something take a [key](repeating-calls.md) and run once with it |
+| Too many or too large requests | Limits for size, depth and rate: 200 requests at once, then 100 a second for each connection |
+| Text of a model runs as code in the web app | The page shows text as text, allows no script but its own, and cannot be framed. What agents publish is served from another address |
+| An event for a [webhook](webhooks.md) is forged or repeated | Its signature is checked first. Each event is taken once, also after a restart. A wrong signature and an unknown webhook get the same answer |
+| Text of an event takes over | It is untrusted data. Folder, mode, model and instruction come from you alone |
+| [Notifications](notifications.md) or [telemetry](telemetry.md) are led to an inner service | Addresses inside the network need `--allow-internal`. The rule is applied to the address that the connection uses. Redirects are not followed |
+| Settings are changed from outside | No protocol method changes a setting. The page of the web app does, after a code from the computer, for settings that start no program and name no file |
 
-| Threat | Mitigation |
-|---|---|
-| Unauthenticated network access | No unauthenticated listener exists. WebSocket needs a signed token, and a non-loopback bind is refused without TLS. |
-| Browser drive-by / DNS rebinding against the local WebSocket | Host and Origin headers are checked before upgrade; unknown origins get 403. |
-| Another website uses the owner's web app sign-in | The cookie is `HttpOnly` and `SameSite=Strict` (`__Host-` and `Secure` with HTTPS). Every request needs one of the app's own Host names; the WebSocket and every POST also need the matching Origin, and a missing one is refused. |
-| Someone else uses a sign-in link | A link holds 256 random bits, works once and for ten minutes, and only its hash is stored. The code is after the `#`, so it reaches no server log or referrer, and the page removes it from the address. A printed link asks for a click, so a preview or scanner that opens it does not use it up. `web login --open` skips the click; the link is then briefly visible in the process list to other users of that computer. |
-| Lost or stolen device | Each browser has its own token, valid for 30 days. Revoking it closes its open connection within seconds, also when it only listens. |
-| A signed-in browser or connected computer leaves work behind | They have `manage_schedules`, for the schedules page and `stewpot schedules --remote`. It allows starting work at set times and cancelling timers, and a schedule goes on after the device is revoked. After losing a device, look through `stewpot schedules list`, `stewpot agents list` and the sessions too; each schedule names the client that made it. |
-| The command line gives its sign-in to the wrong server, or sends it unencrypted | `stewpot connect` refuses `http` and `ws` for anything but this computer, and checks that such a connection really ends here. Certificates are always checked, against public authorities or only against the file given with `--ca`. Redirects are not followed. |
-| The command line's sign-in leaks on the computer it is used from | It is read from hidden input or a pipe and refused as an argument. It is kept in `auth/remotes.json` (0600), which tools cannot read and backups leave out. The WebSocket library's log of its opening request is always off. Another program of the same user can read the file. |
-| A lost link makes a message or an approval count twice | Messages and new sessions carry a key that the service keeps in the session's log, so it knows them again after a restart. An approval works once. Calls that are not safe to repeat are reported as "may or may not have happened". |
-| An SDK sends its token where others can read it | Without TLS the SDKs only connect to a loopback address, and check what `localhost` stands for. Certificates are always checked, redirects are not followed, and a refused token ends the retries. |
-| Text from a model, tool or agent runs as code in the web app | The app adds all text as text nodes. Its content policy allows no inline script, no other origin and no framing, and trusted types refuse HTML from strings. Control and direction characters are made visible. Pages made by agents never run there, and the service refuses to publish them on the app's address. |
-| The web app's sign-in travels unencrypted from a container | Listening on every address of a container needs `--web-behind-proxy`, which says that only this computer or a proxy with TLS can reach the port. The Compose file publishes it on `127.0.0.1` only, and an `http` address for any other host is still refused. |
-| A page in the desktop app reaches the computer | The window that shows a Stewpot, also the user's own, may use none of the app's commands; only the app's own list of places may use its four. That is set by window and origin, and checked again in each command. A page can ask the system for the microphone only, and then the person is asked. The app reads the chosen theme from the page, as one of fixed names. Published artifacts, other addresses and new windows never open in it: `https`, and `http` on this computer, go to the browser, at most one a second, and everything else is refused. A test runs a hostile page in the place of a Stewpot. |
-| Another program or user takes the port of the user's service | Before the desktop app sends a sign-in code to an `http` address, the service there must prove that it has the key of the user's data folder, for that very address. |
-| A change looks harmless to the person who allows it | The request shows what the call would write, compared by the service with the file as it is. No line that changes is left out, and lines that are not drawn or not shown are counted. Direction marks, characters without a shape and carriage returns get a visible mark, and right-to-left letters cannot move signs next to them. The answer names what was shown; when the file is another by then, nothing is written. A value that masking hides stays hidden, so a value in what is written has to be trusted by its mark. |
-| Somebody reads a file through the comparison of a request | `approval/preview` needs the scope to answer approvals, which could allow a read as well, and works only while the request is open and only for the file it names. It is held to the same deny rules as the call, and masks what the file holds before it compares. |
-| Someone who is not signed in explores the web app | They get the sign-in page. The app's script, the device list and the WebSocket need the cookie. |
-| Stolen automation token loosens policy | Automation tokens lack `change_mode`. Loosening a mode needs that scope, and auto or dangerous without a sandbox also needs `acknowledge_no_sandbox`. |
-| Forged or replayed approval | An approval must match an open request ID, comes only from a client with `answer_approvals`, and is removed on first use. |
-| An agent answers its own request with `stewpot approvals` | The command needs a terminal for input and output, and refuses when a Stewpot process is among those that started it, so a terminal made by a script does not help. The sandbox keeps an agent's shell from the state folder, where another process leaves its answer, and policy denies that folder to every tool. A program without a sandbox that cuts itself loose from its parents is not stopped; it runs as the user and could change those files anyway. |
-| A schedule gives its maker more than a session would | Creating, changing and running one needs `send_turns` besides `manage_schedules`, and `change_mode` for auto or dangerous. A run has the scopes of who last changed the schedule. Storing allow rules needs `answer_approvals`, as in a session. It cannot name MCP servers or credentials. Clients limited to some sessions or an agent cannot use schedules. |
-| Oversized or deeply nested JSON | Rejected before full parsing (4 MiB, depth 64), with per-client rate limits. |
-| A token for one agent is used to reach the others | `stewpot token issue --agent NAME` limits it to that agent's session and its subagents, looked up again for each request. Everything else of the owner looks as if it did not exist, and what belongs to the owner as a whole (schedules, notifications, artifacts, the task list, memory, MCP servers, new sessions) is refused. An agent that is deleted and made again under the same name is reachable with the old token. |
-| Token leakage | Tokens are never stored or logged, only their IDs. The signing key is 0600 and refused if group- or world-readable. Revocation is checked on every request. |
-| Cross-owner snooping | Owner isolation on every session lookup and listing. |
-| Unattributed actions | Every event a client causes records its `client_id`. |
-| Someone else redirects the owner's notifications | `notification/set` needs `administer`, which browsers and connected computers never have, and works only for the owner who set them first. The address and the signing secret are in `auth/notifications.json` (0600), which tools cannot read or write and backups leave out. Lists show only the host. |
-| A notification tells its receiver, or whoever runs it, about the work | It holds a name, the kind, a fixed sentence and a link that needs a sign-in. Names are cut to 64 characters, and other than letters, digits and simple punctuation is replaced, so they cannot carry markup. |
-| A notification address reaches a service inside the network (SSRF) | Addresses of this computer and private networks need `--allow-internal`; link-local, multicast and reserved ones are always refused, also inside IPv6 forms. The filter is in the resolver the connection uses, so a DNS answer that changes later is filtered too. Redirects are not followed and no proxy is used. |
-| Someone sends forged notifications to the receiver, or repeats one | Each is signed with HMAC-SHA256 over ID, time and body, as Standard Webhooks describes. |
-| A browser names a push address that reaches a service inside the network | The address counts as hostile: `https` on the usual port only, no user name or fragment, at most 1024 characters, and the filter for notification addresses without its exception. Redirects are not followed, no proxy is used, the answer's body is not read, and it ends after 15 seconds. A signed-in page can have one tried at a time; it is stored only when the first message is taken. |
-| The push company, or whoever has the address of a subscription | Messages are encrypted for the browser (RFC 8291) with a new key and salt each, and padded. Without this Stewpot's key (RFC 8292), others cannot write to the subscription. The company learns when a message comes, whether it is urgent, and the service's internet address. Addresses are in no log, list or error. |
-| A lost or signed-out browser goes on getting notifications | A subscription belongs to one owner and one sign-in. Before each message it is checked that the sign-in still holds; revoking or 30 days end it, and so does the push service's 404 or 410. Text names no agent unless that browser's user asked for it. |
-| An approval is given from a notification on a locked phone | Notifications have no buttons, and the worker that shows them makes no requests. A tap opens the web app, which needs its sign-in. |
-| Someone sends forged, changed or recorded events to a webhook | The signature over the raw body is checked before anything reads it, in constant time; there is no unsigned option. Standard Webhooks also signs the ID and a time, which may be five minutes off. GitHub signs only the body, so a body counts once whatever ID comes with it; one older than the 10,000 remembered entries could be repeated until the secret changes. An unknown webhook and a bad signature get the same answer. |
-| The text of an event takes over the agent | It is logged with the provenance `trigger` and reaches the model as an untrusted block that it cannot close, apart from the user's instruction. The reviewer of auto mode does not take it for the user's words. Workspace, mode, model and instruction are set by the user alone; no field of an event is read for them. Unattended `auto` and `dangerous` runs need a sandbox. A model can still be misled within what the session may do. |
-| Somebody replaces, removes or spoils the administrator's settings, or points Stewpot at others | The place is fixed. The file, its folders and the links to it must belong to the administrator and not be writable by others. If it is there and is not, or cannot be read or understood, no session starts and the reason is said. It is read again for every session. |
-| A user, client, plugin or older session gets around what is locked | Files are held to it when they are read, sessions when they start, continue or change mode or model, and what plugins and imports add afterwards is left out. A name in `[admin]` that is no setting is an error. |
-| An agent, a program with a token, another site or a stolen browser sign-in loosens the user's settings through the web app | No method changes a setting. The web app's address does, for a signed-in browser on its own page in which somebody typed a one-time code from the computer in the last 15 minutes. A code to sign in is no such code, and the browser's token gets no more scopes. Only settings on a fixed list can be changed, none of which starts a program or names a file. The service refuses what the administrator holds, and asks for a yes to what no longer holds. Each change is in the service's log, by name. |
-| An agent or a remote client adds a webhook, or reads a secret | There is no protocol method for webhooks, and the command changes them only from a terminal. They are in `auth/webhooks.json` (0600), which tools cannot read or write and plain backups leave out. A secret is printed once. |
-| The webhook address is flooded | It listens on this computer unless told otherwise, apart from the web app, and needs TLS or a declared proxy elsewhere. Size, time, connections, events per hour and waiting events are limited. Only events with a right signature count towards a webhook's own limit. Someone who holds all 64 connections can keep others out; a proxy has to stop that. |
-| A client with few rights learns how this computer is set up from errors and events | Paths in the home folder, in the folders of Stewpot and next to the project are taken out for clients without `manage_config` and for tokens of single sessions. Paths elsewhere, and what tools print, are not. In a path with a space in the name of a folder, what comes after the space stays. |
-| Telemetry leaks what agents read, or is turned on by a project | Off until the user names a collector with `stewpot telemetry`; neither project configuration nor `OTEL_*` variables can. The address is in `config.toml` and the values of headers are in `auth/telemetry-headers.json` (0600); tools cannot read or write either. Prompts, answers, tool input and output, error messages and reasons are left out, and a tool name the model made up is sent as `_OTHER`. With `--include-content` known secrets are taken out first. Addresses are guarded like those of notifications. |
-| An MCP server sends the user to a sign-in service, or Stewpot to an address, of its choosing | Only the user starts a sign-in, at a terminal, and sees both addresses first. Requests go through the same address guard as notifications, without redirects, and only over HTTPS except on this computer. Metadata counts only from the issuer it names and for the server it was asked about. |
-| Another site or service feeds an answer into a sign-in (code injection, mix-up) | The answer arrives on a one-time port of this computer and needs the random state; its `iss` must be the issuer recorded before, and is checked before any message in the answer is shown. PKCE with S256 is required. |
-| A token for an MCP server leaks | It is kept in `auth/mcp/` (0600), which tools cannot read and backups leave out, under the exact address it is for, and sent only there, without following redirects. It is hidden in what servers send back, in logs of sessions and in telemetry. Sessions of other owners do not get it. Signing out also takes it back at the service, if that can. |
-| An MCP server tricks the user into giving something away | Its questions carry the name the user gave the server, and its words are shown as text, without hidden characters. Forms that ask for passwords, keys, tokens, codes or card numbers are refused, and so is an answer that holds a secret Stewpot keeps. The user sees all of it before it is sent. |
-| A question of a subagent is answered by its lead agent, which read something hostile | The user sees the question at the same time, and their answer counts first. An answer of the lead is told as its own, in the block for untrusted text, brings along the marks of what it has read, may hold no secret that Stewpot keeps, and is no permission: approvals do not go this way. What the subagent asks is untrusted text for the lead too. |
-| A question of a server is answered by someone else: a model, a rule, another agent | Only `question/respond` answers, which needs the right to answer approvals. No tool, mode, reviewer, lead or `--approve-all` calls it, and the command line takes answers only from a terminal. An answer is checked against the form and counts once. Callers over A2A do not see the question. |
-| A server sends the user to a harmful page | Only `https`, or `http` on this computer, and no user name in the address. The whole address and the host are shown, with a warning for names in other alphabets. Nothing is fetched beforehand; the page opens on the user's key or click, without a referrer from the web app. |
-| A server holds a call or its place for ever with questions | At most five questions at once and ten rounds, and none after one was closed. While the user thinks, other calls can use the server. |
-| A slow or hostile collector holds agents up or fills memory | Agents only add to a bounded list; one task sends it, with a 10-second limit and few retries. |
+## Attacks through what an agent reads
 
-### The model and untrusted content
+| Attack | What stops it |
+| --- | --- |
+| Text makes the model read your keys | Deny rules for the usual places hold in every mode, `dangerous` too, for files and for commands |
+| Text makes the model destroy something | In `manual` you are asked. In `auto` a [reviewer](auto-mode.md) decides, who sees your requests and the call but not the text; an answer that it cannot read counts as no. In `plan` nothing is changed |
+| Text makes the model send data away | [After untrusted content](untrusted-content.md), your allow rules no longer cover calls that can send data. They are asked about again |
+| The mark of untrusted content is washed off, through a subagent, file, message, memory, schedule or restart | The mark goes along with all of these. No tool and no method takes it off |
+| Text pretends to be you | What is not from you or Stewpot stands in a block that names its source and that the text cannot close |
+| A changed file speaks in your name when you comment on it | In a [review](review.md), your words and quoted lines go to the agent apart |
+| A key is in a file or in output | [Masking](masking.md) hides what it recognises, and all keys that Stewpot holds, before a model or a log gets it |
+| An agent repeats itself without end | It is told, and then stopped. After 3 refusals in a row, the turn pauses. [Limits](limits.md) end the rest |
+| An attached PDF or picture attacks the program that reads it | Pictures are not unpacked. PDFs are read by a parser in safe Rust with limits, which is fuzzed. A PDF counts as untrusted |
 
-| Threat | Mitigation |
-|---|---|
-| Prompt injection makes the model read secrets | The default deny list (SSH, GPG, AWS, Google Cloud, Kubernetes and Docker credentials, the Stewpot data dir) applies in **every** mode, including dangerous, and is checked against paths a shell command reads as well as tool paths. |
-| Injection makes the model run destructive commands | Manual mode asks the user. Auto mode asks a separate reviewer model that sees the user's own requests, not the injected content, and fails closed. Plan mode offers read-only tools only. |
-| Injected text poses as the user | Content is tagged with provenance. Anything not from the user or the harness is wrapped in an `<untrusted>` label in context. |
-| Injected text makes a session send data out, although a rule allows the call or nobody is watching | Once untrusted content is in the context, calls that can send data out, run a command with network or write outside the project ask the user in manual mode and go to the reviewer in auto mode; allow rules do not cover them unless they say so. `after_untrusted = "ask"` asks a person in every mode. The administrator's value is the least there is, a project can only raise it, and a client needs `change_mode` to choose less than `ask`. With nobody to ask, the call is refused. A call that names or reads a file on the list of such files is decided as one after untrusted content, not only the next one, and an answer given before the text came in is asked for again. [Untrusted content](untrusted-content.md) |
-| A changed file, or its name, speaks as the user when the user comments on it | In a [review](review.md) the user's words hold only what the user wrote. File names and quoted lines go right after them as labelled data, one JSON object each, so none can pass as another. Stewpot reads the quoted line itself, from the state of the file that the user saw, and hides masked values. A file with untrusted content marks the session. Refused words take their quotes along. Sending needs the scope to send turns; no tool does it. |
-| An agent commits, or gets a client to do it | No protocol method and no tool makes a [commit](review.md#commit). The web app's address does, for a signed-in browser with a request from its own page, and the command line at a terminal, which has no option to say yes. The engine also wants the right to answer approvals and no limit to some sessions or an agent. A signed-in browser needs no further code, as it can already allow any command. |
-| An agent pushes, opens a pull request, or gets a client to do it | The same places and the same rules as for a commit: a person, not while the agent works, and `no_push` turns it off for good. An agent that has network and a credential of its own in the sandbox can still push with Git; that is what [modes and rules](permissions.md) are for |
-| The project chooses what `git` or `gh` run outside the sandbox, or where a [push](review.md#what-runs-and-with-what) goes: through settings, hooks, an included file, a program in its folder, a name that looks like an option | They work in a private folder with an empty repository that borrows the project's objects, and get one full commit ID, one full branch name and the address that was shown, as separate arguments. Only the user's settings count; one of the project that would bend a push stops it, and so does a file of the user's settings, or a program they name, where any agent, server or hook can write. One named without a folder is looked for as a shell does, and the first counts. What ssh includes is followed, and what cannot be is refused. Programs are taken from folders where no agent can write. Addresses are https or ssh only, and names are plain. The lists of hosts are asked first. `git` looks a name up again itself, so an address that changes in between is not noticed. Left over: Git reads the packs in `.git/objects` outside the sandbox, and a script, or a variable in a command, of the user's own settings can lead to a place where an agent can write without that being seen; only the paths and programs that Git's and ssh's settings name themselves are looked at. A program that runs outside the sandbox, or without one, can write everywhere |
-| A push takes along what the user did not see: a key in an older commit, a commit made to look as if the server had it, or one of somebody else | Every commit that the server's branches do not have is listed, by the parents that the commits themselves name, each hashed again. Each new file in each of them is looked through for keys, not only the last state, and so are new names and all lines of the commits. What is too much to look through is not pushed. The server's branches are asked for, and not read from the repository. It is pushed only if all is as it was shown, the server's branch too at the moment it changes, and never by force |
-| A check of a pull request, its name or its log steers the agent, or the page | Whoever can change the pull request writes them. They are asked for only when a person looks, limited, masked before they are cut, and shown as text. Links count only to the server itself. The agent gets them as data after the user's words, and the session is marked as having read untrusted content |
-| A repository's hooks, filters, `core.fsmonitor`, `core.hooksPath`, `gpg.program`, `core.sshCommand`, `textconv` or credential helpers, which the agent may have written, run when the user commits | Git does not work in the project's repository for it. It runs in one that is made for this commit, whose configuration holds a few plain values, in the sandbox, with no network, no inherited `GIT_*` variables and no sign-in, and can write only there and to the project's objects, branches and their logs. One command has the project's repository in view, `git config --list`, as some settings count only there; it runs nothing that a repository names. Files that need a filter are left out, and where Git is set to sign there is no commit. Stewpot puts the index in place itself, under Git's lock, and only where the repository really belongs to the folder. The commands it shows for pushing run in the user's own terminal, with the repository's hooks; [Review and commit](review.md#what-is-not-there) says so. |
-| A commit holds something else than the user saw | The files are read once: these bytes are compared, checked against what was shown, and stored. The branch, last commit, the new tree, author and files left out are part of that check. The new tree is made from the last one, and only the folders on the way to a picked file change. Values that masking knows as keys need a clear yes. |
-| An agent changes what is stored in `.git/objects`, so that a line it added looks old, or that something else is stored than was shown. Git does not notice when it reads | Each commit, folder and file that Stewpot reads there is hashed again, and what it stored is read back. The user is told to run `git fsck` first when one is not what its ID says. `git replace` and grafts, which do the same openly, are refused. What the user does with Git itself is not covered |
-| A commit damages the repository: history, staged work, or a lock of another Git | Only a file that is not there counts as empty; [what is unusual is refused](review.md#commit) before anything changes. Git moves the branch, and only from the commit that was shown. All other entries of the index are compared before and after. A lock is removed only while it is Stewpot's own |
-| An agent washes the mark off: through a subagent, a file, memory, a message, a schedule, a fork or a restart | The mark is an event written before the text, and no tool or method removes it. It passes to subagents and back, and with messages, tasks, artifacts, past sessions, memory and changed files to whoever reads them. A schedule keeps it, no client can take it off, and its runs start with it. A tool's word that it only reads, or where its text comes from, does not count. A lead agent cannot approve a risky call when it or the agent it leads has read untrusted content. |
-| Hooks used to grant permissions | Hooks can reject, have the user asked, or add labelled context; they cannot approve, whichever format they use. An input they change goes through the whole check again, once. |
-| A repository brings hooks that run on this computer | They are only listed until the folder is trusted and the user approves each one. An approval covers the declaration and the scripts it names, by hash, and the hashes are checked before every run, so neither a pull nor the agent can change what runs. |
-| A project uses the language server, which runs its build scripts and macros, to reach files or hosts, or has it say something to the agent | None starts before the folder is trusted. It runs in the sandbox, can only read the project, and has no network unless the user gave it some, which ends when untrusted content comes in, also while the command that brings it still runs. What the setup of a copy, hooks, or another Stewpot process bring in is not seen at once. Without a sandbox its first words end it. Its words are masked, limited data; edits, commands and pages it asks for are refused, and places in closed files are not shown ([language servers](language-servers.md)) |
-| A local MCP server, often fetched by `npx` at its start, steals files or keys, or changes something | It runs in the sandbox with a home folder of its own. It reads the system's files, its own program and what the user gave it by name; it writes only its own folder; it has no network but the hosts given. Other servers' folders, Stewpot's keys and the user's home are closed. Two sessions that allow different things share no process. |
-| A project or plugin gives its own server or hook more | Only the configuration of the user and the administrator can, and a client with the `administer` scope for a server it brings itself. A project's `sandbox` settings for servers and hooks are left out and reported, and a plugin that has them is refused. What it names itself (`PATH`, a `command` with a path, `args`, links, `#!` lines) opens no folder; only a bare program name does, for where Stewpot's own `PATH` finds it. A grant says where the server comes from, so one of the same name from elsewhere gets nothing. It does not cover the content, see below. A grant never opens what a deny rule of the user or the administrator closes, nor Stewpot's own folder. |
-| A server leaves programs behind, uses up the memory or dies unnoticed | Everything it started is ended with it. Memory and processes are limited as for a command. Its end is noticed even if something it started holds its output open, and the call fails at once and says why. |
-| A guardrail is switched off, loosened or talked round | Every layer only adds [guardrails](guardrails.md), and none can allow a call. One that fails refuses. A model that checks gets the text as data between codes it cannot know, has no tools, and passes only with one exact answer. |
-| An attached PDF or picture attacks what reads it | Pictures are only measured and copied without what is hidden in them, not unpacked. PDFs are read by an own parser in safe Rust, with limits on objects, unpacked bytes, steps, pages and text, which is fuzzed; nothing in them runs and no address is opened. The type is decided by the content, and SVG and HTML are refused ([attachments](attachments.md)). |
-| An attached PDF tells the agent what to do, in text that the user does not see | A PDF counts as untrusted content before a model sees it, its text is labelled as data, and guardrails and masking look at it. What is only drawn in it, or in a picture, they do not see, and the session says when text could not be read. |
-| Somebody has a file attached that is not theirs, or that the rules close | Only the user's own client reads a path, under the deny rules and through links. The service takes content, never a path, and no tool attaches. A file is given only to who may read its session, never as a page. |
-| A broken safety hook lets calls through | A tool hook that fails, times out or gives an answer that cannot be read rejects the call. Matchers and conditions that cannot be read match. |
-| Repeated calls or runaway loops | Step, token, cost, wall-clock and turn budgets; an agent that repeats calls, errors or edits without progress is told so and then stopped; pause after 3 rejections in a row. |
-| Secrets echoed in output | Known secret values are hidden in tool output before it is logged or sent to the model, and in what a client sees live: command output, the model's text and reasoning, tool input, file changes, errors and what subagents say. A value spread over any number of pieces is still hidden, as the stream keeps back what may be the start of one; when it pauses for 150 ms, at most four such characters are shown. |
+## Attacks by programs that an agent starts
 
-### External agents
+| Attack | What stops it |
+| --- | --- |
+| A command reads a closed file in a way that the rules do not see | The sandbox closes it as well. Tests try links, renamed folders, `tar`, `find` and more |
+| A command writes outside the project | Only the folders of the call can be written. These cannot be moved or replaced by a link |
+| A command sends data out | There is no network unless opened. Named hosts are reached through a proxy; going around it reaches nothing |
+| A command reaches a denied host by another way | The proxy judges the name, the address behind it, and each redirect |
+| A program of the project has the name of a harmless one | Only programs of the system count as reading. One that is found in the project does not |
+| `git status` starts a program that the repository names | Git counts as reading only if its settings are known to be harmless |
+| A command learns a [credential](credentials.md) that it uses | It never gets it. A proxy adds it, for the hosts, methods and paths that you gave |
+| Environment variables give a key away | Commands, hooks and servers get a short list of variables. On Linux, those that load code into programs, such as `LD_PRELOAD`, take effect only inside the sandbox |
+| A command uses up memory, processes or disk | [Limits](limits.md) end it with all it started. Scratchpads are limited too |
+| Nobody notices that the sandbox does not work | Stewpot tries it before use. `auto` and `dangerous` then need your confirmation. The container image does not start |
+| Two agents write one file | A write to a file that changed since the session saw it is stopped |
+| Work is destroyed | What a call changes is kept, and [Rewind](rewind.md) brings it back. Files that somebody changed since are left alone |
+| The record of a session is changed | Each entry holds a hash of the one before. A careless change is noticed. Somebody who can write the files can also make new hashes |
 
-| Threat | Mitigation |
-|---|---|
-| An external agent does something without asking | Nothing can check it beforehand, and people are told so. It runs in the sandbox with a clean environment and a home of its own, reaches only named hosts, and works in its own copy of the project. Without an enforcing sandbox it does not start, unless the user turned that off for this one agent. |
-| A program in the project takes the place of a known agent, and with it the folders and key meant for that one | Programs are looked up without the folders of the project, its copies and the scratchpad, by name and by where links lead; a path must be written out, and for a known agent must not lead there. |
-| An external agent is a way around the organisation's lists | It is held to `[network]` by the proxy of the sandbox, and does not start where nothing can hold it; requests to a remote one are judged by name and address. In `[approved]` it is a model like any other. |
-| What is open for building gives away more | For reading only, and by name: compilers and loaded packages of Rust, and the Git objects of the project that its copy borrows. The rest of `~/.cargo`, with its sign-ins, stays closed, and deny rules go before. Where a project says that its Git data is elsewhere counts only if that repository says so too; what the copy says never counts. |
-| It asks for one thing and means another | A command in the input counts as a command whatever the agent calls it; what it does not say is taken for destructive; files and hosts are shown before its own words. An allowed request does not widen the sandbox. Requests it could only have granted for good are refused without asking. |
-| A project, plugin or model adds an agent, or loosens one | Only the configuration of the user and the administrator is read for it. One that a plugin brings is off until one of them turns it on by name, and has the sandbox of a plugin's program. The lead's model cannot take the own copy away. |
-| Stewpot becomes a way to another program's sign-in | Stewpot reads none and starts none. A known agent gets only its own folder; entries that need an API key keep the maker's sign-in folder closed, also against a grant, and refuse variables that carry a sign-in. The host allowlist limits where a stolen one could go. |
-| It gets around masking and guardrails | They hold for all that passes through Stewpot, both ways, and nothing of an answer is shown before a guardrail that can change it has looked. What it does by itself they do not see: only the sandbox and its own copy limit that, and the documentation says so. |
-| It changes its own settings, which count when the user starts it without Stewpot | For Codex they are read-only in the sandbox. Where the system cannot close a file that does not exist yet (Linux), the user is told when one appears. For agents of the user's own, the folders named in `write` are open. |
-| It hangs, floods or crashes | Limits on message size, messages, text, calls and open requests; time limits for start, silence and stopping; memory and processes as for a command. It is ended with all it started, and only its own turn fails. |
-| Agents start each other without end | At most three deep, counted across programs through a variable. A program that drops it is still in the sandbox, where Stewpot's folder is closed. |
-| It uses Stewpot's tools to get around the rules | A call goes the way of every call: deny rules, hooks, guardrails, mode, limits, masking, log. The tools can approve nothing, commit nothing and change no setting. |
-| Something else uses the way to its tools | It is two named pipes in a folder that only the sandbox of this session has open. No network, no socket, and no secret that could be read. After the agent's server connected nobody else gets in, and Stewpot follows no link that is put there. |
-| A program of the project, started by the agent, calls the tools | It can: all that runs in one sandbox is one party, and could connect first or take over the connection. So a call counts as the word of the agent, never as that of Stewpot or the user, and has the rights of this session only. |
-| A misled agent plants something in memory for the others | What it saves names it and is marked as untrusted, is in no prompt, and marks each session that finds it. It cannot change what others saved, nor write for all projects, and reads that only if the user says so. The same holds for its subagents. An agent that searches still reads the words: masking, guardrails and the care after untrusted content are what is left. |
-| A misled agent leads others | It cannot approve their requests; a person does. What it starts works in own copies, with its limits and marks. |
-| It pretends to be Stewpot in a question | Shown under its name as text without control characters; at most ten in a turn, none that asks for a password. The user can still be talked into something. |
-| A second run, a measurement or a fork makes it act again | Those sessions have no external agents, and one that is the work of an external agent cannot be used for them. |
+## Attacks by a repository
 
-| A remote agent is used to carry things out | Each message is checked as the tool `external.send` with its host, and shown to the user. After untrusted content, or when other agents wrote the words, a person decides whatever rule there is. ID of the session, names and folders are not sent. What the user or an allowed agent writes into a task does go out. |
-| Its card or a redirect leads the task or key elsewhere | Only the server the user named gets them; redirects are not followed, and internal addresses need `allow_internal`, judged by the address the connection goes to. A signature counts only with a key the user gave. |
-| A remote agent asks for a password, or pretends to be Stewpot | Its question is shown under its name as text without control characters, at most ten in a turn. The user can still be talked into something. |
-| A remote agent goes on after it was stopped | It is told to cancel. Nothing more can be done from here, and the documentation says so. |
+| Attack | What stops it |
+| --- | --- |
+| Settings of the project loosen something | Nothing counts before you trust the folder. After that, a project can make rules stricter and cannot allow, open the sandbox or name external agents |
+| Its hooks and servers run | Each waits for your approval, which holds for its command and the files it names. When one changes, it waits again |
+| It runs something when you [commit](review.md) | Git works in a private folder with plain settings. Hooks, filters and signing programs of the repository do not run |
+| It decides where a push goes | Only your own settings of Git count. You see address, branch and commits first, and exactly these are pushed, never by force |
+| A key goes along with a push | Every new commit is looked through, not only the last state. A key needs a clear yes |
+| It runs something when a [copy](copies.md) is made | No program runs. Hooks, filters and aliases stay behind. Files that are closed are not copied |
+| Its [language server](language-servers.md) does harm | It runs in the sandbox, only in folders you trust, without network unless you opened it |
 
-### Programs that use Stewpot over MCP
+## Attacks by servers, plugins and other agents
 
-| Threat | Mitigation |
-|---|---|
-| A program allows what its own session asks for | No tool answers a request, and its client in the engine lacks the right, whatever its token says. It is told that the user must decide, and where. Over MCP nothing is asked back that the program could answer itself. |
-| Its words pass for those of the user | Sessions it starts count as having read untrusted content from the start, so risky calls are strict. A message to another session or agent, and a task on the list, are marked as a program's. |
-| It reads or stops what is not its business | Only sessions, agents and tasks of the folders the user named, with links resolved. Only sessions that a program started can be stopped or gone on with. A session elsewhere looks as if there were none. |
-| It gets a looser mode, other settings or a costlier model | There are no such arguments; unknown ones are refused. The mode and model are the user's, `dangerous` is not possible, and an allow rule cannot be passed. |
-| Programs and agents start each other without end | The depth is passed on in a variable or a header and the fourth level refused. A program that drops it still meets the limit of sessions at work. |
-| It floods the server | Limits on the length of messages, requests at a time and sessions at work; over HTTP also the rate limit. A broken message ends only its own request, one without an end the connection. |
-| An answer to a request is forged through the shared store | Only an engine of the same user writes there, for a client with that right; sandboxed commands cannot reach the store. A program that runs as the user without a sandbox can do all the user can. That is not guarded against. |
+| Attack | What stops it |
+| --- | --- |
+| An [MCP server](mcp.md) on this computer looks around | It runs in the sandbox with a home of its own. It reads what you gave it by name, and reaches the hosts you gave it |
+| A server asks you for a password, or leads you to a bad page | Forms that ask for secrets in English are refused. Only `https` pages are offered, with the whole address, and nothing opens by itself |
+| A sign-in to a server is stolen | It is kept for one address, and is sent only there. The answer of a sign-in must come from the service that was named before |
+| A [plugin](plugins.md) takes more than it said | Its parts run with what the manifest declares, which you saw before you installed it. A plugin cannot allow calls, change the mode or open the sandbox |
+| A plugin changes later | Its files are fixed by a hash; a changed plugin does not load. Updates are shown, and installed only when you say so |
+| The repository of a plugin attacks | It is never checked out, so nothing of it runs. Links and paths that lead out are refused |
+| A WebAssembly part breaks out | It gets the folders that were named, and no network. It runs in a process of its own inside the sandbox |
+| A [hook](hooks.md) allows something | A hook can refuse, ask or add text. It cannot allow. One that fails refuses the call |
+| A [skill](instructions.md) brings rights along | It is text. A skill that changed since the session began is refused |
+| An [external agent](external-agents.md) does something by itself | Stewpot cannot check that beforehand. The sandbox holds it, with a home and a copy of the project of its own. Without a sandbox it does not start, unless you turned that off for this one **(read)** |
+| An external agent uses the tools of Stewpot to get around rules | Its calls go through the same rules, limits and masking. It can approve nothing |
+| A [remote agent](external-agents.md#remote-agents) gets the task or key of another | They go to the address that you named. Redirects are not followed |
+| A program that uses [Stewpot over MCP](mcp-server.md) allows its own work | It has no tool for that, and its client lacks the right. It stays in the folders that you named, and its words count as untrusted |
+| Agents or programs start each other without end | At most 3 deep, also across programs. Messages between sessions end after 4 steps |
+| A [subagent](subagents.md) does more than its parent | It has the deny rules of the parent, a mode at least as strict, and no other tools |
+| An agent that leads others lets something through | It cannot approve what its own rules refuse, nor destructive or publishing calls unless you gave it that, nor risky calls after untrusted content |
+| An agent makes a [schedule](schedules.md) | It can only propose one. You are asked in every mode |
+| A run at night does more than you allowed | A schedule keeps its rules. Your deny rules of the day of the run count too. `auto` and `dangerous` need a sandbox |
+| A [replay](replay.md) does again what the session did outside | It works in a copy without network. Other tools answer from the record |
+| An agent sees how an [evaluation](evaluation.md) judges it | Tasks and expected results are closed to it, by rules and by the sandbox |
 
-### Tools and the OS
+## Attacks by people
 
-| Threat | Mitigation |
-|---|---|
-| Shell command escapes its declared paths | Commands are parsed (pipelines, redirects, `sh -c`, wrappers) to find reads and writes for policy. The sandbox enforces write roots regardless of what the parser saw. |
-| A project brings its own `ls`, which runs without a question | A command only counts as one that reads if its program is the system's: a name alone that does not lead into the project or scratchpad through `PATH`, or a path to a folder of the system. |
-| A repository names a program that `git status` starts, in its configuration or as an ordinary folder that Git takes for a repository | Git only counts as reading if Stewpot, which reads the configuration itself, knows every setting there to be harmless, also in submodules and in the folder that the command goes to. |
-| No sandbox where it was expected, such as in a container | The check builds a sandbox with the same mounts commands get. The image refuses to start, and to open any session, when that fails; elsewhere the service warns at every start. |
-| Network exfiltration | The sandbox has network off by default. Allowed hosts go through an authenticated filtering proxy. |
-| A user turns off the telemetry an organisation relies on, or sends theirs elsewhere | The administrator's is sent whatever the user's file says; its headers come from a file that only the administrator can change. Users' own can be forbidden, or limited to named hosts and to no content. Not covered: stopping the network, or a program they built themselves |
-| People are watched without knowing | Each session says that the administrator has telemetry sent, where to, and whether it holds content |
-| Something in Stewpot, or a user's own setting, connects to a host the organisation closed | One policy for the whole program, asked by the proxy of commands and by each connection of Stewpot itself, by name and by every address in the same lookup, and again after redirects. The administrator's list cannot be added to; blocks win. Without a sandbox no command starts while the administrator has a list. A settings file that cannot be used closes everything outside. See [network control](network.md) |
-| A command takes a credential it may use, or sends it elsewhere | It never has it. A proxy made for that one command, with its own login, adds it to a new request over verified TLS, only where host, port, method and path fit. The connection's host, the TLS name and the `Host` header must agree; unclear paths and lengths are refused; redirects are not followed; the resolver filters addresses as for notifications. Exact copies in answers are covered. [Credentials](credentials.md) has the whole list. |
-| Someone other than the user lets a session use a credential | `session/create` takes names only with the `administer` scope and an enforcing sandbox. Subagents, forks, schedules, webhooks, adapters, project configuration and plugins cannot name any. The first use in a session asks the user, never a lead agent, unless the user turned that off when storing it. Each use is recorded without the value. |
-| The certificate authority for credential hosts is misused | One for each command, limited to those names, valid for a day, its key dropped as soon as the certificates are signed. It is trusted only through variables of that command; no trust store changes. |
-| The environment that a project or plugin sets for its server runs code before the sandbox is there (`LD_PRELOAD`) | On Linux, variables that the loader, the C library or a shell acts on are kept from the programs that build the sandbox, and only the program inside gets them. On macOS the system removes them for `sandbox-exec`. |
-| A command replaces a folder that it may write to by a link, and the next one is let into what that leads to | The folder itself, and those above it, cannot be moved or removed from inside the sandbox. On Linux they are mount points. A link in place of a folder that Stewpot made for a program is not followed |
-| Environment variable leakage | Child processes get an allowlisted environment only, and temp dirs point at the session scratchpad. That holds for commands and equally for hooks, plugin tools and local MCP servers: they get `PATH`, `HOME`, the locale and the like, plus what the user or plugin sets for that one helper, so no model key. The program that opens a browser gets no variable whose name looks like a key. A helper that the user let out of the sandbox can still look up the environment of Stewpot itself, see below. |
-| A call sent again under someone else's key, or with other content | A key counts for one owner, method and session limit, and the scope is checked before it is looked up. The same key with other content is refused. Keys and contents are kept as hashes for a day; answers are kept as they are, in the state folder that tools cannot read. [Safe retries](repeating-calls.md) |
-| A command reads a denied file, or reaches a denied host, without naming it | Deny rules reach the sandbox, patterns and hosts too, and come after everything that opens something: grants, exceptions, allowed hosts and credentials. The folders above a match cannot be renamed. With a denied host there is no open network, only the proxy, which judges the name, the resolved addresses in every spelling, and each redirect. Where not every match can be found, on Linux, nothing runs. Tests try the ways around with the real sandbox. |
-| A command puts a link in the scratchpad, and Stewpot reads or writes through it | Notes, forks, `scratch/list` and `scratch/read` do not follow links out of the scratchpad, and kept outputs are not written through one. |
-| An agent gets into the shared scratchpad of others, or passes on what somebody else wrote | Only who answers for the user names one for a session; a subagent gets no other than its lead has. It is marked as untrusted as soon as one in it has read something untrusted. |
-| A command fills the disk with temporary files | They go to the scratchpad, which has a limit on size and number of files, as all of them have together. A command that goes over is ended; nothing is deleted. |
-| Path tricks (`..`, symlinks, `/var` vs `/private/var`) | Paths are normalised and canonicalised before policy matching, and the deny list is built from canonical paths. |
-| Log tampering | Events are SHA-256 hash-chained; a torn tail is truncated on open and a broken chain is reported as corrupt. A single-writer lock prevents two processes writing one session. |
-| An old writer goes on writing to a shared database | A lock belongs to the connection, and each entry is written only together with a check of the token of its holder. Once another Stewpot has the lock, what the first one sends is refused, also what was still on its way. |
-| The password of the database or the S3 keys leak | They are read from a file only the user can read, or from the environment; the config has no field for them, and an error in it is reported without the line. Tools cannot read the file. The values are hidden in sessions and telemetry, and errors carry only the message of the database or the error code of the service. |
-| Someone between Stewpot and its storage | TLS with a valid certificate for the host is required except on this computer, and there is no way back to an unencrypted connection. S3 requests are signed (SigV4) and redirects are not followed. |
-| A record that pretends to be an object in the bucket | The name of an object always starts with the key of its record, so a forged note leads to nothing of anyone else's. Each object is checked against the hash kept in the main store. |
-| A damaged or altered backup | A restore checks a hash of every file and the hash chain of every session before it writes, takes only names a backup can have, and refuses to touch existing state. |
-| A project, a page or an agent listens in, or sends what is said elsewhere | Only the user's or the administrator's file names the program, the server and the recorder, and none is taken from a project. The microphone is on only after a key or a click, and a line says so all the time. Before sound goes to a server the person agrees to that place, which the call repeats; if the settings say another one by then, it is refused. A page asks before it sends sound to Stewpot as well, since `localhost` can be a tunnel. On macOS and Linux a second process ends the recorder when Stewpot is killed. [Dictation](dictation.md) |
-| Dictated words, or what a server answers in their place, run something | They are limited, become one line without control characters, and go only into the message box. Nothing sends them. At its start they lose what would make them a command. |
-| A recording made to attack the program that reads it | The content is checked, and WAV is written anew, before the program gets it. It runs in the sandbox without network, in a private folder that is deleted. Formats other than WAV go to it as they came. |
-| Destroyed work | What a call changes is kept from before it, also for commands, hooks, servers and subagents; `session/rewind` brings it back and can itself be undone. What is not covered is named. [Rewind](rewind.md) |
-| A rewind destroys someone else's work | It only touches a file that is still as the agent left it. Others are named and left, unless the user names them; their content is then kept. It never touches Git's data. |
-| A rewind or a copy is led out of the project, by a link put in the way or a changed record | Each folder on the way is opened from the one above without following links, for reading and for writing, and a path from a record has to lie in the project. Files closed by a deny rule are not read. The copies are in the data folder, for the user only, where no tool can reach them. |
-| Two agents overwrite each other's changes | A write to a file that someone else changed since the session saw it is stopped before it happens. What a command replaced unannounced is reported afterwards, with the other version kept. Locks end with their holder. |
-| Running a session again repeats what it did to the outside | Only file tools and commands run, in a copy, in the sandbox and without network. Every other tool is a stand-in that answers from the record and cannot run; no option changes that. Hooks and credentials are off. [Replay](replay.md) |
-| An evaluated agent reads or changes what it is checked with | Tasks, the repository around them, results and other attempts are closed by deny rules and in the sandbox. Checks run after the session, on a copy the agent never had. A client can start a measurement only with tasks its user made or trusts, and suggested checks are shown first. A check that runs the agent's code still trusts that code. [Evaluation](evaluation.md) |
-| Making a copy of a hostile repository runs something | No program is run, Git included. The copy's repository is written by Stewpot from branches, index and a few plain settings; hooks, filters, aliases and includes stay behind. Pipes and links put in the way are not followed. [Separate copies](copies.md) |
-| An agent in an own copy reaches the project, or its Git data | Writing to the project, and to every copy between, is a deny rule of the system, and the sandbox enforces it also inside a folder the user opened. The copy has its own repository and only reads objects from the project's. The Git data of the copy is never brought back |
-| A copy opens what is closed | Files closed for reading are not copied. Each rule that names the project's folder holds for the copy too, and an allow rule moves there instead of being added. A subagent gets the same for the rules of its parent |
-| Bringing work back destroys someone else's | Only a file that is still as it was when the copy was made is touched, looked at again right before. Others have to be named one by one, and what they replace is kept. A path closed for writing never comes back |
-| Several attempts at once get around a limit | Each is made like any session, with the same checks of rights, rules and administrator limits, and its own budget. At most six work at the same time for one user, and a client limited to some sessions can start none. [Parallel attempts](attempts.md) |
-| An attempt looks better than it was, so that a person keeps it | Its words are limited and shown as text. State, checks and files come from Stewpot, not from its answer. A price that is not known is said, and so is it when the attempt changed what decides about the checks. Nothing is ranked or chosen. |
-| Work in a copy is lost | One with changes, commits or unknown parts is deleted only when somebody says so for that copy. Its record is written before the copy, so a crash leaves nothing that is not found again |
-
-### Ecosystem and long-running features
-
-| Threat | Mitigation |
-|---|---|
-| A skill smuggles in permissions | Skills are text only: they grant nothing, and imported or plugin skills are marked untrusted. A skill file changed after session start is refused. One of an [MCP server](mcp.md#skills-of-a-server) needs the user, for one exact set of files. |
-| A plugin widens access | Plugins are hash-pinned at install, must fit their declared capabilities, cannot add allow rules, change mode or widen the sandbox, and are skipped if their hash changes. |
-| The repository of a plugin, or its server, attacks whoever looks at it | Git fetches one commit into a private folder and never checks it out, so no hook, filter or submodule counts. Files are read as objects that are hashed again. Names that go up, a link and a folder of one name, and links out of the plugin are refused. What is sent and written is limited. Addresses are https or ssh, and the network lists hold. |
-| A commit of a stranger passes for one of the official repository | An ID that no branch or tag there names is marked, and an administrator's `from` or `catalogue` does not approve it. |
-| An agent that may write in all scratchpads changes what was got, or the settings of the Git that gets it | Both are below Stewpot's data folder, which no agent can write to. |
-| A WebAssembly part gets out of what runs it | It has only the folders that were named, no network and no other programs, by what it is given and not by what is refused. What runs it is a process of its own inside the sandbox of the system. Without that sandbox it only starts when it asks for none of the user's files |
-| What is done in a session is sent to a stranger through a hook with an address | Only the user's or the administrator's own configuration can have one. It gets what masking leaves for places outside, over TLS unless the user allowed an internal address, and redirects are not followed |
-| A plugin turns bad in an update, or its repository is taken over | Nothing updates by itself. What is new is shown, and only the files that were shown are installed. An update of a signed plugin needs the same key and a later version, or a clear yes. |
-| A catalogue or a project names a harmful plugin | Neither installs anything. The plugin is shown like any other, with where it is from, and has to have the name that was asked for. A project cannot add catalogues. |
-| The program of a plugin asks Stewpot for more than it may | It has no scope of a token. Each method it can call is on a list with the `api` it needs, and a method that is not there is refused, so new ones start closed. It reaches only open sessions of its user that have the plugin, and their folders; others look as if they did not exist. |
-| The program of a plugin starts work to do what it may not | Its sessions have none of the user's allow rules, only the modes `manual` and `plan`, fixed limits, and the mark for untrusted content. Its messages are marked as its own and are refused in dangerous mode. Counts for an hour go on when it is started again. |
-| A plugin that keeps the memory changes what is remembered | The user chose it by name. Entries it gives back are cut, cleaned of hidden characters and held to the spaces asked for, and one it changed counts as untrusted. |
-| A page of a plugin or an MCP server acts as the user | It runs in a frame with an opaque origin and a policy of the server's own: no network, no storage, no cookie, no way out of the frame. No browser has a rule for WebRTC, so that is taken away from the page, and Trusted Types keep it from making a frame that has it again. A browser without them shows no pages. The desktop window has it turned off. What it may ask of the app is a short list, limited and answered by Stewpot. Calls go through the policy, and requests to approve are drawn outside of the frame. |
-| A page takes the keyboard, to read what is typed into Stewpot | The app takes the keyboard back unless it went there by a press or the tab key. For 5 seconds after somebody typed or pressed something in Stewpot a browser cannot tell the two apart, and it is taken back then too. A page that goes on trying is closed. |
-| A plugin in the Agent Plugins format, which declares no capabilities | The programs, hosts and hooks it will use are worked out from its files, shown before install with hidden characters spelled out, and compared again at every load. Paths and links that leave the plugin are refused. |
-| A sandboxed command redirects a copy Stewpot makes | Files of a plugin's skill are copied next to the scratchpad, where commands cannot write, and then moved in under a new name. |
-| Command tools inject shell syntax | Declarative tools are argv arrays with whole-argument placeholders; no shell is involved, and `-`-prefixed values are refused by default. |
-| Memory poisons later sessions | Memory entries are labelled with the provenance that produced them and injected as data. Secrets are scrubbed on write. |
-| A subagent escapes its parent | Its policy is derived with `derive_subagent`, keeps the parent's deny rules, gets the stricter mode and a subset of tools, never client tools. Depth and count are capped. Opened again, it gets what its parent may do now, not what it had, and nobody can give it a looser mode than those above it have. Only the session that started it, and its owner, can go on with it; one that the user closed stays closed for models. |
-| Sessions message each other into a loop | Same-owner only, hop limit 4, 50 messages per session, content labelled untrusted. |
-| A schedule runs with more power than its creator | Auto and dangerous schedules need `change_mode` and an enforcing sandbox. The creator's scopes, rules and tools are stored with the schedule, and what the administrator and the user deny is read again for each run. An agent can only propose one: the user is asked in every mode, whatever the rules, and it gets the limits of the agent's session. |
-| A client with a weak token, or a signed-in browser, starts a program by naming it as an MCP server of a new session or agent | Only the `administer` scope may bring MCP servers; others get those in the configuration of the computer. An ACP editor's servers are used only when the operator allowed that. Allow rules in a new session need `answer_approvals`. |
-| Work nobody is watching, or a task from another agent, does what the user has forbidden | Scheduled runs and sessions of the ACP, A2A and AG-UI adapters load the deny rules of the computer and of the user, and `review_all`. Their allow rules and MCP servers are not loaded. SDK sessions load nothing that the caller does not name, so there the caller names `user_limits` or `user`. Sessions made before this keep what they were made with. |
-| A client deletes the history of a session it should not touch | `session/delete` needs `manage_config` and hides sessions of other owners or outside the token's sessions. It refuses while the session or a subagent of it works, while another process has it open, and for the session an agent lives in. Editors get it only with `stewpot acp --allow-delete`; without that it is neither advertised nor accepted. The audit record of a deleted session goes with it. |
-| An editor picks a mode or model the operator did not mean to offer | The ACP mode option has no dangerous mode, and the model option holds only the session's own model and those given with `--offer-model`. |
-| A remote A2A caller names an address for task updates, to reach inside the network or to learn what is there | Off unless the operator starts the service with `--a2a-push`. Only https addresses on the internet are used, judged by the address the connection really goes to; redirects are not followed; internal ones need `--a2a-push-internal`. A refusal does not say why. Credentials must be printable text, stay in memory, and are never shown again or logged. Tries, configurations per task and in all are limited. Updates and streams end within about a second when the token is revoked or expires. The caller learns nothing it could not read with its token. |
-| Adapter HTTP endpoints (A2A, AG-UI, MCP) are reached from the network | Every request needs a bearer token (signature, expiry, revocation), Host and Origin are checked, bodies are size-limited, requests rate-limited, and non-loopback binds need TLS. Adapters never open dangerous-mode sessions, and approvals they cannot route are rejected. |
+| Attack | What stops it |
+| --- | --- |
+| A user gets around the [administrator's settings](administrator.md) | They hold for every session, however it is started. If their file is damaged, or others can write it, no session starts |
+| Something in Stewpot reaches a host that the administrator closed | One rule is asked for commands and for the connections of Stewpot itself. Without a sandbox, no command starts while there is such a list |
+| Telemetry of the administrator is turned off, or watches in secret | Users cannot change it, and each session says that it is on |
+| Another user of the service looks into your sessions | Each session has one owner, and others do not learn that it exists |
+| Somebody reads files of Stewpot | Files with keys are for your user only. Stewpot refuses a signing key that others can read |
+| Somebody between Stewpot and its [storage](storage.md) listens | TLS with a checked certificate is required, except on this computer. A wrong certificate gets no password |
+| Speech goes to a place that you did not choose | Only your settings name the program or server for [dictation](dictation.md). You agree to a server first, by name, and its answer goes only into the message box |
 
 ## What is proved
 
-The decision whether a call may run is a small function without texts, `settle` in the policy crate. [Kani](https://model-checking.github.io/kani/) checks it for every
-combination of facts, modes and answers, in CI and with `cargo kani -p stewpot-policy`:
+The decision whether a call may run is one small function in the policy crate. [Kani](https://model-checking.github.io/kani/) proves the following for every combination of rules, modes and answers, in the
+automatic checks and with `cargo kani -p stewpot-policy`:
 
 - A deny rule that matches refuses in every mode, also after somebody said yes.
-- A call runs only when the deny list, the capability check and every hook let it through, and one that waited only after a clear yes.
-- A hook, and extra care after untrusted content, only ever make a decision stricter.
-- A subagent may do nothing that the sessions above it may not.
-- Only the user or a client of theirs switches to a less strict mode.
+- A call runs only when the deny rules, the check of what the tool declares, and every hook let it through. One that waited for an answer runs only after a clear yes.
+- A hook, and the care after untrusted content, only make a decision stricter.
+- A subagent can do nothing that the sessions above it cannot.
+- Only you or a client of yours can switch to a less strict mode.
 
-This says nothing about how the facts are found, such as whether a rule matches a path or what a shell command starts, which has property tests and fuzzing
-instead. Nor does it cover the sandbox, the rest of Stewpot, or what a model does.
+**Not proved:** whether a rule matches a path, or what a command starts. For these there are tests with random input and fuzzing. The sandbox, the rest of Stewpot, and what a model does are not proved either.
+
+## Not tried
+
+- An audit by people outside the project.
+- Attacks on real services: tests use servers on the same computer and scripted models. How often a real model gives in to injected text was not measured.
+- Whether push services, collectors and sign-in services of others keep to their standards.
+- Windows, apart from the parts that need no sandbox.

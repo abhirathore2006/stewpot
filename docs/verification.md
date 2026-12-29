@@ -282,6 +282,26 @@ Taken off the page, because nobody can repeat it: a count of 27 December 2026 (`
 | What is fuzzed | Read `scripts/fuzz.sh` and the CI job | Media files were missing |
 | Windows, Docker with Podman, rootless or SELinux | **Not tried**; the page says so for the last | |
 
+## threat-model.md
+
+The page was made shorter: 170 rows with details became 70. The details of a protection are on the page of its feature. Each row rests on the tests named here, whose text was read in part or whole; they were
+not run, as cargo was not used. CI runs them on macOS and Linux.
+
+| Section | Tests that were read |
+| --- | --- |
+| Where it is checked | `connection::oversized_and_deep_frames_are_refused`, `authz_matrix::token_matrix`, `engine::other_owners_cannot_see_sessions`. The old page said 4 MiB; the code has 16 MiB |
+| Network: sign-in | `websocket::host_and_origin_checked_at_upgrade`, `websocket::non_loopback_bind_without_tls_is_refused`, `web::other_sites_and_other_names_are_refused`, `web::unsafe_addresses_are_refused`, `web::revoking_a_device_ends_its_open_connection_and_leaves_the_others`, `web::someone_who_is_not_signed_in_gets_the_sign_in_page_and_nothing_else`, `web::no_script_of_the_app_makes_markup_from_text`, `remote::only_safe_addresses`, `remote::certificates_are_checked` |
+| Network: tokens, answers, repeats | `connection::revocation_takes_effect_on_open_connections`, `connection::rate_limit_applies_per_connection`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `engine::approvals_are_single_use`, `repeat::the_same_call_happens_once_also_after_a_restart` |
+| Network: webhooks, notifications, settings | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::an_event_is_taken_once_also_after_a_restart`, `incoming::an_event_is_data_and_cannot_loosen_approve_or_choose`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`, `settings::only_an_administering_client_without_limits_changes_a_setting`, `settings::nothing_that_runs_a_program_or_names_a_file_can_be_changed` |
+| What an agent reads | `engine::deny_list_holds_in_dangerous_mode`, `engine::shell_reads_of_denied_paths_are_blocked`, `engine::three_rejections_pause`, `engine::repeated_identical_calls_are_stuck`, `attachments::a_picture_reaches_the_model_and_its_hidden_data_nobody`, and the tests of the sections on untrusted content and masking |
+| Programs | `denied::a_pattern_closes_files_in_commands_and_no_trick_opens_them`, `denied::a_denied_host_is_out_of_reach_however_it_is_asked_for`, `denied::nothing_runs_when_not_every_match_can_be_found`, `bubblewrap_linux::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap_linux::the_environment_cannot_load_code_outside_the_sandbox`, `seatbelt_macos::what_may_be_written_cannot_be_moved_away`, `cli::git_asks_where_a_repository_names_a_program`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns`, `rewind::two_sessions_do_not_overwrite_each_other`, `rewind::work_of_others_is_never_lost`, `rewind::a_rewind_writes_nothing_outside` |
+| A repository | `ecosystem::hooks_of_a_project_run_after_trust_and_approval`, `ecosystem::project_tools_cannot_widen_the_sandbox`, `commit::nothing_that_the_repository_names_runs`, `push::what_was_shown_is_pushed_and_nothing_else_moves`, `push::nothing_is_pushed_by_force`, `push::a_key_in_any_commit_needs_a_clear_yes`, `copies::a_hostile_repository_runs_nothing`, `copies::a_copy_opens_nothing`, `lsp::it_runs_in_the_sandbox` |
+| Servers and plugins | `confined::a_server_reaches_nothing_it_was_not_given`, `confined::only_named_hosts_are_reached_and_a_refused_one_is_named`, `sign_in::answers_that_are_not_ours_are_not_used`, `sign_in::metadata_that_does_not_fit_is_refused`, `cli-plugins::a_part_gets_what_it_declares_and_nothing_else`, `cli-plugins::what_a_manifest_cannot_say`, `cli-plugin-sources::nothing_of_a_repository_runs_or_leads_out_of_it`, `cli-plugin-sources::an_update_is_shown_and_never_installed_by_itself`, `cli-wasm::a_plugin_brings_a_tool_and_a_hook_that_are_webassembly`, `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `skills::changed_skill_is_refused` |
+| Other agents | `external_agents::the_sandbox_holds_what_it_does_by_itself`, `external_agents::it_gets_some_of_our_tools_and_calls_go_through_the_rules`, `external_agents::agents_that_start_each_other_end_somewhere`, `a2a_client::the_key_and_the_task_go_to_the_users_server_only`, `mcp_server::only_the_user_gives_permission`, `mcp_server::it_stays_in_its_folders_and_out_of_the_users_sessions`, `longrun::message_loops_stop_at_the_hop_limit`, `longrun::subagent_policy_is_never_looser`, `longrun::a_subagent_inherits_the_deny_list`, `longrun::a_lead_cannot_approve_what_its_own_rules_refuse`, `longrun::publishing_and_destruction_go_past_the_lead_unless_delegated`, `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it`, `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `eval::an_agent_cannot_see_or_change_what_it_is_checked_with` |
+| People | `admin::nothing_starts_without_the_limits_of_the_administrator`, `admin::nothing_that_stewpot_connects_to_gets_around_a_block`, `admin::the_administrators_telemetry_cannot_be_changed_and_people_are_told`, `unconfined::without_a_sandbox_no_program_starts_past_the_administrators_lists`, `postgres::an_unknown_certificate_gets_no_password`, `dictation::sound_goes_only_where_the_person_agreed` |
+| What is proved | Read `proofs.rs` and the CI job. **Not run here** |
+| Read only, no test found | That an external agent does not start without a sandbox: `external_agents.rs`. Marked on the page |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -294,7 +314,6 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
 | Extend and connect | mcp, external-agents, mcp-server, hooks, plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
-| Security | threat-model |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
