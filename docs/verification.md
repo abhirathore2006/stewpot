@@ -338,6 +338,19 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Turning it off | Read `Server::send` in `mcp_server.rs`. The page said that this turns all off; it stops work, not looking | Corrected. **(read)** |
 | The five programs | **Not tried**; their documentation was not read again | |
 
+## hooks.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| The hook that refuses, a missing command, one that asks, a refused write and the grant for it | Ran them in the terminal | Output as shown |
+| Listing, approving and changing a hook of Claude Code, an event that is not supported | Ran with a made-up `.claude/settings.json` | As shown. That a changed hook no longer refuses in a new session is now a warning |
+| A hook cannot allow; one that is broken refuses; `ask`; a changed input; the limit of 8 | Read `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::ask_reaches_the_user_in_every_mode_and_a_permission_hook_can_deny`, `ecosystem::a_changed_input_is_checked_again`, `ecosystem::a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn` | As written |
+| A script that changes during a session | Read `ecosystem::hooks_of_a_project_run_after_trust_and_approval` | Refuses the call |
+| A hook at an address | Read the test of it in `crates/stewpot-cli/tests/cli.rs` | As written |
+| Times | Read `hooks.rs` | They were missing on the page |
+| Hooks of Codex and Cursor | Read the names of the tests in `cursor_hooks.rs` | **(read)** |
+| Windows; WebAssembly | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -348,7 +361,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
-| Extend and connect | hooks, plugins, write-plugins |
+| Extend and connect | plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
