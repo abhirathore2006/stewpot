@@ -137,8 +137,8 @@ write = ["~/shared-output"]
 
 A project cannot widen the sandbox.
 
-> **Note:** `write` opens a folder for what a program does by itself. When the command line itself shows a write there, such as `cp a ~/shared-output/`, Stewpot refuses the
-> call with `write outside declared scope`.
+A command that writes in a folder of `write`, such as `cp a ~/shared-output/`, is then checked like one that writes in the project: in manual mode it asks. For any other place outside
+the project, Stewpot refuses the call with `write outside declared scope`.
 
 ## Where rules come from
 

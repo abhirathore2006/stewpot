@@ -475,6 +475,11 @@ def check_names(files):
                     said = re.sub(r"\b(two|three)\b", lambda m: {"two": "2", "three": "3"}[m[0].lower()], row[-1].replace(",", ""), flags=re.I)
                     if missing := set(re.findall(r"\d+", names.defaults()[key])) - set(re.findall(r"\d+", said)):
                         bad.append(f"{where}: the default of {key} is {names.defaults()[key]}, not {row[-1].strip()} ({', '.join(missing)})")
+    source = (ROOT / "crates/stewpot-protocol/src/methods.rs").read_text()
+    keyed = set(re.findall(r'"([a-z_/]+)"', re.search(r"pub const KEYED: &\[&str\] = &\[(.*?)\];", source, re.S)[1]))
+    table = [r.split("|") for r in (ROOT / "docs/repeating-calls.md").read_text().splitlines() if r.startswith("| `")]
+    said = {m for r in table if r[2].strip().startswith("Yes") for m in re.findall(r"`([a-z_]+/[a-z_]+)`", r[1])}
+    bad += [f"docs/repeating-calls.md: {m} takes a key, or does not, other than the table says" for m in keyed ^ said]
     if bad:
         sys.exit("names that do not exist, or defaults that differ:\n  " + "\n  ".join(sorted(set(bad))))
     print(f"{len(files)} pages name only what exists")

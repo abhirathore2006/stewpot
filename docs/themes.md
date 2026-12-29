@@ -80,11 +80,11 @@ Leave out what you like: it comes from the built-in theme of the same `base`. A 
 | `code` | Behind code | |
 | `text`, `quiet` | Text, and text that matters less | `text` on a coloured background |
 | `line`, `border` | Lines between things, and borders of fields and buttons | |
-| `accent`, `on_accent` | The main button, and the text on it | |
+| `accent`, `on_accent` | The main button, and the text on it | `accent` for the prompt, the pot, headings and auto mode, if it can be read there; if not, `warning` |
 | `focus` | The frame around what has the keyboard | |
 | `side`, `on_side`, `side_quiet`, `side_attention` | The list of sessions: its background, its text, text that matters less, and what waits for you | |
-| `attention`, `on_attention` | The pot while it cooks and the count of what waits, and the number on it | |
-| `warning` | Text that something waits for you | The prompt, the pot and auto mode |
+| `attention`, `on_attention` | The pot while something waits for you and the count of what waits, and the number on it | |
+| `warning` | Text that something waits for you | The same, and warnings |
 | `running`, `success`, `danger` | What runs, went well, or failed | `success` and `danger` |
 | `added`, `removed` | The signs and counts of changed lines | |
 | `added_line`, `removed_line` | Behind changed lines | The same |

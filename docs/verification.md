@@ -78,7 +78,7 @@ and `docker`, the page about it was among the first four results. The lists of h
 | `explain`, `simulate` | Ran | Output as shown |
 | A deny rule for `.env` holds for the file tool, `cat .e*` and `cat $(echo .env)` | Ran the three calls | All refused |
 | Writing outside the project is refused | Ran | `write outside declared scope` |
-| `[sandbox] write` | Ran both ways | Works only for writes that the command line does not show; the page says so |
+| `[sandbox] write` | Read `Session::capabilities` in `session.rs` and `cli::a_command_writes_where_the_user_opened_a_folder`, which are newer than the program that was run. That one refused a write that the command line shows | As written. **Not run** with the new program |
 | 44 cases of `reviewer-test`, when it fails; pause after three refusals | Read `reviewer.rs`, `agent.rs` | As written |
 | How well a real model reviews | **Not tried**, needs a paid model | |
 
@@ -377,6 +377,25 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | The examples in TypeScript | **Not run** for this check | |
 | A WebAssembly program, pages in a browser, signing on Windows, differences from the Agent Plugins specification | **Not tried** | |
 
+## sdks.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| A session with a function as a tool and a hook that refuses, a hook that throws, a method that does not exist | Ran a program with the Python SDK from `sdk/python` | As written: "Rejected by policy (Hook careful): delete files one by one", then "the hook failed" |
+| The code on the page | `reference.rs` of `xtask` compares it with the example programs, and `sdk_conformance::the_examples_of_the_reference_run` runs those. **Not run** for this check; the blocks were not changed | |
+| Lost connections | Read `sdk_link::what_was_sent_and_not_answered_happens_once`, `sdk_link::tokens_only_go_over_safe_connections`, `link.rs` | As written |
+| Models, memory, reviewer and summaries of a program; times | Read `client_parts::a_reviewer_that_fails_or_is_gone_allows_nothing`, `client_parts.rs` | 5 s, 10 s, 1 min, 2 min |
+| TypeScript and Rust | **Not run** | |
+
+## repeating-calls.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Same key twice, other content, a key that is too long, a repeat after a restart | Ran against `stewpot serve --stdio` | As written; the task was there once |
+| Which calls take a key | `site/build.py --check` compares the table with the source. Eight were missing | Corrected |
+| What is stored | Looked at the file; read `repeat::nothing_of_the_call_is_stored_in_the_clear`, `repeat::the_answer_is_deleted_with_the_session` | The page said that no message is in it. An answer can repeat some of what was sent. Corrected |
+| After a crash; 24 and 48 hours | Read `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at`, `repeat::keys_are_forgotten_after_a_day` | As written |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -387,7 +406,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
-| SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
+| SDKs | . `sdk-reference` is generated |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
