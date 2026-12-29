@@ -328,6 +328,16 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | The known agents: programs, hosts, folders, modes | Read `KNOWN` in `external_agents.rs` | As written. Goose and OpenCode were run on 28 December 2026, not again for this check; Codex, Gemini CLI and `claude-acp` **not tried**. What their makers say was **not read again** |
 | Limits | Read `external_agents.rs`, `acp_client.rs`, `a2a_client.rs` | As written |
 
+## mcp-server.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `mcp serve`: tools, a task that needs permission, `stewpot approvals`, another folder, the home folder, `--mode dangerous` | Ran with a small MCP client of our own | Output as shown |
+| Over HTTP: address, token, the call without one | Ran with `--adapter-bind` on another port | As shown |
+| Permission; folders and sessions; scopes; nesting and the limit; masking; tasks | Read `mcp_server::only_the_user_gives_permission`, `mcp_server::it_stays_in_its_folders_and_out_of_the_users_sessions`, `mcp_server::a_token_gives_no_more_than_its_scopes`, `mcp_server::circles_end`, `mcp_server::masking_and_guardrails_hold_for_programs`, `mcp_server::long_work_is_a_task` | As written |
+| Turning it off | Read `Server::send` in `mcp_server.rs`. The page said that this turns all off; it stops work, not looking | Corrected. **(read)** |
+| The five programs | **Not tried**; their documentation was not read again | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -338,7 +348,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
-| Extend and connect | mcp-server, hooks, plugins, write-plugins |
+| Extend and connect | hooks, plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |

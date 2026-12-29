@@ -1,23 +1,41 @@
 # Stewpot as MCP server
 
-As an MCP server, Stewpot takes work from other programs that use tools. These are Claude Code, Codex, Gemini CLI, Goose, OpenCode, or anything else that uses tools over the
-[Model Context Protocol](https://modelcontextprotocol.io) (MCP). They start sessions in your project, follow them, write to them
-and read them, and see your named agents and their task list. You run your own program as usual, and it uses Stewpot as a tool.
+As an MCP server, Stewpot takes work from other programs, such as Claude Code, Codex, Gemini CLI, Goose or OpenCode.
 
-**Permission stays with you.** A program sees that a session waits for you and what it asks for. It has no way to answer: you do,
-in a terminal of your own with `stewpot approvals answer`, or in the web app.
+They use Stewpot as a tool, over the [Model Context Protocol](https://modelcontextprotocol.io) (MCP): they start sessions in your project, follow them, write to them and read them.
 
-## Setting it up
+**Applies to:** programs that support MCP servers as a command, or over HTTP. The settings below follow the programs' own documentation of 27 December 2026. Stewpot was tried with a small test program, not yet with these five.
 
-Run one of these in the project folder. The program then starts `stewpot mcp serve` itself when it needs it.
+> **Note:** Permission stays with you. A program sees that a session waits for you, and for what. It has no way to answer.
 
-| Program | How |
-| --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/mcp) | `claude mcp add --transport stdio stewpot -- stewpot mcp serve --folder "$PWD"` |
-| [Codex](https://learn.chatgpt.com/docs/extend/mcp) | the lines below in `.codex/config.toml` of the project. `codex mcp add stewpot -- stewpot mcp serve --folder "$PWD"` works too, but holds for all projects |
-| [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) | `gemini mcp add stewpot stewpot mcp serve -- --folder "$PWD"` |
-| [OpenCode](https://opencode.ai/docs/mcp-servers/) | the lines below in `opencode.json` |
-| [Goose](https://goose-docs.ai/docs/getting-started/using-extensions) | the lines below in `~/.config/goose/config.yaml` |
+## Set it up
+
+1. In the project folder, add Stewpot to your program.
+
+   | Program | Command or file |
+   | --- | --- |
+   | [Claude Code](https://code.claude.com/docs/en/mcp) | `claude mcp add --transport stdio stewpot -- stewpot mcp serve --folder "$PWD"` |
+   | [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) | `gemini mcp add stewpot stewpot mcp serve -- --folder "$PWD"` |
+   | [Codex](https://learn.chatgpt.com/docs/extend/mcp) | The lines below in `.codex/config.toml` of the project |
+   | [OpenCode](https://opencode.ai/docs/mcp-servers/) | The lines below in `opencode.json` |
+   | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions) | The lines below in `~/.config/goose/config.yaml` |
+
+2. Start the program and tell it to give Stewpot a task. The program starts `stewpot mcp serve` itself, and stops it.
+3. When the session needs your permission, the program is told so. See the request in a terminal of your own:
+
+   ```sh
+   stewpot approvals
+   ```
+
+   ```text
+   req_01a2c377b60c73caabb097cc41538543  session 01a2c377-b59e-7672-9fe3-c02898eabc9e wants to use core.shell
+       command: date > when.txt
+       why:     no allow rule matches this call
+       since:   Tue 29 Dec 2026, 20:22 (UTC)
+       waits:   until Tue 29 Dec 2026, 21:22 (UTC), 60 minutes more. Then it counts as rejected
+   ```
+
+4. Decide on it with `stewpot approvals answer ID`, or in the web app. The work goes on.
 
 <!-- file: another program -->
 ```toml
@@ -44,75 +62,83 @@ extensions:
     timeout: 600
 ```
 
-These follow the programs' own documentation of 27 December 2026. None of them has been run with Stewpot yet; a small test
-program has, with a real model.
-
-`stewpot mcp serve` takes:
-
-| Option | What it does |
+| Option of `stewpot mcp serve` | What it does |
 | --- | --- |
-| `--folder` | A project folder in which work may be done; repeat it for more. Usually the current folder, but not your home folder or a folder above it |
-| `--mode` | `plan`, `manual` or `auto` for new sessions. Usually `manual`, whatever your config says. Never `dangerous` |
+| `--folder` | A project folder in which work may be done. Repeat it for more. Without it, the current folder, but not your home folder |
+| `--mode` | `plan`, `manual` or `auto` for new sessions. Without it `manual`, whatever your config says. Never `dangerous` |
 | `--model` | The model for new sessions, also `external/NAME` for one of your [external agents](external-agents.md) |
-| `--approval-wait` | How long a request waits for you before it counts as refused. Usually an hour |
+| `--approval-wait` | How long a request waits for you before it is refused, such as `30m`. Without it, an hour |
 | `--remote` | Use the Stewpot on another computer that you [signed in to](remote.md) |
 
-Sessions started this way load your config, and that of the project if you trust it. When the program ends the command, the work it
-gave stops; the sessions stay, and can be gone on with.
+These sessions load your config, and that of the project if you trust it. When the program ends the command, the work it gave stops. The sessions stay, and you can go on with them.
 
 ## The tools
 
 | Tool | What it does |
 | --- | --- |
-| `start` | Starts a session with a task, and waits for the answer. `read_only` lets it only look and plan; `own_copy` lets it work in a [copy of the project](copies.md) |
-| `message` | Goes on with a session that a program started. Any other session, and an agent of the team by name, gets a message instead |
+| `start` | Starts a session with a task, and waits for the answer. `read_only` lets it only look and plan. `own_copy` lets it work in a [copy of the project](copies.md) |
+| `message` | Goes on with a session that a program started. Any other session, and an agent with a name, gets a message instead |
 | `follow` | Waits until a session is done or needs you |
 | `stop` | Stops the work of a session that a program started |
 | `read` | Reads what happened in a session, page by page |
 | `sessions`, `team`, `tasks` | List the sessions, agents and tasks of a project folder |
 | `add_task` | Puts a task on the list that the agents of the folder share |
 
-A call waits up to 45 seconds unless the program asks for another time (`wait_seconds`, up to 1800), and then says how to follow
-the work. A program that knows the [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview) of MCP gets a task
-at once instead, and asks after it by itself. Claude Code documents support for it from version 2.1.304. The ID of a task holds after a restart.
+A call waits up to 45 seconds, or as long as the program says in `wait_seconds`, up to 1800. Then it says how to follow the work.
+A program that knows the [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview) of MCP gets a task at once instead.
 
 ## Over HTTP
 
-The service can be the server too, for programs on this computer or, with TLS, on others:
+With HTTP, work goes on when the program ends.
 
-```sh
-stewpot service --mcp --workspace /path/to/project                    # http://127.0.0.1:7342/mcp
-stewpot token issue --scopes read_events,send_turns --ttl 7d          # prints a token once
+1. Start the service with the project folder.
 
-claude mcp add --transport http stewpot http://127.0.0.1:7342/mcp --header "Authorization: Bearer $TOKEN"
-```
+   ```sh
+   stewpot service --mcp --workspace /path/to/project
+   ```
 
-Codex takes the address as `url` and the name of a variable that holds the token as `bearer_token_env_var`. A token without
-`send_turns` can only look. Whatever scopes a token has, through this door it never gives permission, loosens a mode or changes
-settings. Work goes on when the program goes away, requests show up in the web app, and [notifications](notifications.md) reach you. Sessions
-load only your deny rules and limits, not your allow rules or MCP servers.
+   ```text
+   adapters on http://127.0.0.1:7342
+   ```
+
+   `--adapter-bind` sets another address. For other computers, use TLS, see [Deploy](deploy.md).
+
+2. Make a token.
+
+   ```sh
+   stewpot token issue --scopes read_events,send_turns --ttl 7d
+   ```
+
+   > **Warning: exposure of secrets.** The token is shown once. Whoever has it can give work in your name until it ends.
+
+3. Give the program the address and the token.
+
+   ```sh
+   claude mcp add --transport http stewpot http://127.0.0.1:7342/mcp --header "Authorization: Bearer $TOKEN"
+   ```
+
+   Codex takes the address as `url`, and the name of a variable with the token as `bearer_token_env_var`.
+
+A token without `send_turns` can only look. No token lets a program give permission, loosen a mode or change settings here.
+These sessions load only your deny rules and limits, not your allow rules or MCP servers.
 
 ## What holds a program
 
-- It is not you. What it writes counts as untrusted content from the first message, so risky calls are
-  [checked more strictly](untrusted-content.md), and a message to one of your own sessions or agents is marked as coming from a program.
-- What it sends goes through [masking](masking.md) and [guardrails](guardrails.md) like any request, and it gets back what any
-  client sees.
-- It sees only sessions, agents and tasks of the folders you named, and only yours. That another session exists is not said.
-- It can stop, or go on with, only sessions that a program started. Yours and those of your agents are left alone.
-- It cannot choose the mode, except `plan`, nor the model, rules, tools or settings.
-- At most 8 sessions that programs started are at work at a time.
-- Agents that call each other come to an end: Stewpot passes on how deep a call is, in `STEWPOT_DEPTH` to programs it starts and as
-  the header `Stewpot-Depth` to servers, and refuses the fourth level. If a program in between drops it, the limit of 8 sessions
-  still holds.
-- It gets no tool for [memory](external-agents.md#stewpots-tools). Every call here is one of a client, and memory is written only
-  by a call in a session, which knows what was read before. The agent that it gives work to has memory, and can be told to use it.
-- Questions that MCP servers of such a session ask find nobody over stdio, and are closed at once.
+- What it writes is [untrusted content](untrusted-content.md) from the first message. A message to a session of yours is marked as coming from a program.
+- [Masking](masking.md) and [guardrails](guardrails.md) hold for what it sends and what it gets.
+- It sees only sessions, agents and tasks of the folders you named. For others it hears that there is no such session.
+- It can stop, or go on with, only sessions that a program started.
+- It can ask for `plan` mode. It cannot choose another mode, the model, rules or settings.
+- At most 8 sessions of programs work at a time.
+- Agents that call each other end at the fourth level. If a program in between drops the count, only the limit of 8 holds.
+- It gets no tool for [memory](memory.md). The agent that it gives work to has it.
+- A question of an MCP server in such a session is closed at once over stdio, as nobody is there.
 
-Not guarded against: a program that runs as you, without a sandbox, can do anything you can. This includes reading Stewpot's files
-or using a terminal in your name. What is said here holds for what it does through MCP.
+> **Caution:** This holds for what a program does through MCP. A program that runs as you, without a sandbox, can read Stewpot's files and use a terminal in your name.
 
-An administrator can turn all this off in `/etc/stewpot/config.toml`:
+## Turn it off for everybody
+
+An administrator can refuse all work from programs in `/etc/stewpot/config.toml`:
 
 ```toml
 locked_flags = ["adapters.mcp"]
@@ -120,3 +146,16 @@ locked_flags = ["adapters.mcp"]
 [flags]
 "adapters.mcp" = false
 ```
+
+`start` and `message` then fail. A program can still list and read sessions of its folders.
+
+## If something goes wrong
+
+| Message | Cause | Do this |
+| --- | --- | --- |
+| `say which project folder the program may have work done in` | The program started the command in your home folder | Add `--folder /path/to/project` |
+| `this server may only work in …` | The task names another folder | Add that folder with one more `--folder` |
+| `programs never get sessions in dangerous mode` | `--mode dangerous` | Use `plan`, `manual` or `auto` |
+| `8 sessions that programs started are at work already` | The limit is reached | Wait for one, or have the program `stop` one |
+| `missing bearer token` (401) | The header with the token is missing | Give the token as in [Over HTTP](#over-http) |
+| `the administrator does not allow programs to use Stewpot` | It was turned off | Ask your administrator |
