@@ -145,6 +145,42 @@ async fn tools_get_the_trace_of_their_call() {
     assert_eq!(out, ["trace of c1"]);
 }
 
+/// A hook in Rust, of a program with the engine in it (HOOK-3).
+struct NoSoup(&'static str);
+
+#[async_trait]
+impl stewpot_core::hooks::Hook for NoSoup {
+    fn name(&self) -> &str {
+        "no-soup"
+    }
+    fn event(&self) -> &str {
+        self.0
+    }
+    fn matcher(&self) -> Option<&str> {
+        Some("Read")
+    }
+    async fn run(&self, input: &Value) -> Result<Value, String> {
+        match input["tool_input"]["file_path"].as_str().unwrap_or_default() {
+            p if p.contains("soup") => Ok(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no soup today"}})),
+            p if p.contains("broken") => Err("out of order".into()),
+            _ => Ok(Value::Null),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_program_with_the_engine_has_hooks_in_rust() {
+    let read = |id: &str, path: &str| call(id, "core__read", json!({"path": path}));
+    let model = Scripted::new(vec![read("c1", "README.md"), read("c2", "soup.md"), read("c3", "broken.md"), call("c4", "core__shell", json!({"command": "echo soup"}))]);
+    let mut h = harness_hooks(tempfile::tempdir().unwrap(), model, Scope::ALL.to_vec(), vec![], vec![Arc::new(NoSoup("PreToolUse")), Arc::new(NoSoup("Lunch"))]);
+    let id = h.create(json!({"mode": "manual"})).await;
+    let events = h.turn(&id, "go", Some("allow_once")).await;
+    let out: Vec<_> = finished_outputs(&events).into_iter().map(|(_, o)| o).collect();
+    assert!(out[0].contains("hello stewpot") && out[1].contains("no soup today") && out[2].contains("out of order") && out[3].contains("soup"), "{out:?}");
+    let ran = events.iter().filter(|e| matches!(&e.kind, EventKind::HookRan { hook, .. } if hook == "no-soup")).count();
+    assert_eq!(ran, 3, "it is for one tool");
+}
+
 /// Echoes the instance mode it was asked for as an error, which `config/loaded` reports.
 #[derive(Default)]
 struct EchoMcp(Mutex<Option<stewpot_core::interfaces::ServerWatch>>);
@@ -180,6 +216,10 @@ fn harness_with(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>
 }
 
 fn harness_tools(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>, tools: Vec<Arc<dyn Tool>>) -> H {
+    harness_hooks(dir, model, scopes, tools, vec![])
+}
+
+fn harness_hooks(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope>, tools: Vec<Arc<dyn Tool>>, hooks: Vec<Arc<dyn stewpot_core::hooks::Hook>>) -> H {
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(ws.join("README.md"), "hello stewpot\n").unwrap();
@@ -205,6 +245,7 @@ fn harness_tools(dir: tempfile::TempDir, model: Arc<Scripted>, scopes: Vec<Scope
         Arc::new(Meet { kind: ToolKind::Mcp, name: "mcp.test.data", parallel: false, running }),
     ];
     cfg.extra_tools.extend(tools);
+    cfg.hooks = hooks;
     let engine = Engine::new(cfg).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let client = ClientCtx {

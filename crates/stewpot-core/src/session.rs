@@ -1299,6 +1299,16 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "flag".into(), name: u, origin: "session".into(), note: Some("unknown flag".into()) });
     }
 
+    // Those of this program go first. What runs again has none, as with those of files.
+    if meta.replay.is_none() {
+        let theirs = std::mem::take(&mut cfg.hooks);
+        for h in &rt.cfg.hooks {
+            let extra = crate::hooks::HookExtra { built_in: true, block_on_failure: true, origin: "program".into(), ..Default::default() };
+            cfg.add_hook(crate::config::HookDef { name: h.name().into(), event: h.event().into(), matcher: h.matcher().map(String::from), extra, ..Default::default() }, "program");
+        }
+        cfg.hooks.extend(theirs);
+    }
+
     // Tools.
     let mut custom: Vec<Arc<dyn Tool>> = rt.cfg.extra_tools.clone();
     for spec in &meta.client_tools {

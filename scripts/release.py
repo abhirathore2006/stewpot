@@ -97,6 +97,8 @@ def licences(target):
     packages, uses, _ = shipped(target)
     crates = sorted((packages[i] for i in uses if packages[i]["source"]), key=lambda p: (p["name"], p["version"]))
     by_text, bad, listed = {}, [], []
+    # Parts of Wasmtime come without this text, which names nobody and is the same for all of them.
+    llvm = next((t for p in crates if p["name"] == "wasmtime" for _, t in texts(p) if "LLVM Exceptions to the Apache 2.0" in t), None)
     for p in crates:
         name, terms = f"{p['name']} {p['version']}", p["license"] or ""
         if not allowed(terms):
@@ -106,9 +108,12 @@ def licences(target):
         if not any("/" not in f for f, _ in found):
             # The crate names its licence but leaves out the text.
             whose = ", ".join(re.sub(r"\s*<[^>]*>", "", a) for a in p["authors"]) or f"the authors of {p['name']}"
-            if not re.search(r"\bMIT\b", terms):
-                bad.append(f"{name}: no text for {terms}")
-            found.append(("MIT", f"Copyright (c) {whose}\n\n{MIT}"))
+            if terms == "Apache-2.0 WITH LLVM-exception" and llvm:
+                found.append((terms, llvm))
+            else:
+                if not re.search(r"\bMIT\b", terms):
+                    bad.append(f"{name}: no text for {terms}")
+                found.append(("MIT", f"Copyright (c) {whose}\n\n{MIT}"))
         for f, text in found:
             by_text.setdefault(text, []).append(f"{name}: {f}")
     if bad:

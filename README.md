@@ -578,6 +578,8 @@ When something goes wrong:
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
   session scratchpad, network off unless a host is allowed. [A program of your own](docs/sandbox.md) can take their place. Hooks may do the same. Each local MCP server has
   [only its own folder and what you give it](docs/mcp.md#what-a-server-on-this-computer-may-use).
+- **WebAssembly.** A tool or hook that is a `.wasm` file has the folders it was given and nothing else:
+  [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md#webassembly).
 - **Limits.** A command and all it starts may use only so much memory, processor time and processes,
   [as below](#what-one-command-may-use), and an agent that goes in circles is told so, then stopped.
 - **Untrusted content is labelled.** Tool, MCP, webhook and other-session content reaches the
@@ -657,6 +659,7 @@ and processes, but none on processor time, as they run for long. On Windows only
 | `crates/stewpot-sandbox` | Seatbelt and Bubblewrap backends, host-filtering proxy, which also adds stored credentials |
 | `crates/stewpot-providers` | Anthropic, OpenAI-compatible, ChatGPT plan and scripted fake model providers |
 | `crates/stewpot-mcp` | MCP client (stdio, Streamable HTTP, sign-in) and shared-instance broker |
+| `crates/stewpot-wasm` | Runs WebAssembly programs of plugins and hooks, with nothing they were not given |
 | `crates/stewpot-net` | Guard for requests to addresses that others can choose |
 | `crates/stewpot-auth` | Signed scoped tokens, header checks, rate limits |
 | `crates/stewpot-media` | Types and hidden data of pictures, and the text of PDFs, from content that nobody trusts |

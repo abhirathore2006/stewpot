@@ -95,6 +95,8 @@ pub struct EngineConfig {
     pub telemetry: Vec<Arc<dyn TelemetrySink>>,
     /// Writes the events of a session as a trace for `session/trace`, without content. `None`: there are none.
     pub trace: Option<fn(&[stewpot_protocol::Event]) -> Value>,
+    /// Hooks that are code of this program.
+    pub hooks: Vec<Arc<dyn crate::hooks::Hook>>,
     /// Extra tools every session may enable by name.
     pub extra_tools: Vec<Arc<dyn Tool>>,
     /// Where the administrator's file is. It is the same for every program on a system.
@@ -170,6 +172,7 @@ impl EngineConfig {
             notification_worth: std::time::Duration::from_secs(60),
             telemetry: vec![],
             trace: None,
+            hooks: vec![],
             extra_tools: vec![],
             admin: Default::default(),
             admin_deny: vec![],

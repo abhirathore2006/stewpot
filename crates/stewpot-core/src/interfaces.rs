@@ -296,6 +296,22 @@ pub trait Backends: Send + Sync {
     fn s3(&self, at: &crate::config::S3Toml) -> Result<Arc<dyn crate::store::Objects>, String>;
 }
 
+/// What a hook with a `url` is asked.
+pub struct HookPost<'a> {
+    /// Where.
+    pub url: &'a str,
+    /// It may be on this computer or in the user's network.
+    pub allow_internal: bool,
+    /// The token to show, if any.
+    pub bearer: Option<&'a str>,
+    /// What it gets, as JSON.
+    pub body: &'a serde_json::Value,
+    /// How long it has.
+    pub timeout: std::time::Duration,
+    /// Most bytes of the answer.
+    pub most: usize,
+}
+
 /// Sends webhooks. The transport checks where a connection really goes.
 #[async_trait]
 pub trait WebhookSender: Send + Sync {
@@ -303,6 +319,10 @@ pub trait WebhookSender: Send + Sync {
     async fn check(&self, url: &str, allow_internal: bool) -> Result<(), String>;
     /// Send once.
     async fn send(&self, hook: &Webhook) -> Result<(), WebhookError>;
+    /// Ask a hook (HOOK-3), and give the text of its answer. The error does not repeat the address, which can hold a key.
+    async fn ask(&self, _: &HookPost<'_>) -> Result<String, String> {
+        Err("this program cannot ask an address".into())
+    }
 }
 
 /// A recording on its way to a server that turns speech into text.

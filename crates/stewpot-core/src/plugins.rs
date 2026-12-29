@@ -458,6 +458,9 @@ pub fn check_manifest(m: &PluginManifest) -> Result<(), PluginError> {
         if h.sandbox.is_some() {
             return Err(ctx(&what, "only the user can say what the sandbox allows it".into()));
         }
+        if h.url.is_some() || h.command.trim().is_empty() {
+            return Err(ctx(&what, "it needs a command; only the user can have a hook with a url".into()));
+        }
         let without_root = h.command.replace("${PLUGIN_ROOT}", "");
         if h.args.is_some() {
             // No shell takes part, so the command is the program.
@@ -1644,7 +1647,7 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             }
         };
         let extra = crate::hooks::HookExtra { origin: origin.clone(), from: Whose::Plugin(rec.name.clone()), part: Some(part("hook", &h.name, &h.command, grant)), seal: Some(seal.clone()), ..Default::default() };
-        let def = HookDef { name: h.name.clone(), event: h.event.clone(), command: own(&h.command), args: Some(args), matcher: h.matcher.clone(), timeout_ms: h.timeout_ms, sandbox: None, extra };
+        let def = HookDef { name: h.name.clone(), event: h.event.clone(), command: own(&h.command), args: Some(args), matcher: h.matcher.clone(), timeout_ms: h.timeout_ms, extra, ..Default::default() };
         out.add_hook(def, &origin);
     }
     for (key, s) in &m.mcp_servers {
@@ -2539,6 +2542,17 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         ] {
             let e = with_agents(&REVIEWER.replace(from, to), &mut LoadedConfig::default()).unwrap_err().0;
             assert!(e.contains(why), "{why}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_has_no_hook_at_an_address() {
+        let t = tempfile::tempdir().unwrap();
+        for hook in ["url = \"https://a.example\"", "", "command = \"${PLUGIN_ROOT}/hook.sh\"\nurl = \"https://a.example\""] {
+            let src = t.path().join("src");
+            make_plugin(&src, &MANIFEST_OK.replace("command = \"${PLUGIN_ROOT}/hook.sh --quiet\"", hook));
+            let e = install(&t.path().join("data"), &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).unwrap_err();
+            assert!(e.to_string().contains("only the user can have a hook with a url"), "{hook}: {e}");
         }
     }
 

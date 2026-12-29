@@ -42,6 +42,23 @@ command = "./check.sh"       # add args = [...] to start it without a shell
 timeout_ms = 5000
 ```
 
+In place of a command, a hook of yours can have an address:
+
+```toml
+[[hooks]]
+event = "PreToolUse"
+url = "https://hooks.example.com/check"
+bearer_env = "HOOK_TOKEN"    # optional: the variable with a token, sent as Authorization: Bearer
+# allow_internal = true      # for an address on this computer or in your network, also with http://
+```
+
+It gets by POST what a command would read, without what you [mask](masking.md) for places outside, and answers with what a command would print,
+or with nothing. Any other answer than one with a status of 2xx counts as a failed hook, which refuses a tool call. Redirects are not followed, and the
+hosts that an administrator closed stay closed. **What your sessions do goes to that address**, so a project, a plugin or another harness's file
+cannot bring such a hook.
+
+A Rust program with the engine in it adds its own with `EngineConfig::hooks`: a `stewpot_core::hooks::Hook` has a name, an event, a matcher and a function.
+
 ### Events
 
 | Event | When | What a hook can do |
@@ -180,6 +197,8 @@ says what to write. One that hides its errors does not. Before this version hook
 elsewhere, uses the network or talks to other programs now needs a setting. On Windows, and on Linux without Bubblewrap, hooks
 still run as you, without a sandbox. Approve only what you have read.
 
+**A hook that is [WebAssembly](#webassembly)** gets nothing of this by itself, and no network at all. Give it folders with `sandbox = { read = ["workspace"] }`.
+
 ### Stewpot's own events
 
 `session_start`, `session_end`, `user_prompt`, `pre_model`, `post_model`, `pre_tool`, `post_tool`, `pre_compact`,
@@ -305,6 +324,38 @@ permissions = { write = ["workspace/notes"] }
 - The install says so when hooks of a plugin see your conversations and it can also send something out.
 - Its files are compared with those you approved each time one of its programs starts, not only when a session does.
 - What this version of Stewpot does not know in such a manifest is an error, so that nothing is left out in silence.
+
+### WebAssembly
+
+A command that ends in `.wasm` is a WebAssembly program, which Stewpot runs itself. It is the same file on every system and processor, and it can do less than
+any other program:
+
+```toml
+[tools.count]
+description = "Counts words"
+command = ["${PLUGIN_ROOT}/count.wasm", "{path}"]
+effect = "read_only"
+permissions = { read = ["workspace"] }
+```
+
+- **It has the folders it was given, and nothing else.** No network, no other programs, no variables of yours. A manifest that asks for network
+  is refused. The names of the folders are those a program would use, and `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` work as always.
+- **Two walls.** The process that runs it is also in the sandbox of the system, with the same limits on memory and time, and there your `deny` rules
+  for single files count too.
+- **It runs where there is no sandbox**, as on Windows, when it asks for none of your files. With `read` or `write` it needs one, since only the
+  sandbox keeps your `deny` rules. `off = true` changes nothing for it.
+- It can be a tool, a hook, a guardrail, a check, an MCP server or the [program](#a-program-that-goes-on-running) of a plugin, a hook in your own
+  `config.toml`, or an MCP server of yours. An external agent cannot, since it has to reach a model.
+- Stewpot runs what compilers make for WASI 0.1 and 0.2: modules (`wasm32-wasip1`) and components (`wasm32-wasip2`). With Rust:
+
+```sh
+rustup target add wasm32-wasip1
+cargo build --release --target wasm32-wasip1
+```
+
+It reads standard input, writes standard output and ends with an exit code, like other parts. The SDKs do not compile to WebAssembly yet, so a program that
+goes on running reads and writes [the lines](sdks.md#the-program-of-a-plugin) itself. The first start of a version compiles it; the result is kept in
+a folder that the program cannot reach.
 
 ### Themes and commands
 

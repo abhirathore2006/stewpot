@@ -29,7 +29,7 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 ### What is not in it
 
 - A sandbox on Windows. Stewpot is not tested enough there to be recommended.
-- Containers and small virtual machines as a sandbox, and WebAssembly plugins.
+- Containers and small virtual machines as a sandbox.
 - Calling agents on other computers over A2A. They can call Stewpot.
 - Passkeys.
 - Several people in one Stewpot, and several servers at once. These are not planned.

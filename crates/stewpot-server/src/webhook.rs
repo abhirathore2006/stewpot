@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use hmac::Mac;
-use stewpot_core::interfaces::{Webhook, WebhookError, WebhookFormat, WebhookSender};
+use stewpot_core::interfaces::{HookPost, Webhook, WebhookError, WebhookFormat, WebhookSender};
 use stewpot_net::{cause, guarded};
 use time::OffsetDateTime;
 
@@ -90,6 +90,27 @@ impl WebhookSender for HttpWebhooks {
                 retry_after: answer.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| retry_after(v, at)),
             }),
         }
+    }
+
+    async fn ask(&self, h: &HookPost<'_>) -> Result<String, String> {
+        let (url, client) = guarded(h.url, h.allow_internal, h.timeout).map_err(|e| e.replace("--allow-internal", "allow_internal = true"))?;
+        let mut post = client.post(url).header("content-type", "application/json").body(h.body.to_string());
+        if let Some(token) = h.bearer {
+            post = post.bearer_auth(token);
+        }
+        let said = |e: reqwest::Error| if e.is_timeout() { "it did not answer in time".into() } else { cause(&e.without_url()) };
+        let mut answer = post.send().await.map_err(said)?;
+        if !answer.status().is_success() {
+            return Err(format!("it answered {}", answer.status().as_u16()));
+        }
+        let mut text = vec![];
+        while let Some(piece) = answer.chunk().await.map_err(said)? {
+            text.extend_from_slice(&piece);
+            if text.len() > h.most {
+                return Err("its answer is too long".into());
+            }
+        }
+        String::from_utf8(text).map_err(|_| "its answer is not text".into())
     }
 }
 

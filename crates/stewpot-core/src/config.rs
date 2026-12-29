@@ -41,7 +41,18 @@ pub struct HookDef {
     pub event: String,
     /// Shell command; receives JSON on stdin, may print JSON on stdout. With `args`, the program
     /// to start without a shell.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
+    /// Instead of a command: an address that gets the JSON as a POST and answers what a command would print. In the
+    /// user's config only, since what the session does goes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The variable with a token for that address, sent as `Authorization: Bearer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_env: Option<String>,
+    /// The address may be on this computer or inside the user's network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_internal: bool,
     /// Arguments. When given, no shell is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -61,6 +72,22 @@ pub struct HookDef {
 }
 
 impl HookDef {
+    /// What is wrong with it as it was written, if anything.
+    fn problem(&self) -> Option<&'static str> {
+        match &self.url {
+            None if self.command.trim().is_empty() => Some("it has neither a command nor a url"),
+            None if self.bearer_env.is_some() || self.allow_internal => Some("bearer_env and allow_internal are for one with a url"),
+            Some(_) if !self.command.is_empty() || self.args.is_some() || self.sandbox.is_some() => Some("it has a url, so it has no command, args or sandbox"),
+            Some(u) if !u.starts_with("https://") && !u.starts_with("http://") => Some("its url must start with https://"),
+            _ => None,
+        }
+    }
+
+    /// No program of this computer runs for it.
+    pub(crate) fn elsewhere(&self) -> bool {
+        self.url.is_some() || self.extra.served || self.extra.built_in
+    }
+
     /// Whether it is a WebAssembly program, and not a line for a shell that has one in it.
     pub(crate) fn is_wasm(&self) -> bool {
         crate::wasm::is(&self.command) && (self.args.is_some() || !self.command.contains(char::is_whitespace))
@@ -716,6 +743,9 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
         format!("{origin}:{line} {}", e.message().trim())
     })?;
     cfg.network.rules(crate::reach::By::User).and_then(|_| cfg.approved.check()).and_then(|_| cfg.telemetry.check()).and_then(|_| cfg.checks.check()).and_then(|_| crate::setup::check(&cfg.setup)).and_then(|_| cfg.lsp_servers.check()).and_then(|_| cfg.dictation.check()).and_then(|_| cfg.memory.check()).and_then(|_| cfg.plugins.check()).and_then(|_| crate::renamed::tools(&cfg)).map_err(|e| format!("{origin}: {e}"))?;
+    if let Some((h, why)) = cfg.hooks.iter().find_map(|h| Some((h, h.problem()?))) {
+        return Err(format!("{origin}: a hook for {} {}: {why}", h.event, if h.name.is_empty() { "without a name" } else { &h.name }));
+    }
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -874,8 +904,16 @@ impl LoadedConfig {
 
     /// Add a hook, and say so when its event never happens here.
     pub(crate) fn add_hook(&mut self, h: HookDef, origin: &str) {
-        let name = if h.name.is_empty() { &h.command } else { &h.name };
-        if crate::hooks::SHARED_EVENTS.iter().chain(crate::hooks::OWN_EVENTS).any(|e| *e == h.event) {
+        let name = match &h.url {
+            _ if !h.name.is_empty() => &h.name,
+            // An address can hold a key.
+            Some(_) => "a hook with a url",
+            None => &h.command,
+        };
+        if h.url.is_some() && h.extra.from != Whose::User {
+            // Its programs have no network either.
+            self.skipped.push(item("hook", name, origin, Some("only you can have a hook with a url, in your own config.toml".into())));
+        } else if crate::hooks::SHARED_EVENTS.iter().chain(crate::hooks::OWN_EVENTS).any(|e| *e == h.event) {
             self.items.push(item("hook", name, origin, Some(h.event.clone())));
             self.hooks.push(h);
         } else {

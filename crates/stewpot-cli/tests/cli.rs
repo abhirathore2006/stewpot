@@ -729,6 +729,59 @@ fn without_a_sandbox_the_image_refuses_and_the_service_warns() {
     assert!(first.starts_with("WARNING"), "{first}");
 }
 
+/// A hook at an address (HOOK-3): it is told what a command would be told, less what the user masks, and decides like one.
+#[test]
+fn a_hook_can_be_asked_at_an_address() {
+    let run = |config: &str, project: &str, bodies: &[(&str, &str)]| {
+        let step = json!({"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo plum"}}]});
+        let f = Fixture::new(json!({"steps": [step, {"text": "ok"}]}));
+        let (elsewhere, never) = receiver(vec!["200 OK\r\n".into()]);
+        // The length and the end of the head are in the reply, so what `receiver` adds is not read.
+        let replies = bodies.iter().map(|(head, body)| format!("{}\r\ncontent-length: {}\r\n\r\n{body}", head.replace("ELSEWHERE", &elsewhere), body.len())).collect();
+        let (addr, got) = receiver(replies);
+        std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+        std::fs::create_dir_all(f.ws().join(".stewpot")).unwrap();
+        std::fs::write(f.ws().join(".stewpot/config.toml"), project.replace("ADDR", &addr)).unwrap();
+        assert!(f.cmd().arg("trust").current_dir(f.ws()).status().unwrap().success());
+        std::fs::write(f.dir.path().join("data/config.toml"), config.replace("ADDR", &addr)).unwrap();
+        let o = f.cmd().args(["run", "--approve-all", "--json", "go"]).env("HOOK_TOKEN", "t0ken").current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        let events: Vec<Value> = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let ran = events.iter().find(|e| e["type"] == "hook.ran").cloned().unwrap_or_default();
+        let done = events.iter().find(|e| e["type"] == "tool.finished").cloned().unwrap_or_default();
+        assert!(never.try_recv().is_err(), "sent on to another address");
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("hush"), "the address can hold a key");
+        (ran, done["outcome"].clone(), got.try_recv().ok(), format!("{}{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout)))
+    };
+    let hook = |more: &str| format!("[[hooks]]\nname = \"far\"\nevent = \"PreToolUse\"\nurl = \"http://ADDR/ask?key=hush\"\n{more}\n");
+    let own = hook("allow_internal = true\nbearer_env = \"HOOK_TOKEN\"");
+    let refuses = r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "not today"}}"#;
+    let (ran, outcome, got, err) = run(&own, "", &[("200 OK", refuses)]);
+    let got = got.unwrap();
+    assert!(got.starts_with("POST /ask?key=hush ") && got.contains("authorization: Bearer t0ken") && got.contains("\"tool_name\":\"Bash\"") && got.contains("echo plum"), "{got}");
+    assert!(ran["outcome"] == "reject" && ran["message"] == "not today" && outcome == "rejected", "{ran} {outcome} {err}");
+    // An empty answer has nothing to say.
+    let masks = "[[masking.patterns]]\nname = \"fruit\"\npattern = \"plum\"\n";
+    let (ran, outcome, got, err) = run(&(own.clone() + masks), "", &[("204 No Content", "")]);
+    assert!(ran["outcome"] == "continue" && outcome == "ok" && !got.unwrap().contains("plum"), "{ran} {outcome} {err}");
+    // What is no answer refuses, as with a command that fails.
+    for (head, body, why) in [("500 No", "", "it answered 500"), ("200 OK", "soup", "not JSON"), ("307 Go\r\nlocation: http://ELSEWHERE/", "", "it answered 307")] {
+        let (ran, outcome, _, err) = run(&own, "", &[(head, body)]);
+        assert!(ran["outcome"] == "failed" && ran["message"].as_str().unwrap().contains(why) && outcome == "rejected", "{ran} {outcome} {err}");
+    }
+    let (ran, outcome, got, _) = run(&hook(""), "", &[("200 OK", "")]);
+    assert!(got.is_none() && outcome == "rejected" && ran["message"].as_str().unwrap().contains("https://"), "{ran}");
+    // Nobody is there. The closure sees to it that the address is not told.
+    let (ran, outcome, ..) = run(&own.replace("ADDR", "127.0.0.1:1"), "", &[]);
+    assert!(ran["outcome"] == "failed" && outcome == "rejected", "{ran}");
+    // A project does not say where the user's work is sent.
+    let (ran, outcome, got, err) = run("", &hook("allow_internal = true"), &[("200 OK", refuses)]);
+    assert!(got.is_none() && ran.is_null() && outcome == "ok" && err.contains("only you can have a hook with a url"), "{ran} {err}");
+    for bad in ["url = \"ftp://x\"", "", "url = \"https://a.example\"\ncommand = \"true\""] {
+        let (.., err) = run(&format!("[[hooks]]\nevent = \"Stop\"\n{bad}\n"), "", &[]);
+        assert!(err.contains("a hook for Stop"), "{bad}: {err}");
+    }
+}
+
 /// Answers each connection with the next reply, and returns what was asked.
 fn receiver(replies: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::Read;

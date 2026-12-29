@@ -23,13 +23,14 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use stewpot_policy::{HookOutcome, HookVerdict, Mode};
 use stewpot_protocol::{
-    Given, HookBehavior, HookBlock, HookEvent, HookInput, HookOutput, HookPermissionDecision, HookPermissionMode, OwnHookDecision, OwnHookEvent, OwnHookInput, OwnHookOutput, ParentKind, SessionId, ToolSpec,
+    Given, HookBehavior, HookBlock, MaskPlace, HookEvent, HookInput, HookOutput, HookPermissionDecision, HookPermissionMode, OwnHookDecision, OwnHookEvent, OwnHookInput, OwnHookOutput, ParentKind, SessionId, ToolSpec,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::config::HookDef;
 use crate::confine::{Around, Confined, Whose};
 use crate::eventlog::EventMeta;
+use crate::interfaces::HookPost;
 use crate::runtime::Runtime;
 use crate::tool::Tool;
 use crate::sandbox::{allowlisted_env, run_streams, CommandSpec, ResourceLimits};
@@ -80,6 +81,23 @@ const MAX_OUTPUT: usize = 1024 * 1024;
 /// How long a program that a hook left running may keep the hook's output open.
 const LINGER: Duration = Duration::from_secs(10);
 
+/// A hook that is code of the program with the engine in it (HOOK-3), in [`crate::EngineConfig::hooks`]. It runs in this
+/// process and is trusted as much as the rest of that program. It is asked in every session, before the hooks of files.
+#[async_trait::async_trait]
+pub trait Hook: Send + Sync {
+    /// Its name, for the log.
+    fn name(&self) -> &str;
+    /// When it is asked: one of [`SHARED_EVENTS`] or [`OWN_EVENTS`].
+    fn event(&self) -> &str;
+    /// Which tools, or for shared events what else, it is for, as in a file. `None`: all.
+    fn matcher(&self) -> Option<&str> {
+        None
+    }
+    /// What a hook gets on its input, and what it would print: an object, or `null` for nothing to say. An error stops
+    /// what the hook could have stopped.
+    async fn run(&self, input: &Value) -> Result<Value, String>;
+}
+
 /// How a hook came to be loaded, and what that means for running it. Not read from config files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HookExtra {
@@ -109,6 +127,8 @@ pub struct HookExtra {
     pub seal: Option<std::sync::Arc<crate::plugins::Seal>>,
     /// The program of its plugin answers it (PLG-15).
     pub served: bool,
+    /// It is one of [`crate::EngineConfig::hooks`], by its name.
+    pub built_in: bool,
     /// It is written for Cursor, whose events, input and answers are others.
     pub cursor: Option<crate::cursor_hooks::CursorHook>,
 }
@@ -282,11 +302,14 @@ struct How {
     sandbox: Option<(Confined, PathBuf)>,
     /// Why it cannot run here.
     refused: Option<String>,
-    /// Who to ask for one that the program of a plugin serves.
-    served: Option<(Arc<Runtime>, Arc<Session>)>,
+    /// Who to ask for one that is not a program of its own.
+    asks: Option<(Arc<Runtime>, Arc<Session>)>,
 }
 
-fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
+fn how(rt: &Arc<Runtime>, s: &Arc<Session>, h: &HookDef) -> How {
+    if h.elsewhere() {
+        return How { asks: Some((rt.clone(), s.clone())), ..Default::default() };
+    }
     let limits = ResourceLimits { scratch: vec![s.pad.clone()], ..s.cfg.command_limits() };
     let deny = lock(&s.live).deny_rules.clone();
     let owner = lock(&s.meta).owner.clone();
@@ -294,14 +317,14 @@ fn how(rt: &Runtime, s: &Session, h: &HookDef) -> How {
     let command = s.profile_for(&crate::tools::ShellTool.spec());
     let tmp = s.env.scratch.join("tmp");
     match crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command, rt.cfg.credentials.as_ref()) {
-        Ok(c) => How { limits, sandbox: c.map(|c| (c, tmp)), refused: None, served: None },
-        Err(why) => How { limits, sandbox: None, refused: Some(why), served: None },
+        Ok(c) => How { limits, sandbox: c.map(|c| (c, tmp)), refused: None, asks: None },
+        Err(why) => How { limits, sandbox: None, refused: Some(why), asks: None },
     }
 }
 
 /// Run the program of a guardrail (GRD-2), which works like a hook: whether it found something, and
 /// what it says about that.
-pub(crate) async fn check(rt: &Runtime, s: &Session, (name, command, timeout_ms, from): (&str, &str, Option<u64>, Whose), program: Option<&crate::confine::Program>, payload: &Value, cancel: &CancellationToken) -> Result<(bool, Option<String>), String> {
+pub(crate) async fn check(rt: &Arc<Runtime>, s: &Arc<Session>, (name, command, timeout_ms, from): (&str, &str, Option<u64>, Whose), program: Option<&crate::confine::Program>, payload: &Value, cancel: &CancellationToken) -> Result<(bool, Option<String>), String> {
     let mut hook = HookDef { name: name.into(), event: "guardrail".into(), command: command.into(), timeout_ms, extra: HookExtra { from, ..Default::default() }, ..Default::default() };
     if let Some(p) = program {
         (hook.command, hook.args) = (p.part.command.clone(), Some(p.args.clone()));
@@ -316,6 +339,26 @@ pub(crate) async fn check(rt: &Runtime, s: &Session, (name, command, timeout_ms,
             let help = how.sandbox.as_ref().filter(|(c, _)| c.looks_refused(&p.stderr)).map(|(c, _)| format!(". {}", c.help(&p.stderr)));
             Err(ended(status, &p.stderr) + &help.unwrap_or_default())
         }
+    }
+}
+
+/// Ask the address of a hook. What the user keeps from leaving this computer does not go there either.
+async fn post(rt: &Runtime, s: &Session, hook: &HookDef, payload: &Value, wait: Duration) -> Result<Value, String> {
+    let to = rt.cfg.webhooks.as_ref().ok_or("this program cannot ask an address")?;
+    if let Some(why) = s.mask.refuses_in(MaskPlace::Outside, payload) {
+        return Err(why);
+    }
+    let mut body = payload.clone();
+    s.mask.at(MaskPlace::Outside).json(&mut body);
+    let bearer = match &hook.bearer_env {
+        Some(name) => Some(std::env::var(name).ok().filter(|v| !v.is_empty()).ok_or_else(|| format!("the variable {name} with its token is not set"))?),
+        None => None,
+    };
+    let url = hook.url.as_deref().unwrap_or_default();
+    let text = to.ask(&HookPost { url, allow_internal: hook.allow_internal, bearer: bearer.as_deref(), body: &body, timeout: wait, most: MAX_OUTPUT }).await?;
+    match text.trim() {
+        "" => Ok(Value::Null),
+        t => serde_json::from_str(t).map_err(|_| "its answer is not JSON".into()),
     }
 }
 
@@ -354,7 +397,11 @@ fn program(command: &str) -> String {
 
 async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How, cancel: &CancellationToken) -> HookRun {
     let start = Instant::now();
-    let name = if hook.name.is_empty() { program(&hook.command) } else { hook.name.clone() };
+    let name = match &hook.url {
+        _ if !hook.name.is_empty() => hook.name.clone(),
+        Some(_) => "web".into(),
+        None => program(&hook.command),
+    };
     let printed = print(hook, event, payload, cwd, how, cancel).await;
     let stderr = printed.as_ref().map(|p| p.stderr.clone()).unwrap_or_default();
     let mut run = match printed {
@@ -395,9 +442,19 @@ async fn run(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How
 }
 
 async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &How, cancel: &CancellationToken) -> Result<Printed, String> {
-    if hook.extra.served {
-        let (Some((rt, s)), Whose::Plugin(plugin)) = (&how.served, &hook.extra.from) else { return Err("only a session can ask the program of a plugin".into()) };
-        let ask = crate::programs::ask(rt, s, plugin, stewpot_protocol::ProgramPart::Hook, &hook.name, payload.clone(), time_limit(hook, event));
+    if hook.elsewhere() {
+        let Some((rt, s)) = &how.asks else { return Err("only a session can ask this hook".into()) };
+        let wait = time_limit(hook, event);
+        let ask = async {
+            match &hook.extra.from {
+                Whose::Plugin(plugin) => crate::programs::ask(rt, s, plugin, stewpot_protocol::ProgramPart::Hook, &hook.name, payload.clone(), wait).await,
+                _ if hook.extra.built_in => {
+                    let of = rt.cfg.hooks.iter().find(|h| h.name() == hook.name && h.event() == event).ok_or("this program has no such hook")?;
+                    tokio::time::timeout(wait, of.run(payload)).await.map_err(|_| format!("no answer within {} s", wait.as_secs_f32()))?
+                }
+                _ => post(rt, s, hook, payload, wait).await,
+            }
+        };
         let v = tokio::select! {
             v = ask => v?,
             _ = cancel.cancelled() => return Err("cancelled".into()),
@@ -800,9 +857,9 @@ pub(crate) async fn fire(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
             });
             continue;
         }
-        let run = if h.extra.served {
-            // Its program has no files of the project, so there is nothing to keep of them.
-            run(h, event, &payload, &s.env.workspace, &How { served: Some((rt.clone(), s.clone())), ..Default::default() }, cancel).await
+        let run = if h.elsewhere() {
+            // It has no files of the project, so there is nothing to keep of them.
+            run(h, event, &payload, &s.env.workspace, &how(rt, s, h), cancel).await
         } else {
             let around = crate::checkpoint::around(rt, s, meta, format!("hook {}", h.name)).await;
             let run = run(h, event, &payload, &s.env.workspace, &how(rt, s, h), cancel).await;

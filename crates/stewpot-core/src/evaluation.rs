@@ -257,6 +257,7 @@ impl Run {
         (cfg.mcp, cfg.webhooks, cfg.push, cfg.credentials, cfg.memory) = (None, None, None, None, None);
         cfg.telemetry.clear();
         cfg.extra_tools.clear();
+        cfg.hooks.clear();
         cfg.service = false;
         Ok(Run { cfg, plan, own, work, closed, not, cancel })
     }

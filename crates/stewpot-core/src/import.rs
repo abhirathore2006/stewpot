@@ -545,7 +545,7 @@ fn handler(event: &str, matcher: Option<&Value>, h: &Value) -> Result<HookDef, (
         block_on_failure: text("onFailure") == Some("block"),
         ..Default::default()
     };
-    Ok(HookDef { name, event: event.into(), command, args, matcher, timeout_ms, sandbox: None, extra })
+    Ok(HookDef { name, event: event.into(), command, args, matcher, timeout_ms, extra, ..Default::default() })
 }
 
 /// Translate a Claude Code deny pattern such as `Bash(curl:*)`, `Read(./.env)` or

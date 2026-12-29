@@ -268,5 +268,5 @@ Each step is complete by itself: engine, command line, terminal, web, desktop, t
 | 5. Sharing | Git, catalogues, plugins a project wants, signatures, updates |
 | 6. Writing | `new`, `check`, `dev`, examples, a guide |
 
-WebAssembly comes after that, if at all: it would make small tools and hooks faster to start, and the interface would have to be
-kept stable twice.
+WebAssembly came after that. A `.wasm` file takes the place of any program that a plugin brings, with the same input and output, so there is no
+second interface to keep stable. [What it may do](hooks-and-plugins.md#webassembly).

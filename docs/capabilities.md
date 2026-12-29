@@ -18,7 +18,7 @@ code and its tests on 27 December 2026.
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 28 | 2 | 3 | 0 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 30 | 2 | 1 | 0 |
 | [MCP](#mcp) | 31 | 0 | 1 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 26 | 2 | 2 | 0 |
@@ -52,8 +52,8 @@ code and its tests on 27 December 2026.
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **466** | **16** | **37** | **8** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 5 | 0 | 1 | 0 |
+| **All 527** | **469** | **16** | **35** | **7** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -284,14 +284,14 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | --- | --- | --- |
 | HOOK-1 | Built | `ecosystem::prompts_start_and_stop`, `ecosystem::subagents_have_their_own_events`, `longrun::a_notification_hook_runs_with_the_shared_fields`, `longrun::hooks_hear_of_background_tasks_and_of_messages` |
 | HOOK-2 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_changed_input_is_checked_again` |
-| HOOK-3 | Partial | Commands: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. Functions of a program that uses an SDK: `engine::a_client_hook_decides_before_a_call`. No HTTP, WASM or built-in Rust hooks |
+| HOOK-3 | Built | Commands: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. An address: `cli::a_hook_can_be_asked_at_an_address`. Functions of a program that uses an SDK: `engine::a_client_hook_decides_before_a_call`. WebAssembly: `cli-wasm::a_hook_of_the_users_can_be_webassembly`. Rust: `engine::a_program_with_the_engine_has_hooks_in_rust` |
 | HOOK-4 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn` |
 | HOOK-5 | Built, not tested | Each run is logged: `ecosystem::plugins_install_load_and_stay_governed`. No test for the order |
 | HOOK-6 | Built | Shared and own events: `hooks::the_schema_has_every_event_that_fires`, `hooks::answers_are_read_as_the_schema_says`, `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `ecosystem::own_hooks_get_the_input_they_always_had`. Hooks of Agent Plugins have the schemas of that specification: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 | HOOK-7 | Built | `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `import::reads_the_shared_hook_format` |
 | PLG-1 | Partial | Tools, hooks, skills and MCP servers: `ecosystem::plugins_install_load_and_stay_governed`. Subagents: `plugins::subagents_are_listed_and_named_after_the_plugin`, `plugins::subagents_that_ask_for_too_much_are_refused`, `ecosystem::a_subagent_of_a_plugin_gets_no_more_than_the_session_has`, `admin::a_plugins_subagent_keeps_to_the_administrators_models_and_locks`. No commands, which Stewpot does not have. No adapters, on purpose: they would run inside Stewpot |
 | PLG-2 | Built | `plugins::api_version_and_capabilities_are_enforced`, `cli::plugin_install_shows_what_it_does_and_asks` |
-| PLG-3 | Partial | Declarative and out-of-process: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says`. No WASM or in-process Rust |
+| PLG-3 | Built | Declarative and out-of-process: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says`. WebAssembly: `cli-wasm::a_plugin_brings_a_tool_and_a_hook_that_are_webassembly`. In-process Rust, for programs with the engine in them (`EngineConfig::extra_tools` and `hooks`): `engine::a_program_with_the_engine_has_hooks_in_rust`, `engine::tools_get_the_trace_of_their_call` |
 | PLG-4 | Built | Per user and project: `plugins::install_load_tamper_disable`. For one session: `ecosystem::plugins_install_load_and_stay_governed` |
 | PLG-5 | Built | `plugins::api_version_and_capabilities_are_enforced` |
 | PLG-6 | Built | Tools, hooks and servers run in a sandbox with what each declares: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else`, `unconfined-plugin::without_a_sandbox_no_part_of_a_plugin_starts_by_itself`, `cli-plugins::what_a_manifest_cannot_say`. With version 1 of the manifest, tools and hooks run in the one of the agent. Pages: `web::a_page_of_somebody_else_gets_a_frame_with_nothing_in_it` |
@@ -921,7 +921,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | --- | --- | --- |
 | CLD-55 | Built | `copies::work_in_a_copy_comes_back_on_purpose` `cli::own_copies_from_the_command_line` `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser` `attempts::attempts_are_seen_side_by_side` `cli::attempts_are_made_compared_kept_and_thrown_away`. The comparison is not in the terminal interface |
 | CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
-| CLD-57 | Missing |  |
+| CLD-57 | Built | `cli-wasm::a_plugin_brings_a_tool_and_a_hook_that_are_webassembly`, `cli-wasm::a_hook_of_the_users_can_be_webassembly`, `confine::webassembly_gets_folders_by_name_and_never_the_network`, `wasm-run::a_program_has_the_folders_it_was_given_and_no_more` |
 | CLD-58 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content`, `engine::parts_of_a_context_are_read_and_left_out`, `engine::an_answer_that_is_left_out_keeps_its_calls`, `engine::what_is_pinned_outlives_every_summary`, `cli::the_parts_of_a_context_are_chosen_in_the_terminal` |
 | CLD-59 | Built | `engine::other_rules_are_tried_on_calls_that_were_made`, `cli::a_rule_is_tried_on_earlier_calls_in_the_terminal`. Hooks, guardrails, the reviewer and the care after untrusted content are not simulated |
 | CLD-60 | Built | `cli::hooks_of_a_project_are_approved_by_hand`, `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
@@ -1130,6 +1130,9 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | theme-methods | [crates/stewpot-core/tests/themes.rs](../crates/stewpot-core/tests/themes.rs) |
 | cli-plugin-models | [crates/stewpot-cli/tests/plugin_models.rs](../crates/stewpot-cli/tests/plugin_models.rs) |
 | cli-mcp-pages | [crates/stewpot-cli/tests/mcp_pages.rs](../crates/stewpot-cli/tests/mcp_pages.rs) |
+| confine | [crates/stewpot-core/src/confine.rs](../crates/stewpot-core/src/confine.rs) |
+| cli-wasm | [crates/stewpot-cli/tests/wasm.rs](../crates/stewpot-cli/tests/wasm.rs) |
+| wasm-run | [crates/stewpot-wasm/tests/run.rs](../crates/stewpot-wasm/tests/run.rs) |
 | cli-plugin-programs | [crates/stewpot-cli/tests/plugin_programs.rs](../crates/stewpot-cli/tests/plugin_programs.rs) |
 | cli-plugin-sources | [crates/stewpot-cli/tests/plugin_sources.rs](../crates/stewpot-cli/tests/plugin_sources.rs) |
 | cli-plugin-write | [crates/stewpot-cli/tests/plugin_write.rs](../crates/stewpot-cli/tests/plugin_write.rs) |
