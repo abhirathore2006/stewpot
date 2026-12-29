@@ -110,7 +110,7 @@ a process of their own in the sandbox, which SDKs do not have at hand. Stewpot o
 without `unsafe`, no recursion over references, and fixed limits on objects, unpacked bytes, steps and text, so it ends in bounded time and memory. It is fuzzed. The price is
 that it knows less than a full reader: text in unusual fonts, in right-to-left order or in complicated layouts can come out wrong. Encrypted files are refused.
 
-## Not built
+## What does not work
 
 Taking a picture from the clipboard on Windows (drop the file or use `/attach`), making large pictures smaller outside the web app, HEIC, TIFF and
 Word files, and files for schedules and in messages between agents.

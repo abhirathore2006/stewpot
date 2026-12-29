@@ -191,9 +191,9 @@ name has the same grant, also `off = true`. So keep grants narrow, and avoid `of
 covers the command and the files it names: when one of them changes, the hook needs a new approval and has a new ID.
 
 A project or a plugin cannot do that for its own hooks. A hook that fails, and whose output looks as if something was refused,
-says what to write. One that hides its errors does not. Before this version hooks ran outside the sandbox, so one that writes
-elsewhere, uses the network or talks to other programs now needs a setting. On Windows, and on Linux without Bubblewrap, hooks
-still run as you, without a sandbox. Approve only what you have read.
+says what to write. One that hides its errors does not. One that writes
+elsewhere, uses the network or talks to other programs needs a setting. On Windows, and on Linux without Bubblewrap, hooks
+run as you, without a sandbox. Approve only what you have read.
 
 **A hook that is [WebAssembly](write-plugins.md#webassembly)** gets nothing of this by itself, and no network at all. Give it folders with `sandbox = { read = ["workspace"] }`.
 

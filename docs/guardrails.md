@@ -117,7 +117,7 @@ Text is also looked at as a person would see it: without invisible characters, a
 is also what the shell makes of it, so `r''m "-rf"` is `rm -rf`. What is found only that way cannot be cut out, so `hide` refuses.
 
 **Answers that stream.** While a guardrail could still change an answer, clients see nothing of it until it was looked at, and then
-all at once. The same holds for the output of tools it is for. With guardrails that only report, everything streams as before.
+all at once. The same holds for the output of tools it is for. With guardrails that only report, everything streams.
 What the agent writes on the way is looked at by guardrails that cost nothing; one that refuses withholds that text, and the work
 goes on. Reasoning with something in it is left out as a whole. Questions and programs look only at the final answer.
 

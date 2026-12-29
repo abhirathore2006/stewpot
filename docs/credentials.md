@@ -49,7 +49,7 @@ Each use is in the session's log as `credential.used`: name, method, host and pa
 Each command that may use a credential gets a proxy of its own, with its own login, which ends with it.
 The sandbox lets the command reach nothing else. For the credential's hosts the proxy ends the TLS
 connection, checks the request, and makes a new one over verified TLS with the value in it. Every other
-allowed host is tunnelled unopened, as before.
+allowed host is tunnelled unopened.
 
 For that the proxy makes a certificate authority for each command. Its key is only in memory and dropped
 once the certificates of these hosts are signed, and it is limited to their names. The command learns of it

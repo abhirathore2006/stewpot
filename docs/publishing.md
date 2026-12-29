@@ -62,7 +62,7 @@ give the address: `sh install.sh --from https://github.com/abhirathore2006/stewp
 `npm publish` refuses while the package says `"private": true`. That is in the packed file too, so take it out of
 `package.json` and run the workflow again before step 6.
 
-Afterwards, correct [install.md](install.md), [deploy.md](deploy.md) and the lines of CLD-17, CSEC-16 and SDK-12 in
+Afterwards, correct [Install Stewpot](install.md), [Run Stewpot on a server](deploy.md) and the lines of CLD-17, CSEC-16 and SDK-12 in
 [capabilities.md](capabilities.md), which say that nothing is published. crates.io and npm can also trust the workflow itself
 instead of a stored token; that is worth setting up after the first release.
 

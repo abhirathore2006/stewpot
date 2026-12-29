@@ -23,7 +23,8 @@ For a certificate of your own, give its authority as `ca`.
 A lost connection is made again by itself, for up to ten minutes, also when the service restarts. Events go on after the last one
 seen, `run` waits for the same turn, and questions to your functions are answered over the new connection. A call that takes an
 [idempotency key](repeating-calls.md) gets one, so it happens once. One that is not safe to repeat, such as
-`client.notifications.test`, fails with "may or may not have happened" when its answer was lost.
+`client.notifications.test`, fails with "may or may not have happened" when its answer was lost. `giveUpMs` (TypeScript) and `give_up` (Python, in seconds) set another time than ten
+minutes; `reconnect: false` and `reconnect=False` turn this off.
 
 The result of `initialize` says which methods this client can call. Those of a [feature](settings.md#turn-features-on-and-off) that is off are not among
 them, and calling one fails with `method_not_found`. The reference says which these are.

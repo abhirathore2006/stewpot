@@ -7,13 +7,13 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 ### What is in it
 
 - **Agents that work under rules.** Every call goes through one policy: plan, manual, auto and dangerous mode, rules of yours, of the
-  project and of an administrator, and in auto mode a second model that looks at each risky call. Commands run in the sandbox of the
-  system, on macOS and Linux. [Safety model](permissions.md)
+  project and of an administrator, and in auto mode a second model that decides about calls that no rule covers. Commands run in the sandbox of the
+  system, on macOS and Linux. [Permissions](permissions.md)
 - **Any model.** Anthropic, OpenAI, a ChatGPT plan, whatever speaks OpenAI's protocol, and other agents such as Claude Code, Codex,
   Gemini CLI, Goose and OpenCode as [external agents](external-agents.md), each with fallbacks and budgets.
 - **Work with many agents.** Named agents, lead agents that decide for you within limits, subagents in [own copies](copies.md),
   [several attempts](attempts.md) at one task, and a [work board](work-board.md) whose queue starts tasks by itself when there is room.
-- **Nothing is lost.** Every session is a log that can be resumed, forked, [taken back](rewind.md) and [run again](replay.md), also after
+- **Sessions go on.** Every session is a log that can be resumed, forked, [taken back](rewind.md) and [run again](replay.md), also after
   a crash. Schedules, timers and [webhooks](webhooks.md) go on after a restart.
 - **Review.** See, comment on, commit and push [what a session changed](review.md). The project's own [checks](checks.md) run before an
   agent says that it is done, and [language servers](language-servers.md) tell it about errors.

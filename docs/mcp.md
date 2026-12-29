@@ -98,13 +98,13 @@ of the same name with another command has the same grant, also `off = true`. So 
 
 **What does not work, or not fully**
 
-- **Before this version, servers ran outside the sandbox.** One that needs the network, your files or a sign-in kept in your home
-  folder now needs a setting. A server that kept files in your home folder starts with an empty one.
+- A server that needs the network, your files or a sign-in kept in your home folder needs a setting. Its own home folder is empty
+  at first.
 - Programs that ignore the proxy settings in their environment reach no host, even one you allowed. Node does so before
   version 22.21 for its own `fetch`. They need `network = ["*"]`.
 - Servers that use Docker, open a browser, control other programs or read the macOS keychain need `off = true`.
 - With `network = ["*"]` a server also reaches services on this computer, and socket files such as Docker's.
-- On Windows, and on Linux without Bubblewrap, there is no sandbox: servers run as you, as before. On Windows nothing limits their
+- On Windows, and on Linux without Bubblewrap, there is no sandbox: servers run as you. On Windows nothing limits their
   memory either.
 
 ## Signing in
@@ -207,7 +207,7 @@ skills = true
 ## Pages for results
 
 Some servers bring a page for the result of a tool, such as a chart or a form ([MCP Apps][apps]). The web and desktop apps show it at the call,
-with the server's name. The agent and the terminal get the text of the result, as before.
+with the server's name. The agent and the terminal get the text of the result.
 
 - The page is in a frame with an origin of its own. It has **no network**, no storage and none of your sign-in. Hosts and permissions that a server
   asks for its page are not given, so a page that loads its scripts from elsewhere stays empty. Most have everything in one file. A browser that is too old to

@@ -73,7 +73,7 @@ Not tested: Podman, rootless Docker, and hosts with SELinux.
 ## State in a database
 
 The `data` volume is enough for one server. To keep sessions in Postgres, and artifacts in an S3-compatible service, see
-[storage.md](storage.md). In the container:
+[Store data in Postgres or S3](storage.md). In the container:
 
 ```sh
 dc exec stewpot sh -c 'umask 077; cat > /data/auth/postgres-password'    # paste the password, then Ctrl-D

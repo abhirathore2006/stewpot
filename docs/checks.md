@@ -52,7 +52,7 @@ Checks are commands of yours, such as tests or a linter, that Stewpot runs befor
 | `files` | Files that it is about, with `*` and `?`. A pattern without `/` is compared with the name, one with `/` with the path in the project | All |
 | `timeout` | Seconds, up to 3600 | 300 |
 | `when` | `"done"`: before the agent is done. `"edit"`: also after each step that changed such files | `"done"` |
-| `parallel` | It may run beside others. Up to 4 run at the same time | `true` |
+| `parallel` | It may run at the same time as others that say so, up to 4 | `false` |
 | `before` | Also run it before the first change of a session, to know what failed already | `false` |
 | `enabled` | `false` turns it off | `true` |
 

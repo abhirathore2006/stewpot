@@ -2,7 +2,7 @@
 
 This page says how plugins extend every part of Stewpot, what holds them, and in which order that is built.
 **All of [the work](#order-of-the-work) that this page plans is built, the tools to write a plugin too.** What works today is in [Install and manage plugins](plugins.md) and [Write a plugin](write-plugins.md) and, for themes in your own folder,
-in [themes.md](themes.md), and
+in [Choose and make themes](themes.md), and
 [capabilities.md](capabilities.md#hooks-plugins-and-skills) says for each requirement (PLG-6 to PLG-20) whether it is there.
 
 ## The idea

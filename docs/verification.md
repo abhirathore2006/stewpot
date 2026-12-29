@@ -188,7 +188,7 @@ The parser for commands was compared with the program: 210 commands, their optio
 | Statement | How | Result |
 | --- | --- | --- |
 | Suggestions, `checks`, `checks run` with one that fails, a session with one that fails, `--skip-check` | Ran | As written |
-| Defaults, limits | Read the constants in `checks.rs` | As written |
+| Defaults, limits | Read the constants and types in `checks.rs` | As written. The earlier text read as if `parallel` were on by default; it is off |
 | `before`, untrusted content, where checks run, what the administrator locks | **Read only** | |
 
 ## backup.md
@@ -206,4 +206,20 @@ The parser for commands was compared with the program: 210 commands, their optio
 | Lists, `network show`, `network check` for five hosts, a wrong entry | Ran | As written |
 | A command cannot reach a host that `only` leaves out, although `sandbox.network` is `["*"]` | Ran a request to a real host | Refused, with the event |
 | All other rows of "What asks the lists" | **Read only**, taken over from the earlier text | |
+
+## Pages that did not have this check
+
+Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
+documentation. Most are not yet in the form of the others either: purpose, steps with results, limits, and what to do when something goes wrong.
+
+| Group | Pages |
+| --- | --- |
+| Use Stewpot | desktop, remote, attachments, dictation, themes |
+| Check and undo changes | review, copies, attempts, language-servers |
+| Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
+| Extend and connect | mcp, external-agents, mcp-server, hooks, plugins, write-plugins |
+| SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
+| Security | untrusted-content, guardrails, masking, credentials, sandbox, threat-model, known-limits |
+| Administer | deploy, storage, approved, telemetry |
+| Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
