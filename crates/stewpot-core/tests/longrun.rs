@@ -1789,6 +1789,7 @@ fn two_below() -> Arc<Model> {
 
 /// The work of one whose turn is over goes on as long as that of its own ones, also after a crash (CLD-9).
 #[tokio::test]
+#[cfg(unix)] // Windows lets nobody else read the log of an open session
 async fn one_that_waits_for_those_below_goes_on_after_a_crash() {
     let (dir, after) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut h = harness_at(dir.path(), two_below(), false);

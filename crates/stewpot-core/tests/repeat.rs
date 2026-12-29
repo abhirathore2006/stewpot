@@ -123,6 +123,28 @@ async fn nothing_of_the_call_is_stored_in_the_clear() {
     assert!(!text.contains("private") && !text.contains("my-key"), "{text}");
 }
 
+/// The answer may have a comment or names of files in it, so it is with the session and goes with it.
+#[tokio::test]
+async fn the_answer_is_deleted_with_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, c) = (engine(dir.path()), client("me"));
+    let s = session(&e, &c, dir.path()).await;
+    let fork = json!({"session_id": s, "idempotency_key": "k"});
+    let first = e.handle(&c, "session/fork", fork.clone()).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    assert!(!std::fs::read_to_string(&records(dir.path())[0]).unwrap().contains(&first));
+    let kept = dir.path().join("data/sessions").join(s.as_str().unwrap()).join("calls");
+    let names = || std::fs::read_dir(&kept).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert!(std::fs::read_to_string(kept.join(&names()[0])).unwrap().contains(&first));
+    std::fs::write(kept.join("2026-01-01_a.json"), "{}").unwrap();
+    e.handle(&c, "session/fork", json!({"session_id": s, "idempotency_key": "l"})).await.unwrap();
+    assert!(names().len() == 2 && !names().contains(&"2026-01-01_a.json".to_string()), "old ones go: {:?}", names());
+    e.handle(&c, "session/close", json!({"session_id": s})).await.unwrap();
+    let gone = e.handle(&c, "session/delete", json!({"session_id": s, "idempotency_key": "d"})).await.unwrap();
+    assert_eq!(e.handle(&c, "session/delete", json!({"session_id": s, "idempotency_key": "d"})).await.unwrap(), gone);
+    assert!(!kept.exists());
+    assert_eq!(e.handle(&c, "session/fork", fork).await.unwrap_err().kind(), ErrorCode::Conflict);
+}
+
 #[tokio::test]
 async fn a_call_cut_short_by_a_crash_is_not_guessed_at() {
     let dir = tempfile::tempdir().unwrap();
@@ -131,7 +153,7 @@ async fn a_call_cut_short_by_a_crash_is_not_guessed_at() {
     let fork = json!({"session_id": s, "idempotency_key": "k"});
     e.handle(&c, "session/fork", fork.clone()).await.unwrap();
     // What a crash in the middle leaves.
-    change(&records(dir.path())[0], |v| v["result"] = Value::Null);
+    change(&records(dir.path())[0], |v| v["with"] = Value::Null);
     let r = e.handle(&c, "session/fork", fork).await.unwrap_err();
     assert_eq!(r.kind(), ErrorCode::Conflict);
     assert!(r.message.contains("may or may not"), "{}", r.message);

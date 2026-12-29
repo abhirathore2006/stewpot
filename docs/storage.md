@@ -83,7 +83,8 @@ database, in an old version of an object, or in a part of the disk that was not 
 
 The keys are small files in `~/.stewpot/session-keys`, and never go to the database or the bucket.
 
-- **Without its key a session is lost.** If you copy `~/.stewpot` by hand, take the keys along. `stewpot backup` does not need
+- **Without its key a session is lost.** If you copy `~/.stewpot` by hand, take the keys along, and if you change `keys`, move the
+  files there first. A session without its key is not in the list; `stewpot storage check` names it, and a backup leaves it out. `stewpot backup` does not need
   them: it writes the sessions as they are, readable, and restoring encrypts them again if the setting is on.
 - **A copy of the keys undoes the deletion.** If a backup program saves the folder with the keys, a deleted session can be read with
   that backup. Name another folder with `keys`, one that is not backed up, or take the folder out of the backup. Exports and
@@ -94,7 +95,7 @@ The keys are small files in `~/.stewpot/session-keys`, and never go to the datab
   artifacts, tasks, messages between agents, notifications, and the copies of project files that Stewpot compares with to see what a
   command changed.
 - Sessions from before stay as they are, and can be used side by side. `stewpot storage move` to another place encrypts them on the
-  way. If you turn the setting off, encrypted sessions go on being encrypted.
+  way, with new keys; the old copy keeps its own, also when you delete a session in the new place, until you remove both. If you turn the setting off, encrypted sessions go on being encrypted.
 
 ## Commands
 

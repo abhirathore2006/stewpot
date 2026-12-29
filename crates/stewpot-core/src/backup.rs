@@ -212,6 +212,7 @@ pub fn backup(cfg: &EngineConfig, owner: &str, secrets: bool, out: impl Write) -
             let read = || {
                 let mut all = BTreeMap::new();
                 records(&*store, &key, &mut all)?;
+                all.retain(|k: &String, _| !k.contains(crate::repeat::IN_SESSION));
                 Ok(all)
             };
             if *tree != "sessions" {
@@ -222,7 +223,14 @@ pub fn backup(cfg: &EngineConfig, owner: &str, secrets: bool, out: impl Write) -
             }
             let session = SessionId(id.clone());
             // The records are the same before and after the log was read, so they belong to it.
-            let mut before = read()?;
+            let mut before = match read() {
+                // One without its key does not keep the others out.
+                Err(e) if store.get(&format!("{key}/meta.json")).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData) => {
+                    skipped.push(format!("session {id} ({e})"));
+                    continue;
+                }
+                r => r?,
+            };
             let mut log = store.read_log(&session);
             for _ in 0..20 {
                 let after = read()?;
@@ -424,7 +432,7 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
     let manifest = unpack(input, &stage.0)?;
 
     // The service will look where the restored config says.
-    let restored = crate::config::StorageToml::load(&stage.0.join("files"), &Default::default()).map_err(BackupError)?;
+    let restored = crate::config::StorageToml::load(&stage.0.join("files"), &cfg.admin.read().map_err(BackupError)?).map_err(BackupError)?;
     restored.apply(&mut cfg).map_err(BackupError)?;
     let store = cfg.open_store();
     usable(&*store)?;
@@ -472,6 +480,8 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
         moved = Some(aside);
     }
 
+    // Opened again: this one knows sessions that were moved aside.
+    let store = cfg.open_store();
     let mut names = vec![];
     files_in(&stage.0, "", &mut names)?;
     // Sessions and artifacts before what refers to them.
@@ -654,6 +664,44 @@ mod tests {
         q.restore(&full).unwrap();
         assert_eq!((q.text("chatgpt.json"), q.text("auth/tokens.json")), ("SECRET".into(), "SECRET".into()));
         assert!(!q.dir().join("something-new.json").exists());
+    }
+
+    /// CLD-27: what is encrypted is readable in the backup, and encrypted again where the restored settings say so.
+    #[test]
+    fn encrypted_sessions_are_backed_up_and_restored() {
+        let (p, plain) = filled();
+        write_new(&p.dir().join("config.toml.new"), b"[storage]\nencrypt = true\n", false).unwrap();
+        std::fs::rename(p.dir().join("config.toml.new"), p.dir().join("config.toml")).unwrap();
+        let on = |p: &Place| EngineConfig { encrypt_sessions: true, ..p.cfg() };
+        let store = on(&p).open_store();
+        let ids = [(), ()].map(|()| crate::ids::new_session_id());
+        for id in &ids {
+            store.put(&format!("sessions/{}/meta.json", id.0), b"{\"name\": \"plum\"}").unwrap();
+            store.put(&format!("sessions/{}/calls/2026-01-01_a.json", id.0), b"an answer").unwrap();
+            let kind = EventKind::TurnStarted { text: "a plum".into(), output_schema: None, idempotency_key: None, attachments: vec![] };
+            EventLog::open(store.clone(), id.clone()).unwrap().append(kind, EventMeta::default()).unwrap();
+        }
+        // One lost its key.
+        let keys = || std::fs::read_dir(p.dir().join("session-keys")).unwrap().map(|e| e.unwrap().path());
+        std::fs::remove_file(keys().find(|k| k.to_str().unwrap().contains(&ids[1].0)).unwrap()).unwrap();
+        let (bytes, r) = p.backup(false);
+        let said = String::from_utf8_lossy(&bytes);
+        assert!(said.contains("a plum") && !said.contains("an answer"));
+        assert!(r.skipped.len() == 1 && r.skipped[0].contains(&ids[1].0) && r.skipped[0].contains("its key is not in"), "{:?}", r.skipped);
+        let c = crate::store::moving::check(&*on(&p).open_store(), false).unwrap();
+        assert!(c.sessions == 3 && !c.problems.is_empty() && c.problems.iter().all(|w| w.contains(&ids[1].0)), "{:?}", c.problems);
+
+        // Into a place that had one of them plain, and keys elsewhere.
+        let q = Place::new();
+        let store = q.cfg().open_store();
+        store.put(&format!("sessions/{}/meta.json", ids[0].0), b"{}").unwrap();
+        EventLog::open(store, ids[0].clone()).unwrap();
+        restore(&EngineConfig { keys_dir: Some(q.0.path().join("elsewhere")), ..q.cfg() }, &bytes[..], true).unwrap();
+        for id in [&ids[0].0, &plain] {
+            assert!(q.text(&format!("sessions/{id}/events.jsonl")).starts_with("stewpot-sealed-1:"), "{id}");
+            assert_eq!(q.cfg().open_store().read_log(&SessionId(id.clone())).unwrap(), p.cfg().open_store().read_log(&SessionId(id.clone())).unwrap());
+        }
+        assert!(!q.0.path().join("elsewhere").exists());
     }
 
     #[test]

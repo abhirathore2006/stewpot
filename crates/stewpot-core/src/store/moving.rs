@@ -84,7 +84,13 @@ pub fn check(store: &dyn Store, clean: bool) -> io::Result<Checked> {
     let mut c = Checked::default();
     for id in store.list("sessions")? {
         c.sessions += 1;
-        let lines = store.read_log(&SessionId(id.clone()))?;
+        let lines = match store.read_log(&SessionId(id.clone())) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                c.problems.push(e.to_string());
+                continue;
+            }
+            r => r?,
+        };
         c.events += lines.len();
         if let Err(why) = chain(&id, &lines) {
             c.problems.push(why);

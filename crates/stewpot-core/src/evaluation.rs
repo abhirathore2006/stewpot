@@ -247,6 +247,7 @@ impl Run {
             return Err(format!("agents would work in {}, which is inside {}, where the tasks are; choose another --scratch-dir", work.display(), c.display()));
         }
         closed.push(cfg.data_dir.clone());
+        closed.push(cfg.session_keys_dir());
         // What earlier runs left.
         let others = std::fs::read_dir(work.parent().unwrap_or(&place)).map_err(|e| e.to_string())?;
         closed.extend(others.flatten().map(|e| e.path()).filter(|p| *p != work));
@@ -310,6 +311,8 @@ impl Run {
         }
         let mut cfg = self.cfg.clone();
         cfg.scratch_dir = place.join("scratch");
+        // The log is opened from there, and deleted with the folder.
+        cfg.keys_dir = None;
         cfg.copies_dir = place.join("copies");
         cfg.store = Some(Arc::new(crate::store::FileStore::new(self.own.join(&a.log))));
         let siblings = (0..self.plan.count() as usize).filter(|i| *i != n).map(|i| self.work.join(format!("a{i}")));

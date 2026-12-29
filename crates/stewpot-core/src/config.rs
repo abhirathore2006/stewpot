@@ -279,9 +279,7 @@ impl StorageToml {
         }
         // In memory nothing is left to be read.
         cfg.encrypt_sessions = self.encrypt.unwrap_or_default() && !temporary;
-        if let Some(v) = &self.keys {
-            cfg.keys_dir = Some(folder("keys", v)?);
-        }
+        cfg.keys_dir = self.keys.as_ref().map(|v| folder("keys", v)).transpose()?;
         if let Some(d) = self.scratch_retention_days {
             cfg.scratch_retention = std::time::Duration::from_secs(u64::from(d) * 24 * 3600);
         }

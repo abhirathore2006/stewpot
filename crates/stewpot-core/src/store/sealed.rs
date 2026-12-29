@@ -6,6 +6,9 @@
 //!
 //! A session is encrypted from its first entry or never. So sessions from before go on as they are, and those that are
 //! encrypted are read also when the setting is off again.
+//!
+//! What is encrypted names its key. Two stores with the same session, as while sessions are moved, have a key each, so
+//! that one can be deleted without the other.
 
 use std::collections::HashMap;
 use std::io;
@@ -29,7 +32,28 @@ const UNREADABLE: &str = "(this entry cannot be decrypted)";
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD_NO_PAD;
 
-type Key = Arc<LessSafeKey>;
+/// A key and its name.
+#[derive(Clone)]
+struct Key {
+    name: String,
+    key: Arc<LessSafeKey>,
+}
+
+/// How long the name of a key is.
+const NAME: usize = 32;
+
+/// The name of the key at the start of something encrypted, and the rest. It comes from the store and goes into the name of a file.
+fn named(sealed: &[u8]) -> Option<(&str, &[u8])> {
+    let (name, rest) = sealed.split_at_checked(NAME)?;
+    let name = std::str::from_utf8(name).ok().filter(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some((name, rest))
+}
+
+/// The name of the key of a line of a log, and the line.
+fn sealed_line(l: &str) -> Option<(&str, &str)> {
+    let (name, rest) = named(l.strip_prefix(LINE)?.as_bytes())?;
+    Some((name, std::str::from_utf8(rest).ok()?))
+}
 
 fn bad(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())
@@ -57,74 +81,99 @@ fn session_of(key: &str) -> Option<&str> {
     key.strip_prefix("sessions/")?.split_once('/').map(|(id, _)| id)
 }
 
-/// Where the keys of sessions are.
+/// Where the keys of sessions are, as files `<session>.<name>.key`.
 struct Keys {
     dir: PathBuf,
-    /// Those that were used. `None` for a session that is not encrypted.
-    known: Mutex<HashMap<String, Option<Key>>>,
+    /// What sessions of this store are written with. `None` for a session that is not encrypted.
+    used: Mutex<HashMap<String, Option<Key>>>,
 }
 
 impl Keys {
-    fn file(&self, id: &str) -> io::Result<PathBuf> {
+    fn file(&self, id: &str, name: &str, end: &str) -> io::Result<PathBuf> {
         check_key(id)?;
         if id.contains('/') {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad session id {id:?}")));
         }
-        Ok(self.dir.join(format!("{id}.key")))
+        Ok(self.dir.join(format!("{id}.{name}.{end}")))
     }
 
-    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<Key>>> {
-        self.known.lock().unwrap_or_else(|p| p.into_inner())
+    fn used(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<Key>>> {
+        self.used.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The key of a session that is encrypted.
-    fn get(&self, id: &str) -> io::Result<Option<Key>> {
-        if let Some(k) = self.known().get(id) {
-            return Ok(k.clone());
-        }
-        let file = self.file(id)?;
-        let bytes = match std::fs::read(&file) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io::Error::new(e.kind(), format!("the key {} cannot be read: {e}", file.display()))),
+    /// Sessions and names of the files that end so.
+    fn all(&self, end: &str) -> io::Result<Vec<(String, String)>> {
+        let files = match std::fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            r => r?.collect::<io::Result<Vec<_>>>()?,
         };
+        let parts = |f: &std::fs::DirEntry| {
+            let f = f.file_name().into_string().ok()?;
+            let (id, name) = f.strip_suffix(end)?.strip_suffix('.')?.rsplit_once('.')?;
+            Some((id.to_string(), name.to_string()))
+        };
+        Ok(files.iter().filter_map(parts).collect())
+    }
+
+    /// Whether there is a key for this session, of this store or another.
+    fn any(&self, id: &str) -> io::Result<bool> {
+        Ok(self.all("key")?.iter().any(|k| k.0 == id))
+    }
+
+    fn get(&self, id: &str, name: &str) -> io::Result<Key> {
+        if let Some(Some(k)) = self.used().get(id) {
+            if k.name == name {
+                return Ok(k.clone());
+            }
+        }
+        let file = self.file(id, name, "key")?;
+        let bytes = std::fs::read(&file).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => bad(format!("session {id} is encrypted, and its key is not in {}", self.dir.display())),
+            k => io::Error::new(k, format!("the key {} cannot be read: {e}", file.display())),
+        })?;
         let key = UnboundKey::new(&AES_256_GCM, &bytes).map_err(|_| bad(format!("{} is no key", file.display())))?;
-        let key = Arc::new(LessSafeKey::new(key));
-        self.known().insert(id.into(), Some(key.clone()));
-        Ok(Some(key))
+        Ok(Key { name: name.into(), key: Arc::new(LessSafeKey::new(key)) })
     }
 
     /// A key for a new session. It is on the disk before anything is encrypted with it.
     fn make(&self, id: &str) -> io::Result<Key> {
-        let file = self.file(id)?;
         private_dir(&self.dir)?;
         let mut bytes = [0u8; 32];
         SystemRandom::new().fill(&mut bytes).map_err(|_| io::Error::other("the system gives no random numbers"))?;
-        let draft = self.dir.join(format!("{id}.{}.new", uuid::Uuid::now_v7().simple()));
-        write_new(&draft, &bytes)?;
-        // Fails if another process was first. Then its key counts.
-        let linked = std::fs::hard_link(&draft, &file);
-        let _ = std::fs::remove_file(&draft);
-        match linked {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-            _ => sync_dir(&self.dir)?,
-        }
-        self.known().remove(id);
-        self.get(id)?.ok_or_else(|| io::Error::other("the new key is gone"))
+        let name = uuid::Uuid::now_v7().simple().to_string();
+        write_new(&self.file(id, &name, "key")?, &bytes)?;
+        sync_dir(&self.dir)?;
+        self.get(id, &name)
     }
 
-    fn destroy(&self, id: &str) -> io::Result<()> {
-        let file = self.file(id)?;
-        self.known().remove(id);
+    /// Note that the session goes, so that its key goes too if Stewpot stops in between.
+    fn going(&self, id: &str, name: &str) -> io::Result<()> {
+        match write_new(&self.file(id, name, "deleting")?, b"") {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+            _ => sync_dir(&self.dir),
+        }
+    }
+
+    fn stays(&self, id: &str, name: &str) -> io::Result<()> {
+        remove(&self.file(id, name, "deleting")?)
+    }
+
+    fn destroy(&self, id: &str, name: &str) -> io::Result<()> {
+        let file = self.file(id, name, "key")?;
         // Not every disk writes to the same place, so this is only worth a try.
         if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&file) {
             let _ = io::Write::write_all(&mut f, &[0; 32]).and_then(|()| f.sync_all());
         }
-        match std::fs::remove_file(&file) {
-            Ok(()) => sync_dir(&self.dir),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(io::Error::new(e.kind(), format!("the session is deleted, but not its key {}: {e}", file.display()))),
-        }
+        remove(&file).map_err(|e| io::Error::new(e.kind(), format!("the session is deleted, but not its key {}: {e}", file.display())))?;
+        self.stays(id, name)?;
+        sync_dir(&self.dir)
+    }
+}
+
+fn remove(p: &Path) -> io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -150,43 +199,60 @@ pub struct SealedStore {
     keys: Keys,
     /// New sessions are encrypted.
     on: bool,
+    making: Mutex<()>,
+    /// Looked for deletions that were cut short.
+    looked: std::sync::Once,
 }
 
 impl SealedStore {
     /// Encrypt new sessions in `store` if `on`, and read all that are. The keys go to the folder `keys`.
     pub fn new(store: Arc<dyn Store>, keys: &Path, on: bool) -> Self {
-        SealedStore { store, keys: Keys { dir: keys.into(), known: Default::default() }, on }
+        SealedStore { store, keys: Keys { dir: keys.into(), used: Default::default() }, on, making: Mutex::default(), looked: std::sync::Once::new() }
+    }
+
+    /// What the store has of a session: nothing, something plain (`Some(None)`), or something encrypted with the key of this name.
+    fn there(&self, id: &str) -> io::Result<Option<Option<String>>> {
+        if let Some(first) = self.store.read_log(&SessionId(id.into()))?.first() {
+            return Ok(Some(sealed_line(first).map(|(name, _)| name.into())));
+        }
+        let at = format!("sessions/{id}");
+        for n in self.store.list(&at)?.iter().filter(|n| !n.ends_with(".lock") && *n != "events.jsonl") {
+            // A folder has no content of its own, and comes with files beside it.
+            if let Some(b) = self.store.get(&format!("{at}/{n}"))? {
+                return Ok(Some(b.strip_prefix(RECORD).and_then(named).map(|(name, _)| name.into())));
+            }
+        }
+        Ok(None)
     }
 
     /// The key to write something of a session with, or none if it is not encrypted.
     fn to_write(&self, id: &str) -> io::Result<Option<Key>> {
-        if let Some(k) = self.keys.get(id)? {
-            return Ok(Some(k));
+        // Held until it is known, so that one session does not get two keys.
+        let _one = self.making.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(k) = self.keys.used().get(id) {
+            return Ok(k.clone());
         }
-        if !self.on || self.keys.known().contains_key(id) {
+        if !self.on && !self.keys.any(id)? {
             return Ok(None);
         }
-        let lines = self.store.read_log(&SessionId(id.into()))?;
-        if lines.first().is_some_and(|l| l.starts_with(LINE)) {
-            return Err(self.no_key(id));
-        }
-        if lines.is_empty() && self.store.list(&format!("sessions/{id}"))?.iter().all(|n| n.ends_with(".lock") || n == "events.jsonl") {
-            return self.keys.make(id).map(Some);
-        }
-        self.keys.known().insert(id.into(), None);
-        Ok(None)
-    }
-
-    fn no_key(&self, id: &str) -> io::Error {
-        bad(format!("session {id} is encrypted, and its key is not in {}", self.keys.dir.display()))
+        let key = match self.there(id)? {
+            Some(None) => None,
+            Some(Some(name)) => Some(self.keys.get(id, &name)?),
+            None if self.on => Some(self.keys.make(id)?),
+            // Another store has the session.
+            None => return Ok(None),
+        };
+        self.keys.used().insert(id.into(), key.clone());
+        Ok(key)
     }
 
     fn lines(&self, id: &SessionId, lines: Vec<String>) -> io::Result<Vec<String>> {
-        let Some(key) = self.keys.get(&id.0)? else {
-            return if lines.iter().any(|l| l.starts_with(LINE)) { Err(self.no_key(&id.0)) } else { Ok(lines) };
-        };
+        // It is encrypted from the first line or not at all.
+        let Some((name, _)) = lines.first().and_then(|l| sealed_line(l)) else { return Ok(lines) };
+        let key = self.keys.get(&id.0, name)?;
         let one = |(l, seq): (&String, u64)| {
-            let text = unseal(&key, &entry(id, seq), &B64.decode(l.strip_prefix(LINE)?).ok()?)?;
+            let (_, text) = sealed_line(l)?;
+            let text = unseal(&key.key, &entry(id, seq), &B64.decode(text).ok()?)?;
             String::from_utf8(text).ok()
         };
         Ok(lines.iter().zip(1..).map(|l| one(l).unwrap_or_else(|| UNREADABLE.into())).collect())
@@ -194,12 +260,24 @@ impl SealedStore {
 
     fn record(&self, at: &str, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
         let Some(id) = session_of(at) else { return Ok(bytes) };
-        match (self.keys.get(id)?, bytes.strip_prefix(RECORD)) {
-            (Some(key), Some(sealed)) => unseal(&key, at, sealed).ok_or_else(|| bad(format!("{at} cannot be decrypted"))),
-            (Some(_), None) => Err(bad(format!("{at} is not encrypted, though its session is"))),
-            (None, Some(_)) => Err(self.no_key(id)),
-            (None, None) => Ok(bytes),
+        let Some(sealed) = bytes.strip_prefix(RECORD) else {
+            return if matches!(self.keys.used().get(id), Some(Some(_))) { Err(bad(format!("{at} is not encrypted, though its session is"))) } else { Ok(bytes) };
+        };
+        let damaged = || bad(format!("{at} cannot be decrypted"));
+        let (name, sealed) = named(sealed).ok_or_else(damaged)?;
+        unseal(&self.keys.get(id, name)?.key, at, sealed).ok_or_else(damaged)
+    }
+
+    /// Finish deletions that Stewpot was stopped in: the key goes if the session did.
+    fn finish(&self) -> io::Result<()> {
+        for (id, name) in self.keys.all("deleting")? {
+            if self.there(&id)?.flatten().as_ref() == Some(&name) {
+                self.keys.stays(&id, &name)?;
+            } else {
+                self.keys.destroy(&id, &name)?;
+            }
         }
+        Ok(())
     }
 }
 
@@ -216,7 +294,7 @@ struct SealedLog {
 
 impl SealedLog {
     fn line(&self, seq: u64, line: &str) -> io::Result<String> {
-        Ok(format!("{LINE}{}", B64.encode(seal(&self.key, &entry(&self.id, seq), line.as_bytes())?)))
+        Ok(format!("{LINE}{}{}", self.key.name, B64.encode(seal(&self.key.key, &entry(&self.id, seq), line.as_bytes())?)))
     }
 }
 
@@ -266,6 +344,11 @@ impl Store for SealedStore {
     }
 
     fn open_log(&self, id: &SessionId) -> io::Result<Option<OpenedLog>> {
+        self.looked.call_once(|| {
+            if let Err(e) = self.finish() {
+                tracing::warn!("could not look for keys of deleted sessions: {e}");
+            }
+        });
         let Some((log, lines)) = self.store.open_log(id)? else { return Ok(None) };
         let lines = self.lines(id, lines)?;
         Ok(Some(match self.to_write(&id.0)? {
@@ -283,11 +366,16 @@ impl Store for SealedStore {
     }
 
     fn delete_session(&self, id: &SessionId) -> io::Result<bool> {
-        if !self.store.delete_session(id)? {
-            return Ok(false);
+        self.finish()?;
+        let name = if self.keys.any(&id.0)? { self.there(&id.0)?.flatten() } else { None };
+        name.iter().try_for_each(|n| self.keys.going(&id.0, n))?;
+        // After an error nobody knows. `finish` looks later.
+        let gone = self.store.delete_session(id)?;
+        self.keys.used().remove(&id.0);
+        if let Some(n) = name {
+            if gone { self.keys.destroy(&id.0, &n)? } else { self.keys.stays(&id.0, &n)? }
         }
-        self.keys.destroy(&id.0)?;
-        Ok(true)
+        Ok(gone)
     }
 
     fn get(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
@@ -297,7 +385,7 @@ impl Store for SealedStore {
     fn put(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
         check_key(key)?;
         match session_of(key).map(|id| self.to_write(id)).transpose()?.flatten() {
-            Some(k) => self.store.put(key, &[RECORD, &seal(&k, key, bytes)?].concat()),
+            Some(k) => self.store.put(key, &[RECORD, k.name.as_bytes(), &seal(&k.key, key, bytes)?].concat()),
             None => self.store.put(key, bytes),
         }
     }
@@ -324,6 +412,7 @@ impl Store for SealedStore {
     }
 
     fn inspect(&self, clean: bool) -> io::Result<Vec<String>> {
+        self.finish()?;
         self.store.inspect(clean)
     }
 
@@ -355,6 +444,7 @@ mod tests {
         let open = |on: bool| SealedStore::new(inner.clone(), &keys, on);
         let (id, old, s) = (crate::ids::new_session_id(), crate::ids::new_session_id(), open(true));
         let meta = |id: &SessionId| format!("sessions/{}/meta.json", id.0);
+        let key = |id: &SessionId| std::fs::read_dir(&keys).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(&id.0)).unwrap();
         // From before the setting: it stays as it was.
         inner.put(&meta(&old), b"plum").unwrap();
         s.put(&meta(&old), b"more plums").unwrap();
@@ -386,7 +476,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!((mode(&keys), mode(&keys.join(format!("{}.key", id.0)))), (0o700, 0o600));
+            assert_eq!((mode(&keys), mode(&key(&id))), (0o700, 0o600));
         }
 
         // Nothing can stand in for something else, and nothing plain is taken for the real thing.
@@ -395,14 +485,14 @@ mod tests {
         inner.put(&format!("sessions/{}/other.json", id.0), b"plain").unwrap();
         assert!(s.get(&format!("sessions/{}/other.json", id.0)).is_err());
         let (moved, lines) = (crate::ids::new_session_id(), inner.read_log(&id).unwrap());
-        std::fs::copy(keys.join(format!("{}.key", id.0)), keys.join(format!("{}.key", moved.0))).unwrap();
+        std::fs::copy(key(&id), keys.join(key(&id).file_name().unwrap().to_str().unwrap().replace(&id.0, &moved.0))).unwrap();
         inner.open_log(&moved).unwrap().unwrap().0.append_all(1, &[lines[0].clone(), "plain".into()]).unwrap();
         assert_eq!(s.read_log(&moved).unwrap(), [UNREADABLE, UNREADABLE]);
 
         // Deleted: the key goes, and what somebody kept of it cannot be read. The others can.
-        let kept = inner.read_log(&id).unwrap();
+        let (kept, was) = (inner.read_log(&id).unwrap(), key(&id));
         assert!(s.delete_session(&id).unwrap());
-        assert!(!keys.join(format!("{}.key", id.0)).exists());
+        assert!(!was.exists() && !was.with_extension("deleting").exists());
         inner.open_log(&id).unwrap().unwrap().0.append_all(1, &kept).unwrap();
         inner.put(&meta(&id), &left.1).unwrap();
         for s in [&s, &off, &open(true)] {
@@ -414,5 +504,44 @@ mod tests {
             assert!(s.get(&meta(&id)).is_err() && s.put(&meta(&id), b"x").is_err() && s.open_log(&id).is_err());
             assert_eq!(s.get_below("sessions", "meta.json").unwrap().len(), 1);
         }
+    }
+
+    /// Two stores that share the folder of the keys, as when sessions are moved, do not get in each other's way.
+    #[test]
+    fn each_store_has_its_own_keys() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b, keys) = (Arc::new(MemStore::new()), Arc::new(MemStore::new()), t.path().join("keys"));
+        let open = |s: &Arc<MemStore>| SealedStore::new(s.clone(), &keys, true);
+        let write = |s: &SealedStore, id: &SessionId, text: &str| {
+            s.open_log(id).unwrap().unwrap().0.append(1, text).unwrap();
+            s.put(&format!("sessions/{}/meta.json", id.0), text.as_bytes()).unwrap();
+        };
+        let (plain, id) = (crate::ids::new_session_id(), crate::ids::new_session_id());
+        a.open_log(&plain).unwrap().unwrap().0.append(1, "plain").unwrap();
+        a.put(&format!("sessions/{}/meta.json", plain.0), b"plain").unwrap();
+        write(&open(&a), &id, "one");
+        for (s, text) in [(&plain, "plain"), (&id, "one")] {
+            write(&open(&b), s, text);
+        }
+        let reads = |s: &Arc<MemStore>, id: &SessionId| (open(s).read_log(id).unwrap(), String::from_utf8(open(s).get(&format!("sessions/{}/meta.json", id.0)).unwrap().unwrap()).unwrap());
+        let is = |t: &str| (vec![t.to_string()], t.to_string());
+        assert_eq!((reads(&a, &plain), reads(&a, &id), reads(&b, &plain), reads(&b, &id)), (is("plain"), is("one"), is("plain"), is("one")));
+        open(&a).open_log(&plain).unwrap().unwrap().0.append(2, "more").unwrap();
+        assert_eq!(a.read_log(&plain).unwrap(), ["plain", "more"], "it stays as it was");
+        open(&b).delete_session(&id).unwrap();
+        assert_eq!(reads(&a, &id), is("one"));
+        let left = || std::fs::read_dir(&keys).unwrap().count();
+        assert_eq!(left(), 2);
+
+        // Stopped between deleting a session and its key, or before the session was deleted.
+        let s = open(&a);
+        let name = s.there(&id.0).unwrap().unwrap().unwrap();
+        s.keys.going(&id.0, &name).unwrap();
+        open(&a).inspect(false).unwrap();
+        assert_eq!((reads(&a, &id), left()), (is("one"), 2));
+        s.keys.going(&id.0, &name).unwrap();
+        a.delete_session(&id).unwrap();
+        open(&a).inspect(false).unwrap();
+        assert_eq!(left(), 1);
     }
 }

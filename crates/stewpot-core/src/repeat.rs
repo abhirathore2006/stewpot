@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use stewpot_protocol::{ErrorCode, RpcError};
+use stewpot_protocol::{ErrorCode, RpcError, SessionId};
 
 use crate::engine::ClientCtx;
 use crate::ids::{now, parse_time, sha256_hex};
@@ -25,6 +25,8 @@ pub(crate) const MAX_KEY: usize = 200;
 const KEEP: time::Duration = time::Duration::hours(24);
 /// Records, one folder for each day (UTC). Not part of a backup: a copy has not seen these calls.
 const CALLS: &str = "calls";
+/// The answer of a call about a session is with the session, so that it is encrypted and deleted as that is.
+pub(crate) const IN_SESSION: &str = "/calls/";
 
 /// What to do with a key that was seen before.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +60,9 @@ struct Call {
     at: String,
     #[serde(default)]
     result: Option<Value>,
+    /// The session that has the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    with: Option<SessionId>,
 }
 
 /// Calls that run now, and the day old records were last removed.
@@ -71,10 +76,31 @@ fn day(t: time::OffsetDateTime) -> String {
     t.date().to_string()
 }
 
+/// The session that a call is about, if the answer can be kept there.
+fn session(rt: &Runtime, method: &str, params: &Value) -> Option<SessionId> {
+    let id = SessionId(params["session_id"].as_str().filter(|_| method != "session/delete")?.into());
+    rt.meta(&id).map(|m| m.session_id)
+}
+
+fn answer(session: &SessionId, day: &str, id: &str) -> String {
+    format!("sessions/{}{IN_SESSION}{day}_{id}.json", session.0)
+}
+
+/// Remove the older ones of a session.
+fn clean_in(rt: &Runtime, session: &SessionId) -> std::io::Result<()> {
+    let (at, keep) = (format!("sessions/{}{}", session.0, IN_SESSION.trim_end_matches('/')), day(time::OffsetDateTime::now_utc() - KEEP));
+    rt.store.list(&at)?.iter().filter(|f| **f < keep).try_for_each(|f| rt.store.delete(&format!("{at}/{f}")).map(drop))
+}
+
 fn known(rt: &Runtime, id: &str) -> Option<Call> {
     let t = time::OffsetDateTime::now_utc();
     let find = |t| store::get_json::<Call>(&*rt.store, &format!("{CALLS}/{}/{id}.json", day(t)));
-    find(t).or_else(|| find(t - KEEP)).filter(|c| parse_time(&c.at).is_some_and(|at| t - at < KEEP))
+    let mut c = find(t).or_else(|| find(t - KEEP)).filter(|c| parse_time(&c.at).is_some_and(|at| t - at < KEEP))?;
+    if let Some(s) = &c.with {
+        // Gone with its session: then nobody knows the answer.
+        c.result = store::get_json(&*rt.store, &answer(s, &c.at[..10], id));
+    }
+    Some(c)
 }
 
 /// Remove the records of all days but today and yesterday. Does nothing when it did so today.
@@ -142,6 +168,7 @@ async fn run(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, key: &str, par
 
 async fn keyed(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, kind: Kind, id: &str, request: String, params: Value) -> Result<Value, RpcError> {
     clean(rt);
+    let of = session(rt, method, &params);
     let call = || crate::dispatch::dispatch(rt, client, method, params);
     let before = known(rt, id);
     if before.as_ref().is_some_and(|b| b.request != request) {
@@ -160,17 +187,29 @@ async fn keyed(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, kind: Kind, 
         }
         _ => {}
     }
-    let mut c = Call { request, at: now(), result: None };
+    let mut c = Call { request, at: now(), result: None, with: None };
     let at = format!("{CALLS}/{}/{id}.json", &c.at[..10]);
     let save = |c: &Call| serde_json::to_vec(c).map_err(std::io::Error::from).and_then(|b| rt.store.put(&at, &b));
     save(&c).map_err(|e| RpcError::internal(format!("could not note the idempotency key, so nothing was done: {e}")))?;
     let result = call().await;
     let noted = match &result {
         Ok(_) if kind == Kind::Own => Ok(()),
-        Ok(v) => {
-            c.result = Some(v.clone());
-            save(&c)
-        }
+        Ok(v) => match of {
+            None => {
+                c.result = Some(v.clone());
+                save(&c)
+            }
+            // Deleted meanwhile: nothing of it comes back.
+            Some(s) if rt.meta(&s).is_none() => Ok(()),
+            Some(s) => {
+                if let Err(e) = clean_in(rt, &s) {
+                    tracing::warn!("could not remove old answers: {e}");
+                }
+                let kept = serde_json::to_vec(v).map_err(std::io::Error::from).and_then(|b| rt.store.put(&answer(&s, &c.at[..10], id), &b));
+                c.with = Some(s);
+                kept.and_then(|()| save(&c))
+            }
+        },
         // Refused, so the key is free again.
         Err(_) => rt.store.delete(&at).map(drop),
     };
