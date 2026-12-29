@@ -23,7 +23,7 @@ code and its tests on 27 December 2026.
 | [Other harnesses' files](#other-harnesses-files) | 8 | 1 | 3 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 24 | 2 | 3 | 1 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 23 | 1 | 3 | 1 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 24 | 1 | 2 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
@@ -51,9 +51,9 @@ code and its tests on 27 December 2026.
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
-| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 6 | 5 |
+| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 1 | 0 | 5 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 527** | **433** | **16** | **56** | **22** |
+| **All 527** | **435** | **16** | **54** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -148,7 +148,7 @@ What each asks for: [requirements.md](requirements.md#session-identity-and-resum
 | SID-7 | Built | `engine::other_owners_cannot_see_sessions` |
 | SID-8 | Built | `acp::sessions_are_listed_resumed_closed_and_deleted`, `a2a::stream_emits_task_then_updates_and_context_continues`. A2A task IDs are forgotten when the service restarts |
 | SID-9 | Built, not tested | Remote agents do not get it: `a2a-client::it_gets_a_task_and_answers`. The MCP client never sends it either, but no test looks for that |
-| SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Rules and flags from files are read again, not restored as they were |
+| SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Rules and flags from files are read again, not restored as they were: a rule that was taken away must not come back. The log says what is different: `engine::a_resumed_session_says_what_changed_in_the_settings` |
 | SID-11 | Built | `engine::dangerous_mode_is_confirmed_again_on_resume` |
 | SID-12 | Built | `engine::sessions_are_listed_by_folder_agent_and_time`, `engine::resume_in_a_new_engine_keeps_context` |
 | SID-13 | Built | `aside::a_side_question_is_answered_and_leaves_no_trace_for_the_agent`, `aside::a_side_question_does_not_wait_for_the_turn`, `aside::a_side_question_counts_for_budgets`, `aside::a_side_question_goes_through_the_same_checks`, `aside::a_side_question_ends_with_the_session`, `cli::a_side_question_from_the_command_line`. One at a time; external agents answer none |
@@ -906,7 +906,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-28 | Missing |  |
 | CLD-6 | Missing | Checkpoints of the project's files only |
 | CLD-23 | Missing |  |
-| CLD-16 | Partial | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. No logs |
+| CLD-16 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. The audit log goes as logs: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content` |
 | CLD-24 | Missing |  |
 | CLD-25 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::missed_runs_fire_once_after_a_restart`. No session has run that long |
 | CLD-26 | Partial | `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it`, `longrun::earlier_sessions_can_be_searched`. No search by meaning; entries do not expire and are not merged |

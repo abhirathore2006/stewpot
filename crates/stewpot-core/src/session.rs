@@ -129,6 +129,9 @@ pub struct SessionMeta {
     /// When it last answered a side question, which is in no turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<String>,
+    /// The rules and flags of the settings when it was last opened, each with a short hash of what it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_seen: Option<BTreeMap<String, String>>,
 }
 
 /// Longest title of a session, in characters.
@@ -1465,8 +1468,42 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             EventMeta::default().with_provenance(Provenance::System),
         );
     }
+    let now = settings_seen(rt, &session.cfg, &session.flags);
+    let was = lock(&session.meta).settings_seen.replace(now.clone());
+    // The settings count as they are now, so that a rule somebody took away stays away (SID-10). That is not done silently.
+    if let Some(what) = was.filter(|_| resumed).and_then(|was| changed_since(&was, &now)) {
+        session.emit(EventKind::ConfigChanged { what, origin: Origin::Config }, EventMeta::default());
+    }
     let _ = session.log.sync();
     session.save_meta();
     crate::extras::on_open(rt, &session);
     Ok(session)
+}
+
+/// The rules and flags that a session has from its settings, by name.
+fn settings_seen(rt: &Runtime, cfg: &LoadedConfig, flags: &[stewpot_protocol::FlagState]) -> BTreeMap<String, String> {
+    let rule = |kind: &str, r: &policy::Rule| {
+        // How a rule is written down here can change with the version.
+        let says = crate::ids::sha256_hex(format!("{:?}", r.matcher).as_bytes());
+        (format!("{kind} rule {} ({:?})", r.id, r.layer), format!("{} {}", env!("CARGO_PKG_VERSION"), &says[..12]))
+    };
+    let deny = rt.cfg.admin_deny.iter().chain(&cfg.deny).map(|r| rule("deny", r));
+    let allow = cfg.allow.iter().map(|r| rule("allow", r));
+    deny.chain(allow).chain(flags.iter().map(|f| (format!("flag {}", f.name), if f.enabled { "on" } else { "off" }.to_string()))).collect()
+}
+
+/// What is different about the settings, for the log.
+fn changed_since(was: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+    const SHOWN: usize = 20;
+    let version = |v: &str| v.split(' ').next().unwrap_or_default().to_string();
+    let gone = was.keys().filter(|k| !now.contains_key(*k)).map(|k| format!("{k} is gone"));
+    let other = now.iter().filter_map(|(k, v)| match was.get(k) {
+        None => Some(format!("{k} is new")),
+        Some(old) if old == v => None,
+        Some(_) if k.starts_with("flag ") => Some(format!("{k} is {v}")),
+        Some(old) => (version(old) == version(v)).then(|| format!("{k} says something else")),
+    });
+    let all: Vec<String> = gone.chain(other).collect();
+    let more = if all.len() > SHOWN { format!(" and {} more", all.len() - SHOWN) } else { String::new() };
+    (!all.is_empty()).then(|| format!("the settings, since this session was last open: {}{more}", all[..all.len().min(SHOWN)].join("; ")))
 }

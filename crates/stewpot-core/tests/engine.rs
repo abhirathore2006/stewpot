@@ -669,6 +669,31 @@ async fn three_rejections_pause() {
     assert_eq!(finished_outputs(&events).len(), 3);
 }
 
+/// The settings count as they are now. What is different is in the log (SID-10).
+#[tokio::test]
+async fn a_resumed_session_says_what_changed_in_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("data/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let rule = |id: &str, tool: &str| format!("[[deny]]\nid = \"{id}\"\nmatch = \"tool\"\ntool = \"{tool}\"\n");
+    std::fs::write(&config, rule("a", "x.one") + &rule("b", "x.two") + &rule("c", "x.three")).unwrap();
+    let h = harness_with(dir, Scripted::new(vec![]), Scope::ALL.to_vec());
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    let mut told = vec![];
+    for change in [None, Some(rule("b", "x.other") + &rule("c", "x.three") + &rule("d", "x.four") + "[flags]\n\"tools.parallel\" = false\n"), None] {
+        h.call("session/close", json!({"session_id": id})).await.unwrap();
+        if let Some(c) = change {
+            std::fs::write(&config, c).unwrap();
+        }
+        h.call("session/resume", json!({"session_id": id})).await.unwrap();
+        let events = h.call("events/read", json!({"session_id": id})).await.unwrap();
+        let all = events["events"].as_array().unwrap().iter().filter_map(|e| e["what"].as_str()).filter(|w| w.starts_with("the settings,"));
+        told.push(all.map(String::from).collect::<Vec<_>>());
+    }
+    assert!(told[0].is_empty() && told[1].len() == 1 && told[2] == told[1], "{told:?}");
+    assert_eq!(told[1][0], "the settings, since this session was last open: deny rule a (User) is gone; deny rule b (User) says something else; deny rule d (User) is new; flag tools.parallel is off");
+}
+
 #[tokio::test]
 async fn resume_in_a_new_engine_keeps_context() {
     let dir = tempfile::tempdir().unwrap();

@@ -752,6 +752,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
         owes: None,
         kept_closed: false,
         asked_at: None,
+        settings_seen: None,
     };
     // Before the lock: a large project takes a while.
     let prepared = crate::copies::prepare(rt, &meta).await.map_err(RpcError::conflict)?;
@@ -987,6 +988,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         owes: None,
         kept_closed: false,
         asked_at: None,
+        settings_seen: None,
     };
     let q = &mut meta.params;
     (q.name, q.agent, q.idempotency_key, q.mode) = (None, None, None, Some(mode));

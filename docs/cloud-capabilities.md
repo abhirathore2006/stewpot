@@ -128,7 +128,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-6 | **Snapshots of a whole workspace** | Missing; checkpoints of the project's files only |
 | CLD-27 | **Retention rules and encrypted deletion** | Partial; sessions are deleted after a number of days if you say so |
 | CLD-23 | **Stronger sandbox (gVisor, Kata or microVM).** Required before mini apps run code for public visitors | Missing |
-| CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked. Missing: logs |
+| CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked, and the audit log as logs with `--audit-log` |
 | CLD-24 | **Agent versions and rollback** | Missing |
 | CLD-25 | **Sessions that last for weeks** | Partial |
 | CLD-26 | **Memory in layers**, that can be reviewed and undone | Mostly built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Missing: search by meaning, entries that expire or are merged |
