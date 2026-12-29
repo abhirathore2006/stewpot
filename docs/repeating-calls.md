@@ -1,12 +1,17 @@
 # Safe retries
 
-A safe retry sends a call again without doing its work twice. When a connection breaks, a client cannot know whether its last call arrived. Sent again blindly, a message could be given
-twice, or a schedule run twice. So calls that change something can carry a key:
+A safe retry sends a call again without doing its work twice.
+
+**Applies to:** programs that speak Stewpot's protocol themselves. The [SDKs](sdks.md#connections) and the command line with `--remote` do all this for you. The web app repeats nothing by itself.
+
+When a connection breaks, a client cannot know whether its last call arrived. So calls that change something can carry a key:
 
 ```json
 {"jsonrpc": "2.0", "id": 7, "method": "turn/steer",
  "params": {"session_id": "…", "text": "use the other branch", "idempotency_key": "0190f3a2-…"}}
 ```
+
+A key is a text of 1 to 200 bytes. Use a new random UUID for each call. `initialize` lists the methods that take one as `keyed_methods`. An older service does not, and ignores keys.
 
 - **Same key, same call:** it happens once. A repeat gets the first answer, waits for it if the call is still running, and
   works after a restart too.
@@ -14,17 +19,10 @@ twice, or a schedule run twice. So calls that change something can carry a key:
 - **Whose key it is.** A key counts for one owner, one method and, with a token limited to some sessions, that limit. For
   `turn/send` it counts in one session.
 - **A refused call** leaves its key free, so it can be sent again with it.
-- **24 hours.** After that a key is unknown, and the call would run again. The record is removed from the disk within 48 hours
-  while Stewpot runs, or at its next start.
+- **After 24 hours** a key is unknown, and the call would run again. The record leaves the disk within 48 hours while Stewpot runs, or
+  at its next start.
 - **If Stewpot is killed in the middle of a call,** see the last column of the table. "Unknown" is a `conflict` that says so:
   look before you send it again with a new key.
-
-A key is a text of 1 to 200 bytes, best a new random UUID. `initialize` lists the methods that take one as `keyed_methods`. An
-older service does not, and ignores keys.
-
-The command line with `--remote`, and the SDKs with `reconnect`, add keys by themselves and send a call
-again after a lost connection. Calls that neither take a key nor are safe to repeat end in an error that says the outcome is
-unknown. The web app does not repeat anything by itself: it says that the connection was lost, so look before you press again.
 
 ## Call by call
 
@@ -54,6 +52,6 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 
 ## What is stored
 
-A file for each call below `calls/` in the state folder, by day: a hash of owner, method and key as its name, a hash of the key
+A file for each call below `calls/` in Stewpot's folder, by day: a hash of owner, method and key as its name, a hash of the key
 and the parameters, the time, and the answer. No message, prompt or key is in it in the clear, but an answer can name a session,
 a folder or the link of a published page. Backups leave these files out, so a restored copy does not know earlier keys.

@@ -2,14 +2,19 @@
 
 The SDKs let a program of yours start, control and watch agents.
 
-There are three: `@stewpot/sdk` for TypeScript and JavaScript, `stewpot` for Python (with `asyncio`), and the `stewpot` crate for
-Rust. They speak the same protocol as the web app, the desktop app and the command line, and have a function for each of its
-methods. [The reference](sdk-reference.md) lists them by group, with an example of each. This page is about what the SDKs do on
-top of that.
+There are three: `@stewpot/sdk` for TypeScript and JavaScript, `stewpot` for Python (with `asyncio`), and the `stewpot` crate for Rust. They speak the same protocol as the web app and the command line, and have a function for each of its methods. The [reference](sdk-reference.md) lists them with an example of each. This page is about what the SDKs do on top of that.
 
-The code below is cut out of programs that the tests run:
-[TypeScript](../sdk/typescript/examples/groups.ts), [Python](../sdk/python/examples/groups.py),
-[Rust](../crates/stewpot/examples/groups.rs).
+**Applies to:** SDK and Stewpot of the same version. Until 1.0 the protocol can change with each version.
+
+There is no release of them yet. They are in the source of Stewpot:
+
+| SDK | Folder | Needs |
+| --- | --- | --- |
+| TypeScript | `sdk/typescript` | Node 18 or newer. Build it with `npm install` and `npm run build` |
+| Python | `sdk/python` | Python 3.9 or newer, and no other package |
+| Rust | `crates/stewpot` | Rust 1.89 or newer |
+
+The code below is cut out of programs that the tests run: [TypeScript](../sdk/typescript/examples/groups.ts), [Python](../sdk/python/examples/groups.py), [Rust](../crates/stewpot/examples/groups.rs).
 
 ## Connections
 
@@ -19,24 +24,24 @@ The code below is cut out of programs that the tests run:
 | A service, here or elsewhere | `Stewpot.connect(url, token)` | `Stewpot.connect(url, token)` | `Client::connect_ws(url, token)` |
 | The engine in this process | — | — | `Client::in_process(engine)` |
 
-A token comes from `stewpot token issue` on the computer with the service. Without TLS the SDKs only connect to this computer.
-For a certificate of your own, give its authority as `ca`.
+A token comes from `stewpot token issue` on the computer with the service. Without TLS the SDKs connect to this computer only. For a certificate of your own, give its authority as `ca`.
 
-A lost connection is made again by itself, for up to ten minutes, also when the service restarts. Events go on after the last one
-seen, `run` waits for the same turn, and questions to your functions are answered over the new connection. A call that takes an
-[idempotency key](repeating-calls.md) gets one, so it happens once. One that is not safe to repeat, such as
-`client.notifications.test`, fails with "may or may not have happened" when its answer was lost. `giveUpMs` (TypeScript) and `give_up` (Python, in seconds) set another time than ten
-minutes; `reconnect: false` and `reconnect=False` turn this off.
+`Stewpot.spawn()` needs the `stewpot` program on the `PATH`. It gets `PATH`, `HOME` and what you name in `env`, so name the variables with keys of model providers there.
 
-The result of `initialize` says which methods this client can call. Those of a [feature](settings.md#turn-features-on-and-off) that is off are not among
-them, and calling one fails with `method_not_found`. The reference says which these are.
+**A lost connection** is made again by itself, for up to ten minutes, also when the service restarts:
+
+- Events go on after the last one seen, and `run` waits for the same turn.
+- A call that takes an [idempotency key](repeating-calls.md) gets one, so it happens once. One that is not safe to repeat, such as `client.notifications.test`, fails with "may or may not have happened".
+- `giveUpMs` (TypeScript) and `give_up` (Python, in seconds; Rust, a `Duration`) set another time. `reconnect: false` and `reconnect=False` turn it off.
+
+Methods of a [feature](settings.md#turn-features-on-and-off) that is off fail with `method_not_found`. The result of `initialize` lists those that this client can call.
 
 ## What a session starts with
 
-Nothing that you do not name: no settings of the user or the project, no MCP servers, hooks, plugins, skills or memory. Name them in
+A session of an SDK has nothing that you do not name: no settings of the user or the project, no MCP servers, hooks, plugins, skills or memory. Name them in
 `config_sources` when you create the session. What the administrator of the computer set holds in any case.
 
-### What it is told of the computer
+### Paths of the computer
 
 A client whose token does not have `manage_config`, or is for single sessions or one agent, is not told where things are on the computer. Paths in
 your home folder and in the folders of Stewpot, and next to the project, are `[a path of this computer]` in errors and in events. Those of the
@@ -48,7 +53,7 @@ for this has no `hash`.
 `session.run` sends a message and waits for the end of the turn. `session.send` only sends it, and `session.events` gives everything
 that happens as a stream. An answer in a form of your own needs `output_schema`.
 
-## A team without a model
+## Teams
 
 `session.tasks.startTeam` (`start_team` in Python and Rust) splits work over subagents, and no model has to decide that: all tasks at once (`fan_out`), one
 after the other (`pipeline`), or one that works and one that checks (`review`). The answer is a background task. When its `task.updated` says that it is
@@ -93,10 +98,10 @@ session.register_tool(price).await?;
 ```
 
 To show people more than a text, give a `ToolOutput`: `ToolOutput.blocks(text, blocks)`, and in Rust `ToolOutput::from(text).blocks(blocks)`. The blocks are
-[those of panels](write-plugins.md#a-program-that-goes-on-running), without buttons and forms, and the model gets only the text. Clients get them as the event
+[those of panels](write-plugins.md#panels), without buttons and forms, and the model gets only the text. Clients get them as the event
 `ui.block`, which always has a text form in `fallback_text`.
 
-## A sandbox of yours
+## Sandbox of yours
 
 A program can confine what agents run, in place of the sandbox of the system: `sandboxProgram` of `Stewpot.spawn` (`sandbox_program` in Python and Rust).
 Stewpot starts it once for each command, and `sandboxRequest()` (`sandbox_request`) tells it what to run and what that may touch.
@@ -234,14 +239,14 @@ because yours ended or another one resumed the session, the calls it wants to se
 
 When a second program adds a hook of the same name, only that one is asked from then on.
 
-What to know:
+More about hooks:
 
 - What is [hidden in the log](masking.md) is hidden from hooks. A call with a hidden part cannot get another input.
 - After a lost connection or a restart, a function may be asked again about the same call.
 - `after` is not told of calls that ended while the connection was away. They are in the log.
 - Named agents and schedules have sessions of their own, without the hooks of yours. An
   [external agent](external-agents.md) runs its own tools, which hooks do not see.
-- The hooks of the user and the project, which run programs, are [another thing](plugins.md). Theirs are asked first.
+- The [hooks](hooks.md) of the user and the project, which run programs, are another thing. Theirs are asked first.
 
 ## The program of a plugin
 
