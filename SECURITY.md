@@ -17,7 +17,7 @@ In scope: escaping the policy pipeline or the deny list, sandbox escapes, authen
 or scope bypasses in any transport, reading another owner's sessions, secret leakage to
 clients or models, and log tampering that goes undetected.
 
-The accepted limits listed in [docs/threat-model.md](docs/threat-model.md#known-holes-and-limits)
+The accepted limits listed in [docs/known-limits.md](docs/known-limits.md)
 are known, but reports that show they are worse than described are welcome.
 
 ## Supported versions

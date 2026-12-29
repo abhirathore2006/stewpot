@@ -32,7 +32,7 @@ the session loaded.
 | --- | --- | --- |
 | You | `commands/NAME.md` in Stewpot's settings folder | `/NAME` |
 | A project | `.stewpot/commands/NAME.md`, once you [trust](settings.md) the project | `/NAME` |
-| A [plugin](hooks-and-plugins.md#plugins) | `[commands.NAME]` with `file = "…"` in its manifest | `/PLUGIN.NAME` |
+| A [plugin](plugins.md#plugins) | `[commands.NAME]` with `file = "…"` in its manifest | `/PLUGIN.NAME` |
 
 Stewpot's own commands come first, then yours, then those of the project. So a project cannot change what a name means that you use. A plugin
 always has its own name in front.

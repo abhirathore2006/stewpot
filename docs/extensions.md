@@ -1,7 +1,7 @@
 # Extending Stewpot: the design
 
 This page says how plugins extend every part of Stewpot, what holds them, and in which order that is built.
-**Steps 1 to 5 of [the work](#order-of-the-work) are built. The tools to write a plugin are not.** What works today is in [hooks-and-plugins.md](hooks-and-plugins.md) and, for themes in your own folder,
+**Steps 1 to 5 of [the work](#order-of-the-work) are built. The tools to write a plugin are not.** What works today is in [hooks-and-plugins.md](plugins.md) and, for themes in your own folder,
 in [themes.md](themes.md), and
 [capabilities.md](capabilities.md#hooks-plugins-and-skills) says for each requirement (PLG-6 to PLG-20) whether it is there.
 
@@ -150,7 +150,7 @@ servers run code, so they are programs with the plugin's permissions.
 
 A program in any language, one for a plugin. It starts with the service (`startup`), or when a part of it is first used. There is one per user in each
 Stewpot that runs, and it outlives sessions. It speaks the [protocol](../schema/stewpot.schema.json) that every client speaks, over its input and
-output, and the three SDKs have a class for it. [How to use it](hooks-and-plugins.md#a-program-that-goes-on-running) has the manifest, the code and
+output, and the three SDKs have a class for it. [How to use it](write-plugins.md#a-program-that-goes-on-running) has the manifest, the code and
 the limits.
 
 It can serve commands, tools, hooks, guardrails, model providers, notification channels, speech to text, memory, telemetry and [panels](#panels-pages-and-results).
@@ -233,7 +233,7 @@ An SDK session has the plugins its caller names, and no others (SDK-15).
 `stewpot plugin new` makes a working one, for each kind of part. `stewpot plugin check` says what is wrong before anybody installs it.
 `stewpot plugin dev ./folder` loads a copy, and again after each change, and shows the log of its program. It is marked as a draft in the lists and in the
 log of each session, and is gone when the command ends. What `new` writes is the example of each kind, and is tested by letting it do its work, so the
-examples cannot go stale. [How to use them](hooks-and-plugins.md#write-one).
+examples cannot go stale. [How to use them](write-plugins.md).
 
 A draft goes the way of every install: a copy with a hash, the same questions, the same sandbox. Only one question is left out: after a change that wants
 nothing more, nobody is asked. So whoever can write in that folder, also an agent, decides what runs with the permissions you agreed to, as long as the
@@ -269,4 +269,4 @@ Each step is complete by itself: engine, command line, terminal, web, desktop, t
 | 6. Writing | `new`, `check`, `dev`, examples, a guide |
 
 WebAssembly came after that. A `.wasm` file takes the place of any program that a plugin brings, with the same input and output, so there is no
-second interface to keep stable. [What it may do](hooks-and-plugins.md#webassembly).
+second interface to keep stable. [What it may do](write-plugins.md#webassembly).

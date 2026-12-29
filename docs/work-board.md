@@ -1,7 +1,7 @@
 # The work board
 
 A queue of tasks, and a view of where each stands. You write down what is to be done, Stewpot starts the next task when there is room,
-and the cards move as the sessions do. The requirements are WBD-1 to WBD-12, with their tests in [capabilities.md](capabilities.md#work-board).
+and the cards move as the sessions do.
 
 ```sh
 stewpot board add "Round the total" --details "total() in src/cart.py has to round to 2 decimals." --file src/cart.py
@@ -36,7 +36,7 @@ For one quick task a session is simpler, and the board stays out of the way: it 
 
 | Column | What is in it | Gets there by |
 | --- | --- | --- |
-| **Ideas** | Suggestions, and what is not ready | Anybody: you, an agent, a [plugin](hooks-and-plugins.md#a-program-that-goes-on-running), a [webhook](webhooks.md) |
+| **Ideas** | Suggestions, and what is not ready | Anybody: you, an agent, a [plugin](write-plugins.md#a-program-that-goes-on-running), a [webhook](webhooks.md) |
 | **Queue** | What may start, in your order. Also what you gave to a named agent, which takes it when it is free | You only |
 | **Working** | A session works on it | Stewpot, when it starts one |
 | **Needs you** | It waits for an approval or an answer, or it failed | The session |
@@ -95,4 +95,4 @@ and in the three SDKs as `boards` and `shared_tasks`. Tasks start only while the
 ## Not in it
 
 Points, sprints, assignees among people, and a sync with GitHub, Linear or Jira. A team that has a tracker keeps it: a webhook or a
-[plugin](extensions.md) can bring its issues in as ideas.
+[plugin](write-plugins.md) can bring its issues in as ideas.

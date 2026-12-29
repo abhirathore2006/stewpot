@@ -83,7 +83,7 @@ agent is told that nobody knows whether the check failed before, and to say so w
 
 ## What holds them
 
-- **Whose they are.** A project's checks count once you [trust](hooks-and-plugins.md) the folder, as its hooks do. They run without a question
+- **Whose they are.** A project's checks count once you [trust](settings.md#settings-of-a-project) the folder, as its hooks do. They run without a question
   each time. A project can add checks and lower `rounds`. It cannot replace yours, or turn on one that you turned off by name.
 - **What they may do.** They run in the sandbox like the agent's commands: with your deny rules, the network rules and the limits. The
   time counts against the time limit of the turn. What they print is [masked](masking.md) and goes to the agent as data, not as an

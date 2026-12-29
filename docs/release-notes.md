@@ -8,7 +8,7 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 
 - **Agents that work under rules.** Every call goes through one policy: plan, manual, auto and dangerous mode, rules of yours, of the
   project and of an administrator, and in auto mode a second model that looks at each risky call. Commands run in the sandbox of the
-  system, on macOS and Linux. [Safety model](../README.md#safety-model)
+  system, on macOS and Linux. [Safety model](permissions.md)
 - **Any model.** Anthropic, OpenAI, a ChatGPT plan, whatever speaks OpenAI's protocol, and other agents such as Claude Code, Codex,
   Gemini CLI, Goose and OpenCode as [external agents](external-agents.md), each with fallbacks and budgets.
 - **Work with many agents.** Named agents, lead agents that decide for you within limits, subagents in [own copies](copies.md),
@@ -20,7 +20,7 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 - **One design in the terminal, the [web app](web.md) and the [desktop app](desktop.md),** with [themes](themes.md), light, dark and for
   colour blindness, and dictation.
 - **Your own server.** Reach it from another computer or a phone, with [storage](storage.md) in files, Postgres or S3.
-- **[Extensions](extensions.md).** Plugins bring skills, tools, hooks, MCP servers, models, external agents, panels, themes, commands,
+- **[Plugins](plugins.md).** Plugins bring skills, tools, hooks, MCP servers, models, external agents, panels, themes, commands,
   checks, memory and more. Hooks and MCP servers you have for Claude Code, Codex or Cursor can be used once you approve them.
 - **SDKs** for [TypeScript, Python and Rust](sdks.md) that do what the apps do, except for what only a person at the computer may do.
 - **For organisations.** [Settings](settings.md) an administrator locks, [network limits](network.md), [masking](masking.md),
@@ -29,13 +29,11 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 ### What is not in it
 
 - A sandbox on Windows. Stewpot is not tested enough there to be recommended.
-- Containers and small virtual machines as a sandbox.
-- Calling agents on other computers over A2A. They can call Stewpot.
+- Small virtual machines as a sandbox. [Containers](sandbox.md) work.
 - Passkeys.
 - Several people in one Stewpot, and several servers at once. These are not planned.
 - A signed desktop app. It is built from source.
 
-[What is built, and its tests](capabilities.md) has every requirement, with what is only partly built.
 
 ### What was not tried for real
 

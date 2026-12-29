@@ -164,9 +164,9 @@ Codex reviewed the code on 2026-12-26 and ranked 15 additions. Ten were already 
 | --- | --- | --- |
 | CLD-55 | **Isolated workspaces** | Several agents try the same task in separate copies; compare, and keep the changes you want |
 | CLD-56 | **Personal evaluation** | Built. Turn past sessions into tests; compare models, prompts and rules on them before changing defaults |
-| CLD-57 | **Sandboxed extensions** | Built. Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3). See [hooks-and-plugins.md](hooks-and-plugins.md#webassembly) |
+| CLD-57 | **Sandboxed extensions** | Built. Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3). See [hooks-and-plugins.md](write-plugins.md#webassembly) |
 | CLD-58 | **Context inspector** | See what the model will receive and what each part costs; pin or leave out parts |
-| CLD-60 | **Standard formats for extensions** | Built. Hooks of Claude Code and Codex run unchanged once approved, and plugins in the Agent Plugins format can be installed. See [hooks-and-plugins.md](hooks-and-plugins.md) |
+| CLD-60 | **Standard formats for extensions** | Built. Hooks of Claude Code and Codex run unchanged once approved, and plugins in the Agent Plugins format can be installed. See [hooks-and-plugins.md](plugins.md) |
 | CLD-59 | **Policy simulation** | Built. `stewpot simulate`, `policy/simulate`, and a button beside the rules of a session in the web app: how calls of past sessions would have ended with other rules |
 
 It also named design problems to fix along the way: a waiting approval lives inside the running turn, which CLD-9 must change;

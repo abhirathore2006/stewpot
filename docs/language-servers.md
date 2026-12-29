@@ -83,7 +83,7 @@ With `--json`, or from an SDK, the event `lsp.diagnostics` has the server, and t
 
 A language server is not a reader that does nothing: it runs build scripts, macros and plugins of the project as soon as it looks at it.
 
-- **Trust.** None starts in a folder that you have not [trusted](hooks-and-plugins.md), also not one from your own configuration. A
+- **Trust.** None starts in a folder that you have not [trusted](settings.md#settings-of-a-project), also not one from your own configuration. A
   project can add servers. It cannot replace yours, turn on one that you turned off, or open the sandbox for its own.
 - **The sandbox.** A server reads the project, the system and its own program, and the compilers and packages of Rust. It cannot change
   the project. It writes into a folder of its own for each project, below `servers` in Stewpot's folder; for Rust what it builds is there

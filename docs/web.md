@@ -2,7 +2,7 @@
 
 A workbench for sessions: what was said, what changed, which calls were made, and what needs you. It is part of the
 `stewpot` binary, loads nothing from elsewhere, and works on a computer and on a phone. The [desktop app](desktop.md) shows the
-same pages. How to start it and sign in is in the [README](../README.md#the-web-app).
+same pages. How to start it and sign in is in the [README](web.md).
 
 ## The three columns
 
@@ -21,7 +21,7 @@ easy to see as anything wider.
 | **Changes** | All files the session changed, in one column or side by side. Press the number of a line to comment on it, send the comments together, commit the files you tick, push, open a pull request and see its checks: [review](review.md) |
 | **Files** | The folder the session works in, or its own copy: folders, text files, and a search by name. What a deny rule closes is not named, and values that [masking](masking.md) hides stay hidden |
 | **Calls** | Every turn, model call, tool call, hook and policy decision, as a list or on a timeline, with time, tokens and cost |
-| **Agents** | Subagents, with what each does and how it ended. Open one to follow it, and write to it: [subagents](../README.md#subagents) |
+| **Agents** | Subagents, with what each does and how it ended. Open one to follow it, and write to it: [subagents](subagents.md) |
 | **Details** | Model, mode, limits and use, and [Go back](rewind.md), Go on in a second session, [Run it again](replay.md), [Make a test of it](evaluation.md#in-the-web-app-and-the-desktop-app), Close and Delete |
 
 The address names the session, the tab and the file, so a link opens the same view. On a phone the columns are pages.
@@ -113,7 +113,7 @@ Ctrl+Enter if you choose that.
 
 - What a client may not do is not offered. One that may only read sees conversations, calls and use, but no files.
 - Text from models, tools and files is shown as text, never as a page. Pages made by agents are shown as source until you
-  [publish](publishing.md) them.
+  [publish](artifacts.md) them.
 - Not offered, because Stewpot cannot do it yet: shortening a session on demand, limits for one schedule, another mode or model
   for a named agent after it was made, and typing model keys into the browser.
 - There is no terminal in the browser. Commands run through the agent and its [sandbox](threat-model.md).

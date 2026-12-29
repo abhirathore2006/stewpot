@@ -64,7 +64,7 @@ A deleted session is gone from the comparison, which says how many there were. I
 without work goes after a week, as always.
 
 On the command line without `--remote`, the attempts work in the program you started, so it stays until all are done; Ctrl-C stops them. With
-[`--remote`](../README.md#from-another-computer) they work there, and `--detach` leaves at once.
+[`--remote`](remote.md) they work there, and `--detach` leaves at once.
 
 ## For clients
 

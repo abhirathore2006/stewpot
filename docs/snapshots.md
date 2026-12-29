@@ -11,7 +11,7 @@ stewpot snapshots restore "before the move"    # shows it, asks, and goes back
 stewpot snapshots delete "before the move"
 ```
 
-`--file` names single files for `diff` and `restore`. In the [web app](../README.md#the-web-app) and the desktop app, **Snapshots** is
+`--file` names single files for `diff` and `restore`. In the [web app](web.md) and the desktop app, **Snapshots** is
 under **More**. Open one to see every file that would change, and take the tick from those that are to stay. For clients there are
 `snapshot/create`, `snapshot/list`, `snapshot/diff`, `snapshot/restore` and `snapshot/delete`.
 

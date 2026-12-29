@@ -16,7 +16,7 @@ So several agents can work on the same files at the same time. To let several tr
 
 In the terminal interface, `/copies` lists them. Choose one to see what differs, to bring it back or to delete it.
 
-In the [web app](../README.md#the-web-app) and the desktop app, tick **Work in its own copy of the folder** when you start a
+In the [web app](web.md) and the desktop app, tick **Work in its own copy of the folder** when you start a
 session. **Copies** lists them. Open one to see every changed file, tick those you want, and bring them back or discard the
 copy. A file with a conflict is not ticked, and replacing it has to be confirmed again, as has throwing away work.
 
@@ -115,7 +115,7 @@ short by a crash, you are asked about every file of that copy.
 
 **What holds it**
 
-- One in a project's `.stewpot/config.toml` counts once you [trust](hooks-and-plugins.md) the folder, as its hooks and checks do. It cannot replace yours, and `sandbox` and
+- One in a project's `.stewpot/config.toml` counts once you [trust](settings.md#settings-of-a-project) the folder, as its hooks and checks do. It cannot replace yours, and `sandbox` and
   `after_untrusted` do not count there. You can give it what it needs in your own file. This goes by the name, so it also holds when a `git pull` changes the command:
 
   ```toml

@@ -115,7 +115,7 @@ The words can travel, so the mark does too:
   change its words, pause it or restart Stewpot. To be rid of it, remove the schedule and make it yourself.
 - **Memory:** an entry saved by a marked session marks every session that gets it. One that an
   [external agent](external-agents.md#what-it-remembers) saved is in no prompt, so it marks only a session that searches for it. What a plugin's
-  program added marks every session that gets it, and so does an entry that a [plugin which keeps the memory](hooks-and-plugins.md#a-program-that-goes-on-running)
+  program added marks every session that gets it, and so does an entry that a [plugin which keeps the memory](write-plugins.md#a-program-that-goes-on-running)
   changed.
 
 For a session nothing ends it. It holds after a restart, after a long session was summarised, and in a fork that contains the

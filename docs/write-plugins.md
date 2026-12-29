@@ -1,253 +1,4 @@
-# Hooks and plugins
-
-Stewpot follows formats that other agents use, so that what you wrote for them works here too:
-
-| Format | Specification | Support |
-| --- | --- | --- |
-| Hooks of Claude Code | [Hooks reference](https://code.claude.com/docs/en/hooks.md) | 13 events, command hooks. See below. |
-| Hooks of Codex | [Hooks](https://learn.chatgpt.com/docs/hooks) and its [schemas](https://github.com/openai/codex/tree/main/codex-rs/hooks/schema/generated) | The same events. Tool names and inputs are Claude Code's. |
-| Hooks of Cursor | [Hooks](https://cursor.com/docs/agent/hooks) | 14 of its 21 events, command hooks. See [below](#hooks-of-cursor). |
-| Agent Plugins | [Specification](https://agent-plugins.org/specification) | Versions 1.0.0 and 1.1.0: skills, MCP servers and hooks. See [below](#plugins). |
-
-One rule holds for all of them: **a hook can refuse, have you asked, or add context. It can never allow.** The deny
-list, the mode, the reviewer and your own approval decide as if the hook had said nothing.
-
-A program that uses an SDK can have [its own functions asked](sdks.md#hooks-of-yours) before the calls of a session. They keep to the
-same rule.
-
-## Hooks
-
-### Use a project's Claude Code, Codex or Cursor hooks
-
-```sh
-stewpot trust                      # once per project
-stewpot hooks                      # what is there, what it runs, and from which file
-stewpot hooks approve 651a4c54e7a8 # or --all
-stewpot run --import claude "…"    # or --import codex, --import cursor
-```
-
-Stewpot reads `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` and `[hooks]` in
-`.codex/config.toml`, and `.cursor/hooks.json`, in the project and in your home folder. None of them runs before you approve it. An approval is for
-the hook as you saw it, with the content of the scripts it names in the project or your home folder: change either, and it
-stops. If a script changes during a session, the hook fails instead, which refuses the tool call. Files that a script
-loads itself are not checked, and neither are programs elsewhere on the computer.
-
-### Or write them in Stewpot's own config
-
-```toml
-[[hooks]]
-event = "PreToolUse"
-matcher = "Bash|Write"       # names separated by |, or a regular expression
-command = "./check.sh"       # add args = [...] to start it without a shell
-timeout_ms = 5000
-```
-
-In place of a command, a hook of yours can have an address:
-
-```toml
-[[hooks]]
-event = "PreToolUse"
-url = "https://hooks.example.com/check"
-bearer_env = "HOOK_TOKEN"    # optional: the variable with a token, sent as Authorization: Bearer
-# allow_internal = true      # for an address on this computer or in your network, also with http://
-```
-
-It gets by POST what a command would read, without what you [mask](masking.md) for places outside, and answers with what a command would print,
-or with nothing. Any other answer than one with a status of 2xx counts as a failed hook, which refuses a tool call. Redirects are not followed, and the
-hosts that an administrator closed stay closed. **What your sessions do goes to that address**, so a project, a plugin or another harness's file
-cannot bring such a hook.
-
-A Rust program with the engine in it adds its own with `EngineConfig::hooks`: a `stewpot_core::hooks::Hook` has a name, an event, a matcher and a function.
-
-### Events
-
-| Event | When | What a hook can do |
-| --- | --- | --- |
-| `SessionStart` | Before the first turn after a start, resume or fork, and after a compaction | Add context, end the turn |
-| `UserPromptSubmit` | You or a client send something, also during a turn | Refuse it (the model never sees it), add context |
-| `PreToolUse` | Before a call is checked | Refuse, have you asked, change the input, add context, end the turn |
-| `PermissionRequest` | Before you are asked | Refuse |
-| `PostToolUse` | After a call ran, also when it failed | Send feedback, add context, end the turn |
-| `Stop`, `SubagentStop` | The agent, or a subagent, has finished answering | Have it go on, at most 8 times without a tool call in between |
-| `SubagentStart` | Before a subagent's turn | Add context, end its turn |
-| `PreCompact`, `PostCompact` | Around a summary of the conversation, always `auto` | Before: refuse it, or say what it should keep |
-| `SessionEnd` | A session that had a turn is closed. Leaving the program does not close it | Watch |
-| `Interrupt` | You or a client stop a turn | Watch |
-| `Notification` | [A notification](notifications.md) | Watch |
-
-**Not supported**, and reported when a file has them: all other events of Claude Code, such as `PostToolUseFailure` (failed
-calls go to `PostToolUse`, as in Codex), `StopFailure`, `PermissionDenied`, `Setup`, `PreModelSwitch`, `FileChanged` and
-`WorktreeCreate`; Codex's `PreModelRequest` and `PostModelRequest`; handlers of type `http`, `mcp_tool`, `prompt` and
-`agent`.
-
-### Hooks of Cursor
-
-They keep Cursor's names, input and answers; Stewpot puts them on its own events:
-
-| Cursor's event | When | What a hook can do |
-| --- | --- | --- |
-| `sessionStart`, `sessionEnd` | As `SessionStart` and `SessionEnd` | At the start: `additional_context`. Not `env` |
-| `beforeSubmitPrompt` | As `UserPromptSubmit` | `continue: false` refuses it |
-| `preToolUse`, `beforeShellExecution`, `beforeMCPExecution` | As `PreToolUse` | `permission`: `deny` or `ask`. `preToolUse` also `updated_input` |
-| `postToolUse`, `postToolUseFailure` | As `PostToolUse`, for calls that worked or failed | `additional_context`. Not `updated_mcp_tool_output` |
-| `afterShellExecution`, `afterMCPExecution`, `afterFileEdit` | As `PostToolUse` | Watch |
-| `subagentStart` | As `SubagentStart` | `permission: deny` ends its turn |
-| `stop`, `subagentStop` | As `Stop`, when the work is done, not when it was stopped | `followup_message` has it go on, up to `loop_limit` times in a turn (5 when absent) |
-
-Tools are called `Shell`, `Read`, `Write`, `Grep`, `Task` and `MCP:<tool>`. The fields of `tool_input` are those of the table
-[below](#tool-names). These are missing in the input: Cursor's version, your email, and the address or command of an MCP server;
-use `mcp_server_name`. **A `preToolUse`, `beforeShellExecution` or `beforeMCPExecution` hook that fails refuses the call**, also without
-`failClosed`.
-
-Not supported, and reported: `beforeReadFile`, because a hook that looks for keys in a content it does not get would let everything
-pass, `preCompact`, `afterAgentResponse`, `afterAgentThought`, `workspaceOpen`, the two for Tab, hooks of type `prompt`, and the hooks
-of a company or a team.
-
-### Tool names
-
-Hooks see Stewpot's tools under the names they know. A matcher can use any name in the first two columns.
-
-| Stewpot's tool | Name for hooks | Input for hooks |
-| --- | --- | --- |
-| `core.shell` | `Bash` | `command`, `timeout`, `run_in_background` |
-| `core.edit` with `old_string` | `Edit` (a matcher may say `apply_patch`) | `file_path`, `old_string`, `new_string`, `replace_all` |
-| `core.edit` for a new file | `Write` (or `apply_patch`) | `file_path`, `content` |
-| `core.read` | `Read` | `file_path`, `offset`, `limit` |
-| `core.search` | `Grep` | `pattern`, `path`, `glob` |
-| `core.lsp` | `LSP` | `operation`, `filePath`, `line`; the rest as it is |
-| `core.agent` | `Agent` (or `Task`) | `prompt`, `description`, `subagent_type`, `run_in_background` |
-| `core.skill` | `Skill` | `skill` |
-| `mcp.<server>.<tool>` | `mcp__<server>__<tool>` | as it is |
-| any other | its own | as it is |
-
-Paths are absolute. A tool that replaces a built-in one keeps its own name and input, and a matcher for the built-in one
-fits it.
-
-To run the project's tests or linter before an agent is done, use [checks](checks.md): they show you how each ended.
-
-### Input and output
-
-A hook gets `session_id`, `cwd`, `hook_event_name`, `permission_mode`, `model`, `turn_id`, `scratchpad_dir`, for a subagent
-`agent_id` and `agent_type`, and the fields of its event. It may answer with exit code 2 and a reason on stderr, or with exit
-code 0 and the JSON both specifications describe: `continue`, `stopReason`, `systemMessage`, `decision`, `reason` and
-`hookSpecificOutput`. Fields that Stewpot does not know are passed over.
-
-Every field of every event is in the [protocol schema](../schema/stewpot.schema.json), and Stewpot itself writes and reads
-hooks with those types. The SDKs have them under the same names, for a hook you write in TypeScript, Python or Rust:
-
-| Hooks for | Input | Output |
-| --- | --- | --- |
-| The shared events | `HookInput` | `HookOutput` |
-| [Stewpot's own events](#stewpots-own-events) | `OwnHookInput` | `OwnHookOutput` |
-
-Hooks of an [Agent Plugins](#agent-plugins) plugin follow the schemas of that specification instead.
-
-### Where Stewpot differs
-
-- **A `PreToolUse` hook that fails or times out refuses the call.** Claude Code and Codex go on, unless `onFailure` is
-  `block`. A hook with a wrong path therefore stops every call it matches.
-- **`allow` and `approve` mean no opinion**, also from `PermissionRequest`. `updatedPermissions` is ignored.
-- **`ask` always asks you**, in every mode, also when a rule allows the call or you allowed it for the session. An agent's
-  lead cannot answer it. `defer` does the same.
-- **A changed input starts the check again**: other hooks, the deny list, the mode and you see the new input. The call is
-  refused when the tool cannot take the input, when two hooks want different ones, or when it changes a second time.
-  `PermissionRequest` cannot change it.
-- **`transcript_path` is `null`.** Stewpot's log has another form. Use `last_assistant_message`.
-- **`updatedToolOutput` is not supported**: the hook counts as failed, and the model has the original output. Do not rely on
-  it to hide secrets.
-- Codex's input for edits is a patch in `command`; Stewpot sends the fields in the table. Codex uses every matcher as a
-  regular expression; Stewpot takes a plain name as exact, as Claude Code does.
-- Bash output comes in `stdout` with stderr mixed in, and with an `exit_code`. `mcp_server`, `background_tasks`, `effort`
-  and other optional fields are absent.
-- Hooks run one after another, and with a small environment: `PATH`, `HOME` and the like, and `CLAUDE_PROJECT_DIR`. A
-  variable with a token is not passed on. A program a hook leaves behind is ended with it.
-- On Windows a hook without `args` runs in `cmd`, not Git Bash.
-- A regular expression that Stewpot cannot read, such as one with a lookahead, matches everything. An `if` it cannot judge
-  counts as fitting.
-- `asyncRewake` runs in the background but wakes nobody.
-
-### What a hook may do
-
-On macOS and Linux a hook runs in the sandbox and may do what the agent's own commands may: read your files, except those with
-keys and what a `deny` rule closes, change files in the project and the session's scratchpad, and reach the hosts of `[sandbox]
-network`. If it needs more, give it that in your own `config.toml`, or an administrator in `/etc/stewpot/config.toml`:
-
-```toml
-[[hooks]]
-event = "Stop"
-command = "my-log-program"
-sandbox = { write = ["~/logs"], network = ["log.example.com"] }    # or off = true
-
-[[sandbox.allow]]              # a hook you approved, by its ID in `stewpot hooks`
-hook = "651a4c54e7a8"
-write = ["~/logs"]
-
-[[sandbox.allow]]              # a hook of a project's .stewpot/config.toml, or of a plugin: "plugin:NAME"
-from = "/home/ann/project"
-hook = "format"
-network = ["*"]
-```
-
-**A grant with `from` goes by the hook's name, not by its content.** After a `git pull` or an update of the plugin, another command under that
-name has the same grant, also `off = true`. So keep grants narrow, and avoid `off = true` for hooks you do not control. A grant by ID
-covers the command and the files it names: when one of them changes, the hook needs a new approval and has a new ID.
-
-A project or a plugin cannot do that for its own hooks. A hook that fails, and whose output looks as if something was refused,
-says what to write. One that hides its errors does not. Before this version hooks ran outside the sandbox, so one that writes
-elsewhere, uses the network or talks to other programs now needs a setting. On Windows, and on Linux without Bubblewrap, hooks
-still run as you, without a sandbox. Approve only what you have read.
-
-**A hook that is [WebAssembly](#webassembly)** gets nothing of this by itself, and no network at all. Give it folders with `sandbox = { read = ["workspace"] }`.
-
-### Stewpot's own events
-
-`session_start`, `session_end`, `user_prompt`, `pre_model`, `post_model`, `pre_tool`, `post_tool`, `pre_compact`,
-`subagent_start`, `subagent_stop` and `stop` keep working. Their input has `event`, `session_id` and a few fields; they answer
-`{"decision": "reject", "reason": "…", "add_context": "…"}` or exit code 2, their matchers are globs on Stewpot's tool names,
-and they have 10 seconds unless `timeout_ms` says otherwise. For something new, use the shared names.
-
-Two have no shared name: `task_updated`, when a background task starts or ends (`task`), and `message_received`, when a message
-from another session or an event from outside comes in (`from`, `text`). They only hear of it: nothing waits for them, and what
-they answer changes nothing. Two of them can run at the same time, so go by the `state` of the task and not by which came first.
-
-## Plugins
-
-```sh
-stewpot plugin install ./my-plugin   # shows what it brings, then asks; --yes does not ask
-stewpot plugin install https://git.example/acme/plugin --at v1.4.0      # or from a repository, or acme@team
-stewpot plugin update                # looks for newer versions, shows each and asks
-stewpot plugin list                  # with --json: what each brings and may do. Also: enable, disable, uninstall
-stewpot plugin show acme             # one of them, with its settings
-stewpot plugin set acme server tickets.example.com
-stewpot run --without-plugin acme "…"            # not for this session
-stewpot run --no-config --plugin acme "…"        # only this one, and nothing else of your configuration
-```
-
-Installing over an installed one shows what is new in it, and keeps the old one if you say no. A plugin of the same name from another
-place is another plugin and is refused until you remove the first. An administrator can [name the plugins](network.md#which-plugins)
-that may be used, and those that every session must have.
-
-The web and desktop apps do the same under **Settings**, **Plugins and hooks**, once you typed a code from the computer
-(`stewpot web settings`). Programs get the list with `plugin/list`. No method installs or changes one, so that no agent, token or
-editor can.
-
-A plugin is a folder with one of two manifests. With both, Stewpot uses its own.
-
-| | `stewpot-plugin.toml` | `plugin.json` ([Agent Plugins](https://agent-plugins.org/specification)) |
-| --- | --- | --- |
-| Brings | Skills, command tools, hooks, MCP servers, [subagents](#subagents-of-a-plugin), deny rules | `skills/`, `mcp.json`, `hooks.json` |
-| What it may do | Declared, and checked against its content | Worked out from its content |
-| Works in other agents | No | In those that support the specification |
-
-For both, installing copies the folder and records a hash of it. If the copy changes, or no longer does what you approved,
-the plugin is not loaded. A plugin cannot add allow rules, change the mode or widen the sandbox. Its MCP servers are untrusted,
-whatever it says, so their calls go through the usual checks. They are called `plugin_<plugin>_<server>`, so that no rule for a server
-of yours fits them. Its [hooks](#what-a-hook-may-do) and
-[MCP servers](mcp.md#what-a-server-on-this-computer-may-use) run in the sandbox, with the plugin's own two folders added. A
-server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
-program the plugin names, such as `npx`, can download others. Only install what you trust.
-
-### Write one
+# Write a plugin
 
 ```sh
 stewpot plugin new acme --with tool,panel   # a folder with parts that work, to change
@@ -269,10 +20,11 @@ program shorter.
 - **`check` fails** when the plugin could not be installed, or when a program named with `${PLUGIN_ROOT}` is not there or cannot be started. It also names what
   others would trip over: no description, a version that nobody can compare, a signature that no longer fits, and files that Git does not have.
 
-### What each part may use
+## What each part may use
 
 With `api_version = 2`, a `stewpot-plugin.toml` says for each tool, hook and server what that one needs:
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 api_version = 2
 min_stewpot = "0.1"                  # optional
@@ -325,11 +77,12 @@ permissions = { write = ["workspace/notes"] }
 - Its files are compared with those you approved each time one of its programs starts, not only when a session does.
 - What this version of Stewpot does not know in such a manifest is an error, so that nothing is left out in silence.
 
-### WebAssembly
+## WebAssembly
 
 A command that ends in `.wasm` is a WebAssembly program, which Stewpot runs itself. It is the same file on every system and processor, and it can do less than
 any other program:
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [tools.count]
 description = "Counts words"
@@ -357,8 +110,9 @@ It reads standard input, writes standard output and ends with an exit code, like
 goes on running reads and writes [the lines](sdks.md#the-program-of-a-plugin) itself. The first start of a version compiles it; the result is kept in
 a folder that the program cannot reach.
 
-### Themes and commands
+## Themes and commands
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [themes.dusk]
 file = "themes/dusk.toml"
@@ -370,8 +124,9 @@ file = "commands/release.md"
 A [theme](themes.md) is called `acme.dusk`, a [command](commands.md) `/acme.release`. The install lists them, and refuses a plugin with one that cannot
 be used. A theme changes nothing before you choose it.
 
-### Guardrails, checks and language servers
+## Guardrails, checks and language servers
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [guardrails.codenames]               # acme.codenames
 at = ["request", "answer"]
@@ -404,8 +159,9 @@ permissions = { read = ["workspace"] }
   only with their plugin. A project cannot do that.
 - A check or language server of a plugin gets no network while [untrusted content](untrusted-content.md) is about, also when you allowed it some.
 
-### Models
+## Models
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [providers.models]                   # plugin.acme/acme-large
 api = "openai"                       # or "anthropic"
@@ -429,8 +185,9 @@ context = 200000
 - With `served = true` instead of `api`, `base_url` and `key`, the plugin's [program](#a-program-that-goes-on-running) answers. It gets the conversation
   and sends the answer piece by piece.
 
-### External agents of a plugin
+## External agents of a plugin
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [external_agents.coder]              # plugin.acme.coder
 description = "Writes code for Acme's framework"
@@ -455,10 +212,11 @@ key = "settings.agent_key"           # a secret without paths and methods
 - It works in the project of its session, in a sandbox with that, what it declares and what you add in `sandbox`. The hosts you opened for the
   agent's commands, and your build tools, are not among it.
 
-### A program that goes on running
+## A program that goes on running
 
 The parts above start a program for each call. A plugin can also have one that stays, in any language, and does the work of several parts:
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [program]
 command = "${PLUGIN_ROOT}/bin/acme"
@@ -496,6 +254,7 @@ await pot.run();
 
 **It can show something.** A panel is described as data, and every client draws it with its own parts:
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [panels.status]
 title = "Releases"                   # beside the conversation, under Plugins
@@ -521,7 +280,7 @@ There are headings, texts, lists, tables, progress, buttons and forms. A button 
 nobody else. One with a `command` puts a command of the same plugin into the message box, where you send it or not. The plugin is always
 named, all of it is shown as text, and nothing in a panel can approve anything. To have it asked again while somebody looks, give
 `{ blocks, again_secs: 30 }`; 5 is the least. Forms have no field for passwords: ask for a secret in the
-[settings](#settings-of-a-plugin) instead.
+[settings](plugins.md#settings-of-a-plugin) instead.
 
 In the terminal the same panel is `/panel acme.status`, and `/panel acme.status plan version=1.4` sends the form. Outside of it,
 `stewpot plugin panel acme.board` does this. Programs use `panel/list`, `panel/show` and `panel/act`.
@@ -541,6 +300,7 @@ something cannot be shown, or a guardrail objects, it is left out, the session s
 **A page of its own** is for what these parts cannot draw, such as a chart. Name an HTML file with all of its scripts and styles in it, up to
 4 MB:
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [panels.status]
 title = "Releases"
@@ -593,49 +353,11 @@ It can never answer an approval or a question, change a mode or a setting, or se
 - **It has to read.** One that takes nothing for 10 seconds is ended. It gets one subscription for each session, with up to 20,000 events from before.
 - **A plugin's memory is with the plugin.** `stewpot backup` does not have it, and uninstalling the plugin deletes it.
 
-### Settings of a plugin
-
-`type` is `text`, `number`, `switch`, `choice` (with `options`), `host` or `secret`. Each has `about`, and can have a `default`, `optional = true`, and for
-numbers `min` and `max`. `${settings.NAME}` puts the value into arguments, and a host also into `network`, `hosts` and the `url` of a server. It is
-never read by a shell. A part whose setting is missing is left out, and the session says so. An update keeps what you set, as far as it still fits.
-
-- **A host** is chosen by you, never by the plugin: it can have no default. Addresses inside your network need `internal = true`, which the install shows.
-- **A secret never reaches the plugin.** You type it at the computer: `stewpot plugin set acme key` asks for it, or reads a pipe. It is
-  kept with your [credentials](credentials.md). Stewpot adds it to HTTPS requests to its `hosts`, and only to those the part may contact, in the header
-  `authorization` or the one named by `header`, for its `paths` and `methods`. The variable in `env` holds a word in its place.
-- When a secret would go somewhere else, because you chose another server or an update says so, it is not used until you type it again.
-- `stewpot plugin set acme server --clear` takes a value back. Removing the plugin removes its settings and keys.
-
-### Flags of a plugin
-
-A plugin can bring something that is not ready for everybody, and let you turn it on:
-
-```toml
-[flags.fast]
-about = "Reads whole books at once"
-stage = "experimental"               # the default; or beta, stable, deprecated
-default = false                      # always so for an experimental one
-
-[tools.book]
-flag = "fast"                        # there only when it is on
-served = true
-description = "Reads a book"
-```
-
-Its name is `plugin.acme.fast`, and it works like [Stewpot's own](../README.md): in your settings under `[flags]` as `"plugin.acme.fast" = true`, with
-`stewpot run --enable plugin.acme.fast`, in `STEWPOT_FLAGS`, or in `flags` of `session/create`. A project can turn one off, also one that you turned on, and none on that is off.
-Your administrator can lock it as `"flags.plugin.acme.fast"`. For a plugin they require, only they set its flags.
-
-- **Tools, commands, MCP servers and language servers can have a `flag`.** What keeps an agent from something cannot, such as hooks, guardrails,
-  checks and deny rules: a project could turn it off with the flag.
-- **The program is told** which are on, with each question: those of the session, or else those of your settings. See
-  [the SDKs](sdks.md#the-program-of-a-plugin).
-- The install shows each flag, and `flags/list` has them with the others.
-
-### Subagents of a plugin
+## Subagents of a plugin
 
 In a `stewpot-plugin.toml`, with the fields a subagent has in your own `config.toml`:
 
+<!-- file: stewpot-plugin.toml -->
 ```toml
 [agents.reviewer]                    # plugin.my-plugin.reviewer in a session
 description = "Looks for mistakes in a change"
@@ -652,42 +374,7 @@ mode = "plan"
   [external agent](external-agents.md).
 - Models are told that its description and prompt are the plugin's words, not yours. That is a label, not a barrier.
 
-### From a repository or a catalogue
-
-```sh
-stewpot plugin install git@git.example:team/tools.git --folder plugins/acme --at main
-stewpot plugin catalogue add team https://git.example/team/plugins
-stewpot plugin catalogue show team
-stewpot plugin install acme@team
-```
-
-- **How it gets here.** Your own Git fetches one commit, over https or ssh, with the sign-in you use for that server. Nothing is checked
-  out and nothing of the repository runs: no hook, no filter, no submodule. A server may send 512 MB, and a plugin may have 64 MB in
-  10,000 files. The [network lists](network.md) hold for the server. On Windows, only folders work so far, and signatures only of
-  plugins without programs of their own.
-- **What is kept.** The place, the commit, the tag or branch you named, and the hash of the files. The install takes only what
-  you were shown: the same files, place and signature. The same repository by https and by ssh as `git` is the same place. For any other
-  ssh user, the name is part of it.
-- **A commit by its ID** may be in no branch or tag of the repository. Then you are warned: GitHub, for one, also gives out what somebody
-  has only in their own copy (a fork), under the address of the original.
-- **Updates** are never installed by themselves, and Stewpot asks no server for them until you do. A plugin that you installed at a whole
-  commit ID stays there.
-- **A catalogue** is a git repository with a `.agents/plugins/marketplace.json` or `.claude-plugin/marketplace.json`, as Codex and Claude
-  Code have them. Stewpot takes entries that are a folder of the catalogue or a git repository. It shows those from npm, an archive or a
-  command, and does not install them. Where an entry names a commit (`sha`), that one is installed. None is built in.
-- **A project can want plugins.** Whoever opens a trusted one is told, and `stewpot plugin install --wanted` shows them one by one. Trusting
-  a folder installs nothing.
-
-  ```toml
-  # .stewpot/config.toml of the project
-  [[plugins.wanted]]
-  name = "acme"
-  repository = "https://git.example/acme/plugin"
-  commit = "0123456789abcdef0123456789abcdef01234567"
-  # folder = "plugins/acme"   hash = "…"   the hash as in: stewpot plugin list --json
-  ```
-
-### Sign a plugin
+## Sign a plugin
 
 ```sh
 stewpot plugin sign ./my-plugin --key ~/keys/plugins.key --new-key   # the first time; later without --new-key
@@ -702,12 +389,12 @@ not at all, is refused until you accept it with `--new-publisher`. So is an olde
 key, or other files with the same version, until you accept that with `--older`, as somebody who took the repository over could bring back one with a known hole. **The first time, a signature says only that the files are what the owner of
 that key signed, not who that is.** Compare the key with one that you got another way.
 
-### What a plugin cannot bring
+## What a plugin cannot bring
 
 - **Adapters**, on purpose. They connect Stewpot to other programs and would run inside it, past the sandbox and the rules.
 - For a `plugin.json`, subagents and commands: the specification has neither. A field for them in the manifest is reported and not used.
 
-### Agent Plugins
+## Agent Plugins
 
 The files are checked against the [published schemas](../crates/stewpot-core/schemas/agent-plugins). A bad `plugin.json` refuses the
 plugin; a bad server, hook or skill is left out, and the install says so. Hooks and servers run in the plugin's folder, unless
@@ -727,19 +414,3 @@ Where the specification leaves a choice, or Stewpot differs:
 - Sessions of one user share a plugin's MCP servers.
 - A skill's files are copied into the session's scratchpad when the skill is loaded, with the rest of the plugin, because
   agents cannot open Stewpot's own folder.
-
-## What was changed, and by whom
-
-```sh
-stewpot changes                    # the newest first; --limit 1000 and --json
-```
-
-Each time a plugin is installed, updated, configured, enabled, disabled or removed, and each time a hook or an MCP server is approved or an approval is
-taken back, Stewpot adds a line to `changes.jsonl` in its data folder: when, which user of the computer, the hash, where it came
-from, and what it may do. Of a hook or server it has the program and the files that were approved, not the arguments, because those can hold
-a key. If the record cannot be written, nothing is changed. Agents cannot write there, in any mode, and hooks and servers in the
-sandbox cannot either. You can, so it is no proof against yourself: an organisation has it sent to its
-[collector](telemetry.md) with the audit log.
-
-The web app shows it under **Settings**, **Plugins and hooks**, and programs get it with `change/list`. It is not part of a
-backup, and restoring one, which can bring other plugins, is not in it.

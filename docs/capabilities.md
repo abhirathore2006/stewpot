@@ -274,7 +274,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-15 | Built | `rust-transports::spawn_uses_a_clean_environment_and_the_cli_contract`, `ts-spawn::cleanEnv keeps only PATH, HOME, the user's folders and the caller's variables`, `py-spawn::test_spawn_args_and_clean_environment` |
 | CSEC-16 | Partial | Dependencies are pinned. A workflow makes archives with a bill of materials, licences and checksums, and can sign who built them. There is no release yet, so nothing is published or signed |
 | CSEC-17 | Partial | The tests run in CI: `authz::token_matrix`, `connection::random_lines_never_panic`, `websocket::host_and_origin_checked_at_upgrade`, and a minute of fuzzing. A failing one does not block a merge, because the main branch has no protection rule |
-| CSEC-18 | Built, not tested | Documents: [the disclosure policy](../SECURITY.md) and [the review checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18) |
+| CSEC-18 | Built, not tested | Documents: [the disclosure policy](../SECURITY.md) and [the review checklist](contributing.md#changing-the-protocol) |
 
 ## Hooks, plugins and skills
 
@@ -711,7 +711,7 @@ What each asks for: [requirements.md](requirements.md#usage-and-inbox). How it i
 
 ## The terminal interface
 
-What each asks for: [requirements.md](requirements.md#the-terminal-interface). How it is used: [README.md](../README.md#the-terminal-interface).
+What each asks for: [requirements.md](requirements.md#the-terminal-interface). How it is used: [README.md](terminal.md).
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
@@ -797,7 +797,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-3 | Built | `flags::locked_flags_ignore_users`, `flags::the_environment_goes_before_files_and_after_options`, `admin::features_are_set_by_the_environment_and_told_at_the_start` |
 | FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable`, `plugin_programs::a_plugin_has_flags_of_its_own` |
 | FLG-5 | Built | `cli-mcp-pages::no_feature_flag_turns_protection_off`. No flag is about signing in |
-| FLG-6 | Partial | There is a [checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18); nothing makes sure it is used |
+| FLG-6 | Partial | There is a [checklist](contributing.md#changing-the-protocol); nothing makes sure it is used |
 | FLG-7 | Built | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. In the audit log that telemetry sends: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`. A resumed session and a replay have the recorded ones, except for what the administrator locked: `flags::a_record_goes_before_settings_and_after_locks`, `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`, `replay::a_replay_has_the_flags_of_the_record`. One that is gone is reported: `plugin_programs::a_resumed_session_says_which_flag_is_gone` |
 | FLG-8 | Built | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. What belongs to a flag is marked in the schema, as `flag` of a method and in `eventFlags`: `schema::document_has_every_method_and_event`, `flags::what_belongs_to_a_flag_names_one_that_exists`. Methods: `mcp/page`, `mcp/page_call` (`mcp.pages`), and `schedule/create`, `update`, `preview`, `resume`, `run` (`schedules`). With the flag off, `initialize` does not name them and calls are refused: `longrun::methods_of_a_feature_that_is_off_are_not_there`. Events: `checkpoint.created`, `context.compacted`, `skill.loaded`, `subagent.started`, `timer.set`, `timer.fired`. Every test looks after it that a session with the flag off writes none. The rest is not behind a flag today: the user reads artifacts, memory and timers with the feature off too, and checks, setup and language servers that the administrator locked run in any case |
 | FLG-9 | Built | `flags::project_may_disable` |

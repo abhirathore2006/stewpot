@@ -1,6 +1,4 @@
-# Notifications and schedules
-
-## Notifications
+# Notifications
 
 Stewpot can tell you when an agent needs you, a scheduled run fails, a limit is reached or longer work is over. This is off until
 you turn it on. A phone or browser that should also get notifications [while the web app is closed](#on-a-phone-or-with-the-app-closed)
@@ -19,16 +17,16 @@ stewpot notifications off                          # forget the address and the 
 
 `stewpot service` sends the notifications. Work in another Stewpot process, such as `stewpot run` in a terminal, sends none.
 
-### What there is
+## What there is
 
 | Happens when | `notification_type` | Webhook `type` | Name from |
 |---|---|---|---|
 | An approval request has waited 6 seconds, or 2 minutes when another agent was asked to decide first | `permission_prompt` | `notification.permission_prompt` | Claude Code |
-| A question of an [MCP server](mcp.md#questions-from-servers) or an [external agent](external-agents.md#stewpots-tools) has waited 6 seconds, or one of a [subagent](../README.md#subagents) that its lead agent was asked too, two minutes | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
+| A question of an [MCP server](mcp.md#questions-from-servers) or an [external agent](external-agents.md#stewpots-tools) has waited 6 seconds, or one of a [subagent](subagents.md) that its lead agent was asked too, two minutes | `agent_needs_input` | `notification.agent_needs_input` | Claude Code |
 | A run of a schedule or an [incoming webhook](webhooks.md) could not start, or ended in any way but well | `scheduled_run_failed` | `notification.scheduled_run_failed` | Stewpot |
 | A budget or daily limit stopped an agent | `budget_exceeded` | `notification.budget_exceeded` | Stewpot |
 | Work you asked for is over, done or not, and took more than a minute. Only if you turn it on | `agent_completed` | `notification.agent_completed` | Claude Code |
-| The program of a [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) has something to tell you | `plugin_message` | `notification.plugin_message` | Stewpot |
+| The program of a [plugin](write-plugins.md#a-program-that-goes-on-running) has something to tell you | `plugin_message` | `notification.plugin_message` | Stewpot |
 | A task of the [work board](work-board.md) needs you, or its queue paused | `board_stopped` | `notification.board_stopped` | Stewpot |
 | You ran `stewpot notifications test` | `test` | `notification.test` | Stewpot |
 
@@ -42,7 +40,7 @@ A session has one open `permission_prompt` and one open `agent_needs_input` noti
 question is, nor which server asks. The same schedule or agent sends the same kind at most once an hour,
 and a daily limit counts once a day.
 
-### Finished work
+## Finished work
 
 `agent_completed` says "builder finished", or "builder stopped before it was done" when the turn ended with an error, in circles
 or after calls nobody approved. To be worth reading, it is left out when:
@@ -58,7 +56,7 @@ What ends within 30 seconds is one notification, such as "2 of 3 sessions finish
 at most once: when an agent goes on by itself later, such as after a timer or a message from another agent, and its first turn was
 told, the later ones are not. When the service stops within those 30 seconds, the notification is lost.
 
-### Webhooks
+## Webhooks
 
 They follow [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md), so
 its libraries can check them:
@@ -88,9 +86,9 @@ webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
 
 The body is not what Slack, Discord or ntfy expect in their own webhooks. Those need a small program in between.
 
-### Channels of plugins
+## Channels of plugins
 
-A [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) can bring a way to be told, such as a pager. It is off until you turn it on:
+A [plugin](write-plugins.md#a-program-that-goes-on-running) can bring a way to be told, such as a pager. It is off until you turn it on:
 
 ```sh
 stewpot notifications show                       # lists the channels
@@ -102,14 +100,14 @@ It then gets each notification, with the names of sessions and agents. What it c
 
 A plugin can also have something to say itself (`plugin_message`), 6 times in an hour at most.
 
-### In the web app
+## In the web app
 
 The app shows a short message, and lists the latest notifications under **Notifications**. A button there also shows them outside the page,
 with the browser's [Notifications API](https://notifications.spec.whatwg.org/). That works while the app is open in a tab, and needs
 HTTPS or this computer. A browser may slow a hidden tab down, so a notification can be a minute late. Chrome on Android shows them only
 inside the page, unless Web Push is on.
 
-### On a phone, or with the app closed
+## On a phone, or with the app closed
 
 This is Web Push. The browser needs an address with `https://` ([how to get one](deploy.md#first-run)), or
 `http://127.0.0.1` on the computer that runs Stewpot. The service has to run, and has to reach the internet.
@@ -156,11 +154,11 @@ How it works, for those who run a firewall or check it:
 against a push service made for the tests, and the pages in Chrome on a Mac with messages handed to the browser by its
 developer tools.
 
-### Hooks
+## Hooks
 
 A `Notification` hook runs a program of yours for each kind but the test, also when notifications are off or the kind is turned off. It has the name and
 input of [Claude Code's hook](https://code.claude.com/docs/en/hooks.md): `session_id`, `cwd`, `hook_event_name`, `message` and
-`notification_type`, and the other fields [all shared hooks get](hooks-and-plugins.md#input-and-output). It cannot stop or change a notification.
+`notification_type`, and the other fields [all shared hooks get](hooks.md#input-and-output). It cannot stop or change a notification.
 
 ```toml
 [[hooks]]
@@ -172,69 +170,3 @@ command = "afplay /System/Library/Sounds/Glass.aiff"
 A hook belongs to a session, so a scheduled run that could not start has none. Codex's
 [`notify`](https://developers.openai.com/codex/config-advanced.md) setting reports every finished turn; to get only those that
 matter here, use the matcher `agent_completed`.
-
-## Times in schedules
-
-`stewpot schedules add` makes a schedule. Its `--cron`, `--every` and `--at` are the three kinds of time in the protocol: `cron:`,
-`every:` and `once:`.
-
-`cron:` takes the usual five fields: minute, hour, day of month, month, day of week. `time_zone` is an
-[IANA name](https://www.iana.org/time-zones) such as `Europe/Berlin`, `UTC`, or an offset such as `+05:30`. Without one it is UTC;
-the command line and the web app fill in the zone of the computer you use them on.
-
-When clocks change, schedules do what Vixie cron does:
-
-| Schedule | An hour is skipped | An hour comes twice |
-|---|---|---|
-| For certain hours, such as `30 2 * * *` | Runs once, as much later as the clock jumped: 03:30 | Runs once, the first time |
-| Hour field starts with `*`, such as `*/30 * * * *` | Nothing for the skipped times | Runs in both |
-
-Names and rules come from the system's time zone data, or from a copy in the binary where there is none.
-
-### Pausing one
-
-`stewpot schedules pause NAME`, or **Pause** in the web app, stops a schedule from running at its times until you resume it.
-
-- A run that is going on goes on. One that waits for it to end is left out.
-- `stewpot schedules run` and **Run now** still work: you asked for that run.
-- It stays paused after a restart, after a change to it, and in a restored backup. Pausing twice changes nothing.
-- Times that pass meanwhile are missed times, treated on resuming like those without the service, by the schedule's `--missed`:
-
-| `--missed` | When you resume it |
-|---|---|
-| `once` (default) | Runs once at once, if any time passed |
-| `all` | Runs at once for each time that passed, at most 10 |
-| `skip` | Waits for its next time |
-
-To resume without a run, first `stewpot schedules change NAME --missed skip`. Any change to a schedule also forgets the times
-that passed before it. A one-time schedule whose time passed runs on resuming, or with `skip` never.
-
-`schedules = false` under `[flags]` in your settings turns all of them off. None runs, and none can be made or changed. Times that pass
-meanwhile are skipped and not made up for. You can still list, pause and delete them.
-
-It needs what changing a schedule needs: the scopes `manage_schedules` and `send_turns`, a token that is not limited to some
-sessions, and to resume one in auto or dangerous mode also `change_mode`. In the protocol these are `schedule/pause` and
-`schedule/resume`; `paused_at` says since when, and `next_fire` is missing meanwhile.
-
-## Rules of schedules
-
-A schedule keeps the mode, tools and rules it was made with, and every run starts with those:
-
-| Setting | In the protocol | What it does |
-| --- | --- | --- |
-| `--mode` | `mode` | `change_mode` is needed for auto and dangerous |
-| `--tools core.read,core.edit` | `tools` | Runs have no other tools |
-| `--allow RULE` | `allow` | Runs do this without asking. It answers approvals in advance, so it needs `answer_approvals` |
-| `--deny RULE` | `deny` | Runs never do this |
-| `--after-untrusted` | `after_untrusted` | How strict runs are after [untrusted content](untrusted-content.md): `review` or `ask`. `off` and `review` need `change_mode`. A change can only make it stricter |
-| | `review_all` | In auto mode, the reviewer sees every call |
-
-A rule is `tool:NAME`, `command:PROGRAM ARG…`, `read:PATH`, `write:PATH`, `path:PATH` or `host:NAME`. Whoever changes or resumes a
-schedule needs the scopes for what it holds. What you and the administrator deny is read again for each run and wins. A schedule
-that goes on in a session that exists already uses that session's rules; it is refused if it has limits which that session lacks.
-
-An agent proposes a schedule with `core.schedule`. No mode, rule, hook, reviewer or lead agent can approve it, only you or a
-client with `answer_approvals`, each time. The question shows the times, the instructions, the mode and what the runs may do
-without asking. The schedule gets the tools, rules and model of the session, in manual mode unless the agent asks for another one
-that is no looser. The session's budgets are not carried over. Subagents cannot propose one. When the session had read
-[untrusted content](untrusted-content.md), the question says so, and every run counts as having read it too.

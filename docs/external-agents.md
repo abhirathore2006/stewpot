@@ -33,7 +33,7 @@ does it" when you start a session, or as the model of a new agent.
 **Settings** in the web app [turns one on or off](settings.md#in-the-web-app); how it is started is only changed in the file.
 
 Only you and the administrator can add one or turn one on. A project can turn one off or take tools of Stewpot from it, and nothing else; a model
-can do neither. A [plugin](hooks-and-plugins.md#external-agents-of-a-plugin) can bring one, which stays off until you turn on that one.
+can do neither. A [plugin](write-plugins.md#external-agents-of-a-plugin) can bring one, which stays off until you turn on that one.
 The administrator's file (`/etc/stewpot/config.toml`) wins: an entry there cannot be changed by yours, and
 
 ```toml

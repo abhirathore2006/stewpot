@@ -3,13 +3,14 @@
 A theme is one small file with colours. It works in the terminal, the web app and the desktop app. There is no CSS in it, so
 a theme from somebody else can change colours and nothing else. The built-in themes are in [the web app](web.md#themes).
 
-Plugins cannot bring themes yet: see [the design](extensions.md#themes).
+[Plugins](write-plugins.md#themes-and-commands) can bring themes too.
 
 ## Make one
 
 Put a file in the folder `themes` next to your `config.toml`, which is `~/.stewpot/themes/` unless you
 [moved it](settings.md). Its name is what you choose it by: small letters, digits and hyphens, such as `dusk.toml`.
 
+<!-- file: a theme -->
 ```toml
 name = "Dusk"            # shown in lists, up to 40 characters
 base = "dark"            # or "light"

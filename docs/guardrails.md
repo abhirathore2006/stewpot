@@ -95,10 +95,10 @@ answer, a limit that is used up.
 
 ## Whose guardrails count
 
-All of them. The administrator's file, `/etc/stewpot/config.toml`, yours, that of a project you [trust](hooks-and-plugins.md) and
+All of them. The administrator's file, `/etc/stewpot/config.toml`, yours, that of a project you [trust](settings.md#settings-of-a-project) and
 those a client gives in `session/create` each add to the list, and none takes one of another away, also not with the same name.
 
-- A [plugin](hooks-and-plugins.md#guardrails-checks-and-language-servers) that is on adds its own, named `PLUGIN.NAME`, where a session loads your plugins.
+- A [plugin](write-plugins.md#guardrails-checks-and-language-servers) that is on adds its own, named `PLUGIN.NAME`, where a session loads your plugins.
 - The least of all limits counts. A question is put to the model its own file names, so nobody can put a worse one in its place.
 - A project cannot choose the model. A client cannot name a program to run.
 - A session that names no configuration, as SDKs do, follows the administrator's. With `user_limits` it follows yours too.
@@ -141,7 +141,7 @@ A program gets JSON on its standard input:
 ```
 
 It ends with 0 when all is well and with 2 when it found something; its first line of output is the reason. Anything else is a
-failure, and so is more than 10 seconds, or `timeout_ms`. It runs in the sandbox as [hooks](hooks-and-plugins.md) do, in the
+failure, and so is more than 10 seconds, or `timeout_ms`. It runs in the sandbox as [hooks](plugins.md) do, in the
 project's folder. It gets a call as the agent made it, with commands and files as they are on this computer. A program inside the
 project is one the agent may be able to change, so keep yours elsewhere.
 

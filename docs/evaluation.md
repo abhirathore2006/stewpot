@@ -23,6 +23,7 @@ tasks/
     checks/             files that are put over its work before commands check it
 ```
 
+<!-- file: task.toml -->
 ```toml
 # task.toml
 request = "The parser loses the last line of a file without a line end. Fix it."
@@ -68,6 +69,7 @@ are limited to some sessions cannot use them.
 
 `--model`, once for each, or variants in `suite.toml`:
 
+<!-- file: suite.toml -->
 ```toml
 [[variant]]
 name = "now"

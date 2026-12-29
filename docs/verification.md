@@ -1,0 +1,114 @@
+# How the pages were checked
+
+This record says, for each page of the site, which statements were checked against the program and how. It is for people who change the docs. It is not on the site.
+
+**Program:** built from commit 925f5ae; its command line is the same as at a32c609, which is the source that was read. Where a run and the source differ, the source counts.
+**Runs:** macOS on Apple silicon, 2026-12-30, with an empty home folder of their own, the sandbox on, and the scripted model of the tests (`--fake-model`). No real key and no real model.
+**All rows** have this date and commit unless they say otherwise. "Read" means that the named source was read, and not that it ran.
+
+## Checked by every `python3 site/build.py --check`
+
+| What | Taken from |
+| --- | --- |
+| Commands, subcommands and options that a page names | The definitions in `crates/stewpot-cli/src` |
+| Settings, in blocks of TOML and in the text | The types that read `config.toml`, `task.toml`, themes and plugin manifests |
+| Features, protocol methods, `STEWPOT_` variables | `schema/stewpot.schema.json` and the source |
+| Links and headings, no requirement ids or test names on the site | The pages |
+
+Proof that it notices a change, each time with one name changed in the source and then put back:
+
+| Changed | What the check said |
+| --- | --- |
+| Command `Rewind` in `main.rs` | ``rewind.md: … there is no command rewind`` |
+| Setting `after_untrusted` in `config.rs` | `untrusted-content.md: there is no setting after_untrusted` |
+| Feature `tools.code_mode` in the schema | `settings.md: there is no feature tools.code_mode`. The first try did not notice it, and the check was extended |
+| Method `session/fork` in the schema | `copies.md: there is no method session/fork` |
+
+The parser for commands was compared with the program: 210 commands, their options against `--help`, no difference. The check does not know defaults, messages or what a command does. Those are below.
+
+## Made from the source
+
+`command-reference` and `settings-reference` are made at each build. The defaults in `settings-reference` are written by hand in `site/build.py`; those of limits, storage, mode, guardrails and
+`compact_at` were read in the source.
+
+## install.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| The install script installs, refuses a damaged archive and an address without TLS, and says so when nothing is released | Ran `install.sh` with an archive made here | As written |
+| `stewpot --version`, `stewpot doctor` | Ran | As written |
+| What `service install` writes, limits for restarts and logs, messages | Ran with `--dry-run`; read `install.rs` | As written |
+| Rust versions | Read `Cargo.toml`, `desktop/Cargo.toml`, the CI job `msrv` | As written |
+| `cargo install`, Linux, Windows, the real service, a download from a release | **Not tried.** There is no release, and the service of this computer was not touched | |
+
+## models.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Storing and removing a key, messages, mode 0600, that a key is not tried out | Ran `login` and `logout` with made-up keys | As written |
+| Which model counts: option, `config.toml`, variable, default | Ran with a server address where nothing listens | As written |
+| Default models | Read `providers` in `setup.rs` | As written |
+| Error without a model | Ran `run` | As written |
+| Signing in with a plan, real answers of any provider | **Not tried**, needs accounts | |
+
+## quick-start.md, index.md and README.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Start screen, asking before a change, `y`, the summary line, `/quit` | By hand in a terminal | As written |
+| `review`, `rewind` with preview, `resume last "…"` | Ran | As written |
+| `trust`, `--list`, `--remove` | Ran | As written |
+| Exit codes and behaviour without a terminal | Ran; read `exit_for` in `run.rs` | As written |
+
+## permissions.md and auto-mode.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Modes: manual asks for reading too, plan refuses changes | Ran each; read `in_mode` in `settle.rs` | As written |
+| `explain`, `simulate` | Ran | Output as shown |
+| A deny rule for `.env` holds for the file tool, `cat .e*` and `cat $(echo .env)` | Ran the three calls | All refused |
+| Writing outside the project is refused | Ran | `write outside declared scope` |
+| `[sandbox] write` | Ran both ways | Works only for writes that the command line does not show; the page says so |
+| 44 cases of `reviewer-test`, when it fails; pause after three refusals | Read `reviewer.rs`, `agent.rs` | As written |
+| How well a real model reviews | **Not tried**, needs a paid model | |
+
+## limits.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Memory limit ends the command | Ran with a limit of 200 MB | Message as shown |
+| `time = "off"` is an error | Ran `config check` | As written |
+| Token limit ends the turn, exit code 2 | Ran with `--max-tokens 100` | As written |
+| Defaults: 10 and 2 minutes, 4 hours in the background, 200 steps, 16 subagents, depth 3 | Read `limits.rs`, `tasks.rs` (`BACKGROUND_MAX`), `agent.rs` | As written |
+| Limits for processor time and processes; Linux and Windows | **Not tried**; read only | |
+
+## sessions.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `resume` with ID, name, `last`, and that a lone prompt fails | Ran | As written |
+| `sessions delete` needs `--yes` without a terminal | Ran | `deleted 1 of 1` |
+| `export`, `--json`, `storage show` | Ran | As written |
+| Limits and days for scratchpads | Read `limits.rs` and `config.rs` of `stewpot-core` | As written |
+| After a crash: `Outcome unknown`, three stops, `--salvage` | **Read only**; there are tests in `crates/stewpot-core/tests` | |
+
+## terminal.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `/limits`, `/rules`, `/usage`, `/team`, `/board`, `/tasks`, `/status`, `/mode`, `/help`, `/quit`, unknown command and theme | Typed each one | As written |
+| Keys `y`, shift+tab, wait of 0.6 seconds | By hand, and `GUARD` in the source | As written |
+| Other keys and commands | Read `COMMANDS` in `view.rs` and the key handling | |
+| ctrl+v, ctrl+t, dropped files | **Read only**, need a clipboard and a microphone | |
+
+## settings.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Features by variable, a wrong name | Ran `config show` with `STEWPOT_FLAGS` | As written |
+| What a trusted project can and cannot do: model, mode, sandbox, budgets, allow rules | Ran `config show` with such a file | Three left out with the reason, two counted |
+| Project cannot turn features on | Ran, and read `resolve_in` in `flags.rs` | As written |
+| Order of folders, the steps to move them | Ran `doctor` for four cases, and the steps | As written |
+| Each message of the table | Caused each mistake | As written |
+| What the web app may change, 10 and 15 minutes | Read `Setting::parse` in `settings.rs`, and `web.rs` of `stewpot-auth` | `compact_at` and `compaction_model` were listed before; they cannot be changed there |
+

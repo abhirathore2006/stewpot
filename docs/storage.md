@@ -1,5 +1,6 @@
 # Storage: files, Postgres, S3
 
+
 Stewpot keeps its state in files on this computer. That needs no setup, and for most people it is the right choice. You
 can keep it elsewhere instead:
 
@@ -79,7 +80,7 @@ encrypt = true
 Each new session is then encrypted with a key of its own (AES-256-GCM) before it goes to the disk, the database or the bucket. **When
 you delete the session, its key is deleted too.** Whatever is left of it elsewhere can then no longer be read: in a backup of the
 database, in an old version of an object, or in a part of the disk that was not written over. The same happens to sessions that
-[are deleted by age](../README.md#where-things-are-kept-and-resuming).
+[are deleted by age](sessions.md).
 
 The keys are small files in `~/.stewpot/session-keys`, and never go to the database or the bucket.
 
@@ -163,10 +164,3 @@ rest of that file stays as it is.
   [is not encrypted](#encrypted-sessions). See the [threat model](threat-model.md).
 - `stewpot backup` works with every kind of storage and holds the large things as well. `stewpot restore` writes to the
   storage that the restored `config.toml` names, which must be empty; `--replace` can move only files aside.
-
-## For developers
-
-A backend implements `Store` in `crates/stewpot-core/src/store`, and passes `conformance::check` there. Something that only
-keeps bytes implements `Objects`, and `SplitStore` puts it beside a store. `crates/stewpot-storage` has Postgres and S3.
-Its `tests/real.rs` runs against real servers in CI, also while they are killed and over bad lines. On your own computer
-these tests skip themselves, unless you set the variables listed at the top of that file.

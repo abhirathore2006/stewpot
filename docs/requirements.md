@@ -1,6 +1,7 @@
-<!-- Copied from the requirements doc https://claude.ai/artifact/8Le8iYMEdZmzt6AwFvGETd on 2026-12-24. The doc is the source of truth. -->
-# Agent harness: protocol and capabilities requirements
-2026-12-21 · @Abhimanyu
+# Requirements
+
+What Stewpot has to do. Each requirement has an ID; MUST, SHOULD and MAY carry their usual requirement meanings. [capabilities.md](capabilities.md) says
+what is built, and the [decisions](adr/README.md) say why. First written on 21 December 2026.
 
 ## Purpose and scope
 The harness is an embeddable, SDK-first runtime for coding and general-purpose AI agents, written in Rust. This document sets its protocol and capability requirements. Each requirement has an ID; MUST, SHOULD and MAY carry their usual requirement meanings.
@@ -296,7 +297,7 @@ The core exposes twelve interfaces; hooks, plugins and skills are the three pack
 |HOOK-4 |Every hook MUST have a timeout. A failing or timed-out pre-tool hook rejects the call by default. |
 |HOOK-5 |Hooks MUST run in a deterministic order: by config layer, then by declaration order. Each run is logged as hook.ran. |
 |HOOK-6 |Hook input and output MUST be part of the protocol schema. |
-|HOOK-7 |Event names SHOULD follow the vocabulary Claude Code and Codex share, so hooks written for them import without translation. Built: see [hooks-and-plugins.md](hooks-and-plugins.md). |
+|HOOK-7 |Event names SHOULD follow the vocabulary Claude Code and Codex share, so hooks written for them import without translation. Built: see [hooks-and-plugins.md](plugins.md). |
 
 ### Plugins
 |ID |Requirement |

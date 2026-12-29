@@ -90,4 +90,4 @@ It runs outside of any sandbox, as you, and sees only the usual variables such a
 - **The administrator** can choose one for everybody, and lock `sandbox.program` or `sandbox.container`; each lock covers both. When they limited which hosts may be reached, only one that they chose runs
   anything: Stewpot cannot be sure of another.
 
-It is still as good as you make it: see [the threat model](threat-model.md#known-holes-and-limits).
+It is still as good as you make it: see [the threat model](known-limits.md).

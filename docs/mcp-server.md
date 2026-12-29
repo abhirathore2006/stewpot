@@ -19,6 +19,7 @@ Run one of these in the project folder. The program then starts `stewpot mcp ser
 | [OpenCode](https://opencode.ai/docs/mcp-servers/) | the lines below in `opencode.json` |
 | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions) | the lines below in `~/.config/goose/config.yaml` |
 
+<!-- file: another program -->
 ```toml
 # Codex. It gives up on a call after 60 seconds unless told otherwise.
 [mcp_servers.stewpot]
@@ -54,7 +55,7 @@ program has, with a real model.
 | `--mode` | `plan`, `manual` or `auto` for new sessions. Usually `manual`, whatever your config says. Never `dangerous` |
 | `--model` | The model for new sessions, also `external/NAME` for one of your [external agents](external-agents.md) |
 | `--approval-wait` | How long a request waits for you before it counts as refused. Usually an hour |
-| `--remote` | Use the Stewpot on another computer that you [signed in to](../README.md#from-another-computer) |
+| `--remote` | Use the Stewpot on another computer that you [signed in to](remote.md) |
 
 Sessions started this way load your config, and that of the project if you trust it. When the program ends the command, the work it
 gave stops; the sessions stay, and can be gone on with.
@@ -88,7 +89,7 @@ claude mcp add --transport http stewpot http://127.0.0.1:7342/mcp --header "Auth
 
 Codex takes the address as `url` and the name of a variable that holds the token as `bearer_token_env_var`. A token without
 `send_turns` can only look. Whatever scopes a token has, through this door it never gives permission, loosens a mode or changes
-settings. Work goes on when the program goes away, requests show up in the web app, and [notifications](../README.md#notifications) reach you. Sessions
+settings. Work goes on when the program goes away, requests show up in the web app, and [notifications](notifications.md) reach you. Sessions
 load only your deny rules and limits, not your allow rules or MCP servers.
 
 ## What holds a program

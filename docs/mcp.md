@@ -69,7 +69,7 @@ can be known, and which lines to write to allow it. They work from the next sess
 - A host that your `deny` rules name stays closed, also with `network = ["*"]`. That then means HTTP and HTTPS through the proxy.
 - Folders with keys, such as `~/.ssh` and `~/.aws`, open only when you name them or something in them. What your own `deny` rules
   close, and Stewpot's own folder, stay closed.
-- A server may use as much memory and as many processes as [one command](../README.md#what-one-command-may-use). It can run for days,
+- A server may use as much memory and as many processes as [one command](limits.md). It can run for days,
   so its processor time is not limited, and each call has its own time limit. When it ends, for whatever reason, everything it
   started is ended as well.
 
@@ -165,7 +165,7 @@ in your `config.toml`, like `stewpot run`, but cannot bring others. Runs of a sc
 
 A server can turn a call into a [task][tasks]: it answers at once, and goes on with the work. The agent goes on too, and gets the result when it is there.
 
-- It is listed with the other [background tasks](../README.md), with what the server says it is doing, and you can stop it there. Stewpot then asks the
+- It is listed with the other background tasks, with what the server says it is doing, and you can stop it there. Stewpot then asks the
   server to stop. What was done by then stays done.
 - **It outlives Stewpot.** The log has the server's ID of the task, so Stewpot looks after it again when the session is opened again. A server
   on your computer ends with Stewpot, and its tasks with it. Those count as lost.

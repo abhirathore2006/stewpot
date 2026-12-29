@@ -11,7 +11,7 @@
 //!
 //! In every form a hook can reject, have the user asked, or add labelled context. It can never
 //! grant: "allow" means no opinion. A tool hook that fails or times out rejects the call (HOOK-4).
-//! `docs/hooks-and-plugins.md` lists what is supported and where it differs. What goes in and out in the first two
+//! `docs/hooks.md` lists what is supported and where it differs. What goes in and out in the first two
 //! forms are the types of [`stewpot_protocol::hooks`], which the schema and the SDKs have too (HOOK-6).
 
 use std::collections::BTreeMap;

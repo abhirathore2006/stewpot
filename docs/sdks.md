@@ -25,7 +25,7 @@ seen, `run` waits for the same turn, and questions to your functions are answere
 [idempotency key](repeating-calls.md) gets one, so it happens once. One that is not safe to repeat, such as
 `client.notifications.test`, fails with "may or may not have happened" when its answer was lost.
 
-The result of `initialize` says which methods this client can call. Those of a [feature](../README.md) that is off are not among
+The result of `initialize` says which methods this client can call. Those of a [feature](settings.md#turn-features-on-and-off) that is off are not among
 them, and calling one fails with `method_not_found`. The reference says which these are.
 
 ## What a session starts with
@@ -90,7 +90,7 @@ session.register_tool(price).await?;
 ```
 
 To show people more than a text, give a `ToolOutput`: `ToolOutput.blocks(text, blocks)`, and in Rust `ToolOutput::from(text).blocks(blocks)`. The blocks are
-[those of panels](hooks-and-plugins.md#a-program-that-goes-on-running), without buttons and forms, and the model gets only the text. Clients get them as the event
+[those of panels](write-plugins.md#a-program-that-goes-on-running), without buttons and forms, and the model gets only the text. Clients get them as the event
 `ui.block`, which always has a text form in `fallback_text`.
 
 ## A sandbox of yours
@@ -238,11 +238,11 @@ What to know:
 - `after` is not told of calls that ended while the connection was away. They are in the log.
 - Named agents and schedules have sessions of their own, without the hooks of yours. An
   [external agent](external-agents.md) runs its own tools, which hooks do not see.
-- The hooks of the user and the project, which run programs, are [another thing](hooks-and-plugins.md). Theirs are asked first.
+- The hooks of the user and the project, which run programs, are [another thing](plugins.md). Theirs are asked first.
 
 ## The program of a plugin
 
-A plugin can have [a program that goes on running](hooks-and-plugins.md#a-program-that-goes-on-running). `Extension` is what it is made with. Stewpot starts it
+A plugin can have [a program that goes on running](write-plugins.md#a-program-that-goes-on-running). `Extension` is what it is made with. Stewpot starts it
 and speaks to it over its input and output, so there is no address or token.
 
 ```ts
@@ -271,7 +271,7 @@ There is one function for each part of the manifest: `command`, `tool`, `hook`, 
 thrown is the reason that people see. For a model or telemetry, `RetryLater` (in Rust `retry: true`) says that trying again may help. `call` asks Stewpot for
 what the `api` in the manifest allows, and `onEvent` (`on_event`) gets the events of sessions that `events/subscribe` was called for.
 
-`pot.flag("fast")` says whether [a flag of the plugin](hooks-and-plugins.md#flags-of-a-plugin) is on for what the handler was just asked. In Rust, ask the
+`pot.flag("fast")` says whether [a flag of the plugin](plugins.md#flags-of-a-plugin) is on for what the handler was just asked. In Rust, ask the
 `Extension` that the handler gets.
 
 What it prints goes to its log. In Rust use `eprintln!`: the output belongs to Stewpot.

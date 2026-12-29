@@ -26,12 +26,12 @@ because they are often set for other programs.
 stewpot telemetry plugin acme.tap        # with --include-content or --audit-log for more
 ```
 
-A [plugin](hooks-and-plugins.md#a-program-that-goes-on-running) with a `[telemetry]` part gets it instead of an address, in the same form as JSON. The
+A [plugin](write-plugins.md#a-program-that-goes-on-running) with a `[telemetry]` part gets it instead of an address, in the same form as JSON. The
 administrator's own telemetry is sent besides, and `forbid`, `only` or a lock on `telemetry` closes this way too.
 
 ## For everybody on a computer
 
-In the [administrator's file](settings.md#the-administrators-file):
+In the [administrator's file](administrator.md):
 
 ```toml
 [telemetry]
@@ -57,7 +57,7 @@ forbid_content = true          # users cannot send prompts, answers or what tool
 locked = ["telemetry"]         # users cannot have their own beside the one above
 ```
 
-- `headers_file` has to be [protected](settings.md#who-can-change-it) like the settings. If it cannot be used, nothing starts and
+- `headers_file` has to be [protected](administrator.md#who-can-change-it) like the settings. If it cannot be used, nothing starts and
   the reason is said. **Users can read it,** because Stewpot runs as them; agents' tools cannot. Use a key that can only write.
 - If the collector does not answer, work goes on and what does not fit is dropped, so this is no proof of everything that was
   done. The log of the session, on the computer, is the full one.
@@ -97,7 +97,7 @@ started, what it says and what it asks for are content. Refusals, a session with
 severity `WARN`. Reasons, hosts, folders and the names of what was loaded are content. When an [MCP server](mcp.md#when-a-server-ends)
 ends or is back, `config.loaded` has `stewpot.mcp.server` and `stewpot.mcp.state`; why it ended is content.
 
-What was done to [plugins and hooks](hooks-and-plugins.md#what-was-changed-and-by-whom) belongs to no session. Those records are
+What was done to [plugins and hooks](plugins.md#what-was-changed-and-by-whom) belongs to no session. Those records are
 `stewpot.plugin.installed`, `updated`, `enabled`, `disabled` and `removed`, and `stewpot.hook.approved` and `revoked`, with the name, the
 version, the hash, the effect, and how many programs, hosts and folders it may use. Which ones, where it came from and the name of the
 user are content. The command that makes the change sends them. If the collector does not answer, only the record on the computer has it.

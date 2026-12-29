@@ -35,7 +35,7 @@ base_url = "https://api.openai.com/v1"
 model = "whisper-1"
 ```
 
-**A plugin** that brings [a part for speech](hooks-and-plugins.md#a-program-that-goes-on-running). The sound goes to its program:
+**A plugin** that brings [a part for speech](write-plugins.md#a-program-that-goes-on-running). The sound goes to its program:
 
 ```toml
 [dictation]
@@ -58,7 +58,7 @@ stewpot dictation test note.wav # turn a file into text, to see whether it works
 | `timeout` | Seconds to wait for the text: 120 when you say nothing, at most 600 |
 
 A project cannot set any of this. The administrator can set it for everybody, and
-[`locked = ["dictation"]`](settings.md#the-administrators-file) without a value forbids it. The browser's own speech service is
+[`locked = ["dictation"]`](administrator.md) without a value forbids it. The browser's own speech service is
 then not offered either.
 
 When what you chose cannot run now, because the program is missing, its key is, or a sandbox is required and there is none, the

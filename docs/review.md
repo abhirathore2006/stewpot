@@ -65,7 +65,7 @@ What else you have staged stays staged and out of the commit. A file for which y
 When a file or the message holds something that [masking](masking.md) knows as a key, you are warned and have to say yes to that.
 
 **Only a person commits.** There is no method of the protocol and no tool for it, so no agent, project, plugin, editor or program with a token can. It takes
-a browser that is signed in to the [web app](../README.md#the-web-app), on a page of the app, or `stewpot review commit` at a terminal on the computer with the project. That has
+a browser that is signed in to the [web app](web.md), on a page of the app, or `stewpot review commit` at a terminal on the computer with the project. That has
 no option that says yes for you. While the agent works, there is no commit.
 
 **Nothing of the repository runs.** Git runs programs that a repository names: hooks, filters, a file watcher, a signing program. The agent may have written
@@ -180,7 +180,7 @@ they go as [untrusted content](untrusted-content.md), limited and masked, and th
 
 ### Turn it off
 
-`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](settings.md#the-administrators-file) it holds for everybody. A project cannot
+`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](administrator.md) it holds for everybody. A project cannot
 open it again. Commits stay possible.
 
 ### When you do it yourself

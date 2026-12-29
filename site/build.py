@@ -1,96 +1,137 @@
 #!/usr/bin/env python3
-"""Build the documentation site from README.md and docs/, so that nothing is written twice.
+"""Build the documentation site from docs/, so that nothing is written twice.
 
     site/build.py            build into target/site/book, and check every link inside the site
     site/build.py --serve    then show it on http://127.0.0.1:3000
-    site/build.py --check    only check docs/capabilities.md and links to files and headings, without mdbook
+    site/build.py --check    everything that needs no mdbook: docs/capabilities.md, links to files and headings, and that
+                             pages name only commands, options, settings, features, variables and methods that exist
 
-Needs mdbook. A new file in docs/ appears by itself; give it a place in PAGES to choose where.
+Needs mdbook. Every file in docs/ is either in PAGES, in the place where readers find it, or in REPOSITORY_ONLY.
 """
 import collections
 import functools
 import html.parser
+import json
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
+
+import names
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "site"
 REPO = "https://github.com/abhirathore2006/stewpot/blob/main/"
 
-# Page, title, and where it comes from: a section of the README ("# Title") or a file.
+# What the reader wants to do, and the pages for it: the file in docs/ and the title in the navigation.
 PAGES = [
-    ("Start", [
-        ("quick-start.md", "Quick start", "# Quick start"),
-        ("install.md", "Installing and updating", "docs/install.md"),
-        ("terminal.md", "The terminal interface", "# The terminal interface"),
-        ("auto-mode.md", "Auto mode", "# Auto mode"),
-        ("safety.md", "Safety model", "# Safety model"),
+    ("Get started", [
+        ("install.md", "Install Stewpot"),
+        ("models.md", "Connect a model"),
+        ("quick-start.md", "Run your first session"),
     ]),
-    ("Agents that keep working", [
-        ("agents.md", "Named agents and lead agents", "# Named agents and lead agents"),
-        ("notifications.md", "Notifications and schedules", "docs/notifications.md"),
-        ("webhooks.md", "Incoming webhooks", "docs/webhooks.md"),
-        ("artifacts.md", "Artifacts", "# Artifacts"),
-        ("memory.md", "Memory", "# What it remembers"),
+    ("Use Stewpot", [
+        ("terminal.md", "Use the terminal interface"),
+        ("web.md", "Use the web app"),
+        ("desktop.md", "Use the desktop app"),
+        ("remote.md", "Use Stewpot on another computer"),
+        ("sessions.md", "Resume and manage sessions"),
+        ("instructions.md", "Give agents your instructions"),
+        ("commands.md", "Make your own commands"),
+        ("attachments.md", "Add pictures and PDFs"),
+        ("dictation.md", "Dictate"),
+        ("themes.md", "Choose and make themes"),
+        ("usage.md", "See usage, context and inbox"),
     ]),
-    ("From anywhere", [
-        ("web-app.md", "The web app", "# The web app"),
-        ("web.md", "The web app in detail", "docs/web.md"),
-        ("commands.md", "Commands of your own", "docs/commands.md"),
-        ("themes.md", "Themes of your own", "docs/themes.md"),
-        ("desktop.md", "The desktop app", "docs/desktop.md"),
-        ("remote.md", "From another computer", "# From another computer"),
-        ("deploy.md", "On a server", "docs/deploy.md"),
+    ("Check and undo changes", [
+        ("review.md", "Review and commit changes"),
+        ("rewind.md", "Restore earlier files"),
+        ("snapshots.md", "Keep snapshots of a project"),
+        ("copies.md", "Work in a separate copy"),
+        ("attempts.md", "Compare several attempts"),
+        ("checks.md", "Run project checks"),
+        ("language-servers.md", "Use language servers"),
     ]),
-    ("Connect", [
-        ("sdks.md", "SDKs", "# SDKs"),
-        ("sdks-in-detail.md", "SDKs in detail", "docs/sdks.md"),
-        ("sdk-reference.md", "SDK reference", "docs/sdk-reference.md"),
-        ("mcp.md", "MCP servers", "docs/mcp.md"),
-        ("external-agents.md", "External agents", "docs/external-agents.md"),
-        ("mcp-server.md", "Stewpot as an MCP server", "docs/mcp-server.md"),
-        ("hooks-and-plugins.md", "Hooks and plugins", "docs/hooks-and-plugins.md"),
-        ("extensions.md", "Extending Stewpot: the design", "docs/extensions.md"),
-        ("credentials.md", "Credentials", "docs/credentials.md"),
-        ("telemetry.md", "Telemetry", "docs/telemetry.md"),
+    ("Agents and automation", [
+        ("agents.md", "Create named agents"),
+        ("subagents.md", "Work with subagents"),
+        ("work-board.md", "Queue tasks on the work board"),
+        ("schedules.md", "Schedule work"),
+        ("webhooks.md", "Start work from webhooks"),
+        ("notifications.md", "Get notifications"),
+        ("memory.md", "Manage memory"),
+        ("artifacts.md", "Keep and publish artifacts"),
+        ("replay.md", "Run a session again"),
+        ("evaluation.md", "Measure agents"),
+    ]),
+    ("Extend and connect", [
+        ("mcp.md", "Connect MCP servers"),
+        ("external-agents.md", "Use external agents"),
+        ("mcp-server.md", "Use Stewpot from another agent"),
+        ("hooks.md", "Run hooks"),
+        ("plugins.md", "Install and manage plugins"),
+        ("write-plugins.md", "Write a plugin"),
+    ]),
+    ("Build with the SDKs", [
+        ("sdks.md", "Use the SDKs"),
+        ("repeating-calls.md", "Send a call again safely"),
+        ("sdk-reference.md", "SDK reference"),
+    ]),
+    ("Control what agents may do", [
+        ("permissions.md", "Set modes and rules"),
+        ("auto-mode.md", "Use auto mode"),
+        ("untrusted-content.md", "Handle untrusted content"),
+        ("guardrails.md", "Add guardrails"),
+        ("masking.md", "Hide sensitive information"),
+        ("credentials.md", "Lend credentials to agents"),
+        ("limits.md", "Limit commands and sessions"),
+        ("sandbox.md", "Use another sandbox"),
+        ("threat-model.md", "Threat model"),
+        ("known-limits.md", "Known security limits"),
+    ]),
+    ("Administer", [
+        ("deploy.md", "Run Stewpot on a server"),
+        ("backup.md", "Back up, restore and export"),
+        ("storage.md", "Store data in Postgres or S3"),
+        ("administrator.md", "Set rules for all users"),
+        ("approved.md", "Approve models, servers and plugins"),
+        ("network.md", "Control network access"),
+        ("telemetry.md", "Send telemetry"),
     ]),
     ("Reference", [
-        ("settings.md", "Settings", "docs/settings.md"),
-        ("network.md", "Network control", "docs/network.md"),
-        ("kept.md", "Where things are kept", "# Where things are kept, and resuming"),
-        ("rewind.md", "Rewind and shared folders", "docs/rewind.md"),
-        ("copies.md", "Own copies", "docs/copies.md"),
-        ("sandbox.md", "A sandbox of your own", "docs/sandbox.md"),
-        ("snapshots.md", "Snapshots", "docs/snapshots.md"),
-        ("attempts.md", "Several attempts", "docs/attempts.md"),
-        ("work-board.md", "The work board", "docs/work-board.md"),
-        ("review.md", "Review of changes", "docs/review.md"),
-        ("usage.md", "Usage, context and inbox", "docs/usage.md"),
-        ("untrusted-content.md", "Untrusted content", "docs/untrusted-content.md"),
-        ("checks.md", "Project checks", "docs/checks.md"),
-        ("language-servers.md", "Language servers", "docs/language-servers.md"),
-        ("attachments.md", "Pictures and PDFs", "docs/attachments.md"),
-        ("dictation.md", "Dictation", "docs/dictation.md"),
-        ("guardrails.md", "Guardrails", "docs/guardrails.md"),
-        ("masking.md", "Hiding sensitive information", "docs/masking.md"),
-        ("replay.md", "Replay with changes", "docs/replay.md"),
-        ("evaluation.md", "Measuring agents", "docs/evaluation.md"),
-        ("storage.md", "Postgres and S3", "docs/storage.md"),
-        ("standards.md", "Standards", "docs/standards.md"),
-        ("threat-model.md", "Threat model", "docs/threat-model.md"),
-        ("release-notes.md", "Release notes", "docs/release-notes.md"),
-        ("status.md", "What is built", "# Status"),
-        ("capabilities.md", "What is built, one by one", "docs/capabilities.md"),
-        ("cloud-capabilities.md", "Cloud capabilities", "docs/cloud-capabilities.md"),
-        ("developer-experience.md", "Developer experience", "docs/developer-experience.md"),
-        ("requirements.md", "Requirements", "docs/requirements.md"),
-        ("publishing.md", "Publishing a release", "docs/publishing.md"),
-        ("development.md", "Development", "# Development"),
+        ("command-reference.md", "Commands and options"),
+        ("settings.md", "Settings files"),
+        ("settings-reference.md", "All settings"),
+        ("standards.md", "Supported standards"),
+        ("release-notes.md", "Release notes"),
+        ("contributing.md", "Contribute"),
     ]),
 ]
+# These are made from the source, and are not in docs/.
+GENERATED = {"command-reference.md": lambda: command_reference(), "settings-reference.md": lambda: settings_reference()}
+
+# For people who work on Stewpot. They are not on the site, and links to them go to GitHub.
+REPOSITORY_ONLY = {
+    "requirements.md", "cloud-capabilities.md", "capabilities.md",  # what is to be built, and what is
+    "developer-experience.md", "extensions.md",  # why, and in which order
+    "publishing.md", "standards-evidence.md", "verification.md",  # how a release is made, and what was checked
+}
+
+# Addresses that pages had before. They lead to where the text is now.
+MOVED = {
+    "hooks-and-plugins.html": "plugins.html", "extensions.html": "plugins.html", "safety.html": "permissions.html", "web-app.html": "web.html",
+    "sdks-in-detail.html": "sdks.html", "kept.html": "sessions.html", "development.html": "contributing.html", "status.html": "release-notes.html",
+    **{f"{n}.html": f"{REPO}docs/{n}.md" for n in ("requirements", "cloud-capabilities", "capabilities", "developer-experience", "publishing")},
+}
+
+
+# Files in TOML besides config.toml, and the type that reads them. A comment in front of a block says which it is.
+FILES = {"stewpot-plugin.toml": "plugin_manifest::ManifestV2", "task.toml": "tasks::TaskToml", "suite.toml": "tasks::SuiteToml", "a theme": "themes::File", "another program": None}
+# Methods of the Agent Client Protocol that begin like those of Stewpot.
+OTHERS = {"session/new", "session/load", "session/prompt", "session/cancel", "session/request_permission", "session/set_config_option"}
 
 
 def outside_code(text, change):
@@ -103,19 +144,6 @@ def outside_code(text, change):
             line = change(line)
         out.append(line)
     return "\n".join(out)
-
-
-def readme_sections():
-    sections, name, fence = {}, None, False
-    for line in (ROOT / "README.md").read_text().split("\n"):
-        if line.startswith("```"):
-            fence = not fence
-        if not fence and line.startswith("## "):
-            name = line[3:].strip()
-            sections[name] = []
-        elif name:
-            sections[name].append(line)
-    return {k: "\n".join(v).strip() + "\n" for k, v in sections.items()}
 
 
 def slug(heading):
@@ -174,91 +202,327 @@ def check_capabilities():
     print(f"{len(rows)} requirements, each listed once")
 
 
+def headings_of(text):
+    """What a link may name after its `#`: a second heading of the same name has `-1` after it."""
+    found = []
+    outside_code(text, lambda l: (found.append(slug(re.sub(r"\]\([^)]*\)", "", l.lstrip("#")))) if re.match(r"#+ ", l) else None, l)[1])
+    return {f"{s}-{found[:n].count(s)}" if s in found[:n] else s for n, s in enumerate(found)}
+
+
+def without_ids(text):
+    """Comments in the source name requirements, which are nothing for readers."""
+    ids = r"[A-Z0-9]*[A-Z]-\d+(?:(?: to|,| and) [A-Z0-9]*[A-Z]-\d+)*"
+    return re.sub(rf" ?\({ids}\)|(?<=\w), {ids}(?=\))", "", text)
+
+
+def command_reference():
+    """The page with every command, from the definitions that the program itself uses."""
+    top = names.commands()
+    out = ["# Commands and options", "", "This page is made from the source of the program. `stewpot help COMMAND` shows the same for the version that you have.", "",
+           "- `NAME` stands for a value that you give. `[NAME]` may be left out, and `NAME...` may be repeated.",
+           "- [Options for every command](#options-for-every-command) work with all commands below.", ""]
+
+    def options(c):
+        rows = []
+        for word, o in sorted(c.options.items()):
+            shown = ", ".join([a for a in o["also"] if len(a) == 2] + [word] * (word not in o["also"]))
+            value = re.search(r'value_name = "([^"]+)"', o["how"])
+            value = value[1] if value else o["name"].upper()
+            if o["takes"]:
+                shown += f"[={value}]" if "num_args = 0..=1" in o["how"] and "require_equals" in o["how"] else f" [{value}]" if "num_args = 0..=1" in o["how"] else f" {value}"
+            default = re.search(r'\bdefault_value(?:_t)? = "?([^",]+)"?', o["how"])
+            env = re.search(r'env = "([^"]+)"', o["how"])
+            about = without_ids(" ".join(o["about"].split("\n")))
+            if o["choices"] and not all(w in about for w in o["choices"]):
+                about = f"{about.rstrip('.')}: {', '.join(o['choices'])}"
+            rows.append((shown, about, default[1].split("::")[-1] if default else "", env[1] if env else ""))
+        if rows:
+            variables = any(r[3] for r in rows)
+            out.extend(["| Option | What it does | Default |" + (" Variable |" if variables else ""), "| --- | --- | --- |" + (" --- |" if variables else "")])
+            for a, b, c_, d in rows:
+                b = b.replace("|", "\\|").replace("<", "&lt;")
+                out.append(f"| `{a}` | {b} | {f'`{c_}`' if c_ else ''} |" + (f" {f'`{d}`' if d else ''} |" if variables else ""))
+            out.append("")
+
+    def show(c, path):
+        words = []
+        for v in c.values:
+            many, may = v["type"].startswith("Vec<"), v["type"].startswith(("Option<", "Vec<")) or "default_value" in v["how"]
+            word = v["name"].upper() + "..." * many
+            words.append(f"[{word}]" if may and "required = true" not in v["how"] else word)
+        line = " ".join(["stewpot", *path, *words] + ["[OPTIONS]"] * bool(c.options))
+        out.extend([f"{'##' if len(path) == 1 else '###'} {' '.join(path)}", ""])
+        out.extend([without_ids(c.about).replace("<", "&lt;"), "", "```text", line, "```", ""])
+        for v in c.values:
+            if v["about"] or v["choices"]:
+                words = f" One of: {', '.join(v['choices'])}." if v["choices"] else ""
+                out.append(f"- `{v['name'].upper()}`: {without_ids(' '.join(v['about'].splitlines()))}{words}")
+        if any(v["about"] or v["choices"] for v in c.values):
+            out.append("")
+        options(c)
+        for name, b in c.below.items():
+            if name == b.name and not b.hidden:
+                show(b, path + [name])
+
+    out.extend(["## Options for every command", ""])
+    options(top)
+    for name, b in top.below.items():
+        if name == b.name and not b.hidden:
+            show(b, [name])
+    return "\n".join(out)
+
+
+# What counts when nobody sets it, as the code has it.
+DEFAULTS = {
+    "mode": "`manual`", "reviewer_model": "The model of the session", "review_all": "`false`", "after_untrusted": "`review`", "own_copy": "`false`", "no_push": "`false`",
+    "budgets.max_steps_per_turn": "200", "compact_at": "150000", "limits.processes": "1024, or 16 for each core if that is more; at most half of what the system allows", "limits.cpu": "2 hours for each core",
+    "limits.memory": "Three quarters of the memory; below 10.7 GB all of it, up to 8 GB", "limits.time": "10 minutes", "limits.subagents": "16", "limits.subagent_depth": "3",
+    "guardrails.max_tokens": "200000", "masking.patterns.action": "`hide`", "tools.NAME.capabilities.effect": "`mutating`", "tools.NAME.cwd": "`workspace`",
+    "storage.scratch_retention_days": "14", "storage.sessions_retention_days": "Never", "storage.scratch_max": "`\"5 GB\"`", "storage.scratch_max_files": "200000", "storage.scratch_total_max": "`\"20 GB\"`",
+    "storage.state": "`files`", "storage.large": "`state`", "storage.encrypt": "`false`", "storage.postgres.port": "5432", "storage.postgres.schema": "`stewpot`", "storage.s3.region": "`us-east-1`",
+    "storage.s3.prefix": "`stewpot`", "storage.sessions": "`~/.stewpot`", "storage.memory": "`~/.stewpot/memory`", "storage.scratch": "`~/.local/share/stewpot/scratch`", "storage.copies": "`~/.local/share/stewpot/copies`",
+    "sandbox.network": "None", "sandbox.write": "None", "network.only": "Every host", "network.block": "None", "telemetry.signals": "`traces`, `metrics`", "telemetry.encoding": "`json`",
+}
+# Where the type of a value says too little.
+SIZE, COUNT, TIME = "size such as `\"6 GB\"`, or `\"off\"`", "number, or `\"off\"`", "time such as `\"30m\"`"
+VALUES = {
+    "mode": "`plan`, `manual`, `auto`", "limits.memory": SIZE, "limits.cpu": f"{TIME}, or `\"off\"`", "limits.processes": COUNT, "limits.time": TIME, "limits.subagents": COUNT,
+    "limits.subagent_depth": "number up to 8", "storage.scratch_max": SIZE, "storage.scratch_max_files": COUNT, "storage.scratch_total_max": SIZE,
+}
+HOLDS = {"Plain": "Can lock it", "Ordered": "Can lock it, or allow only stricter values", "Always": "Always holds; others can only be stricter"}
+
+
+def settings_reference():
+    """The page with every setting, from the types that read config.toml."""
+    out = ["# All settings", "", "This page is made from the source of the program. It has every key that `config.toml` can hold. [Settings files](settings.md) says where the files",
+           "are and which one counts. `stewpot config check` finds mistakes in yours.", "",
+           "- `NAME` stands for a name that you choose. `tables` means that the part can be there several times, as `[[deny]]`.",
+           "- **Default** is empty where this page names none.",
+           "- What `[[allow]]` and `[[deny]]` can match is in [Permissions](permissions.md#what-a-rule-can-match).",
+           "- **Administrator** says what [the file of the administrator](administrator.md) can do with the setting. For a whole part, the line of the part says it.", ""]
+    out += ["## Features", "", "They are set below `[flags]`. [Settings files](settings.md#turn-features-on-and-off) says how. Beta features are on by default,",
+            "experimental ones are off.", "", "| Name | Default | Stage | What it does |", "| --- | --- | --- | --- |"]
+    out += [f"| `{f['name']}` | {'On' if f['default'] else 'Off'} | {f['stage']} | {without_ids(f['description'])} |" for f in names.methods()[2].values()]
+    out += [""]
+    held, told, part = dict(names.administrator()), names.settings_told(), None
+    if wrong := (set(DEFAULTS) | set(VALUES)) - {t[0] for t in told}:
+        sys.exit(f"site/build.py: DEFAULTS or VALUES names what is no setting: {', '.join(sorted(wrong))}")
+    out += ["## Single settings", "", "| Key | Values | Default | What it sets | Administrator |", "| --- | --- | --- | --- | --- |"]
+    single = [t for t in told if "." not in t[0] and t[1] not in ("table", "tables")]
+
+    def row(path, kind, about, short):
+        about = without_ids(" ".join(about)).replace("|", "\\|").replace("<", "&lt;")
+        about = re.sub(r"\[`(?:crate::)?[\w:]+`\]", "", about).replace(" (),", ",").replace(" ().", ".")
+        out.append(f"| `{short}` | {VALUES.get(path, kind)} | {DEFAULTS.get(path, '')} | {about} | {HOLDS.get(held.get(path), '')} |")
+
+    for path, kind, about in single:
+        row(path, kind, about, path)
+    for path, kind, about in told:
+        if (path, kind, about) in single:
+            continue
+        top = path.split(".")[0]
+        if top != part:
+            part = top
+            word = f"[[{top}]]" if kind == "tables" else f"[{top}]" if "NAME" not in path else f"[{top}.NAME]"
+            out += ["", f"## {word}", ""]
+            if path == top or path == f"{top}.NAME":
+                out += [without_ids(" ".join(about)), ""]
+            if top in held:
+                out += [f"Administrator: {HOLDS[held[top]][0].lower()}{HOLDS[held[top]][1:]}.", ""]
+            out += ["| Key | Values | Default | What it sets | Administrator |", "| --- | --- | --- | --- | --- |"]
+            if path == top or path == f"{top}.NAME" and kind == "table":
+                continue
+        row(path, kind, about, path.removeprefix(top + ".").removeprefix("NAME.") if not path == f"{top}.NAME" else "NAME")
+    return "\n".join(out) + "\n"
+
+
+def check_names(files):
+    """Pages name only what is there: commands and options, settings, features, variables and methods."""
+    top, known, bad = names.commands(), names.settings(), []
+    called, events, flags = names.methods()
+    groups = {m.split("/")[0] for m in called if "/" in m}
+    variables = set()
+    for folder in ("crates", "desktop", "docker", "scripts", "sdk"):
+        for f in (ROOT / folder).rglob("*"):
+            if f.suffix in (".rs", ".py", ".sh", ".mjs", ".ts", ".yaml", "") and not {"node_modules", "target", "dist"} & set(f.parts) and f.is_file():
+                variables |= set(re.findall(r"STEWPOT_[A-Z0-9_]*[A-Z0-9]", f.read_text(errors="replace")))
+
+    def command(line, where):
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = line.split()
+        at, every, i = top, dict(top.options), 1
+        while i < len(words):
+            w = words[i]
+            i += 1
+            if w in ("|", "||", "&&", ";", ">", "<", "2>&1", "&", "--"):
+                return
+            if w.startswith("-") and len(w) > 1:
+                word, _, given = w.partition("=")
+                o = next((o for k, o in every.items() if word == k or word in o["also"]), None)
+                if word in ("--help", "-h", "--version", "-V"):
+                    continue
+                if o is None:
+                    bad.append(f"{where}: `{line.strip()}`: there is no option {word}")
+                    return
+                if o["takes"] and not given and "num_args = 0..=1" not in o["how"]:
+                    i += 1
+            elif at.below and re.fullmatch(r"[a-z][a-z-]*", w) and w != "help":
+                if w not in at.below:
+                    if not at.values:
+                        bad.append(f"{where}: `{line.strip()}`: there is no command {w}")
+                        return
+                    continue
+                at = at.below[w]
+                every = {k: o for k, o in every.items() if o["global"]} | at.options
+
+    def keys(got, want, path, where):
+        for k, v in got.items():
+            name = ".".join([*path, k])
+            if want is None:
+                return
+            if k not in want and "*" not in want:
+                bad.append(f"{where}: there is no setting {name}")
+                continue
+            if want is known.get("flags") and not k.startswith("plugin.") and k not in flags:
+                bad.append(f"{where}: there is no feature {k}")
+            below = want.get(k, want.get("*"))
+            for x in v if isinstance(v, list) else [v]:
+                if isinstance(x, dict):
+                    keys(x, below, [*path, k], where)
+
+    def exists(dotted, t=known):
+        for part in dotted.split("."):
+            if t is None:
+                return True
+            if part not in t and "*" not in t:
+                return False
+            t = t.get(part, t.get("*"))
+        return True
+
+    def somewhere(dotted, t=known):
+        """`sandbox.read` below the name of a server, for one."""
+        return exists(dotted, t) or any(somewhere(dotted, b) for b in t.values() if b)
+
+    for f in files:
+        text, where = f.read_text(), f.name
+        for v in set(re.findall(r"STEWPOT_[A-Z0-9_]*[A-Z0-9]", text)) - variables:
+            bad.append(f"{where}: there is no variable {v}")
+        # A TOML block is part of config.toml unless a comment in front of it says of which file it is.
+        for other, kind, body in re.findall(r"(?:^ *<!-- file: ([^>]*?) -->\n)?^ *```([a-z,]*)\n(.*?)^ *```", text, re.M | re.S):
+            if kind == "toml":
+                try:
+                    want = known if not other else FILES[other] and names.settings(FILES[other])
+                    keys(tomllib.loads(body), want, [], where)
+                except tomllib.TOMLDecodeError as e:
+                    bad.append(f"{where}: a block of settings cannot be read: {e}")
+            if kind in ("sh", "bash", "console", "text", ""):
+                for line in re.sub(r"\\\n\s*", " ", body).split("\n"):
+                    if kind not in ("sh", "bash") and not line.lstrip().startswith("$ "):
+                        continue
+                    for m in re.finditer(r"(?:^|&& |\$ |\$\(|; |\| |exec -T stewpot |exec stewpot |--rm (?:-T )?)((?:\S*/)?stewpot) (?=\S)", line):
+                        command(line[m.start(1):], where)
+        for f in re.findall(r"--(?:enable|disable) ([\w.]+)", text) + [w.split("=")[0].strip() for m in re.findall(r'STEWPOT_FLAGS="?([^"`\n]+)', text) for w in m.split(",")]:
+            if f not in flags and not f.startswith("plugin."):
+                bad.append(f"{where}: there is no feature {f}")
+        plain = re.sub(r"^ *```.*?^ *```", "", text, flags=re.M | re.S)
+        for code in re.findall(r"(?<!`)`([^`\n]+)`(?!`)", plain):
+            if code.startswith("stewpot "):
+                command(code, where)
+            elif (m := re.fullmatch(r'"?((?:tools|mcp|import|adapters|context)\.[a-z_]+)"?(?: = (?:true|false))?', code)) and m[1] not in flags and m[1] not in events and m[1] != "mcp.json":
+                bad.append(f"{where}: there is no feature {m[1]}")
+            elif (m := re.fullmatch(r"([a-z_]+)/([a-z_]+)", code)) and m[1] in groups and code not in called | OTHERS:
+                bad.append(f"{where}: there is no method {code}")
+            elif (m := re.fullmatch(r"\[+([a-z_]+(?:\.[a-z_]+)*)\]+", code)) and m[1].split(".")[0] in known and not somewhere(m[1]):
+                bad.append(f"{where}: there is no setting {m[1]}")
+            elif (m := re.fullmatch(r"([a-z_]+(?:\.[a-z_]+)+)(?: = .*)?", code)) and m[1].split(".")[0] in known and m[1] not in flags and m[1] not in events and not somewhere(m[1]):
+                bad.append(f"{where}: there is no setting {m[1]}")
+    if bad:
+        sys.exit("names that do not exist:\n  " + "\n  ".join(sorted(set(bad))))
+    print(f"{len(files)} pages name only what exists")
+
+
 def main():
     check_capabilities()
-    pages = [(part, list(items)) for part, items in PAGES]
-    known = {src for _, items in pages for _, _, src in items}
-    for f in sorted((ROOT / "docs").glob("*.md")):
-        src = f"docs/{f.name}"
-        if src not in known:
-            title = re.search(r"^# (.+)$", f.read_text(), re.M)
-            pages[-1][1].insert(-1, (f.name, title.group(1) if title else f.stem, src))
-    sections = readme_sections()
-    every = [item for _, items in pages for item in items]
-    titles = {src: title for _, title, src in every}
-    place = {src: page for page, _, src in every}
-    # Where a "#heading" of the README went.
-    anchors = {}
-    for page, _, src in every:
-        if src.startswith("# "):
-            body = sections[src[2:]]
-            anchors[slug(src[2:])] = page
-            for h in re.findall(r"^###+ (.+)$", body, re.M):
-                anchors[slug(h)] = f"{page}#{slug(h)}"
+    docs = ROOT / "docs"
+    every = [(src, title) for _, items in PAGES for src, title in items]
+    shown = {src for src, _ in every} - set(GENERATED)
+    there = {f.name for f in docs.glob("*.md")}
+    if (wrong := there ^ (shown | REPOSITORY_ONLY)) or (wrong := shown & REPOSITORY_ONLY):
+        sys.exit(f"site/build.py: each file of docs/ is in PAGES or in REPOSITORY_ONLY, and this is not so for {', '.join(sorted(wrong))}")
+    titles = {f"docs/{src}": title for src, title in every}
+    check_names([docs / src for src in sorted(shown)] + [ROOT / "README.md", ROOT / "site/index.md"])
+    made_here = {f"docs/{name}": make() for name, make in GENERATED.items()}
 
     @functools.cache
-    def headings(src):
-        """What a link may name after its `#`: a second heading of the same name has `-1` after it."""
-        found = []
-        outside_code((ROOT / src).read_text(), lambda l: (found.append(slug(re.sub(r"\]\([^)]*\)", "", l.lstrip("#")))) if re.match(r"#+ ", l) else None, l)[1])
-        return {f"{s}-{found[:n].count(s)}" if s in found[:n] else s for n, s in enumerate(found)}
+    def headings(path):
+        return headings_of(made_here[path] if path in made_here else (ROOT / path).read_text())
 
-    def fix_links(text, base, source):
-        references = dict(re.findall(r"^\[([^\]]+)\]:\s*(\S+)$", (ROOT / "README.md").read_text(), re.M)) if base == "" else {}
+    def fix_links(text, source, site=True):
+        base = str(pathlib.PurePosixPath(source).parent)
 
         def link(m):
-            label, target = m.group(1), m.group(2)
+            label, target = m[1], m[2]
             if re.match(r"[a-z]+:", target):
-                return m.group(0)
+                return m[0]
             path, _, anchor = target.partition("#")
-            here = f"{base}/{path}" if base else path
-            if anchor and (not path or path.endswith(".md")) and (ROOT / here).exists() and anchor not in headings(here if path else source):
+            if path.endswith(".html") and source == "site/index.md":
+                path = path.removesuffix(".html") + ".md"
+            full = source if not path else str(((ROOT / ("docs" if source == "site/index.md" else base) / path).resolve()).relative_to(ROOT))
+            if full not in made_here and not (ROOT / full).exists():
+                sys.exit(f"{source}: {target} does not exist")
+            if anchor and full.endswith(".md") and anchor not in headings(full):
                 sys.exit(f"{source}: there is no heading for {target}")
-            if not path:
-                return f"[{label}]({anchors.get(anchor, '#' + anchor)})" if base == "" else m.group(0)
-            full = str(pathlib.PurePosixPath(base, path)) if base else path
-            full = str((ROOT / full).resolve().relative_to(ROOT))
-            if full in place:
-                shown = titles[full] if label.strip("`") in (path, full) else label
-                return f"[{shown}]({place[full]}{'#' + anchor if anchor else ''})"
-            if not (ROOT / full).exists():
-                sys.exit(f"{base or 'README.md'}: {target} does not exist")
+            if not path or not site:
+                return m[0]
+            if full in titles:
+                return f"[{label}]({pathlib.PurePosixPath(full).name}{'#' + anchor if anchor else ''})"
             return f"[{label}]({REPO}{full}{'#' + anchor if anchor else ''})"
 
-        text = outside_code(text, lambda l: re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, l))
-        for name, url in references.items():
-            if f"[{name}]" in text and f"\n[{name}]:" not in text:
-                text += f"\n[{name}]: {url}\n"
-        return text
+        return outside_code(text, lambda l: re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, l))
+
+    for f in [docs / n for n in sorted(REPOSITORY_ONLY & there)] + sorted((docs / "adr").glob("*.md")) + [ROOT / "README.md", ROOT / "SECURITY.md"]:
+        fix_links(f.read_text(), str(f.relative_to(ROOT)), site=False)
 
     shutil.rmtree(OUT, ignore_errors=True)
     src_dir = OUT / "src"
     src_dir.mkdir(parents=True)
     summary = ["# Summary", "", "[Stewpot](index.md)", ""]
-    for part, items in pages:
+    for part, items in PAGES:
         summary += [f"# {part}", ""]
-        for page, title, src in items:
-            if src.startswith("# "):
-                body = outside_code(sections[src[2:]], lambda l: l[1:] if l.startswith("###") else l)
-                text = f"# {title}\n\n" + fix_links(body, "", "README.md")
-            else:
-                text = fix_links((ROOT / src).read_text(), "docs", src)
-            (src_dir / page).write_text(text)
-            summary.append(f"- [{title}]({page})")
+        for src, title in items:
+            text = fix_links(made_here[f"docs/{src}"] if src in GENERATED else (docs / src).read_text(), f"docs/{src}")
+            text = re.sub(r"^ *<!-- .*-->\n", "", text, flags=re.M)
+            text = without_ids(text) if src == "sdk-reference.md" else text
+            inside = sorted(set(re.findall(r"\b(?:" + "|".join(prefixes()) + r")-\d+\b|`[a-z0-9-]+::[a-z0-9_]{12,}`", text)))
+            if inside:
+                sys.exit(f"docs/{src}: requirements and tests are nothing for readers of the site: {', '.join(inside)}")
+            (src_dir / src).write_text(text)
+            summary.append(f"- [{title}]({src})")
         summary.append("")
     (src_dir / "SUMMARY.md").write_text("\n".join(summary))
-    shutil.copy(ROOT / "site" / "index.md", src_dir / "index.md")
+    index = (ROOT / "site" / "index.md").read_text()
+    (src_dir / "index.md").write_text(fix_links(index, "site/index.md"))
     shutil.copy(ROOT / "assets" / "stewpot-mark.svg", src_dir / "mark.svg")
     (OUT / "theme").mkdir()
     shutil.copy(ROOT / "assets" / "stewpot-mark.svg", OUT / "theme" / "favicon.svg")
-    for f in ("book.toml", "stewpot.css"):
-        shutil.copy(ROOT / "site" / f, OUT / f)
+    shutil.copy(ROOT / "site" / "stewpot.css", OUT / "stewpot.css")
+    moved = "\n[output.html.redirect]\n" + "".join(f'"/{old}" = "{new}"\n' for old, new in MOVED.items())
+    (OUT / "book.toml").write_text((ROOT / "site" / "book.toml").read_text() + moved)
     if "--check" in sys.argv:
         return
     subprocess.run(["mdbook", "build", str(OUT)], check=True)
     check_links(OUT / "book")
     if "--serve" in sys.argv:
         subprocess.run([sys.executable, "-m", "http.server", "3000", "--bind", "127.0.0.1", "-d", str(OUT / "book")])
+
+
+@functools.cache
+def prefixes():
+    """The letters that IDs of requirements begin with."""
+    text = (ROOT / "docs/requirements.md").read_text() + (ROOT / "docs/cloud-capabilities.md").read_text()
+    return sorted(set(re.findall(r"^\|\s*([A-Z]+)-\d+", text, re.M)))
 
 
 def check_links(book):
