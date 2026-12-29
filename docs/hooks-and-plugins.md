@@ -420,6 +420,9 @@ context = 200000
   [masking](masking.md) comes first, and `[approved]` holds.
 - **It never decides about its own calls.** In auto mode, and for the question of a guardrail, a plugin's model is not taken only because the
   session uses it. Auto mode asks you, until you set `reviewer_model`.
+- **It can sum up long conversations** once you choose it: `compaction_model = "plugin.acme/acme-large"` in your `config.toml`. With
+  `served = true` the plugin's [program](sdks.md#the-program-of-a-plugin) writes the summary, whatever model the session has. If it fails, the
+  model of the session does it.
 - If the plugin is gone, turned off or changed, a session with its model stops with an error. It goes on with another model only if you
   named one as a fallback.
 - Stewpot speaks to the address itself; no code of the plugin runs. It goes there directly, not through a [proxy](network.md) of your company.
@@ -522,6 +525,18 @@ named, all of it is shown as text, and nothing in a panel can approve anything. 
 
 In the terminal the same panel is `/panel acme.status`, and `/panel acme.status plan version=1.4` sends the form. Outside of it,
 `stewpot plugin panel acme.board` does this. Programs use `panel/list`, `panel/show` and `panel/act`.
+
+**A result of a tool can show the same parts,** except buttons and forms:
+
+```ts
+pot.tool('steps', async () => ToolOutput.blocks('The build is done, the notes are missing.', [
+  { type: 'table', columns: ['Step', 'State'], rows: [[{ text: 'build' }, { text: 'done', tone: 'good' }]] },
+]));
+```
+
+The model gets only the text, so that has to say what counts. With the result, a program can also give content in a format that Stewpot does not know, such as
+`a2ui`, for clients that do: `new ToolOutput(text, [{ format, payload, fallback_text }])`. Others show `fallback_text`. One call can show 5 things and 128 KB. If
+something cannot be shown, or a guardrail objects, it is left out, the session says so, and the result counts.
 
 **A page of its own** is for what these parts cannot draw, such as a chart. Name an HTML file with all of its scripts and styles in it, up to
 4 MB:

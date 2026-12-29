@@ -974,6 +974,45 @@ mod shared_hooks {
         assert!(runs.len() == 2 && runs[0] == "sh" && runs[1].ends_with(".claude/hooks/no.sh"), "{runs:?}");
     }
 
+    /// SDK-18: who may not read the configuration is not told where things are on this computer, in errors, in the log and live. Who
+    /// may, such as a person at the command line, is.
+    #[tokio::test]
+    async fn folders_of_this_computer_are_told_only_to_who_may_read_the_configuration() {
+        let model = Scripted::new(vec![]);
+        let mut h = harness(model.clone());
+        let all = h.client.clone();
+        let few = |sessions| ClientCtx { scopes: vec![Scope::ReadEvents, Scope::SendTurns, Scope::AnswerApprovals], sessions, ..all.clone() };
+        skill(&h.home.join(".claude/skills"), "vendor", "Vendor skill", "v");
+        let home = h.home.display().to_string();
+        let off = json!([{"name": "import.cross_harness", "enabled": false, "source": "session"}]);
+        Trust::new(&h.data).trust(&h.ws).unwrap();
+        model.steps.lock().unwrap().extend([call("c1", "core__read", json!({"path": format!("{home}/.claude/skills/vendor/SKILL.md")})), Message::assistant_text("ok")]);
+        h.client = few(None);
+        let id = h.create(json!({"config_sources": [{"kind": "import", "ecosystem": "claude"}], "flags": off})).await;
+        // What a person is asked to allow is whole, whoever they are.
+        let live = h.turn(&id, "look", Some("allow_once")).await;
+        let asked = live.iter().find(|e| matches!(e.kind, EventKind::ApprovalRequested { .. })).expect("it asks");
+        assert!(json!(asked.kind).to_string().contains(&home), "{asked:?}");
+        let loaded = |events: &[Event]| events.iter().find(|e| matches!(e.kind, EventKind::ConfigLoaded { .. })).cloned().unwrap();
+        let session = Some(vec![SessionId(id.clone())]);
+        for (client, knows) in [(few(None), false), (all.clone(), true), (ClientCtx { sessions: session, ..all.clone() }, false)] {
+            let r: EventsReadResult = serde_json::from_value(h.engine.handle(&client, "events/read", json!({"session_id": id})).await.unwrap()).unwrap();
+            let e = loaded(&r.events);
+            let text = json!(e.kind).to_string();
+            assert_eq!((text.contains(&home), text.contains("[a path of this computer]"), e.hash.is_some()), (knows, !knows, knows), "{text}");
+            assert!(json!(r.events).to_string().contains(&h.ws.display().to_string()), "its own workspace is known");
+        }
+        let text = json!(loaded(&live).kind).to_string();
+        assert!(!text.contains(&home) && text.contains("[a path of this computer]"), "{text}");
+        // Errors.
+        h.user_config("mode = ");
+        let p = json!({"workspace": h.ws.display().to_string(), "config_sources": [{"kind": "user"}]});
+        for (client, knows) in [(few(None), false), (all, true)] {
+            let e = h.engine.handle(&client, "session/create", p.clone()).await.unwrap_err().message;
+            assert_eq!(e.contains(&h.data.display().to_string()), knows, "{e}");
+        }
+    }
+
     /// XH-1: one switch turns off all that is read of other harnesses, of every kind, and says so of each. The project's own files stay.
     #[tokio::test]
     async fn one_switch_turns_all_imports_off() {

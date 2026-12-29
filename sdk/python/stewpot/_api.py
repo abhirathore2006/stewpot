@@ -39,6 +39,11 @@ from ._generated import (
     DailyBudget,
     DictationGetResult,
     DictationTranscribeResult,
+    EvaluationAddTaskResult,
+    EvaluationCheck,
+    EvaluationListResult,
+    EvaluationResults,
+    EvaluationStartResult,
     EventsReadResult,
     ExternalListResult,
     FileFindResult,
@@ -684,6 +689,90 @@ class Dictation:
         `dictation/transcribe`, needs the `send_turns` scope.
         """
         return cast(DictationTranscribeResult, await self._client.request("dictation/transcribe", {"data": data, **_given({"language": language, "to": to})}))
+
+
+class Evaluations:
+    """``client.evaluations``"""
+
+    def __init__(self, client: Caller) -> None:
+        self._client = client
+
+    async def add_task(
+        self,
+        session_id: SessionId,
+        *,
+        checks: Optional[List[EvaluationCheck]] = None,
+        name: Optional[str] = None,
+        preview: Optional[bool] = None,
+        request: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> EvaluationAddTaskResult:
+        """Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
+        `evaluation/add_task`, needs the `answer_approvals` scope.
+        """
+        return cast(EvaluationAddTaskResult, await self._client.request("evaluation/add_task", {"session_id": session_id, **_given({"checks": checks, "name": name, "preview": preview, "request": request, "idempotency_key": idempotency_key})}))
+
+    async def delete(self, *, run: Optional[str] = None, task: Optional[str] = None, idempotency_key: Optional[str] = None) -> None:
+        """Delete a measurement with its logs, or a task made from a session.
+        `evaluation/delete`, needs the `manage_config` scope.
+        """
+        await self._client.request("evaluation/delete", _given({"run": run, "task": task, "idempotency_key": idempotency_key}))
+
+    async def get(self, run: str) -> EvaluationResults:
+        """The results of a measurement so far: how often each model did each task, and what it took.
+        `evaluation/get`, needs the `read_events` scope.
+        """
+        return cast(EvaluationResults, await self._client.request("evaluation/get", {"run": run}))
+
+    async def list(self) -> EvaluationListResult:
+        """The tasks made from sessions, and the measurements, newest first.
+        `evaluation/list`, needs the `read_events` scope.
+        """
+        return cast(EvaluationListResult, await self._client.request("evaluation/list", {}))
+
+    async def start(
+        self,
+        *,
+        attempts: Optional[int] = None,
+        folder: Optional[str] = None,
+        max_cost_usd: Optional[float] = None,
+        models: Optional[List[str]] = None,
+        preview: Optional[bool] = None,
+        tasks: Optional[List[str]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> EvaluationStartResult:
+        """Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.
+        `evaluation/start`, needs the `answer_approvals` scope.
+        """
+        return cast(EvaluationStartResult, await self._client.request("evaluation/start", _given({"attempts": attempts, "folder": folder, "max_cost_usd": max_cost_usd, "models": models, "preview": preview, "tasks": tasks, "idempotency_key": idempotency_key})))
+
+    async def stop(self, run: str) -> None:
+        """Stop a measurement. What is done so far is kept.
+        `evaluation/stop`, needs the `send_turns` scope.
+        """
+        await self._client.request("evaluation/stop", {"run": run})
+
+
+class SessionEvaluations:
+    """``session.evaluations``"""
+
+    def __init__(self, client: Caller, session_id: str) -> None:
+        self._client = client
+        self._id = session_id
+
+    async def add_task(
+        self,
+        *,
+        checks: Optional[List[EvaluationCheck]] = None,
+        name: Optional[str] = None,
+        preview: Optional[bool] = None,
+        request: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> EvaluationAddTaskResult:
+        """Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
+        `evaluation/add_task`, needs the `answer_approvals` scope.
+        """
+        return cast(EvaluationAddTaskResult, await self._client.request("evaluation/add_task", {"session_id": self._id, **_given({"checks": checks, "name": name, "preview": preview, "request": request, "idempotency_key": idempotency_key})}))
 
 
 class ExternalAgents:
@@ -1513,6 +1602,12 @@ class SessionsBase:
         """
         return cast(SessionInfo, await self._client.request("session/set_model", {"session_id": session_id, "model": model}))
 
+    async def set_reviewer(self, session_id: SessionId, *, model: Optional[str] = None) -> SessionInfo:
+        """Choose the model that decides about calls of this session in auto mode.
+        `session/set_reviewer`, needs the `change_mode` scope.
+        """
+        return cast(SessionInfo, await self._client.request("session/set_reviewer", {"session_id": session_id, **_given({"model": model})}))
+
     async def trace(self, session_id: SessionId) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.
         `session/trace`, needs the `read_events` scope.
@@ -1904,6 +1999,7 @@ class ClientApi:
         self.context = Context(client)
         self.copies = Copies(client)
         self.dictation = Dictation(client)
+        self.evaluations = Evaluations(client)
         self.external_agents = ExternalAgents(client)
         self.files = Files(client)
         self.flags = Flags(client)
@@ -1948,6 +2044,7 @@ class SessionApi:
         self.commands = SessionCommands(client, session_id)
         self.config = SessionConfig(client, session_id)
         self.context = SessionContext(client, session_id)
+        self.evaluations = SessionEvaluations(client, session_id)
         self.files = SessionFiles(client, session_id)
         self.mcp = SessionMcp(client, session_id)
         self.policy = SessionPolicy(client, session_id)
@@ -2023,6 +2120,12 @@ class SessionApi:
         """
         return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny, "hears": hears, "peers": peers})}))
 
+    async def set_reviewer(self, *, model: Optional[str] = None) -> SessionInfo:
+        """Choose the model that decides about calls of this session in auto mode.
+        `session/set_reviewer`, needs the `change_mode` scope.
+        """
+        return cast(SessionInfo, await self._client.request("session/set_reviewer", {"session_id": self._id, **_given({"model": model})}))
+
     async def trace(self) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.
         `session/trace`, needs the `read_events` scope.
@@ -2076,6 +2179,12 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "copy/list": ("copies.list", None),
     "dictation/get": ("dictation.get", None),
     "dictation/transcribe": ("dictation.transcribe", None),
+    "evaluation/add_task": ("evaluations.add_task", "evaluations.add_task"),
+    "evaluation/delete": ("evaluations.delete", None),
+    "evaluation/get": ("evaluations.get", None),
+    "evaluation/list": ("evaluations.list", None),
+    "evaluation/start": ("evaluations.start", None),
+    "evaluation/stop": ("evaluations.stop", None),
     "external_agent/list": ("external_agents.list", None),
     "file/find": ("files.find", "files.find"),
     "file/list": ("files.list", "files.list"),
@@ -2138,6 +2247,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "session/rewind": ("sessions.rewind", "rewind"),
     "session/set_limits": ("sessions.set_limits", "set_limits"),
     "session/set_model": ("sessions.set_model", "set_model"),
+    "session/set_reviewer": ("sessions.set_reviewer", "set_reviewer"),
     "session/trace": ("sessions.trace", "trace"),
     "turn/interrupt": ("sessions.interrupt", "interrupt"),
     "turn/send": ("sessions.send", "send"),

@@ -319,7 +319,8 @@ for a in (await client.attempts.get(started["attempts_id"]))["attempts"]:
 ```
 
 ```rust,ignore
-let who = AttemptSpec { model: models.default.expect("a usual model"), ..Default::default() };
+let usual = models.default.expect("a usual model");
+let who = AttemptSpec { model: usual.clone(), ..Default::default() };
 let session_params = SessionCreateParams { workspace: workspace.into(), ..Default::default() };
 let task = AttemptStartParams { session: session_params, text: "Say hello".into(), attachments: vec![], attempts: vec![who.clone(), who] };
 let attempts_id = client.attempts().start(task).await?.attempts_id;
@@ -662,6 +663,81 @@ Returns `DictationGetResult`: `by`, `max_bytes`, `max_seconds`, `computer`, `for
 - `to`, text, may be left out: Where the person agreed that the sound goes: `to` of `dictation/get`. It is refused when the settings say another place by now.
 
 Returns `DictationTranscribeResult`: `text`.
+
+## evaluations
+
+```ts
+const test = await session.evaluations.addTask({ name: "says-hello", checks: [{ command: "test ! -e hello.tmp" }] });
+const plan = await client.evaluations.start({ tasks: [test.name], models: [usual!], attempts: 5, preview: true });
+console.log(`${plan.runs} runs, at most $${plan.max_cost_usd}`);
+// Without `preview` it begins, and `client.evaluations.get(run)` has the results so far.
+await client.evaluations.delete({ task: test.name });
+```
+
+```python
+test = await session.evaluations.add_task(name="says-hello", checks=[{"command": "test ! -e hello.tmp"}])
+plan = await client.evaluations.start(tasks=[test["name"]], models=[usual], attempts=5, preview=True)
+print(f"{plan['runs']} runs, at most ${plan['max_cost_usd']}")
+# Without `preview` it begins, and `client.evaluations.get(run)` has the results so far.
+await client.evaluations.delete(task=test["name"])
+```
+
+```rust,ignore
+let check = EvaluationCheck { command: Some("test ! -e hello.tmp".into()), ..Default::default() };
+let test = session.evaluations().add_task(args::EvaluationsAddTask { name: Some("says-hello".into()), checks: Some(vec![check]), ..Default::default() }).await?;
+let start = EvaluationStartParams { tasks: vec![test.name.clone()], models: vec![usual], attempts: Some(5), preview: true, ..Default::default() };
+let plan = client.evaluations().start(start).await?;
+said.push(format!("{} runs, at most ${}", plan.runs, plan.max_cost_usd));
+// Without `preview` it begins, and `client.evaluations().get(run)` has the results so far.
+client.evaluations().delete(EvaluationDeleteParams { task: Some(test.name), run: None }).await?;
+```
+
+**`client.evaluations.add_task`, `session.evaluations.add_task`**: Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them. Needs `answer_approvals`.
+
+- `session_id`, `SessionId`: The session. A session fills it in.
+- `checks`, list of `EvaluationCheck`, may be left out: What has to hold afterwards. Without it, what a preview suggests.
+- `name`, text, may be left out: Name of the task: letters, digits, `-` and `_`. Without one, it is made from the request.
+- `preview`, boolean, may be left out: Only say what it would be, with checks that are suggested by the commands that worked in the session.
+- `request`, text, may be left out: What the agent is told. Without it, the first request of the session.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `EvaluationAddTaskResult`: `name`, `request`, `more_requests`, `checks`, `left_out`.
+
+**`client.evaluations.delete`**: Delete a measurement with its logs, or a task made from a session. Needs `manage_config`.
+
+- `run`, text, may be left out: A measurement that is over, with its logs.
+- `task`, text, may be left out: Name of a task.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns nothing.
+
+**`client.evaluations.get`**: The results of a measurement so far: how often each model did each task, and what it took. Needs `read_events`.
+
+- `run`, text: Its ID.
+
+Returns `EvaluationResults`: `info`, `pass_untouched`, `summary`, `attempts`.
+
+**`client.evaluations.list`**: The tasks made from sessions, and the measurements, newest first. Needs `read_events`.
+
+Returns `EvaluationListResult`: `tasks`, `runs`, `problem`.
+
+**`client.evaluations.start`**: Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost. Needs `answer_approvals`.
+
+- `attempts`, integer, may be left out: Attempts for each task and model, 1 to 100. Without it, 3.
+- `folder`, text, may be left out: Folder with tasks, which the user has to trust. Without one, the tasks made with `evaluation/add_task`.
+- `max_cost_usd`, number, may be left out: Most to spend in all, in US dollars, where the price of a model is known. Without it, 5.
+- `models`, list of text, may be left out: Compare these models. Without any, what the folder's `suite.toml` says, or else the usual model.
+- `preview`, boolean, may be left out: Only say what would run, and what it may cost.
+- `tasks`, list of text, may be left out: Only these tasks.
+- `idempotency_key`, text, may be left out: The same call with the same key happens once.
+
+Returns `EvaluationStartResult`: `tasks`, `variants`, `attempts`, `runs`, `max_cost_usd`, `max_tokens`, `run`.
+
+**`client.evaluations.stop`**: Stop a measurement. What is done so far is kept. Needs `send_turns`.
+
+- `run`, text: Its ID.
+
+Returns nothing.
 
 ## external_agents
 
@@ -1364,7 +1440,7 @@ Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at
 - `name`, text: Name.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.schedules.update`**: Replace a schedule. Only while the feature `schedules` is on. Needs `manage_schedules`.
 
@@ -1451,7 +1527,7 @@ Returns `EventsReadResult`: `events`.
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `mode`, `Mode`: New mode. One of `plan`, `manual`, `auto`, `dangerous`.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.ask`, `session.ask`**: Ask something on the side. The agent sees neither the question nor the answer. Needs `send_turns`.
 
@@ -1495,12 +1571,13 @@ Returns nothing.
 - `reviewer_model`, text, may be left out: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then to the session's model.
 - `shared_scratch`, list of text, may be left out: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is not there yet is made. Needs the answer_approvals scope (SCR-8).
 - `skip_checks`, list of text, may be left out: Names of the project's checks that this session does without, or `*` for all (CHK-1).
+- `summarizer`, text, may be left out: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does not, the model does (CTX-2).
 - `system_prompt`, text, may be left out: Extra system prompt text appended to the built-in one.
 - `tools`, list of text, may be left out: Built-in tools to enable, by name. Defaults to all four roles.
 - `untrusted_input`, boolean, may be left out: Somebody other than the user writes the turns, such as another company's agent. The session then counts as having read untrusted content from its start.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.delete`, `session.delete`**: Delete a session with its log and scratchpad. Needs `manage_config`.
 
@@ -1518,13 +1595,13 @@ Returns nothing.
 - `shared_scratch`, list of text, may be left out: The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are named here.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.get`, `session.get`**: What is known of a session now: state, model, mode and use. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.list`**: The sessions this client may see, with their state. Needs `read_events`.
 
@@ -1558,7 +1635,7 @@ Returns `SessionReplayResult`: `session`, `turns`, `recorded`, `budgets`, `left_
 - `name`, text, may be left out: Or a name that resolves to it (SID-12).
 - `session_id`, `SessionId`, may be left out: Session ID.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
 
 **`client.sessions.rewind`, `session.rewind`**: Put files back as they were at a checkpoint, or only show what that would do. Needs `send_turns`.
 
@@ -1579,14 +1656,21 @@ Returns `SessionRewindResult`: `files`, `session`, `changes`, `left_out`, `undo`
 - `hears`, list of text, may be left out: Whom it takes messages from, see `SessionCreateParams::hears`. `*` alone lifts the limit. Naming more needs the change_mode scope.
 - `peers`, list of text, may be left out: Whom it may write to, see `SessionCreateParams::peers`. `*` alone lifts the limit. Naming more needs the change_mode scope.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.set_model`, `session.set_model`**: Use another model from the next request on. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `model`, text: Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
 
-Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
+
+**`client.sessions.set_reviewer`, `session.set_reviewer`**: Choose the model that decides about calls of this session in auto mode. Needs `change_mode`.
+
+- `session_id`, `SessionId`: Session. A session fills it in.
+- `model`, text, may be left out: Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings, or else the session's own.
+
+Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`.
 
 **`client.sessions.trace`, `session.trace`**: The turns and calls of a session and its subagents as an OTLP trace, without content. Needs `read_events`.
 

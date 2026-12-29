@@ -48,7 +48,21 @@ hold, so that results do not depend on who runs it. The agent can read, search a
 MCP servers, skills, memory or subagents.
 
 `stewpot eval from-session <id> tasks/<name>` makes a task from a recorded session: its first request, and the project as it was
-before, without its Git data. You write the checks. Look through `start/` before you share it, because it is your project.
+before, without its Git data. Commands that worked at the end of that session and look like tests, builds or linters become its checks,
+at most five. Look at them, because a check that also holds when nothing was done says little, and at `start/` before you share it,
+because it is your project.
+
+## In the web app and the desktop app
+
+Open a session that went well, and choose **Details**, then **Make a test of it**. You see the request and the suggested checks, and
+change them. The tests are under **More**, then **Measure**. **Measure models** asks which tests, models and how many attempts, and
+shows the limits before anything begins. The page of a measurement has the results so far, what did not pass and why, and a button
+that stops it. One measurement runs at a time for each user. `stewpot eval run` without a folder runs the same tests.
+
+Programs use `evaluation/start`, `evaluation/list`, `evaluation/get`, `evaluation/stop`, `evaluation/add_task` and
+`evaluation/delete`, `client.evaluations` in the SDKs. To begin one or to make a test takes the right to answer approvals (`answer_approvals`), because checks are
+commands that nobody is asked about. Another folder with tasks can be named there, if you trust it. Clients that
+are limited to some sessions cannot use them.
 
 ## What to compare
 

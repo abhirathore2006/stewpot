@@ -1,11 +1,11 @@
 'use strict';
 // The frame: the list at the side, which page is shown, finding everything, and keys.
 
-const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, attempts: attemptsAll, copies, snapshots, untrusted, panels: panelsPage(), devices, more: morePage() };
+const SCREENS = { new: newScreen(), sessions: sessionsPage(), requests: requestsPage(), team, tasks, schedules, artifacts, memory, usage, notifications, settings, attempts: attemptsAll, measure, copies, snapshots, untrusted, panels: panelsPage(), devices, more: morePage() };
 /** The pages at the bottom of the side, and those that are found under More. */
-const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['attempts', 'copies', 'snapshots', 'panels', 'untrusted', 'devices'];
+const PAGES = ['team', 'tasks', 'schedules', 'artifacts', 'memory', 'usage', 'notifications', 'settings', 'more'], EXTRA = ['attempts', 'measure', 'copies', 'snapshots', 'panels', 'untrusted', 'devices'];
 /** Screens about one thing. */
-const ONE = { artifact, copy, snapshot, rewind, attempts: attemptsOf };
+const ONE = { artifact, copy, snapshot, rewind, attempts: attemptsOf, measure: measureOf };
 let screen = null, shown = '', round = 0, waitingCount = 0;
 const screenIsPage = () => !screen?.panel;
 const parts = () => location.hash.split('/').map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
@@ -80,7 +80,7 @@ const makeRoom = (panel) => document.body.classList.toggle('side-folded', keep.g
 // ------------------------------------------------------------------ pages of the frame
 /** The start of something new: the same box as in a session, with where and by whom below it. */
 function newScreen() {
-  let folderNow = '', mode = null, model = '', by = '', own = false, external = [], usualMode = 'manual', box = null, several = null;
+  let folderNow = '', mode = null, model = '', second = '', by = '', own = false, external = [], usualMode = 'manual', box = null, several = null;
   return {
     /** Not drawn anew while it sends or listens. */
     holds: () => !!box?.held(),
@@ -120,7 +120,7 @@ function newScreen() {
       };
       const send = async (text, attachments) => {
         if (!folderNow) throw new Error('Choose a folder first.');
-        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
+        const attempts = several?.take(), p = { workspace: folderNow, mode: mode || usualMode, reviewer_model: second || undefined, ...(!several && { model: by ? EXTERNAL_MODEL + by : model || undefined, own_copy: own || undefined }) };
         // Not ticked leaves the copy to the user's settings, which can ask for one every time.
         const make = (more) => (attempts
           ? call('attempt/start', { session: { ...p, ...more, config_sources: [{ kind: 'user' }, { kind: 'project' }] }, text, attachments, attempts, idempotency_key: onceKey() })
@@ -133,7 +133,7 @@ function newScreen() {
         if (attempts) {
           for (const a of attempts) if (!a.model.startsWith(EXTERNAL_MODEL)) lately(a.model);
           sessionsNow = [...made.attempts.map((a) => a.session), ...sessionsNow];
-          mode = null; several = null;
+          mode = null; second = ''; several = null;
           setTimeout(() => { location.hash = attemptsLink(made.attempts_id); tick(); });
           return;
         }
@@ -145,13 +145,13 @@ function newScreen() {
         lately(p.model);
         sessionsNow = [made, ...sessionsNow];
         // A choice counts for one session. Dangerous mode above all is not the next one's, too.
-        mode = null; model = ''; by = ''; own = false;
+        mode = null; model = ''; second = ''; by = ''; own = false;
         // The box has to be empty before the page goes.
         setTimeout(() => { location.hash = sessionLink(made.session_id); tick(); });
       };
       box = composer({
         key: 'new', placeholder: 'Describe the work', session: () => null, busy: () => false, mode: () => mode || usualMode, model: () => model || usualModel || '', send,
-        setMode: async (m) => { mode = m; box.draw(); }, setModel: async (m) => { model = m; box.draw(); }, stop: async () => {},
+        setMode: async (m) => { mode = m; box.draw(); }, setModel: async (m) => { model = m; box.draw(); }, second: () => may('change_mode') && { now: second, choose: async (m) => { second = m || ''; } }, stop: async () => {},
         noModelWhy: () => (several ? 'Each attempt has its own model. Choose them above.' : by ? `${by} brings its own model.` : ''),
         commands: () => STRICT.map((m) => ({ name: m, label: `Mode: ${MODES[m][1]}`, icon: m, on: async () => { if (m !== 'dangerous' || await sureDangerous()) { mode = m; box.draw(); } } })),
       });
@@ -192,7 +192,7 @@ function requestsPage() {
   };
 }
 function morePage() {
-  const about = { attempts: 'Tasks that several models or agents did at once, side by side', copies: 'Separate copies of a project in which sessions work', snapshots: 'The files of a folder at one moment, for going back to', panels: 'What plugins show by themselves, for all sessions', untrusted: 'Files that were changed after untrusted content was read', devices: 'Browsers that are signed in here' };
+  const about = { attempts: 'Tasks that several models or agents did at once, side by side', measure: 'How often models get your own tasks done, and what they cost', copies: 'Separate copies of a project in which sessions work', snapshots: 'The files of a folder at one moment, for going back to', panels: 'What plugins show by themselves, for all sessions', untrusted: 'Files that were changed after untrusted content was read', devices: 'Browsers that are signed in here' };
   return { title: 'More', load: async () => 0, draw: () => [head('More'), el('ul', { class: 'list' }, EXTRA.map((k) => el('li', null, el('a', { class: 'open with-icon', href: `#/${k}` }, icon(k), el('span', null, el('h3', null, SCREENS[k].title), el('p', { class: 'small quiet' }, about[k])))))), el('p', null, button('Keys of this app', showKeys, 'plain'))] };
 }
 

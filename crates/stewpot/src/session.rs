@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{json, Value};
 use stewpot_protocol::{
-    HookDecision, HookMoment, HookRegister, HookRegisterParams, HookResult, HookResultParams, HookUnregister, HookUnregisterParams, ToolOutcome,
+    PanelBlock, UiContent, HookDecision, HookMoment, HookRegister, HookRegisterParams, HookResult, HookResultParams, HookUnregister, HookUnregisterParams, ToolOutcome,
     ApprovalDecision, ApprovalRespond, ApprovalRespondParams, Attachment, AttachmentInput, AttachmentRead, AttachmentReadParams, CapabilityDecl, Event, EventKind, Mode, ModeSet,
     EventsRead, EventsReadParams, ModeSetParams, SessionClose, SessionCreate, SessionCreateParams, SessionDelete, SessionFork, SessionForkParams, SessionId, SessionInfo, SessionRef, SessionSetModel, SessionSetModelParams,
     SessionResume, SessionResumeParams, ToolKind, ToolRegister, ToolRegisterParams, ToolResult, ToolResultParams,
@@ -29,7 +29,30 @@ const GOES_ON: Duration = Duration::from_secs(30);
 
 /// A client-side tool handler: takes the tool input, returns output text or an
 /// error text.
-pub type ToolHandler = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
+pub type ToolHandler = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<ToolOutput, String>> + Send + Sync>;
+
+/// What a tool gives back: a text for the model, which is all it needs to be, and what people see with it (ADP-7).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolOutput {
+    /// What the model gets.
+    pub text: String,
+    /// What people see. The model does not get it, so `text` has to say what counts.
+    pub ui: Vec<UiContent>,
+}
+
+impl ToolOutput {
+    /// Show the parts of a panel, except buttons and forms. All clients of Stewpot can.
+    pub fn blocks(mut self, blocks: Vec<PanelBlock>) -> Self {
+        self.ui.push(UiContent { format: "stewpot.blocks".into(), payload: json!({"blocks": blocks}), fallback_text: String::new() });
+        self
+    }
+}
+
+impl<T: Into<String>> From<T> for ToolOutput {
+    fn from(text: T) -> Self {
+        ToolOutput { text: text.into(), ui: vec![] }
+    }
+}
 
 /// A tool implemented by the caller and called back over the protocol (SDK-4):
 /// a function plus a schema and a capability declaration.
@@ -53,8 +76,8 @@ impl std::fmt::Debug for ClientTool {
 }
 
 impl ClientTool {
-    /// Define a tool.
-    pub fn new<F, Fut>(
+    /// Define a tool. The handler gives a text, or a [`ToolOutput`].
+    pub fn new<F, Fut, T>(
         name: impl Into<String>,
         description: impl Into<String>,
         input_schema: Value,
@@ -63,14 +86,18 @@ impl ClientTool {
     ) -> Self
     where
         F: Fn(Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<String, String>> + Send + 'static,
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+        T: Into<ToolOutput>,
     {
         ClientTool {
             name: name.into(),
             description: description.into(),
             input_schema,
             capabilities,
-            handler: Arc::new(move |v| Box::pin(handler(v))),
+            handler: Arc::new(move |v| {
+                let done = handler(v);
+                Box::pin(async move { done.await.map(Into::into) })
+            }),
         }
     }
 
@@ -549,11 +576,11 @@ impl Session {
                     if settled(&client, &ev, |e| e.call_id == ev.call_id && matches!(e.kind, EventKind::ToolFinished { .. })).await {
                         return;
                     }
-                    let (output, is_error) = match handler(input).await {
+                    let (out, is_error) = match handler(input).await {
                         Ok(out) => (out, false),
-                        Err(err) => (err, true),
+                        Err(err) => (err.into(), true),
                     };
-                    let params = ToolResultParams { session_id, call_id, output, is_error };
+                    let params = ToolResultParams { session_id, call_id, output: out.text, is_error, ui: out.ui };
                     if let Err(e) = client.call::<ToolResult>(params).await {
                         tracing::warn!("tool/result failed: {e}");
                     }

@@ -173,6 +173,8 @@ for line in sys.stdin:
         answer(p["id"], output={"decision": "reject", "reason": "not on Fridays"} if "forbidden" in text else None if "nothing" in text else {})
     elif part == "tool" and words[0] == "fails":
         answer(p["id"], output={"text": "no such page", "is_error": True})
+    elif part == "tool" and words[0] == "shows":
+        answer(p["id"], output={"text": "one", "ui": [{"format": "stewpot.blocks", "payload": {"blocks": [{"type": "list", "items": [{"text": "one"}]}]}}] if "well" in text else ["odd"]})
     elif words[0] in ("sleep", "wait"):
         pass
     elif words[0] == "quit":
@@ -574,7 +576,7 @@ fn a_program_does_the_work_of_a_tool() {
     let Some(p) = Place::new("") else { return };
     p.manifest("", PARTS);
     let page = |t: &str| ("plugin.acme.page", json!({"text": t}));
-    p.calls(&[page("soup"), page("fails"), ("plugin.acme.page", json!({})), page("wait"), ("plugin.acme.page", json!({"text": "wait", "timeout_ms": 1000})), ("plugin.acme.send", json!({})), page("quit"), page("again")]);
+    p.calls(&[page("soup"), page("fails"), ("plugin.acme.page", json!({})), page("wait"), ("plugin.acme.page", json!({"text": "wait", "timeout_ms": 1000})), ("plugin.acme.send", json!({})), page("quit"), page("again"), page("shows well"), page("shows badly")]);
     let said = p.install();
     assert!(said.contains("tool plugin.acme.page, which says that it only reads and so runs without asking you in auto mode: its program does that"), "{said}");
     assert!(said.contains("hook careful on pre_tool: its program does that") && said.contains("guardrail acme.words on requests: asks its program"), "{said}");
@@ -603,6 +605,12 @@ fn a_program_does_the_work_of_a_tool() {
     let e = c.turn(&id, "go");
     assert!(output(&e).contains("out of soup"), "{}", output(&e));
     assert!(output(&c.turn(&id, "go")).contains("Report on again"));
+    // What people see with a result, and what cannot be shown.
+    let e = c.turn(&id, "go");
+    let shown = of(&e, "ui.block");
+    assert_eq!((shown.len(), &shown[0]["tool"], &shown[0]["fallback_text"]), (1, &json!("plugin.acme.page"), &json!("- one")), "{e:?}");
+    let e = c.turn(&id, "go");
+    assert!(of(&e, "ui.block").is_empty() && of(&e, "error")[0]["message"].as_str().unwrap().contains("needs a format"), "{e:?}");
 }
 
 #[test]
@@ -1225,6 +1233,16 @@ fn a_program_answers_for_its_models() {
     until("the end of it", || p.log().iter().any(|l| l["dropped"].is_string()));
     let named = p.log().iter().any(|l| l["asked"]["session_id"].is_string());
     assert!(!named, "it is not told which session asks");
+    // One that the user chose for it sums up what other models said (CTX-2).
+    drop(c);
+    std::fs::write(p.at("data/config.toml"), "compaction_model = \"plugin.acme/small\"\ncompact_at = 20000\n").unwrap();
+    let mut c = p.serve();
+    let id = c.ok("session/create", json!({"workspace": p.at("ws"), "config_sources": [{"kind": "user"}]}))["session_id"].as_str().unwrap().to_string();
+    c.ok("events/subscribe", json!({"session_id": id, "from_seq": 0}));
+    c.turn(&id, &"plums ".repeat(20_000));
+    let e = c.turn(&id, "go on");
+    let summary = of(&e, "context.compacted")[0]["summary"].as_str().unwrap().to_string();
+    assert!(summary.starts_with("I heard Summarize this conversation") && summary.contains("plums") && end(&e)["reason"] == "end_turn", "{e:?}");
 }
 
 /// FLG-13: a plugin has flags of its own, which hold like those of Stewpot.

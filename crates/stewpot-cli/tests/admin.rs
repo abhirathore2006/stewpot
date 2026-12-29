@@ -165,6 +165,17 @@ fn what_is_locked_or_limited_holds_for_every_way_to_start_a_session() {
     assert!(!ok && said.contains("locked storage.scratch"), "{said}");
 }
 
+/// CLD-52: who reviews is not changed while a session goes on either.
+#[test]
+fn a_locked_reviewer_stays_in_a_session_that_goes_on() {
+    let c = Computer::new("reviewer_model = \"fake/a\"\n[admin]\nlocked = [\"reviewer_model\"]\n");
+    let mut a = Client::new(&c);
+    let id = a.call("session/create", json!({"workspace": c.at("ws")})).unwrap()["session_id"].clone();
+    for p in [json!({"session_id": id, "model": "fake/b"}), json!({"session_id": id})] {
+        assert!(a.call("session/set_reviewer", p).unwrap_err().contains("locked the reviewer's model"));
+    }
+}
+
 /// A session from before is held to what the administrator says now.
 #[test]
 fn a_session_that_goes_on_is_brought_in_line() {
@@ -547,6 +558,8 @@ fn only_approved_models_and_servers_are_used() {
     assert!(e.contains("did not approve the model fake/fake-model"), "{e}");
     let ok = s.call("session/create", json!({"workspace": c.at("ws"), "model": "fake/good-1", "mcp_servers": [{"name": "x", "command": "/bin/cat"}]})).unwrap();
     let e = s.call("session/set_model", json!({"session_id": ok["session_id"], "model": "fake/other"})).unwrap_err();
+    assert!(e.contains("did not approve"), "{e}");
+    let e = s.call("session/set_reviewer", json!({"session_id": ok["session_id"], "model": "fake/other"})).unwrap_err();
     assert!(e.contains("did not approve"), "{e}");
     let log = s.call("events/read", json!({"session_id": ok["session_id"], "from_seq": 0})).unwrap().to_string();
     assert!(log.contains("did not approve this server"), "{log}");

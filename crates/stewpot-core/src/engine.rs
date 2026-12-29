@@ -311,7 +311,16 @@ impl Engine {
     }
 
     /// Handle one request. Checks the method's scope, then dispatches.
-    pub async fn handle(&self, client: &ClientCtx, method: &str, mut params: Value) -> Result<Value, RpcError> {
+    pub async fn handle(&self, client: &ClientCtx, method: &str, params: Value) -> Result<Value, RpcError> {
+        let text = |k: &str| params.get(k).and_then(Value::as_str).map(String::from);
+        let (session, workspace) = (text("session_id").map(SessionId), text("workspace"));
+        self.handled(client, method, params).await.map_err(|e| match crate::places::Places::of(&self.inner, &self.bound(client), session.as_ref(), workspace.as_deref()) {
+            Some(p) => p.error(e),
+            None => e,
+        })
+    }
+
+    async fn handled(&self, client: &ClientCtx, method: &str, mut params: Value) -> Result<Value, RpcError> {
         let info = method_info(method)
             .ok_or_else(|| RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}")))?;
         if let Some(scope) = info.scope {

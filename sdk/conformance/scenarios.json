@@ -82,6 +82,8 @@
         {"do": "client.sessions.set_mode", "with": {"session_id": "$session", "mode": "manual"}, "get": {"mode": "manual"}},
         {"do": "session.set_model", "with": "fake/fake-model", "get": {"model": "fake/fake-model"}},
         {"do": "client.sessions.set_model", "with": {"session_id": "$session", "model": "fake/fake-model"}, "get": {"model": "fake/fake-model"}},
+        {"do": "session.set_reviewer", "with": {"model": "fake/judge"}, "get": {"reviewer_model": "fake/judge"}},
+        {"do": "client.sessions.set_reviewer", "with": {"session_id": "$session"}, "get": {"reviewer_model": null}},
         {"do": "session.set_limits", "with": {"budgets": {"max_turns": 40}, "deny": [{"id": "no-push", "match": "command", "program": "git", "args": ["push"]}], "peers": ["cook"]}, "get": {"session_id": "$session"}},
         {"do": "session.config.get", "get": {"budgets": {"max_turns": 40}, "deny": [{"id": "no-push"}], "allow": [], "peers": ["cook"]}},
         {"do": "client.sessions.set_limits", "with": {"session_id": "$session", "deny": []}, "get": {"session_id": "$session"}},
@@ -261,6 +263,26 @@
         {"do": "client.attempts.diff", "with": {"attempts_id": "$attempts", "session_id": "$one", "against": "$two"}, "get": {"files": [], "more": 0}},
         {"do": "session.attempts.diff", "with": "$attempts", "get": {"files": []}},
         {"do": "client.attempts.get", "with": "at_none", "fails": "not_found"}
+      ]
+    },
+    {
+      "name": "a session becomes a task to measure models with",
+      "files": {"notes.txt": "one\n"},
+      "model": [
+        {"text": "Looked."}
+      ],
+      "steps": [
+        {"do": "client.sessions.create", "with": {"workspace": "$workspace", "acknowledge_no_sandbox": true}, "get": {"state": "idle"}, "keep": {"session": "session_id"}},
+        {"do": "session.send", "with": "Look at the notes"},
+        {"wait": "turn.finished", "get": {"result": "Looked."}},
+        {"do": "session.evaluations.add_task", "with": {"preview": true}, "get": {"name": "look-at-the-notes", "request": "Look at the notes", "checks": []}},
+        {"do": "client.evaluations.add_task", "with": {"session_id": "$session", "name": "notes", "checks": [{"file": "notes.txt", "contains": "one"}]}, "get": {"name": "notes"}},
+        {"do": "client.evaluations.list", "get": {"tasks": [{"name": "notes", "request": "Look at the notes"}], "runs": []}},
+        {"do": "client.evaluations.start", "with": {"models": ["fake/fake-model"], "attempts": 2, "preview": true}, "get": {"runs": 2, "attempts": 2, "tasks": [{"name": "notes"}]}},
+        {"do": "client.evaluations.get", "with": "none", "fails": "not_found"},
+        {"do": "client.evaluations.stop", "with": "none", "fails": "not_found"},
+        {"do": "client.evaluations.delete", "with": {"task": "notes"}},
+        {"do": "client.evaluations.delete", "with": {"task": "notes"}, "fails": "not_found"}
       ]
     },
     {

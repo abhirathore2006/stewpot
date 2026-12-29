@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Event, Message, Methods, NotificationInfo, PanelBlock, PanelView, ProgramAsked, ServedPart, StopReason, Usage } from "./generated.js";
 import { StewpotError, TransportError } from "./errors.js";
 import { RpcConnection, type Connection } from "./rpc.js";
+import { ToolOutput } from "./session.js";
 import { LineSplitter, type Transport } from "./transport.js";
 
 /** Stewpot, which started this program and speaks to it over its input and output. */
@@ -259,8 +260,11 @@ export class Extension extends Serves {
   }
 
   /** Do the work of a tool, whose input fits the schema in the manifest. An error that is thrown is told to the model. */
-  tool<T = Record<string, unknown>>(name: string, handler: (input: T, call: ToolCall) => Later<string>): this {
-    return this.serve("tool", name, async ({ input, call_id }, sessionId) => ({ text: await handler(input as T, { callId: call_id, sessionId }) }));
+  tool<T = Record<string, unknown>>(name: string, handler: (input: T, call: ToolCall) => Later<string | ToolOutput>): this {
+    return this.serve("tool", name, async ({ input, call_id }, sessionId) => {
+      const r = await handler(input as T, { callId: call_id, sessionId });
+      return r instanceof ToolOutput ? { text: r.text, ui: r.ui } : { text: r };
+    });
   }
 
   /** Answer a hook with what a hook prints as JSON, such as `{ decision: "reject", reason }`, or with nothing. */
@@ -349,6 +353,14 @@ export interface ReviewCall {
 /** `escalate` asks the user. */
 export type ReviewVerdict = "allow" | "reject" | "escalate";
 
+/** A conversation that has become too long. */
+export interface LongConversation {
+  system: string;
+  messages: Message[];
+  /** What the summary has to keep, with the wishes of the user's hooks. */
+  instructions: string;
+}
+
 /** What the models of a provider are, and what they take. */
 export interface ModelsAbout {
   /** Models to show in lists. Others are asked for all the same. */
@@ -358,7 +370,7 @@ export interface ModelsAbout {
 }
 
 /**
- * Models, memory and reviewers of this program, for sessions that name them (SDK-8):
+ * Models, memory, reviewers and summaries of this program, for sessions that name them (SDK-8):
  *
  * ```ts
  * const parts = new Parts()
@@ -389,6 +401,14 @@ export class Parts extends Serves {
       const said = await handler(call as ReviewCall, sessionId);
       return typeof said === "string" ? { verdict: said, reason: "" } : said;
     });
+  }
+
+  /**
+   * Sum up conversations that have become too long, for sessions with this `summarizer`. What the user said, the changed files
+   * and the notes are kept without that. If this throws, the model does it.
+   */
+  summarizer(name: string, handler: (conversation: LongConversation, sessionId?: string) => Later<string>): this {
+    return this.serve("summary", name, async (c, sessionId) => ({ summary: await handler(c as LongConversation, sessionId) }));
   }
 
   /** @internal All of them, for `program/serve`. */

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use stewpot::protocol::{ApprovalDecision, CapabilityDecl, ErrorCode, EventKind, SessionCreateParams, SessionId};
-use stewpot::{Client, ClientTool, Error};
+use stewpot::{Client, ClientTool, ToolOutput, Error};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf};
 
 const SID: &str = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
@@ -280,7 +280,7 @@ async fn client_side_tools_are_registered_and_called_back() {
             CapabilityDecl::read_only(),
             |input: Value| async move {
                 match input["key"].as_str() {
-                    Some(k) => Ok(format!("value of {k}")),
+                    Some(k) => Ok(ToolOutput::from(format!("value of {k}")).blocks(vec![stewpot_protocol::PanelBlock::Heading { text: k.into() }])),
                     None => Err("missing key".to_string()),
                 }
             },
@@ -308,6 +308,7 @@ async fn client_side_tools_are_registered_and_called_back() {
         let res = core.expect("tool/result").await;
         assert_eq!(res["params"]["call_id"], "c1");
         assert_eq!(res["params"]["output"], "value of k");
+        assert_eq!(res["params"]["ui"], json!([{"format": "stewpot.blocks", "payload": {"blocks": [{"type": "heading", "text": "k"}]}}]));
         assert_eq!(res["params"]["is_error"], false);
         core.reply(&res, json!({})).await;
         let mut e = ev(4, Some("t1"), json!({"type": "tool.requested", "tool": "app.lookup", "input": {}, "client_side": true}));

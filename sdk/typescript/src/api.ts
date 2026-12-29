@@ -27,6 +27,10 @@ import type {
   CopyListResult,
   DictationGetResult,
   DictationTranscribeResult,
+  EvaluationAddTaskResult,
+  EvaluationListResult,
+  EvaluationResults,
+  EvaluationStartResult,
   EventsReadResult,
   ExternalListResult,
   FileFindResult,
@@ -633,6 +637,75 @@ export class Dictation {
    */
   async transcribe(params: Methods["dictation/transcribe"]["params"] | string): Promise<DictationTranscribeResult> {
     return this.client.request("dictation/transcribe", (typeof params === "string" ? { data: params } : params) as Methods["dictation/transcribe"]["params"]);
+  }
+}
+
+/** `client.evaluations` */
+export class Evaluations {
+  constructor(protected readonly client: Caller) {}
+
+  /**
+   * Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
+   * `evaluation/add_task`, needs the `answer_approvals` scope.
+   */
+  async addTask(params: Methods["evaluation/add_task"]["params"] | string): Promise<EvaluationAddTaskResult> {
+    return this.client.request("evaluation/add_task", (typeof params === "string" ? { session_id: params } : params) as Methods["evaluation/add_task"]["params"]);
+  }
+
+  /**
+   * Delete a measurement with its logs, or a task made from a session.
+   * `evaluation/delete`, needs the `manage_config` scope.
+   */
+  async delete(params: Methods["evaluation/delete"]["params"] = {}): Promise<void> {
+    await this.client.request("evaluation/delete", params);
+  }
+
+  /**
+   * The results of a measurement so far: how often each model did each task, and what it took.
+   * `evaluation/get`, needs the `read_events` scope.
+   */
+  async get(params: Methods["evaluation/get"]["params"] | string): Promise<EvaluationResults> {
+    return this.client.request("evaluation/get", (typeof params === "string" ? { run: params } : params) as Methods["evaluation/get"]["params"]);
+  }
+
+  /**
+   * The tasks made from sessions, and the measurements, newest first.
+   * `evaluation/list`, needs the `read_events` scope.
+   */
+  async list(): Promise<EvaluationListResult> {
+    return this.client.request("evaluation/list", {});
+  }
+
+  /**
+   * Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.
+   * `evaluation/start`, needs the `answer_approvals` scope.
+   */
+  async start(params: Methods["evaluation/start"]["params"] = {}): Promise<EvaluationStartResult> {
+    return this.client.request("evaluation/start", params);
+  }
+
+  /**
+   * Stop a measurement. What is done so far is kept.
+   * `evaluation/stop`, needs the `send_turns` scope.
+   */
+  async stop(params: Methods["evaluation/stop"]["params"] | string): Promise<void> {
+    await this.client.request("evaluation/stop", (typeof params === "string" ? { run: params } : params) as Methods["evaluation/stop"]["params"]);
+  }
+}
+
+/** `session.evaluations` */
+export class SessionEvaluations {
+  constructor(
+    private readonly client: Caller,
+    private readonly id: string,
+  ) {}
+
+  /**
+   * Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
+   * `evaluation/add_task`, needs the `answer_approvals` scope.
+   */
+  async addTask(params: Omit<Methods["evaluation/add_task"]["params"], "session_id"> = {}): Promise<EvaluationAddTaskResult> {
+    return this.client.request("evaluation/add_task", { ...params, session_id: this.id });
   }
 }
 
@@ -1376,6 +1449,14 @@ export class SessionsBase {
   }
 
   /**
+   * Choose the model that decides about calls of this session in auto mode.
+   * `session/set_reviewer`, needs the `change_mode` scope.
+   */
+  async setReviewer(params: Methods["session/set_reviewer"]["params"] | string): Promise<SessionInfo> {
+    return this.client.request("session/set_reviewer", (typeof params === "string" ? { session_id: params } : params) as Methods["session/set_reviewer"]["params"]);
+  }
+
+  /**
    * The turns and calls of a session and its subagents as an OTLP trace, without content.
    * `session/trace`, needs the `read_events` scope.
    */
@@ -1736,6 +1817,7 @@ export abstract class ClientApi implements Caller {
   readonly context: Context = new Context(this);
   readonly copies: Copies = new Copies(this);
   readonly dictation: Dictation = new Dictation(this);
+  readonly evaluations: Evaluations = new Evaluations(this);
   readonly externalAgents: ExternalAgents = new ExternalAgents(this);
   readonly files: Files = new Files(this);
   readonly flags: Flags = new Flags(this);
@@ -1778,6 +1860,7 @@ export abstract class SessionApi {
   readonly commands: SessionCommands;
   readonly config: SessionConfig;
   readonly context: SessionContext;
+  readonly evaluations: SessionEvaluations;
   readonly files: SessionFiles;
   readonly mcp: SessionMcp;
   readonly policy: SessionPolicy;
@@ -1798,6 +1881,7 @@ export abstract class SessionApi {
     this.commands = new SessionCommands(client, id);
     this.config = new SessionConfig(client, id);
     this.context = new SessionContext(client, id);
+    this.evaluations = new SessionEvaluations(client, id);
     this.files = new SessionFiles(client, id);
     this.mcp = new SessionMcp(client, id);
     this.policy = new SessionPolicy(client, id);
@@ -1858,6 +1942,14 @@ export abstract class SessionApi {
   }
 
   /**
+   * Choose the model that decides about calls of this session in auto mode.
+   * `session/set_reviewer`, needs the `change_mode` scope.
+   */
+  async setReviewer(params: Omit<Methods["session/set_reviewer"]["params"], "session_id"> = {}): Promise<SessionInfo> {
+    return this.client.request("session/set_reviewer", { ...params, session_id: this.id });
+  }
+
+  /**
    * The turns and calls of a session and its subagents as an OTLP trace, without content.
    * `session/trace`, needs the `read_events` scope.
    */
@@ -1912,6 +2004,12 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "copy/list": { client: "copies.list" },
   "dictation/get": { client: "dictation.get" },
   "dictation/transcribe": { client: "dictation.transcribe" },
+  "evaluation/add_task": { client: "evaluations.addTask", session: "evaluations.addTask" },
+  "evaluation/delete": { client: "evaluations.delete" },
+  "evaluation/get": { client: "evaluations.get" },
+  "evaluation/list": { client: "evaluations.list" },
+  "evaluation/start": { client: "evaluations.start" },
+  "evaluation/stop": { client: "evaluations.stop" },
   "external_agent/list": { client: "externalAgents.list" },
   "file/find": { client: "files.find", session: "files.find" },
   "file/list": { client: "files.list", session: "files.list" },
@@ -1974,6 +2072,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "session/rewind": { client: "sessions.rewind", session: "rewind" },
   "session/set_limits": { client: "sessions.setLimits", session: "setLimits" },
   "session/set_model": { client: "sessions.setModel", session: "setModel" },
+  "session/set_reviewer": { client: "sessions.setReviewer", session: "setReviewer" },
   "session/trace": { client: "sessions.trace", session: "trace" },
   "turn/interrupt": { client: "sessions.interrupt", session: "interrupt" },
   "turn/send": { client: "sessions.send", session: "send" },

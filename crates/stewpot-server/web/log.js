@@ -44,11 +44,11 @@ function noteOf(info) {
     'copy.discarded': (e) => loud(e.unmerged ? 'The copy was discarded, with work that was not brought back' : 'The copy was discarded'),
     'replay.finished': (e) => loud('The run is over', { report: e.report }),
     'context.changed': (e) => loud(`You ${{ pinned: 'pinned', left_out: 'left out' }[e.state] || 'took back a choice about'} ${plural(e.seqs.length, 'part')} of the context`),
-    'context.compacted': (e) => loud(`Earlier messages were summarised to make room, from ${tokens(e.before_tokens)} to ${tokens(e.after_tokens)}`),
+    'context.compacted': (e) => loud(`Earlier messages were summarised to make room, from ${tokens(e.before_tokens)} to ${tokens(e.after_tokens)}${e.problem ? `. The model wrote the summary: ${e.problem}` : ''}`),
     'budget.exceeded': (e) => bad(`Budget reached: ${e.budget}`),
     'timer.fired': (e) => loud(`Timer: ${e.note}`),
     'guardrail.checked': (e) => { const hit = e.results.filter((r) => !['passed', 'not_tried'].includes(r.outcome)); return hit.length > 0 && { text: hit.map((r) => `Guardrail ${r.name} ${{ reported: 'found something', hidden: 'hid a part', asked: 'had you asked', refused: 'refused it', failed: 'failed' }[r.outcome] || r.outcome}${r.why ? `: ${r.why}` : ''}`).join('. '), look: hit.some((r) => ['refused', 'failed'].includes(r.outcome)) ? 'bad' : '' }; },
-    'ui.block': (e) => loud(e.fallback_text),
+    'ui.block': (e) => loud(e.fallback_text, { shows: { from: e.tool, blocks: e.format === 'stewpot.blocks' && Array.isArray(e.payload?.blocks) ? e.payload.blocks : null } }),
   };
   return (e) => NOTES[e.type]?.(e) || null;
 }
@@ -81,6 +81,7 @@ function conversationView(id, { info, onFile, offer }) {
     if (s.kind === 'you') return { node: mine(s) };
     if (s.kind === 'says') return { node: el('div', { class: 'says between' }, rich(s.text)) };
     if (s.kind === 'note') {
+      if (s.shows) return { node: el('div', { class: 'shown stack' }, s.shows.from && el('p', { class: 'small quiet' }, `From ${s.shows.from}`), ...(s.shows.blocks ? s.shows.blocks.map((b, i) => panelBlock(b, i, {})) : [el('p', { class: 'text' }, s.text)])) };
       if (s.report) return { node: replayReport(s.report, info()) };
       if (s.fold) return { node: el('details', { class: 'note' }, el('summary', null, s.fold), el('div', { class: 'text wrap' }, s.text)) };
       return { node: el('p', { class: `note text ${s.look || ''}` }, s.look === 'bad' && icon('warn'), el('span', null, s.text, s.session && [' ', el('a', { href: `#/session/${encodeURIComponent(s.session)}` }, 'Open it')])) };

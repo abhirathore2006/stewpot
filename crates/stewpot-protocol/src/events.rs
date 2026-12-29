@@ -629,6 +629,12 @@ pub enum EventKind {
         after_tokens: u64,
         /// The summary that replaces earlier turns.
         summary: String,
+        /// The connected program that wrote it, if not a model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// Why the one that was to write it did not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
         /// Last event the summary covers.
         through_seq: u64,
     },
@@ -963,7 +969,11 @@ pub enum EventKind {
     /// A typed UI payload such as A2UI or MCP Apps content (ADP-7).
     #[serde(rename = "ui.block")]
     UiBlock {
-        /// Payload format, such as `a2ui` or `mcp-apps`.
+        /// The tool that shows it. The call is `call_id`.
+        #[serde(default)]
+        tool: String,
+        /// Payload format: `stewpot.blocks` is `{"blocks": [...]}` with the parts of a panel, and others, such as `a2ui`,
+        /// are passed on as they are.
         format: String,
         /// The payload.
         payload: serde_json::Value,

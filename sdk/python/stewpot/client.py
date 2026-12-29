@@ -43,7 +43,7 @@ from ._generated import (
     TypedRequests,
 )
 from .errors import StewpotError, TransportError
-from .extension import Parts
+from .extension import Parts, ToolOutput
 from .fold import FoldedMessage, MessageFolder
 from .link import LinkConnection, LinkHandler
 from .router import EventRouter
@@ -217,7 +217,7 @@ def tool(
     """Declare a client-side tool: a function plus a schema and a capability declaration.
 
     The handler takes ``(input, call)`` and may be sync or async. A string result is
-    sent as-is; anything else as JSON; raising reports an error to the model::
+    sent as-is, and so is a :class:`ToolOutput`; anything else as JSON; raising reports an error to the model::
 
         @tool(name="app.add", input_schema={...}, capabilities={"effect": "read_only"})
         async def add(input, call):
@@ -645,15 +645,21 @@ class Session(SessionApi):
         if await self._settled(cast(Any, e), "tool.finished", "call_id"):
             return
         is_error = False
+        more: Dict[str, Any] = {}
         try:
             r = await _maybe_await(t.handler(e.get("input"), ToolCall(self, call_id, e)))
-            output = r if isinstance(r, str) else json.dumps(r)
+            if isinstance(r, ToolOutput):
+                output = r.text
+                if r.ui:
+                    more["ui"] = list(r.ui)
+            else:
+                output = r if isinstance(r, str) else json.dumps(r)
         except Exception as err:
             output = str(err) or type(err).__name__
             is_error = True
         try:
             await self._client.request(
-                "tool/result", {"session_id": self.id, "call_id": call_id, "output": output, "is_error": is_error}
+                "tool/result", {"session_id": self.id, "call_id": call_id, "output": output, "is_error": is_error, **more}
             )
         except StewpotError:
             pass
@@ -888,7 +894,7 @@ class Stewpot(TypedRequests, ClientApi):
         return handler
 
     async def serve(self, parts: Parts) -> None:
-        """Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
+        """Serve models, memory, reviewers and summaries of this program while this client is connected (SDK-8). This is all that it
         serves from now on. Needs the ``administer`` scope."""
         async with self._serving:
             by = cast("Union[RpcConnection, LinkConnection, None]", parts._rpc)

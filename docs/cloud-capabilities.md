@@ -84,7 +84,7 @@ still applies to approved actions. Each decision is logged as the lead's, with i
 | ID | Capability | Today | What is needed |
 | --- | --- | --- | --- |
 | CLD-51 | **A model checks actions before they run** | Built. Deny rules and fixed danger checks come first, then the reviewer model allows, rejects or asks the user. An error, timeout or unclear answer rejects. `stewpot reviewer-test` measures a model on 44 labelled commands | More cases, from real use |
-| CLD-52 | **Choose the mode and the reviewer model** | Mostly built. Set per session, and per named agent when it is created | In the web app, the reviewer for a single session |
+| CLD-52 | **Choose the mode and the reviewer model** | Built. Set per session, and per named agent when it is created, and changed while it goes on |  |
 | CLD-53 | **Choose how much is checked** | Built. `review_all` sends every action to the model, and `reviewer_guidance` adds the user's own instructions | |
 | CLD-54 | **Explain and account for each check** | Built. The approval request shows the reviewer's reason, and its tokens count toward budgets | |
 
@@ -163,7 +163,7 @@ Codex reviewed the code on 2026-12-26 and ranked 15 additions. Ten were already 
 | ID | Capability | What the user gets |
 | --- | --- | --- |
 | CLD-55 | **Isolated workspaces** | Several agents try the same task in separate copies; compare, and keep the changes you want |
-| CLD-56 | **Personal evaluation** | Turn past sessions into tests; compare models, prompts and rules on them before changing defaults |
+| CLD-56 | **Personal evaluation** | Built. Turn past sessions into tests; compare models, prompts and rules on them before changing defaults |
 | CLD-57 | **Sandboxed extensions** | Built. Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3). See [hooks-and-plugins.md](hooks-and-plugins.md#webassembly) |
 | CLD-58 | **Context inspector** | See what the model will receive and what each part costs; pin or leave out parts |
 | CLD-60 | **Standard formats for extensions** | Built. Hooks of Claude Code and Codex run unchanged once approved, and plugins in the Agent Plugins format can be installed. See [hooks-and-plugins.md](hooks-and-plugins.md) |

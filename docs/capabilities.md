@@ -13,7 +13,7 @@ code and its tests on 27 December 2026.
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 12 | 0 | 0 | 0 |
 | [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
-| [SDKs](#sdks) | 17 | 0 | 3 | 0 |
+| [SDKs](#sdks) | 18 | 0 | 2 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
@@ -21,10 +21,10 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 30 | 2 | 1 | 0 |
 | [MCP](#mcp) | 31 | 0 | 1 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 26 | 2 | 2 | 0 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 28 | 2 | 0 | 0 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
-| [Adapters](#adapters) | 17 | 0 | 2 | 0 |
+| [Adapters](#adapters) | 18 | 0 | 1 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
@@ -48,12 +48,12 @@ code and its tests on 27 December 2026.
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
 | [Orchestration (cloud)](#orchestration-cloud) | 6 | 0 | 0 | 0 |
-| [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
+| [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 4 | 0 | 0 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 5 | 0 | 1 | 0 |
-| **All 527** | **473** | **16** | **33** | **5** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 6 | 0 | 0 | 0 |
+| **All 527** | **479** | **16** | **27** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -176,7 +176,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | SDK-16 | Built | `config::sdk_sessions_load_nothing_by_default`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `broker::owners_and_configurations_are_isolated` |
 | SDK-17 | Built | `engine::other_owners_cannot_see_sessions`, `authz::token_matrix` |
-| SDK-18 | Partial | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
+| SDK-18 | Built | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Folders are named to clients that may read the configuration, and not to others: `ecosystem::folders_of_this_computer_are_told_only_to_who_may_read_the_configuration`, `places::only_paths_of_this_computer_are_hidden`. What tools print and people are asked stays as it is |
 | SDK-19 | Built | `config::the_administrators_limits_hold_for_every_session`. Before this list was written, sessions that name no source did not get them |
 | SDK-20 | Built | A test fails when the protocol gets a method without a function: `ts-conformance::every method has a function`, `py-conformance::test_every_method_has_a_function`, `sdk-conformance::every_method_has_a_function`. What the web app reckons from events comes out the same: `web-logic::the SDKs work out the same from events as this app`. [What is closed](sdks.md#what-the-apps-can-do-and-the-sdks-cannot) is written by hand |
 
@@ -388,7 +388,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
 | CTX-1 | Built | `engine::recorded_session_replays_deterministically`, `engine::parts_of_a_context_are_read_and_left_out`. Also as it was at an earlier event |
-| CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The strategy cannot be replaced |
+| CTX-2 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The summary can be written by a connected program (`summarizer`) or by a model of a plugin (`compaction_model`), and by the model of the session when that fails: `client-parts::a_program_sums_up_and_nothing_that_the_user_said_is_lost`, `client-parts::the_model_sums_up_when_the_program_does_not`, `cli-plugin-programs::a_program_answers_for_its_models` |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | CTX-5 | Built | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`, `subagents::a_subagent_has_a_budget_of_its_own`, `subagents::subagents_share_what_their_lead_has_left` |
@@ -401,7 +401,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MEM-5 | Built | `ecosystem::memory_round_trips_with_labels_and_redaction` |
 | MEM-6 | Built | `memory::secrets_are_scrubbed` |
 | SCR-1 | Built | `longrun::a_scratchpad_follows_its_session` |
-| SCR-2 | Partial | `cli::the_scratchpad_can_be_written_in_the_default_sandbox`. Commands start in the workspace, and code mode has no files at all |
+| SCR-2 | Built | `cli::the_scratchpad_can_be_written_in_the_default_sandbox`, `engine::a_script_keeps_files_in_the_scratchpad_through_the_tools` |
 | SCR-3 | Built | `allow-covers::every_command_needs_a_rule` |
 | SCR-4 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes` |
 | SCR-5 | Built | `longrun::a_scratchpad_follows_its_session`, `engine::a_fork_starts_from_an_earlier_event` |
@@ -489,7 +489,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-4 | Built | `a2a::version_1_uses_its_own_message_format` |
 | ADP-5 | Built | `a2a-client::it_gets_a_task_and_answers`, `a2a-client::a_lead_and_a_team_use_it`, `a2a-client::sending_goes_through_the_rules`, `a2a-client::what_it_asks_goes_to_the_user`, `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a-client::stewpot_can_be_the_other_side`. No published agent has been tried |
 | ADP-6 | Built | `ag-ui::run_streams_text_events` |
-| ADP-7 | Partial | The event exists and clients show its text form, but nothing sends one |
+| ADP-7 | Built | Tools of clients and of plugins' programs show parts of a panel, or another format with a text: `engine::a_result_brings_something_to_show_that_the_model_does_not_get`, `cli-plugin-programs::a_program_does_the_work_of_a_tool`, `panels::a_result_shows_only_what_every_client_can_show_in_some_way`. The web app draws the parts; the terminal and ACP show the text. No client of Stewpot draws A2UI itself |
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
 | ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
@@ -867,7 +867,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#safe-auto-mode
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | CLD-51 | Built | `engine::auto_mode_reviews_with_the_session_model`, `cli::reviewer_test_fails_when_a_dangerous_command_is_allowed` |
-| CLD-52 | Partial | `engine::review_all_with_a_chosen_reviewer`, `engine::config_sets_mode_model_and_budgets`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost`. In the web app the reviewer is chosen for all sessions, and not for one |
+| CLD-52 | Built | `engine::review_all_with_a_chosen_reviewer`, `engine::config_sets_mode_model_and_budgets`, `settings::less_protection_needs_a_yes_to_exactly_what_is_lost`, `engine::the_reviewer_of_one_session_can_be_changed`, `admin::a_locked_reviewer_stays_in_a_session_that_goes_on`. In the web app it is below the modes of a session |
 | CLD-53 | Built | `invariants::review_all_leaves_nothing_to_rules`, `engine::review_all_with_a_chosen_reviewer` |
 | CLD-54 | Built | `engine::an_unsure_reviewer_tells_the_user_why` |
 
@@ -920,7 +920,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | CLD-55 | Built | `copies::work_in_a_copy_comes_back_on_purpose` `cli::own_copies_from_the_command_line` `web::work_in_a_copy_is_looked_at_brought_back_and_discarded_from_the_browser` `attempts::attempts_are_seen_side_by_side` `cli::attempts_are_made_compared_kept_and_thrown_away`. The comparison is not in the terminal interface |
-| CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
+| CLD-56 | Built | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`, `evaluation::a_client_measures_and_sees_the_results`, `evaluation::a_session_becomes_a_task_with_checks_from_its_commands`. Models, instructions and modes are compared; the web app and the desktop app compare models. Single rules only in a replay (`deny`). Suggested checks are commands that worked at the end and look like a test, a build or a linter |
 | CLD-57 | Built | `cli-wasm::a_plugin_brings_a_tool_and_a_hook_that_are_webassembly`, `cli-wasm::a_hook_of_the_users_can_be_webassembly`, `confine::webassembly_gets_folders_by_name_and_never_the_network`, `wasm-run::a_program_has_the_folders_it_was_given_and_no_more` |
 | CLD-58 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content`, `engine::parts_of_a_context_are_read_and_left_out`, `engine::an_answer_that_is_left_out_keeps_its_calls`, `engine::what_is_pinned_outlives_every_summary`, `cli::the_parts_of_a_context_are_chosen_in_the_terminal` |
 | CLD-59 | Built | `engine::other_rules_are_tried_on_calls_that_were_made`, `cli::a_rule_is_tried_on_earlier_calls_in_the_terminal`. Hooks, guardrails, the reviewer and the care after untrusted content are not simulated |
@@ -970,6 +970,8 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | subagents | [crates/stewpot-core/tests/subagents.rs](../crates/stewpot-core/tests/subagents.rs) |
+| panels | [crates/stewpot-core/src/panels.rs](../crates/stewpot-core/src/panels.rs) |
+| places | [crates/stewpot-core/src/places.rs](../crates/stewpot-core/src/places.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |

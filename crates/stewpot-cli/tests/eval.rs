@@ -250,7 +250,8 @@ fn stopping_keeps_what_is_done() {
 fn a_session_can_be_replayed_and_made_a_task() {
     let f = Fixture::new();
     put(&f.at("ws/a"), "old\n");
-    let work = [sh("echo new > a; echo x > b"), json!({"text": "First."})];
+    put(&f.at("ws/check.sh"), "grep -q new a\n");
+    let work = [sh("echo new > a; echo x > b"), sh("sh check.sh"), json!({"text": "First."})];
     let o = f.cmd(&work).args(["run", "--approve-all", "--mode", "manual", "-C"]).arg(f.at("ws")).arg("change \"a\"").output().unwrap();
     assert!(o.status.success(), "{}", said(&o));
 
@@ -276,7 +277,11 @@ fn a_session_can_be_replayed_and_made_a_task() {
     assert!(!f.at("suite/change/start/b").exists());
     let task = std::fs::read_to_string(f.at("suite/change/task.toml")).unwrap();
     assert!(task.contains(r#"request = "change \"a\"""#), "{task}");
+    assert!(task.contains("[[check]]\ncommand = \"sh check.sh\"\n") && said(&o).contains("look at the 1 check in task.toml"), "{task}");
     f.trust("suite");
+    let (code, _, text) = f.eval(&[], &["--dry-run"]);
+    assert!(code == 0 && text.contains("change: ready"), "{text}");
+    put(&f.at("suite/change/task.toml"), "request = 'x'\n");
     let (code, _, text) = f.eval(&[], &["--dry-run"]);
     assert!(code == 1 && text.contains("no checks"), "a task without checks is not run: {text}");
 }

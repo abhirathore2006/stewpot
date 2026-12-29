@@ -175,6 +175,7 @@ impl SessionMeta {
             agent: self.agent.clone(),
             mode: self.mode,
             model: self.model.clone(),
+            reviewer_model: self.params.reviewer_model.clone(),
             state,
             parent: self.parent.clone(),
             created_at: self.created_at.clone(),
@@ -388,7 +389,7 @@ pub struct Session {
     /// Pending questions.
     pub questions: Mutex<HashMap<String, crate::questions::OpenQuestion>>,
     /// Pending client-side tool calls.
-    pub client_calls: Mutex<HashMap<String, oneshot::Sender<(String, bool)>>>,
+    pub client_calls: Mutex<HashMap<String, oneshot::Sender<crate::tool::ToolResult>>>,
     /// Questions to hooks of clients that wait for `hook/result`.
     pub hook_calls: Mutex<HashMap<String, oneshot::Sender<stewpot_protocol::HookResultParams>>>,
     /// Input waiting for the next step boundary (steer, messages, timers).
@@ -1280,9 +1281,6 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         return Err(RpcError::conflict(format!("the configuration cannot be used, because its rules for safety do not hold: {why}")));
     }
     let mask = Arc::new(crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
-    if meta.params.reviewer_model.is_some() {
-        cfg.reviewer_model = meta.params.reviewer_model.clone();
-    }
     cfg.reviewer_guidance.extend(meta.params.reviewer_guidance.clone());
 
     // Mode. Dangerous is re-confirmed on resume (SID-11).

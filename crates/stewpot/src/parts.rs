@@ -1,11 +1,11 @@
-//! Models, memory and reviewers that this program serves (SDK-8).
+//! Models, memory, reviewers and summaries that this program serves (SDK-8, CTX-2).
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde_json::{json, Value};
-use stewpot_protocol::{CapabilityDecl, Effect, ProgramPart, ServedPart, SessionId};
+use stewpot_protocol::{CapabilityDecl, Effect, Message, ProgramPart, ServedPart, SessionId};
 use tokio::sync::mpsc;
 
 use crate::client::{Client, Inner};
@@ -74,7 +74,22 @@ pub enum Verdict {
     Escalate(String),
 }
 
-/// Models, memory and reviewers of this program, for sessions that name them:
+/// A conversation that has become too long.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[non_exhaustive]
+pub struct LongConversation {
+    /// The system prompt.
+    pub system: String,
+    /// All that was said and done.
+    pub messages: Vec<Message>,
+    /// What the summary has to keep, with the wishes of the user's hooks.
+    pub instructions: String,
+    /// The session it is of.
+    #[serde(skip)]
+    pub session_id: Option<SessionId>,
+}
+
+/// Models, memory, reviewers and summaries of this program, for sessions that name them:
 ///
 /// ```no_run
 /// # async fn demo(client: stewpot::Client) -> Result<(), stewpot::Error> {
@@ -89,7 +104,7 @@ pub enum Verdict {
 /// # Ok(()) }
 /// ```
 ///
-/// A session gets them with `reviewer: "careful"`, `memory: "NAME"` or the model `client.NAME/MODEL`. They are there while
+/// A session gets them with `reviewer: "careful"`, `memory: "NAME"`, `summarizer: "NAME"` or the model `client.NAME/MODEL`. They are there while
 /// the client is connected, for sessions of the same user.
 #[derive(Clone, Default)]
 pub struct Parts {
@@ -146,6 +161,19 @@ impl Parts {
                 };
                 Ok(json!({"verdict": verdict, "reason": reason}))
             }
+        });
+    }
+
+    /// Sum up conversations that have become too long, for sessions with `summarizer: NAME`. What the user said, the changed files
+    /// and the notes are kept without that. After an error the model does it.
+    pub fn summarizer<F, R>(&self, name: &str, handler: F)
+    where
+        F: Fn(LongConversation) -> R + Send + Sync + 'static,
+        R: Future<Output = Result<String, String>> + Send + 'static,
+    {
+        self.pot.serve(ProgramPart::Summary, name, move |_, input, session_id| {
+            let done = serde_json::from_value::<LongConversation>(input).map(|c| handler(LongConversation { session_id, ..c })).map_err(|e| e.to_string());
+            async move { Ok(json!({"summary": done?.await?})) }
         });
     }
 
@@ -221,7 +249,7 @@ impl Drop for Offer<'_> {
 }
 
 impl Client {
-    /// Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
+    /// Serve models, memory, reviewers and summaries of this program while this client is connected (SDK-8). This is all that it
     /// serves from now on. Needs the `administer` scope.
     pub async fn serve(&self, parts: &Parts) -> Result<(), Error> {
         let _one = self.inner.serving.lock().await;

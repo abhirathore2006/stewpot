@@ -285,8 +285,8 @@ impl AgUiMapper {
             EventKind::FileChanged { change } => {
                 out.push(Self::custom(custom::FILE_CHANGED, json!({"toolCallId": call_id, "path": change.path, "diff": change.diff})));
             }
-            EventKind::UiBlock { format, payload, fallback_text } => {
-                out.push(Self::custom(custom::UI_BLOCK, json!({"format": format, "payload": payload, "fallbackText": fallback_text})));
+            EventKind::UiBlock { tool, format, payload, fallback_text } => {
+                out.push(Self::custom(custom::UI_BLOCK, json!({"toolCallId": call_id, "tool": tool, "format": format, "payload": payload, "fallbackText": fallback_text})));
             }
             EventKind::ModeChanged { to, .. } => {
                 self.mode = Some(*to);

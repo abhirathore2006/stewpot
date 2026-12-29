@@ -129,7 +129,7 @@ An SDK session starts from nothing: it sees only the tools, servers and configur
 |SDK-15 |An SDK session MUST NOT load user or project configuration, MCP servers, hooks, plugins, skills, memory or other harnesses’ files unless the caller names each source. A caller MAY name a repository or folder, which loads the configuration found there, such as its MCP server file, subject to the trust rules for imported configuration. |
 |SDK-16 |The core MUST NOT return configuration the caller did not supply. MCP server definitions, credentials, host file paths and other sessions stay hidden. |
 |SDK-17 |config/get and config/explain MUST be scoped to the caller’s own configuration. |
-|SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. |
+|SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. Folders of the computer outside of the session are named only to clients that may read the configuration, such as a person at the command line. |
 |SDK-19 |The administrator-level deny list and security settings MUST still apply to SDK sessions. |
 |SDK-20 |Each SDK MUST have a typed function, of the same name, for everything the web and desktop apps do over the protocol. What the apps can do and an SDK cannot MUST be closed on purpose, and listed with the reason. |
 
@@ -460,7 +460,7 @@ Model access, context assembly and memory are each behind an interface, and all 
 A scratchpad is a session’s working space for agent scripts, intermediate files and notes. It lives outside the workspace, so experiments never land in the repository.
 |ID |Requirement |
 |SCR-1 |Each session MUST have a scratch directory keyed by its session ID, outside the workspace, exposed to tools as the named root scratch. |
-|SCR-2 |The scratch root MUST be writable inside the default sandbox profile. Code mode and agent scripts use it as their working directory. |
+|SCR-2 |The scratch root MUST be writable inside the default sandbox profile. Commands start in the workspace, since most are about the project, and are told where the scratchpad is. Code mode has files only through the file tools and their rules, also those in the scratchpad. |
 |SCR-3 |A script in the scratchpad runs only as an ordinary tool call through the policy pipeline. Writing a script there grants nothing. |
 |SCR-4 |Each scratchpad MUST include a notes file the agent can read and update, which survives compaction. |
 |SCR-5 |The scratchpad MUST persist across resume. A fork gets a copy. |

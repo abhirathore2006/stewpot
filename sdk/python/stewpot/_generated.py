@@ -1909,6 +1909,329 @@ class ErrorData(_ErrorDataOptional):
     retryable: bool
 
 
+class _EvaluationAddTaskParamsOptional(TypedDict, total=False):
+    #: What has to hold afterwards. Without it, what a preview suggests.
+    checks: Optional[List[EvaluationCheck]]
+
+    #: Name of the task: letters, digits, `-` and `_`. Without one, it is made from the request.
+    name: Optional[str]
+
+    #: Only say what it would be, with checks that are suggested by the commands that worked in the session.
+    preview: bool
+
+    #: What the agent is told. Without it, the first request of the session.
+    request: Optional[str]
+
+
+class EvaluationAddTaskParams(_EvaluationAddTaskParamsOptional):
+    """`evaluation/add_task` parameters: a task from a recorded session."""
+
+    #: The session.
+    session_id: SessionId
+
+
+class EvaluationAddTaskResult(TypedDict):
+    """`evaluation/add_task` result."""
+
+    #: Name of the task.
+    name: str
+
+    #: What the agent is told.
+    request: str
+
+    #: Requests of the session after the first, which are not in the task.
+    more_requests: int
+
+    #: What has to hold afterwards.
+    checks: List[EvaluationCheck]
+
+    #: Files that are not as they were then, or not in the task.
+    left_out: List[LeftOut]
+
+
+class EvaluationAttempt(TypedDict):
+    """One attempt at one task."""
+
+    #: Task.
+    task: str
+
+    #: Variant.
+    variant: str
+
+    #: Which attempt, from 1.
+    attempt: int
+
+    #: What became of it.
+    outcome: EvaluationOutcome
+
+    #: Why the agent stopped, or what went wrong.
+    reason: str
+
+    #: The checks.
+    checks: List[EvaluationChecked]
+
+    #: What it took.
+    figures: RunFigures
+
+
+class EvaluationCheck(TypedDict, total=False):
+    """One condition on what an agent left behind: a command that exits with 0, or something about a file."""
+
+    #: The file is not there.
+    absent: bool
+
+    #: Command, run in the folder without network.
+    command: Optional[str]
+
+    #: The file has this text in it.
+    contains: Optional[str]
+
+    #: File that has to be there, below the folder.
+    file: Optional[str]
+
+    #: The file is as it was at the start.
+    unchanged: bool
+
+
+class _EvaluationCheckedOptional(TypedDict, total=False):
+    #: Why not.
+    detail: str
+
+
+class EvaluationChecked(_EvaluationCheckedOptional):
+    """How one check went."""
+
+    #: The check.
+    name: str
+
+    #: Whether it holds.
+    passed: bool
+
+
+class EvaluationDeleteParams(TypedDict, total=False):
+    """`evaluation/delete` parameters: a measurement or a task made with `evaluation/add_task`."""
+
+    #: A measurement that is over, with its logs.
+    run: Optional[str]
+
+    #: Name of a task.
+    task: Optional[str]
+
+
+class _EvaluationInfoOptional(TypedDict, total=False):
+    #: What went wrong with all of it.
+    problem: Optional[str]
+
+
+class EvaluationInfo(_EvaluationInfoOptional):
+    """A measurement."""
+
+    #: Its ID.
+    run: str
+
+    #: When it began, RFC 3339.
+    started: str
+
+    #: It goes on.
+    running: bool
+
+    #: Every attempt was judged.
+    complete: bool
+
+    #: Names of the tasks.
+    tasks: List[str]
+
+    #: What is compared.
+    variants: List[EvaluationVariant]
+
+    #: Attempts that are over.
+    done: int
+
+    #: Attempts in all.
+    runs: int
+
+
+class EvaluationListParams(TypedDict):
+    """`evaluation/list` parameters."""
+
+
+class _EvaluationListResultOptional(TypedDict, total=False):
+    #: Why the tasks cannot be used.
+    problem: Optional[str]
+
+
+class EvaluationListResult(_EvaluationListResultOptional):
+    """`evaluation/list` result."""
+
+    #: The tasks made with `evaluation/add_task`.
+    tasks: List[EvaluationTask]
+
+    #: Measurements, newest first.
+    runs: List[EvaluationInfo]
+
+
+# What became of an attempt.
+EvaluationOutcome = Literal[
+    "passed",  # Every check held.
+    "failed",  # One did not.
+    "error",  # The model could not be reached, or this computer failed.
+    "interrupted",  # Stopped by the user.
+    "not_run",  # Not begun.
+]
+
+
+class EvaluationRef(TypedDict):
+    """Names a measurement."""
+
+    #: Its ID.
+    run: str
+
+
+class EvaluationResults(TypedDict):
+    """`evaluation/get` result."""
+
+    #: The measurement.
+    info: EvaluationInfo
+
+    #: Tasks whose checks held before an agent did anything. To pass them says little.
+    pass_untouched: List[str]
+
+    #: Each variant over all tasks, and then in each.
+    summary: List[EvaluationSummary]
+
+    #: Every attempt that is over.
+    attempts: List[EvaluationAttempt]
+
+
+class EvaluationSpread(TypedDict):
+    """Middle, least and most."""
+
+    #: The middle one.
+    median: float
+
+    #: The least.
+    min: float
+
+    #: The most.
+    max: float
+
+
+class EvaluationStartParams(TypedDict, total=False):
+    """`evaluation/start` parameters."""
+
+    #: Attempts for each task and model, 1 to 100. Without it, 3.
+    attempts: Optional[int]
+
+    #: Folder with tasks, which the user has to trust. Without one, the tasks made with `evaluation/add_task`.
+    folder: Optional[str]
+
+    #: Most to spend in all, in US dollars, where the price of a model is known. Without it, 5.
+    max_cost_usd: Optional[float]
+
+    #: Compare these models. Without any, what the folder's `suite.toml` says, or else the usual model.
+    models: List[str]
+
+    #: Only say what would run, and what it may cost.
+    preview: bool
+
+    #: Only these tasks.
+    tasks: List[str]
+
+
+class _EvaluationStartResultOptional(TypedDict, total=False):
+    #: ID of the measurement, for `evaluation/get`. Not for a preview.
+    run: Optional[str]
+
+
+class EvaluationStartResult(_EvaluationStartResultOptional):
+    """`evaluation/start` result."""
+
+    #: The tasks.
+    tasks: List[EvaluationTask]
+
+    #: What is compared.
+    variants: List[EvaluationVariant]
+
+    #: Attempts for each task and variant.
+    attempts: int
+
+    #: Runs of an agent in all.
+    runs: int
+
+    #: It begins nothing more at this many US dollars.
+    max_cost_usd: float
+
+    #: The most tokens, apart from calls that have begun.
+    max_tokens: int
+
+
+class _EvaluationSummaryOptional(TypedDict, total=False):
+    #: US dollars of one attempt, when the price is known.
+    cost_usd: Optional[EvaluationSpread]
+
+    #: The task. Without one, all.
+    task: Optional[str]
+
+
+class EvaluationSummary(_EvaluationSummaryOptional):
+    """The attempts of one variant summed up."""
+
+    #: The variant.
+    variant: str
+
+    #: Attempts where every check held.
+    passed: int
+
+    #: Attempts that were judged.
+    judged: int
+
+    #: Attempts that say nothing, because the model or this computer failed.
+    errors: int
+
+    #: Attempts that were not finished or not begun.
+    missing: int
+
+    #: The least that the true pass rate is, with 95% confidence.
+    rate_from: float
+
+    #: The most that it is.
+    rate_to: float
+
+    #: Tokens of one attempt.
+    tokens: EvaluationSpread
+
+    #: Seconds of one attempt.
+    seconds: EvaluationSpread
+
+    #: Calls that needed a person and were refused.
+    needed_person: int
+
+
+class EvaluationTask(TypedDict):
+    """A task."""
+
+    #: Its name, which is that of its folder.
+    name: str
+
+    #: What the agent is told.
+    request: str
+
+    #: What is looked at afterwards, in words.
+    checks: List[str]
+
+
+class _EvaluationVariantOptional(TypedDict, total=False):
+    #: Its model.
+    model: Optional[str]
+
+
+class EvaluationVariant(_EvaluationVariantOptional):
+    """One way of working that is measured."""
+
+    #: Name in results.
+    name: str
+
+
 class _EventBaseOptional(TypedDict, total=False):
     #: Tool call it belongs to.
     call_id: Optional[str]
@@ -2497,7 +2820,15 @@ class EventSkillLoaded(EventBase):
     content_hash: str
 
 
-class EventContextCompacted(EventBase):
+class _EventContextCompactedOptional(TypedDict, total=False):
+    #: The connected program that wrote it, if not a model.
+    by: Optional[str]
+
+    #: Why the one that was to write it did not.
+    problem: Optional[str]
+
+
+class EventContextCompacted(EventBase, _EventContextCompactedOptional):
     """The context was compacted (CTX-2). Only while the feature `context.compaction` is on."""
 
     type: Literal["context.compacted"]
@@ -2990,12 +3321,18 @@ class EventTimerSet(EventBase):
     note: str
 
 
-class EventUiBlock(EventBase):
+class _EventUiBlockOptional(TypedDict, total=False):
+    #: The tool that shows it. The call is `call_id`.
+    tool: str
+
+
+class EventUiBlock(EventBase, _EventUiBlockOptional):
     """A typed UI payload such as A2UI or MCP Apps content (ADP-7)."""
 
     type: Literal["ui.block"]
 
-    #: Payload format, such as `a2ui` or `mcp-apps`.
+    #: Payload format: `stewpot.blocks` is `{"blocks": [...]}` with the parts of a panel, and others, such as `a2ui`,
+    #: are passed on as they are.
     format: str
 
     #: The payload.
@@ -5609,12 +5946,13 @@ ProgramPart = Literal[
     "telemetry",  # Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
     "panel",  # A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
     "reviewer",  # Who judges calls in auto mode, from a connected program only. The input has the `user_requests`, the
+    "summary",  # Who sums up a conversation that has become long, from a connected program only. The input has the `system` prompt,
 ]
 
 
 class ProgramServeParams(TypedDict):
-    """`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and
-    `reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
+    """`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
+    and `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
     """
 
     #: All that this client serves from now on.
@@ -6435,7 +6773,7 @@ class _ServedPartOptional(TypedDict, total=False):
 class ServedPart(_ServedPartOptional):
     """A part that a connected program serves."""
 
-    #: `provider`, `memory` or `reviewer`.
+    #: `provider`, `memory`, `reviewer` or `summary`.
     part: ProgramPart
 
     #: Its name: up to 64 letters, digits, `-` and `_`.
@@ -6594,6 +6932,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Names of the project's checks that this session does without, or `*` for all (CHK-1).
     skip_checks: List[str]
 
+    #: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does
+    #: not, the model does (CTX-2).
+    summarizer: Optional[str]
+
     #: Extra system prompt text appended to the built-in one.
     system_prompt: Optional[str]
 
@@ -6664,6 +7006,9 @@ class _SessionInfoOptional(TypedDict, total=False):
 
     #: Parent session, for forks and subagents (SID-6).
     parent: Optional[ParentRef]
+
+    #: The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`.
+    reviewer_model: Optional[str]
 
     #: The first line of the first thing it was asked, cut short. A model or somebody else can have written it.
     title: Optional[str]
@@ -6884,6 +7229,19 @@ class SessionSetModelParams(TypedDict):
 
     #: Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
     model: str
+
+
+class _SessionSetReviewerParamsOptional(TypedDict, total=False):
+    #: Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,
+    #: or else the session's own.
+    model: Optional[str]
+
+
+class SessionSetReviewerParams(_SessionSetReviewerParamsOptional):
+    """`session/set_reviewer` parameters (CLD-52)."""
+
+    #: Session.
+    session_id: SessionId
 
 
 # State of a session.
@@ -7791,6 +8149,9 @@ class _ToolResultParamsOptional(TypedDict, total=False):
     #: True when the call failed.
     is_error: bool
 
+    #: What people see with it. The model gets only `output`.
+    ui: List[UiContent]
+
 
 class ToolResultParams(_ToolResultParamsOptional):
     """`tool/result` parameters: the result of a client-side tool call."""
@@ -7887,6 +8248,22 @@ class TurnSteerParams(_TurnSteerParamsOptional):
     #: Message queued for the next step boundary. If the turn ends before it is read, or none is
     #: running, it starts the next turn.
     text: str
+
+
+class _UiContentOptional(TypedDict, total=False):
+    #: Text for clients that do not know the format. `stewpot.blocks` has one without it.
+    fallback_text: str
+
+
+class UiContent(_UiContentOptional):
+    """Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`."""
+
+    #: What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
+    #: another format that some client knows, such as `a2ui`.
+    format: str
+
+    #: The payload.
+    payload: Any
 
 
 class UnlistedProvider(TypedDict):
@@ -8264,6 +8641,12 @@ METHODS: Dict[str, MethodSpec] = {
     "copy/list": MethodSpec("CopyListParams", "CopyListResult", "read_events"),
     "dictation/get": MethodSpec("Empty", "DictationGetResult", "send_turns"),
     "dictation/transcribe": MethodSpec("DictationTranscribeParams", "DictationTranscribeResult", "send_turns"),
+    "evaluation/add_task": MethodSpec("EvaluationAddTaskParams", "EvaluationAddTaskResult", "answer_approvals"),
+    "evaluation/delete": MethodSpec("EvaluationDeleteParams", "Empty", "manage_config"),
+    "evaluation/get": MethodSpec("EvaluationRef", "EvaluationResults", "read_events"),
+    "evaluation/list": MethodSpec("EvaluationListParams", "EvaluationListResult", "read_events"),
+    "evaluation/start": MethodSpec("EvaluationStartParams", "EvaluationStartResult", "answer_approvals"),
+    "evaluation/stop": MethodSpec("EvaluationRef", "Empty", "send_turns"),
     "events/read": MethodSpec("EventsReadParams", "EventsReadResult", "read_events"),
     "events/subscribe": MethodSpec("EventsSubscribeParams", "EventsSubscribeResult", "read_events"),
     "external_agent/list": MethodSpec("Empty", "ExternalListResult", "read_events"),
@@ -8332,6 +8715,7 @@ METHODS: Dict[str, MethodSpec] = {
     "session/rewind": MethodSpec("SessionRewindParams", "SessionRewindResult", "send_turns"),
     "session/set_limits": MethodSpec("SessionSetLimitsParams", "SessionInfo", "send_turns"),
     "session/set_model": MethodSpec("SessionSetModelParams", "SessionInfo", "send_turns"),
+    "session/set_reviewer": MethodSpec("SessionSetReviewerParams", "SessionInfo", "change_mode"),
     "session/trace": MethodSpec("SessionRef", "SessionTraceResult", "read_events"),
     "settings/list": MethodSpec("SettingsListParams", "SettingsListResult", "manage_config"),
     "shared_task/add": MethodSpec("SharedTaskAddParams", "SharedTask", "send_turns"),
@@ -8596,6 +8980,36 @@ class TypedRequests:
     async def request(
         self, method: Literal["dictation/transcribe"], params: DictationTranscribeParams
     ) -> DictationTranscribeResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/add_task"], params: EvaluationAddTaskParams
+    ) -> EvaluationAddTaskResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/delete"], params: Optional[EvaluationDeleteParams] = None
+    ) -> Empty: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/get"], params: EvaluationRef
+    ) -> EvaluationResults: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/list"], params: Optional[EvaluationListParams] = None
+    ) -> EvaluationListResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/start"], params: Optional[EvaluationStartParams] = None
+    ) -> EvaluationStartResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["evaluation/stop"], params: EvaluationRef
+    ) -> Empty: ...
 
     @overload
     async def request(
@@ -8935,6 +9349,11 @@ class TypedRequests:
     @overload
     async def request(
         self, method: Literal["session/set_model"], params: SessionSetModelParams
+    ) -> SessionInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["session/set_reviewer"], params: SessionSetReviewerParams
     ) -> SessionInfo: ...
 
     @overload

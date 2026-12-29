@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Subcommand};
 use serde_json::json;
-use stewpot_core::evaluation::{self, Compared, Outcome, Plan, Results, Summary, Variant, Verdict};
-use stewpot_protocol::{EventKind, EventsReadResult, SessionReplayResult};
+use stewpot_core::evaluation::{self, service, Compared, Outcome, Plan, Results, Summary, Verdict};
+use stewpot_protocol::{EvaluationAddTaskResult, SessionReplayResult};
 use tokio_util::sync::CancellationToken;
 
 use crate::setup::{self, Backend, Patience};
@@ -36,8 +36,8 @@ pub enum EvalCmd {
         #[arg(long)]
         strict: bool,
     },
-    /// Make a task from a recorded session: its first request, and the project as it was before. You
-    /// write the checks.
+    /// Make a task from a recorded session: its first request, the project as it was before, and checks
+    /// from the commands that worked. Look at them before you use it.
     FromSession {
         /// Session ID or name, or `last` for the latest one in this folder.
         session: String,
@@ -48,8 +48,9 @@ pub enum EvalCmd {
 
 #[derive(Args)]
 pub struct RunArgs {
-    /// Folder with tasks, or one task. It has to be trusted (`stewpot trust`).
-    folder: PathBuf,
+    /// Folder with tasks, or one task. It has to be trusted (`stewpot trust`). Without one, the tasks
+    /// you made from sessions in the web app.
+    folder: Option<PathBuf>,
     /// Only this task. Repeat for more.
     #[arg(long, value_name = "NAME")]
     task: Vec<String>,
@@ -111,14 +112,6 @@ fn read(p: &Path) -> Result<Results> {
         bail!("{} has format {}, which this version does not know", p.display(), r.format);
     }
     Ok(r)
-}
-
-/// Written whole or not at all, so that a stop in the middle leaves the one before.
-fn write(p: &Path, r: &Results) -> std::io::Result<()> {
-    let mut part = p.as_os_str().to_owned();
-    part.push(".part");
-    std::fs::write(&part, serde_json::to_vec_pretty(r)?)?;
-    std::fs::rename(&part, p)
 }
 
 fn percent((k, n): (u32, u32)) -> String {
@@ -206,9 +199,11 @@ fn judged(all: &[Compared], strict: bool) -> Option<u8> {
 
 async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     let cfg = setup::config_for_evaluation(common)?;
-    let folder = std::fs::canonicalize(&a.folder).with_context(|| a.folder.display().to_string())?;
+    let me = stewpot_server::current_user();
+    let folder = a.folder.clone().unwrap_or_else(|| service::own_tasks(&cfg.data_dir, &me));
+    let folder = std::fs::canonicalize(&folder).with_context(|| folder.display().to_string())?;
     // A task runs commands and tells a model what to do.
-    if !stewpot_core::config::Trust::new(&cfg.data_dir).is_trusted(&folder) {
+    if !service::may_run(&cfg.data_dir, &me, &folder) {
         bail!("{0} is not trusted. Look at its tasks, and then run: stewpot trust {0}", folder.display());
     }
     if !a.max_cost.is_finite() || a.max_cost <= 0.0 || a.min_pass.is_some_and(|m| !(0.0..=1.0).contains(&m)) {
@@ -221,15 +216,11 @@ async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
         bail!("there is no task {t}");
     }
     suite.tasks.retain(|t| a.task.is_empty() || a.task.contains(&t.name));
-    let variants = match (a.model.is_empty(), suite.variants.is_empty()) {
-        (false, _) => a.model.iter().map(|m| Variant { name: m.clone(), model: Some(m.clone()), ..Default::default() }).collect(),
-        (true, false) => suite.variants.clone(),
-        (true, true) => vec![Variant { name: "default".into(), ..Default::default() }],
-    };
+    let variants = service::variants(&suite, &a.model);
     if variants.iter().any(|v| v.model.is_none()) && cfg.providers.default_model().is_none() {
         bail!("no model is configured; pass --model, or run `stewpot login`");
     }
-    let plan = Plan { owner: stewpot_server::current_user(), suite, variants, attempts: a.attempts, max_cost_usd: a.max_cost, parallel: a.parallel.into(), keep: a.keep };
+    let plan = Plan { owner: me, suite, variants, attempts: a.attempts, max_cost_usd: a.max_cost, parallel: a.parallel.into(), keep: a.keep };
     eprintln!(
         "{} tasks x {} variants x {} attempts = {} runs of an agent.\nThey stop at ${:.2} in all where the price of a model is known, and at {} tokens in any case, apart from calls that have begun.",
         plan.suite.tasks.len(),
@@ -261,7 +252,7 @@ async fn run(common: &Common, a: RunArgs) -> Result<ExitCode> {
     let r = evaluation::run(cfg, plan, cancel, |r| {
         let own = evals.join(&r.run).join("results.json");
         for p in std::iter::once(&own).chain(&a.output) {
-            if let Err(e) = write(p, r) {
+            if let Err(e) = service::write(p, r) {
                 failed.get_or_insert(format!("{}: {e}", p.display()));
             }
         }
@@ -315,31 +306,12 @@ async fn from_session(common: &Common, session: String, folder: &Path) -> Result
         let b = b.clone();
         async move { b.call(method, p).await.map_err(|e| anyhow!("{}", e.message)) }
     };
-    let events: EventsReadResult = serde_json::from_value(call("events/read", json!({"session_id": id})).await?)?;
-    let said: Vec<&String> = events.events.iter().filter_map(|e| if let EventKind::TurnStarted { text, .. } = &e.kind { Some(text) } else { None }).collect();
-    let request = said.first().context("the session has no turns")?;
+    // It says what the task would be, with checks from what the commands of the session did.
+    let t: EvaluationAddTaskResult = serde_json::from_value(call("evaluation/add_task", json!({"session_id": id, "preview": true})).await?)?;
     // A held replay is a copy of the project as it was, and nothing else.
     let r: SessionReplayResult = serde_json::from_value(call("session/replay", json!({"session_id": id, "hold": true})).await?)?;
     let copy = r.session.copy.as_ref().context("there is no copy of the project")?;
-    let folders = [&copy.path, &r.session.workspace].map(|p| (p.clone(), ".".to_string()));
-    let request = stewpot_core::replay::swap(request, folders.into_iter()).replace('\u{7f}', "");
-    let made = (|| -> Result<Vec<String>> {
-        std::fs::create_dir_all(folder)?;
-        let start = folder.join("start");
-        let left = evaluation::copy_tree(Path::new(&copy.path), &start, &Default::default())?;
-        // Its history can hold the solution.
-        if start.join(".git").is_dir() {
-            std::fs::remove_dir_all(start.join(".git"))?;
-        }
-        // A JSON string is a TOML string, too.
-        let text = format!(
-            "# Made from a recorded session{}.\nrequest = {}\n\n# What has to hold afterwards. All of it, and nothing that holds already. For example:\n# [[check]]\n# command = \"make test\"   # exits with 0; files in checks/ go over the agent's work first\n# [[check]]\n# file = \"notes.md\"\n# contains = \"done\"\n",
-            if said.len() > 1 { format!(" with {} requests; this is the first", said.len()) } else { String::new() },
-            serde_json::to_string(&request)?
-        );
-        std::fs::write(folder.join("task.toml"), text)?;
-        Ok(left)
-    })();
+    let made = service::make(Path::new(&copy.path), folder, &service::task_toml(&t.request, t.more_requests, &t.checks));
     let _ = call("session/close", json!({"session_id": r.session.session_id})).await;
     let _ = call("copy/discard", json!({"copy_id": copy.copy_id, "unmerged": true})).await;
     let _ = call("session/delete", json!({"session_id": r.session.session_id})).await;
@@ -349,6 +321,10 @@ async fn from_session(common: &Common, session: String, folder: &Path) -> Result
     for l in left {
         eprintln!("not as it was, or left out: {}", clean(&l));
     }
-    println!("Made {}. Look at start/ before you share it, and write the checks in task.toml.", folder.display());
+    let checks = match t.checks.len() {
+        0 => "write the checks in task.toml".to_string(),
+        n => format!("look at the {n} check{} in task.toml, which come from commands that worked in the session", if n == 1 { "" } else { "s" }),
+    };
+    println!("Made {}. Look at start/ before you share it, and {checks}.", folder.display());
     Ok(ExitCode::SUCCESS)
 }

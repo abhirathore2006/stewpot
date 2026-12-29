@@ -48,12 +48,15 @@ pub enum ProgramPart {
     /// and if there are any `user_guidance`, `acting_subagent` and `untrusted_context`. The output has the `verdict`, which
     /// is `allow`, `reject` or `escalate`, and the `reason`.
     Reviewer,
+    /// Who sums up a conversation that has become long, from a connected program only. The input has the `system` prompt,
+    /// the `messages`, and as `instructions` what the summary has to keep. The output has the `summary`.
+    Summary,
 }
 
 /// A part that a connected program serves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ServedPart {
-    /// `provider`, `memory` or `reviewer`.
+    /// `provider`, `memory`, `reviewer` or `summary`.
     pub part: ProgramPart,
     /// Its name: up to 64 letters, digits, `-` and `_`.
     pub name: String,
@@ -68,8 +71,8 @@ pub struct ServedPart {
     pub pdfs: bool,
 }
 
-/// `program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and
-/// `reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
+/// `program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
+/// and `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProgramServeParams {
     /// All that this client serves from now on.

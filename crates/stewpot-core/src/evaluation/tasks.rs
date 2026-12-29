@@ -71,7 +71,7 @@ impl Check {
         self.name.clone().unwrap_or_else(what).chars().take(200).collect()
     }
 
-    fn problem(&self, folder: &Path) -> Option<String> {
+    pub(super) fn problem(&self, folder: &Path) -> Option<String> {
         let ways = [self.contains.is_some(), self.equals.is_some(), self.unchanged, self.absent].iter().filter(|w| **w).count();
         match (&self.command, &self.file) {
             (Some(c), None) if ways == 0 && !c.trim().is_empty() => None,

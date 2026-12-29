@@ -240,9 +240,19 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
         # `client.copies.apply` would bring its changes back. Here all of them go.
         await client.sessions.close(session_id)
         await client.copies.discard(a["session"]["copy"]["copy_id"], unmerged=True)
+    # -- evaluations
+    test = await session.evaluations.add_task(name="says-hello", checks=[{"command": "test ! -e hello.tmp"}])
+    plan = await client.evaluations.start(tasks=[test["name"]], models=[usual], attempts=5, preview=True)
+    print(f"{plan['runs']} runs, at most ${plan['max_cost_usd']}")
+    # Without `preview` it begins, and `client.evaluations.get(run)` has the results so far.
+    await client.evaluations.delete(task=test["name"])
     # --
     await session.interrupt()
     await session.delete()
+
+
+async def sum_up(messages) -> str:
+    return f"{len(messages)} messages about fruit"
 
 
 async def serves(client: Stewpot, workspace: str, ask, keeper) -> None:
@@ -260,9 +270,14 @@ async def serves(client: Stewpot, workspace: str, ask, keeper) -> None:
             return "allow"
         return "escalate", "it changes something"
 
+    @parts.summarizer("short")
+    async def shorter(conversation):
+        return await sum_up(conversation["messages"])
+
     parts.memory("shelf", keeper)
     await client.serve(parts)
-    await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", memory="shelf", reviewer="careful")
+    named = {"memory": "shelf", "reviewer": "careful", "summarizer": "short"}
+    await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", **named)
     # --
 
 

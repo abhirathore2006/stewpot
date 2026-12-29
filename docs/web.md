@@ -22,7 +22,7 @@ easy to see as anything wider.
 | **Files** | The folder the session works in, or its own copy: folders, text files, and a search by name. What a deny rule closes is not named, and values that [masking](masking.md) hides stay hidden |
 | **Calls** | Every turn, model call, tool call, hook and policy decision, as a list or on a timeline, with time, tokens and cost |
 | **Agents** | Subagents, with what each does and how it ended. Open one to follow it, and write to it: [subagents](../README.md#subagents) |
-| **Details** | Model, mode, limits and use, and [Go back](rewind.md), Go on in a second session, [Run it again](replay.md), Close and Delete |
+| **Details** | Model, mode, limits and use, and [Go back](rewind.md), Go on in a second session, [Run it again](replay.md), [Make a test of it](evaluation.md#in-the-web-app-and-the-desktop-app), Close and Delete |
 
 The address names the session, the tab and the file, so a link opens the same view. On a phone the columns are pages.
 
@@ -30,6 +30,7 @@ The address names the session, the tab and the file, so a link opens the same vi
 
 - The mode and the model are below the text, and count from the next request on. Browsers signed in with fewer rights see only
   what they may choose: a mode that asks less needs a right of its own.
+- Below the modes is the second model, which decides in auto mode, for this session or the new one. It counts from the next call on.
 - `/` at the start lists the commands, and `@` finds a file and puts its name in.
 - While the agent works, the button stops it. With text in the box, it adds what you wrote to the work under way.
 - Add [pictures and PDFs](attachments.md) with the plus, or paste or drop them.
@@ -49,6 +50,11 @@ keyboard works there. Only the app's own page may ask for the microphone; artifa
 Tick **Several attempts** under **New session** to give a task to two to six models or agents at once. The page that opens has
 them side by side, with time, cost, checks, files and answer. Below, compare one with the start or with another. **Keep this one**
 leads to its copy, where you bring the changes back. See [attempts](attempts.md).
+
+## Measuring models
+
+**More**, then **Measure**, has the tests you made from sessions. It shows how often each model gets them done, with time, tokens and
+cost, and which check did not hold. See [measuring agents](evaluation.md#in-the-web-app-and-the-desktop-app).
 
 ## Calls and telemetry
 

@@ -17,6 +17,7 @@
 
 mod compare;
 mod judge;
+pub mod service;
 mod tasks;
 
 use std::collections::HashSet;
@@ -113,6 +114,9 @@ pub struct Results {
     pub format: u32,
     /// ID of the run.
     pub run: String,
+    /// Whose it is.
+    #[serde(default)]
+    pub owner: String,
     /// Version of Stewpot.
     pub stewpot: String,
     /// When it began.
@@ -258,8 +262,19 @@ impl Run {
         cfg.telemetry.clear();
         cfg.extra_tools.clear();
         cfg.hooks.clear();
+        (cfg.speech, cfg.external, cfg.trace) = (None, None, None);
         cfg.service = false;
         Ok(Run { cfg, plan, own, work, closed, not, cancel })
+    }
+
+    fn id(&self) -> String {
+        self.own.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    /// Before anything ran.
+    fn forget(&self) {
+        let _ = std::fs::remove_dir_all(&self.own);
+        let _ = std::fs::remove_dir_all(&self.work);
     }
 
     fn judge<'a>(&'a self, not: &'a HashSet<(u64, u64)>) -> judge::Judge<'a> {
@@ -430,8 +445,7 @@ fn from<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
 pub async fn look(cfg: EngineConfig, plan: Plan, cancel: CancellationToken) -> Result<Vec<TaskNote>, String> {
     let run = Run::new(cfg, plan, cancel)?;
     let r = notes(&run).await;
-    let _ = std::fs::remove_dir_all(&run.own);
-    let _ = std::fs::remove_dir_all(&run.work);
+    run.forget();
     r
 }
 
@@ -446,8 +460,12 @@ async fn notes(run: &Run) -> Result<Vec<TaskNote>, String> {
 /// Run everything. `on` gets the results so far, first without any and then after each attempt, so
 /// that whoever keeps them has something however this ends. When `cancel` is cancelled, running
 /// attempts are stopped and the rest is not begun.
-pub async fn run(cfg: EngineConfig, plan: Plan, cancel: CancellationToken, mut on: impl FnMut(&Results)) -> Result<Results, String> {
-    let run = Arc::new(Run::new(cfg, plan, cancel)?);
+pub async fn run(cfg: EngineConfig, plan: Plan, cancel: CancellationToken, on: impl FnMut(&Results)) -> Result<Results, String> {
+    run_it(Run::new(cfg, plan, cancel)?, on).await
+}
+
+async fn run_it(run: Run, mut on: impl FnMut(&Results)) -> Result<Results, String> {
+    let run = Arc::new(run);
     let plan = &run.plan;
     let mut variants = plan.variants.clone();
     for v in &mut variants {
@@ -455,7 +473,8 @@ pub async fn run(cfg: EngineConfig, plan: Plan, cancel: CancellationToken, mut o
     }
     let mut results = Results {
         format: FORMAT,
-        run: run.own.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        run: run.id(),
+        owner: plan.owner.clone(),
         stewpot: env!("CARGO_PKG_VERSION").into(),
         started: crate::ids::now(),
         complete: false,

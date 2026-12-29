@@ -606,6 +606,42 @@ async fn client_side_tools_round_trip() {
     assert_eq!(finished.provenance, Provenance::ClientTool);
 }
 
+/// ADP-7: a result can bring something for people to see, which the model does not get. What cannot be shown is told of, and
+/// the result counts all the same.
+#[tokio::test]
+async fn a_result_brings_something_to_show_that_the_model_does_not_get() {
+    let heron = json!([{"name": "heron", "at": ["result"], "words": ["heron"], "then": "hide"}]);
+    // A guardrail can object to what is shown, or to the text it comes with.
+    for (rules, said, head, seen) in [(json!([]), "42 results", "Blue heron", true), (heron.clone(), "42 results", "Blue heron", false), (heron, "a heron", "Bird", false)] {
+        let model = Scripted::new(vec![call("c1", "app__lookup", json!({})), call("c2", "app__lookup", json!({"q": 2})), Message::assistant_text("found")]);
+        let mut h = harness(model.clone());
+        let id = h.create(json!({"guardrails": {"rule": rules}, "allow": [{"id": "app", "match": "tool", "tool": "app.*"}]})).await;
+        let spec = json!({"name": "app.lookup", "description": "look up", "kind": "client", "input_schema": {"type": "object"}, "capabilities": {"effect": "read_only"}});
+        h.call("tool/register", json!({"session_id": id, "spec": spec})).await.unwrap();
+        h.call("turn/send", json!({"session_id": id, "text": "look"})).await.unwrap();
+        let mut out = vec![];
+        while !out.last().is_some_and(|e: &Event| matches!(e.kind, EventKind::TurnFinished { .. })) {
+            let n = h.rx.recv().await.unwrap();
+            let e = serde_json::from_value::<EventNotification>(n.params).unwrap().event;
+            if let EventKind::ToolRequested { client_side: true, .. } = &e.kind {
+                let call_id = e.call_id.clone().unwrap();
+                let block = if call_id == "c1" { json!({"type": "heading", "text": head}) } else { json!({"type": "html", "text": "<b>"}) };
+                let ui = json!([{"format": "stewpot.blocks", "payload": {"blocks": [block]}}, {"format": "a2ui", "payload": {"x": 1}, "fallback_text": "a form"}]);
+                h.call("tool/result", json!({"session_id": id, "call_id": call_id, "output": said, "ui": ui})).await.unwrap();
+            }
+            out.push(e);
+        }
+        assert_eq!(finished_outputs(&out), vec![(ToolOutcome::Ok, said.replace("heron", "[hidden by guardrail heron]")); 2]);
+        let shown: Vec<_> = out.iter().filter_map(|e| if let EventKind::UiBlock { tool, format, fallback_text, .. } = &e.kind { Some((e.call_id.as_deref(), e.provenance, tool.as_str(), format.as_str(), fallback_text.as_str())) } else { None }).collect();
+        let of = |format, text| (Some("c1"), Provenance::ClientTool, "app.lookup", format, text);
+        assert_eq!(shown, if seen { vec![of("stewpot.blocks", "Blue heron"), of("a2ui", "a form")] } else { vec![] });
+        let left: Vec<_> = out.iter().filter_map(|e| if let EventKind::Error { message, .. } = &e.kind { Some(message.as_str()) } else { None }).collect();
+        assert!(left.iter().all(|m| m.starts_with("What app.lookup wanted to show is left out: ")) && left.last().unwrap().contains("unknown variant"), "{left:?}");
+        assert_eq!(left.len(), if seen { 1 } else { 2 });
+        assert!(!seen || !format!("{:?}", model.seen.lock().unwrap().last().unwrap().messages).to_lowercase().contains("heron"));
+    }
+}
+
 #[tokio::test]
 async fn budgets_stop_the_turn() {
     let model = Scripted::new((0..10).map(|i| call(&format!("c{i}"), "core.search", json!({"pattern": format!("x{i}")}))).collect());
@@ -886,7 +922,33 @@ async fn review_all_with_a_chosen_reviewer() {
     }
     let calls = events.iter().filter(|e| matches!(e.kind, EventKind::UsageUpdated { .. })).count();
     assert_eq!(calls, 3, "two model calls and one review");
+}
 
+/// CLD-52: who reviews can be changed while a session goes on, by who may change its mode, and stays after a restart.
+#[tokio::test]
+async fn the_reviewer_of_one_session_can_be_changed() {
+    let read = |id: &str| call(id, "core__read", json!({"path": "README.md"}));
+    let yes = || Message::assistant_text(r#"{"verdict":"allow","reason":"fine"}"#);
+    let steps = (1..=3).flat_map(|i| [read(&format!("c{i}")), yes(), Message::assistant_text("done")]).collect();
+    let model = Scripted::new(steps);
+    let mut h = harness(model.clone());
+    let id = h.create(json!({"mode": "auto", "model": "fake/main", "reviewer_model": "fake/first", "review_all": true})).await;
+    let other = json!({"session_id": id, "model": "fake/second"});
+    let few = ClientCtx { scopes: vec![Scope::ReadEvents, Scope::SendTurns], ..h.client.clone() };
+    assert!(h.engine.handle(&few, "session/set_reviewer", other.clone()).await.unwrap_err().message.contains("change_mode"));
+    assert!(h.call("session/set_reviewer", json!({"session_id": id, "model": "fake/"})).await.is_err());
+    h.turn(&id, "look", None).await;
+    assert_eq!(h.call("session/set_reviewer", other).await.unwrap()["reviewer_model"], "fake/second");
+    h.turn(&id, "look", None).await;
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    let back = h.call("session/resume", json!({"session_id": id})).await.unwrap();
+    assert_eq!(back["reviewer_model"], "fake/second");
+    h.call("events/subscribe", json!({"session_id": id, "from_seq": back["last_seq"].as_u64().unwrap() + 1})).await.unwrap();
+    // Without one it is the session's own, and not the one it began with.
+    assert!(h.call("session/set_reviewer", json!({"session_id": id})).await.unwrap().get("reviewer_model").is_none());
+    h.turn(&id, "look", None).await;
+    let asked: Vec<_> = model.seen.lock().unwrap().iter().map(|r| r.model.clone()).collect();
+    assert_eq!(asked, ["main", "first", "main", "main", "second", "main", "main", "main", "main"]);
 }
 
 #[tokio::test]
@@ -1050,6 +1112,28 @@ async fn a_script_cannot_push_past_rejections_or_plan_mode() {
         assert_eq!(rejected, 3, "{mode}");
         assert!(!h.ws.join("f0").exists());
     }
+}
+
+/// SCR-2: a script has the scratchpad through the file tools, with their rules, and is told so.
+#[tokio::test]
+async fn a_script_keeps_files_in_the_scratchpad_through_the_tools() {
+    let script = r#"
+        tools.core__edit({path: "scratch:found.json", new_string: JSON.stringify([1, 2, 3])});
+        for (const p of ["scratch:../out.txt", "scratch:closed/a.txt"]) { try { tools.core__edit({path: p, new_string: "x"}) } catch (e) { print("refused:", e.message) } }
+        return "read back " + tools.core__read({path: "scratch:found.json"});
+    "#;
+    let model = Scripted::new(vec![call("c1", "core__code", json!({"script": script}))]);
+    let mut h = harness(model.clone());
+    let deny = json!([{"id": "closed", "match": "path", "path": "scratch/closed/**"}]);
+    let id = h.create(json!({"flags": code_flag(), "deny": deny})).await;
+    h.turn(&id, "go", Some("allow_once")).await;
+    let seen = script_result(&model);
+    assert!(seen.contains("read back") && seen.contains("[1,2,3]"), "{seen}");
+    assert_eq!(seen.matches("refused:").count(), 2, "{seen}");
+    assert!(seen.contains("DenyRule"), "{seen}");
+    assert!(!h.ws.join("found.json").exists());
+    let tools = &model.seen.lock().unwrap()[0].tools;
+    assert!(tools.iter().find(|t| t.name == "core__code").unwrap().description.contains("scratch:"));
 }
 
 #[tokio::test]

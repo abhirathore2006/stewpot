@@ -94,6 +94,7 @@ function sessionScreen(id) {
     mode: () => info?.mode || 'manual', model: () => info?.model || '',
     setMode: async (mode) => { await change('mode/set', { mode }); toast(`Mode: ${modeName(mode)}`); },
     setModel: async (model) => { await change('session/set_model', { model }); toast(busy ? `The next turn uses ${modelName(model)}` : `Model: ${modelName(model)}`); },
+    second: () => may('change_mode') && knows('session/set_reviewer') && { now: info?.reviewer_model || '', choose: async (model) => { await change('session/set_reviewer', { model }); toast(`Second model: ${model ? modelName(model) : 'the usual one'}`); } },
     noModelWhy: () => (external() ? `The external agent ${external().name} works in this session, and it brings its own model. Start a new session to use another one.` : ''),
     stop: () => call('turn/interrupt', { session_id: id }),
     send, commands,
@@ -141,6 +142,7 @@ function sessionScreen(id) {
       { name: 'rewind', label: 'Go back to before a change', icon: 'again', on: () => { location.hash = `#/rewind/${encodeURIComponent(id)}`; } },
       { name: 'fork', label: 'Go on in a second session', icon: 'agents', on: () => fork(info) },
       { name: 'rerun', label: 'Run it again with another model', icon: 'play', on: () => runAgain(info) },
+      ...(knows('evaluation/add_task') && may('answer_approvals') ? [{ name: 'test', label: 'Make a test of it, to measure models with', icon: 'measure', on: () => makeTask(info) }] : []),
       { name: 'keys', label: 'Keys of this app', icon: 'keys', on: showKeys },
       ...prompts.map((c) => ({ name: c.name, label: Logic.commandAbout(c), icon: 'play', prompt: true, on: () => { write.box.value = `/${c.name} `; write.box.dispatchEvent(new Event('input')); write.box.focus(); } })),
     ];

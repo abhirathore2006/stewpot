@@ -1,4 +1,4 @@
-//! Models, memory and a reviewer that a connected program serves (SDK-8).
+//! Models, memory, a reviewer and summaries that a connected program serves (SDK-8, CTX-2).
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -219,6 +219,7 @@ async fn parts_are_for_sessions_of_the_same_user_while_they_are_served() {
         assert!(e.message.contains(with), "{with}: {}", e.message);
     };
     refused(p.open(&h, named()).await, "no connected program serves memory mine");
+    refused(p.open(&h, json!({"summarizer": "mine"})).await, "no connected program serves summaries mine");
     for (parts, why) in [
         (json!([{"part": "tool", "name": "t"}]), "needs a plugin"),
         (json!([{"part": "memory", "name": "a/b"}]), "letters, digits"),
@@ -384,4 +385,69 @@ async fn a_session_that_opens_after_a_restart_waits_for_its_memory() {
     back.call("turn/send", json!({"session_id": id, "text": "what do I like?"})).await.unwrap();
     back.until("turn.finished", 1).await;
     assert!(json!(back.asked(ProgramPart::Provider)[0].input).to_string().contains("likes plums"));
+}
+
+/// A session that has become too long, with `summary` as the answer of the one that sums up.
+async fn summed_up(summary: Value, config: &str) -> (Program, Value) {
+    let h = H::new();
+    std::fs::write(h.dir.path().join("data/config.toml"), format!("compact_at = 20000\n{config}")).unwrap();
+    let answer: Answer = Arc::new(move |q| {
+        let said = q.input["messages"].to_string();
+        Some(match q.part {
+            ProgramPart::Summary => summary.clone(),
+            _ if q.input["model"] == "broken" => json!({"error": "no power"}),
+            _ if said.contains("Summarize this conversation") => says("BY THE MODEL"),
+            _ if said.contains("go on") => says("going on"),
+            _ => says(&format!("chatter {}", "x".repeat(100_000))),
+        })
+    });
+    let p = h.program("c_1", "tester", &Scope::ALL, answer);
+    p.serve(json!([{"part": "provider", "name": "mine"}, {"part": "summary", "name": "short"}])).await.unwrap();
+    let mut with = json!({"model": "client.mine/m1", "config_sources": [{"kind": "user"}]});
+    if config.is_empty() {
+        with["summarizer"] = json!("short");
+    }
+    let id = p.open(&h, with).await.unwrap();
+    p.call("turn/send", json!({"session_id": id, "text": "never touch the lemons"})).await.unwrap();
+    p.until("turn.finished", 1).await;
+    std::fs::write(h.dir.path().join("scratch").join(id.as_str().unwrap()).join("notes.md"), "remember the plums").unwrap();
+    p.call("turn/send", json!({"session_id": id, "text": "go on"})).await.unwrap();
+    assert_eq!(p.until("turn.finished", 2).await["result"], "going on");
+    let compacted = p.until("context.compacted", 1).await;
+    (p, compacted)
+}
+
+/// CTX-2 and CTX-3: a program writes the summary, and what the user said and the notes stay whatever it writes.
+#[tokio::test]
+async fn a_program_sums_up_and_nothing_that_the_user_said_is_lost() {
+    let (p, e) = summed_up(json!({"output": {"summary": "IN MY WORDS"}}), "").await;
+    assert_eq!((&e["by"], &e["problem"]), (&json!("short"), &Value::Null), "{e}");
+    let asked = &p.asked(ProgramPart::Summary)[0].input;
+    assert!(asked["messages"].to_string().contains("chatter") && asked["instructions"].as_str().unwrap().contains("open tasks") && !asked["system"].as_str().unwrap().is_empty());
+    let models = p.asked(ProgramPart::Provider);
+    assert_eq!(models.len(), 2, "no model was asked for a summary");
+    let sent = models[1].input["messages"].to_string();
+    for kept in ["IN MY WORDS", "never touch the lemons", "go on", "remember the plums"] {
+        assert!(sent.contains(kept), "{kept} in {sent}");
+    }
+    assert!(!sent.contains("chatter"));
+}
+
+/// CTX-2: what it does not do well, the model does, and the log says why.
+#[tokio::test]
+async fn the_model_sums_up_when_the_program_does_not() {
+    for (answer, why) in [
+        (json!({"error": "out of ink"}), "out of ink"),
+        (json!({"output": {"summary": " "}}), "gave none"),
+        (json!({"output": {}}), "gave none"),
+        (json!({"output": {"summary": "x".repeat(20_001)}}), "more than 20000"),
+    ] {
+        let (p, e) = summed_up(answer, "").await;
+        assert!(e["by"].is_null() && e["problem"].as_str().unwrap().contains(why), "{e}");
+        let sent = p.asked(ProgramPart::Provider)[2].input["messages"].to_string();
+        assert!(sent.contains("BY THE MODEL") && sent.contains("never touch the lemons"), "{sent}");
+    }
+    // So it is when the model that was chosen for summaries, such as one of a plugin, does not answer.
+    let (_, e) = summed_up(Value::Null, "compaction_model = \"client.mine/broken\"\n").await;
+    assert!(e["summary"].as_str().unwrap().starts_with("BY THE MODEL") && e["problem"].as_str().unwrap().contains("no power"), "{e}");
 }

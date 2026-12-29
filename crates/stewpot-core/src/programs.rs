@@ -407,7 +407,9 @@ impl Tool for Served {
             _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
         };
         let text = v["text"].as_str().ok_or_else(|| ToolError::Failed(format!("the program of the plugin {} gave no text", self.plugin)))?;
-        Ok(ToolResult { output: text.into(), is_error: v["is_error"].as_bool().unwrap_or(false), ..Default::default() })
+        // One that cannot be read is none of the formats, and is told of as such.
+        let ui = v["ui"].as_array().map(|all| all.iter().map(|u| serde_json::from_value(u.clone()).unwrap_or_default()).collect()).unwrap_or_default();
+        Ok(ToolResult { output: text.into(), is_error: v["is_error"].as_bool().unwrap_or(false), ui, ..Default::default() })
     }
 }
 

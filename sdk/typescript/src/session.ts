@@ -16,9 +16,11 @@ import type {
   HookResultParams,
   IdempotencyKey,
   Mode,
+  PanelBlock,
   SessionForkParams,
   SessionInfo,
   TurnSendResult,
+  UiContent,
 } from "./generated.js";
 import { AsyncQueue } from "./queue.js";
 
@@ -64,6 +66,22 @@ export interface TurnResult {
   events: Event[];
 }
 
+/**
+ * What a tool gives back when people are to see more than the model: `text` is for the model, and `ui` for people. The model
+ * does not get `ui`, so `text` has to say what counts.
+ */
+export class ToolOutput {
+  constructor(
+    readonly text: string,
+    readonly ui: UiContent[] = [],
+  ) {}
+
+  /** Show the parts of a panel, except buttons and forms. All clients of Stewpot can. */
+  static blocks(text: string, blocks: PanelBlock[]): ToolOutput {
+    return new ToolOutput(text, [{ format: "stewpot.blocks", payload: { blocks } }]);
+  }
+}
+
 /** Context passed to a client-side tool handler. */
 export interface ToolCallContext {
   session: Session;
@@ -83,7 +101,7 @@ export interface ClientToolDefinition<Input = any> {
   capabilities: CapabilityDecl;
   /** JSON Schema for the output, if any. */
   outputSchema?: unknown;
-  /** Runs the tool. A string is returned as-is; anything else is sent as JSON. Throwing reports an error. */
+  /** Runs the tool. A string is returned as-is, and so is a `ToolOutput`; anything else is sent as JSON. Throwing reports an error. */
   handler(input: Input, ctx: ToolCallContext): unknown | Promise<unknown>;
 }
 
@@ -441,17 +459,19 @@ export class Session extends SessionApi {
     this.answers.set(`tool:${callId}`, Promise.resolve());
     let output: string;
     let isError = false;
+    let ui: UiContent[] = [];
     try {
       // Not for a call the core has given up on.
       if (await this.settled(e, (l) => l.type === "tool.finished" && l.call_id === callId)) return;
       const r = await tool.handler(e.input, { session: this, callId, event: e });
-      output = typeof r === "string" ? r : JSON.stringify(r ?? null);
+      if (r instanceof ToolOutput) ({ text: output, ui } = r);
+      else output = typeof r === "string" ? r : JSON.stringify(r ?? null);
     } catch (err) {
       output = err instanceof Error ? err.message : String(err);
       isError = true;
     }
     await this.stewpot
-      .request("tool/result", { session_id: this.id, call_id: callId, output, is_error: isError })
+      .request("tool/result", { session_id: this.id, call_id: callId, output, is_error: isError, ...(ui.length > 0 && { ui }) })
       .catch(() => undefined);
   }
 

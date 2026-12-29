@@ -135,8 +135,8 @@ pub(crate) fn approved(name: &str) -> Result<(), String> {
 /// That one cannot judge its own requests, and nor can a model of a plugin. For the latter none takes its
 /// place unasked, as the conversation would go to somebody the user did not choose for it.
 pub(crate) fn reviewer(rt: &Runtime, s: &Session) -> Result<String, String> {
-    if let Some(m) = &s.cfg.reviewer_model {
-        return Ok(m.clone());
+    if let Some(m) = lock(&s.meta).params.reviewer_model.clone().or_else(|| s.cfg.reviewer_model.clone()) {
+        return Ok(m);
     }
     let of_plugin = |m: &str| m.starts_with(crate::provider::PLUGIN_PREFIX) || crate::client_parts::is_model(m);
     let own = lock(&s.meta).model.clone();

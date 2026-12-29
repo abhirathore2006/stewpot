@@ -856,6 +856,7 @@ impl Client {
                     other => line(format!("{} {tool} {other:?}: {}", t.red("!"), t.dim(&first))),
                 }
             }
+            EventKind::UiBlock { tool, fallback_text, .. } => line(format!("{}\n{}", t.dim(&format!("  From {}:", clean(tool))), clean(fallback_text))),
             EventKind::ApprovalResolved { by: Some(by), reason, .. } => {
                 line(t.dim(&format!("  {} decided: {}", clean(by), fit(&clean(reason.as_deref().unwrap_or_default()), 200))));
             }
@@ -897,7 +898,10 @@ impl Client {
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
             EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
-            EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
+            EventKind::ContextCompacted { before_tokens, after_tokens, problem, .. } => {
+                if let Some(why) = problem {
+                    line(t.ember(&format!("the model wrote the summary: {}", clean(why))));
+                }
                 line(t.dim(&format!("compacted context {before_tokens} → {after_tokens} tokens")))
             }
             EventKind::ContextChanged { seqs, state } => line(t.dim(&format!("  {}", crate::usage::changed(seqs, *state)))),

@@ -33,7 +33,7 @@ unknown. The web app does not repeat anything by itself: it says that the connec
 | `session/create` | Has its own, kept as long as the session. Other content is refused for 24 hours; later the old session comes back | Safe: the session is there or not |
 | `turn/send` | Has its own, kept in the session's log; other content as above | Safe |
 | `turn/steer`, `message/send`, `review/comment`, `review/send` | Yes: it would be said twice | Unknown |
-| `session/fork`, `session/replay`, `schedule/run`, `shared_task/add`, `attempt/start`, `task/start_team` | Yes: there would be two, and attempts would cost twice | Unknown. `attempt/list` shows whether attempts were started |
+| `session/fork`, `session/replay`, `schedule/run`, `shared_task/add`, `attempt/start`, `evaluation/start`, `evaluation/add_task`, `task/start_team` | Yes: there would be two, and attempts would cost twice | Unknown. `attempt/list` and `evaluation/list` show whether they were started |
 | `session/rewind`, `memory/undo` | Yes: it could go back twice | Unknown |
 | `copy/apply`, `copy/discard` | Yes: a repeat could bring back newer work, or fail although it worked | Done again. Files that came back already are found to be the same |
 | `approval/respond`, `question/respond`, `tool/result` | Yes. A request is answered only once in any case, but a repeat would say "not found" although the first one counted | Done again. A restarted service that still waits for the answer gets it |

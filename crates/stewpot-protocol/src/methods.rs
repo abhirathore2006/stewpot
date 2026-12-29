@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::{AttachmentInput, AttachmentReadParams, AttachmentReadResult};
+use crate::evaluations::*;
 use crate::attempts::{AttemptDiffParams, AttemptDiffResult, AttemptGetParams, AttemptListParams, AttemptListResult, AttemptStartParams, AttemptsInfo};
 use crate::changes::{ChangeListParams, ChangeListResult};
 use crate::commands::{CommandListParams, CommandListResult};
@@ -97,6 +98,7 @@ pub const KEYED: &[&str] = &[
     "message/send", "task/start_team", "task/cancel", "timer/cancel", "schedule/create", "schedule/update", "schedule/delete", "schedule/pause", "schedule/resume", "schedule/run", "agent/create", "agent/delete",
     "artifact/publish", "artifact/delete", "memory/add", "memory/erase", "memory/undo", "shared_task/add", "shared_task/release", "shared_task/remove", "board/set", "board/move_task", "board/edit_task",
     "copy/apply", "copy/discard", "snapshot/create", "snapshot/restore", "snapshot/delete", "untrusted/forget", "review/comment", "review/send", "attempt/start",
+    "evaluation/start", "evaluation/add_task", "evaluation/delete",
 ];
 
 /// Look up a method by name.
@@ -304,6 +306,10 @@ pub struct SessionCreateParams {
     /// Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does
+    /// not, the model does (CTX-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summarizer: Option<String>,
     /// In auto mode, send every call to the reviewer, including read-only calls and calls an
     /// allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     #[serde(default)]
@@ -544,6 +550,17 @@ pub struct SessionSetModelParams {
     pub session_id: SessionId,
     /// Model for the next turn on, as `provider/model`. A running turn keeps the one it has.
     pub model: String,
+}
+
+/// `session/set_reviewer` parameters (CLD-52).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSetReviewerParams {
+    /// Session.
+    pub session_id: SessionId,
+    /// Model that reviews calls in auto mode from the next call on, as `provider/model`. Without one, that of the settings,
+    /// or else the session's own.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// `session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
@@ -1268,6 +1285,22 @@ pub struct ToolResultParams {
     /// True when the call failed.
     #[serde(default)]
     pub is_error: bool,
+    /// What people see with it. The model gets only `output`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui: Vec<UiContent>,
+}
+
+/// Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UiContent {
+    /// What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
+    /// another format that some client knows, such as `a2ui`.
+    pub format: String,
+    /// The payload.
+    pub payload: serde_json::Value,
+    /// Text for clients that do not know the format. `stewpot.blocks` has one without it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fallback_text: String,
 }
 
 // ------------------------------------------------------------------ hooks
@@ -3582,11 +3615,18 @@ methods! {
     SessionClose = "session/close", Some(Scope::SendTurns), SessionRef => Empty;
     SessionDelete = "session/delete", Some(Scope::ManageConfig), SessionRef => Empty;
     SessionSetModel = "session/set_model", Some(Scope::SendTurns), SessionSetModelParams => SessionInfo;
+    SessionSetReviewer = "session/set_reviewer", Some(Scope::ChangeMode), SessionSetReviewerParams => SessionInfo;
     SessionSetLimits = "session/set_limits", Some(Scope::SendTurns), SessionSetLimitsParams => SessionInfo;
     SessionAsk = "session/ask", Some(Scope::SendTurns), SessionAskParams => SessionAskResult;
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
     SessionTrace = "session/trace", Some(Scope::ReadEvents), SessionRef => SessionTraceResult;
+    EvaluationStart = "evaluation/start", Some(Scope::AnswerApprovals), EvaluationStartParams => EvaluationStartResult;
+    EvaluationList = "evaluation/list", Some(Scope::ReadEvents), EvaluationListParams => EvaluationListResult;
+    EvaluationGet = "evaluation/get", Some(Scope::ReadEvents), EvaluationRef => EvaluationResults;
+    EvaluationStop = "evaluation/stop", Some(Scope::SendTurns), EvaluationRef => Empty;
+    EvaluationAddTask = "evaluation/add_task", Some(Scope::AnswerApprovals), EvaluationAddTaskParams => EvaluationAddTaskResult;
+    EvaluationDelete = "evaluation/delete", Some(Scope::ManageConfig), EvaluationDeleteParams => Empty;
     CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
     CopyApply = "copy/apply", Some(Scope::AnswerApprovals), CopyApplyParams => CopyApplyResult;

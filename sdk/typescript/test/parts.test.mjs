@@ -1,6 +1,6 @@
-// Models, memory and a reviewer of this program, against the real engine (SDK-8). Python and Rust run the same.
+// Models, memory, a reviewer and summaries of this program, against the real engine (SDK-8, CTX-2). Python and Rust run the same.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -46,7 +46,8 @@ test("a session uses the models, memory and reviewer of a program", { skip, time
       judged.push([call.user_requests, call.proposed_action.tool]);
       return { verdict: "reject", reason: "not in my kitchen" };
     })
-    .memory("shelf", shelf);
+    .memory("shelf", shelf)
+    .summarizer("short", (c) => `IN MY WORDS, ${c.messages.length}`);
   await client.serve(parts);
   assert.ok((await client.models.list()).models.some((m) => m.model === "client.mine/small"));
   const session = await client.sessions.create({ workspace: pot.ws, acknowledge_no_sandbox: true, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful" });
@@ -76,6 +77,12 @@ test("a session uses the models, memory and reviewer of a program", { skip, time
   await third.close();
   pot.client = client;
   assert.equal((await session.run("more")).text, "Done.");
+  // A conversation that is too long goes on with the summary of the program.
+  writeFileSync(join(pot.dir, "data", "config.toml"), "compact_at = 20000\n");
+  const long = await client.sessions.create({ workspace: pot.ws, acknowledge_no_sandbox: true, mode: "dangerous", model: "client.mine/small", summarizer: "short", config_sources: [{ kind: "user" }] });
+  const compacted = (await long.run("plum ".repeat(20_000))).events.find((e) => e.type === "context.compacted");
+  assert.ok(compacted.by === "short" && compacted.summary.startsWith("IN MY WORDS, 3"), JSON.stringify(compacted));
+  assert.ok(JSON.stringify(seen.at(-1)).includes("IN MY WORDS"));
   await client.serve(new Parts());
   await assert.rejects(client.sessions.create({ workspace: pot.ws, model: "client.mine/small" }), /no connected program/);
 });

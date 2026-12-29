@@ -300,6 +300,9 @@ pub struct SessionInfo {
     pub mode: Mode,
     /// Main model.
     pub model: String,
+    /// The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model: Option<String>,
     /// Current state.
     pub state: SessionState,
     /// Parent session, for forks and subagents (SID-6).

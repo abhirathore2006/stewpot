@@ -39,7 +39,7 @@ fn is_wider(method: &str) -> bool {
         "shared_task/list", "shared_task/add", "shared_task/release", "shared_task/remove", "board/list", "board/get",
         "board/set", "board/move_task", "board/edit_task", "untrusted/list", "untrusted/forget",
     ];
-    const GROUPS: [&str; 5] = ["schedule/", "notification/", "artifact/", "memory/", "snapshot/"];
+    const GROUPS: [&str; 6] = ["evaluation/", "schedule/", "notification/", "artifact/", "memory/", "snapshot/"];
     METHODS.contains(&method) || GROUPS.iter().any(|g| method.starts_with(g))
 }
 
@@ -56,6 +56,32 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "tool" | "hook" | "panel" | "program" | "mode" | "policy" | "mcp" | "guardrails" | "masking" | "untrusted" | "file" | "scratch" => Box::pin(of_tools(rt, client, method, p)).await,
         "config" | "settings" | "change" | "plugin" | "telemetry" | "flags" | "command" | "theme" | "dictation" | "model" | "context" | "usage" | "external_agent" => Box::pin(of_setup(rt, client, method, p)).await,
         "timer" | "schedule" | "inbox" | "notification" | "agent" | "shared_task" | "board" | "artifact" | "memory" => Box::pin(of_agents(rt, client, method, p)).await,
+        "evaluation" => Box::pin(of_evaluation(rt, client, method, p)).await,
+        _ => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}"))),
+    }
+}
+
+/// For a method that needs others. The rights for them are those of the first one.
+pub(crate) fn again(rt: Arc<Runtime>, client: ClientCtx, method: &'static str, p: Value) -> futures::future::BoxFuture<'static, Result<Value, RpcError>> {
+    Box::pin(async move { dispatch(&rt, &client, method, p).await })
+}
+
+/// Measuring agents on tasks.
+async fn of_evaluation(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    use crate::evaluation::service;
+    match method {
+        "evaluation/start" => ok(service::start(rt, client, params(p)?).await?),
+        "evaluation/list" => ok(service::list(rt, client).await?),
+        "evaluation/get" => ok(service::get(rt, client, params(p)?)?),
+        "evaluation/stop" => {
+            service::stop(rt, client, params(p)?)?;
+            ok(Empty {})
+        }
+        "evaluation/add_task" => ok(service::add_task(rt, client, params(p)?).await?),
+        "evaluation/delete" => {
+            service::delete(rt, client, params(p)?)?;
+            ok(Empty {})
+        }
         _ => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}"))),
     }
 }
@@ -97,6 +123,35 @@ async fn of_sessions(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Val
                 let lost = crate::extras::within(rt, &s, || rt.cfg.providers.resolve(&r.model).and_then(|(p, m)| crate::attachments::lost_with(&s, &*p, &m)));
                 let what = format!("model: {old} to {}{}", r.model, lost.map(|l| format!("; {l}")).unwrap_or_default());
                 s.emit(EventKind::ConfigChanged { what, origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
+                s.save_meta();
+            }
+            ok(s.info())
+        }
+        "session/set_reviewer" => {
+            let r: SessionSetReviewerParams = params(p)?;
+            if let Some(m) = &r.model {
+                if rt.cfg.providers.resolve(m).is_none_or(|(_, m)| m.trim().is_empty()) || m.len() > 200 {
+                    return Err(RpcError::invalid_params(rt.cfg.providers.missing(m)));
+                }
+                approved(rt, m)?;
+            }
+            let s = live_session(rt, client, &r.session_id).await?;
+            if s.cfg.admin.locked("reviewer_model") {
+                return Err(RpcError::forbidden("the administrator of this computer locked the reviewer's model"));
+            }
+            if let Some(m) = &r.model {
+                s.cfg.admin.check_model(m).map_err(RpcError::forbidden)?;
+            }
+            let old = {
+                let mut m = lock(&s.meta);
+                if m.params.reviewer.is_some() {
+                    return Err(RpcError::conflict("a connected program reviews in this session"));
+                }
+                std::mem::replace(&mut m.params.reviewer_model, r.model.clone())
+            };
+            if old != r.model {
+                let name = |m: &Option<String>| m.clone().unwrap_or_else(|| "the usual one".into());
+                s.emit(EventKind::ConfigChanged { what: format!("reviewer: {} to {}", name(&old), name(&r.model)), origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
                 s.save_meta();
             }
             ok(s.info())
@@ -214,7 +269,9 @@ async fn of_work(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) 
             check_visible(rt, client, &r.session_id)?;
             let events = rt.events(&r.session_id).map_err(|e| RpcError::internal(e.to_string()))?.into_iter().filter(|e| e.seq >= r.from_seq);
             let limit = r.limit.unwrap_or(u64::MAX) as usize;
-            ok(EventsReadResult { events: events.take(limit).collect() })
+            let places = crate::places::Places::of(rt, client, Some(&r.session_id), None);
+            let shown = |e: stewpot_protocol::Event| places.as_ref().map(|p| p.event(&e).into_owned()).unwrap_or(e);
+            ok(EventsReadResult { events: events.take(limit).map(shown).collect() })
         }
         "approval/respond" => {
             crate::approvals::respond(rt, client, params(p)?).await?;
@@ -335,7 +392,7 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
             let r: ToolResultParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
             let tx = lock(&s.client_calls).remove(&r.call_id).ok_or_else(|| RpcError::not_found("no pending client tool call with that ID"))?;
-            let _ = tx.send((r.output, r.is_error));
+            let _ = tx.send(crate::tool::ToolResult { output: r.output, is_error: r.is_error, ui: r.ui, ..Default::default() });
             ok(Empty {})
         }
         "mode/set" => {
@@ -1535,6 +1592,11 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
     let history = s.log.read_from(p.from_seq).map_err(|e| RpcError::internal(e.to_string()))?;
     let tx = client.outbound.clone();
     let sub2 = sub.clone();
+    let places = crate::places::Places::of(rt, client, Some(&s.id), None);
+    let shown = move |e: &stewpot_protocol::Event| match &places {
+        Some(p) => Notification::event(&sub2, &p.event(e)),
+        None => Notification::event(&sub2, e),
+    };
     // Hold only the receiver and the store, never the session: a subscription must not keep a
     // closed session (and its writer lock) alive. The receiver ends when the session drops.
     let (store, id) = (rt.store.clone(), s.id.clone());
@@ -1543,7 +1605,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
         let mut last = p.from_seq.saturating_sub(1);
         for e in history {
             last = e.seq;
-            if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+            if !Runtime::notify(&tx, shown(&e)) {
                 return;
             }
         }
@@ -1556,7 +1618,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
                     if !e.ephemeral {
                         last = e.seq;
                     }
-                    if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                    if !Runtime::notify(&tx, shown(&e)) {
                         return;
                     }
                 }
@@ -1566,7 +1628,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
                         let from = last;
                         for e in missed.into_iter().filter(|e| e.seq > from) {
                             last = e.seq;
-                            if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                            if !Runtime::notify(&tx, shown(&e)) {
                                 return;
                             }
                         }
