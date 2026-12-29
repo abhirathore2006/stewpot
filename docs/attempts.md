@@ -1,89 +1,108 @@
 # Parallel attempts
 
-Parallel attempts give one task to several models or agents at the same time, so that you can compare them and keep one. For example:
+Parallel attempts give one task to several models or agents at the same time, so that you can compare them and keep one.
 
-```sh
-stewpot attempts "fix the total in the cart" --model anthropic/claude-opus-5-6 --model openai/gpt-5.6 --model external/codex
-stewpot attempts                       # tasks of this folder with several attempts
-stewpot attempts show last             # side by side: state, time, tokens, cost, checks, files, answer
-stewpot attempts diff last 1           # what attempt 1 changed since the start
-stewpot attempts diff last 1 2         # how attempt 1 differs from attempt 2
-stewpot attempts keep last 1           # shows what would come back into the project, and asks
-stewpot attempts discard last --but 1  # shows what is lost, and asks
-```
+**Applies to:** the terminal, the web app and the desktop app. Agents and [schedules](schedules.md) cannot start attempts.
 
-Two to six attempts, each with a model or an [external agent](external-agents.md) as `external/NAME`. The
-same one can be there more than once. Each is a session of its own, in its [own copy](copies.md) of the project, and **costs
-what a session of its own does**.
+> **Caution:** Each attempt costs what a session of its own does. `--max-cost` and `--max-tokens` hold for each attempt, not for all together.
 
-In the web app and the desktop app, tick **Several attempts** under **New session** and choose who makes each. The page that
-opens shows them next to each other. It is also under **More**, **Attempts**, and at the top of each session that is an attempt.
+## Start and compare
 
-## How they start
+1. Start two to six attempts. Repeat `--model` for each: a model, or an [external agent](external-agents.md) as `external/NAME`. The same one can be there more than once.
 
-All begin with the same files: those of the project at that moment, also what is not committed. If somebody saves a file while the copies are
-being made, all get the version of the first copy. It works with and without Git. [Setup commands](copies.md#setup-install-what-a-copy-lacks)
-run in each copy, and the project's [checks](checks.md) when an attempt is done.
+   ```sh
+   stewpot attempts "Change line 2" --model anthropic/claude-opus-5-6 --model openai/gpt-5.6
+   ```
 
-All or none: if a copy cannot be made, or a model or agent may not be used here, nothing is started and nothing is spent. Later
-one can still fail alone, for example because its model takes no pictures. Then the others go on, and it says why it did not begin.
+   The command shows what each does, and at the end all next to each other. The next output is from a run with two test models:
 
-**Limits.** `--max-cost` and `--max-tokens` hold for each attempt, not for all together; in the web app each has a limit of its
-own. At most six attempts work at the same time for one user in one Stewpot process, over all tasks. What the
-[administrator](settings.md) limits holds for each.
+   ```text
+   1  fake/a  is done
+      0.1 s, 1.0k tokens, cost unknown, 1 calls
+      Not checked: no check is set up for this project
+      1 files changed, +1 -1
+        changed list.txt +1 -1
+      Done.
+   ```
 
-## Comparing
+   `stewpot attempts show last` shows this again later, and `stewpot attempts` lists the tasks of this folder.
+
+2. See what an attempt changed, or how the first differs from the second.
+
+   ```sh
+   stewpot attempts diff last 1
+   stewpot attempts diff last 1 2
+   ```
+
+3. Keep one. Stewpot shows what would come back into the project, and asks.
+
+   ```sh
+   stewpot attempts keep last 1
+   ```
+
+4. Delete the copies of the others. Stewpot shows what is lost, and asks. The sessions stay, with time, cost and answer.
+
+   ```sh
+   stewpot attempts discard last --but 1
+   ```
+
+   ```text
+   2  fake/b  1 changed files not brought back
+        list.txt
+   This work is then gone. The sessions stay.
+   ```
+
+In the web app and the desktop app, tick **Several attempts** below **New session** and choose who makes each. Later, choose **More**, **Attempts**.
+
+To stop attempts, use `stewpot attempts stop`. What they did so far stays. To go on with one, open its session: `stewpot resume SESSION`.
+
+Without `--remote`, the attempts work in the command that you started. It stays until all are done, and Ctrl-C stops them. With [`--remote`](remote.md) they work there, and `--detach` returns at once.
+
+## How they work
+
+- **Same start.** Each attempt is a session in its [own copy](copies.md). All begin with the same files: those of the project at that moment, also what is not committed.
+- **All or none.** If a copy cannot be made, or a model may not be used here, nothing is started and nothing is spent. After that, one can fail alone, and the others go on.
+- **Six at a time.** At most six attempts work at the same time for one user in one Stewpot process, over all tasks. One more task is refused, not queued.
+- **Setup and checks.** [Setup commands](copies.md#setup-install-what-a-copy-lacks) run in each copy, and the project's [checks](checks.md) when an attempt is done.
+
+## What is compared
 
 | Shown | From |
 | --- | --- |
 | State, and how the last turn ended | The session |
 | Time, tokens, cost, calls, answer | The log of the session, over all its turns. If the price of a call is not known, that is said |
-| Checks | How they ended the last time it was done, with the end of what they printed, and whether the attempt changed what decides about them |
+| Checks | How they ended the last time, and whether the attempt changed what decides about them |
 | Files with + and − | Its copy, compared with how it began. What the setup made is not counted |
 
-The difference of a file is loaded when you open it. When two attempts are compared, what both did alike does not show.
+- Stewpot names no winner and does not sort the attempts.
+- It keeps only the hash of each file from the start. If a file has changed everywhere since, its text at the start is gone, and the comparison says so. Two attempts can still be compared.
+- A deleted session is gone from the comparison. A copy without work goes after a week.
 
-Stewpot keeps no second version of the project from the start, only the hash of each file. The old text is looked for in the
-project, in the copies of the attempts, and in what was replaced when one was brought back. If a file has
-changed in all of them, the comparison says that its text at the start is not kept any more. Two attempts can still be compared.
+## Limits
 
-## Going on, stopping, keeping
+- The terminal interface has no view for attempts.
+- Two attempts are not merged. Bring back files of both one after the other; a file changed in both is a conflict.
+- A fork or a [rewind](rewind.md) of an attempt is a new session, which is not in the comparison.
+- An attempt cannot be added to a task that has begun.
 
-- **Open** an attempt like any other session, and go on talking to it. Its requests wait in the
-  [inbox](usage.md#see-what-waits-for-you), and the command line says which attempt asks.
-- **Stop** one or all. What they did so far stays.
-- **Keep** one: its changes come back like those of [any copy](copies.md), with a preview, conflicts and the same rights. You can also take
-  only some files, or files of several attempts.
-- **Throw the others away** when you have seen what is lost with each. If one changed since you looked, it stays. The sessions stay as well,
-  with time, cost and answer.
+## If something goes wrong
 
-**Nothing is chosen for you.** Stewpot shows no winner and does not sort them.
-
-Attempts are still there after a restart. A turn that was cut short goes on or not like that of any session.
-A deleted session is gone from the comparison, which says how many there were. If all are deleted, nothing is left of it. A copy
-without work goes after a week, as always.
-
-On the command line without `--remote`, the attempts work in the program you started, so it stays until all are done; Ctrl-C stops them. With
-[`--remote`](remote.md) they work there, and `--detach` leaves at once.
-
-## For clients
-
-| Method | Scope | |
+| Message | Cause | Do this |
 | --- | --- | --- |
-| `attempt/start` | Send turns | `session` as for `session/create`, `text`, `attachments`, and `attempts` with `model` and `budgets`. Gives nothing that `session/create` would refuse |
-| `attempt/list` | Read events | Tasks, newest first, without looking at any files |
-| `attempt/get` | Read events | The attempts at one task, with what each did |
-| `attempt/diff` | Read events | Files that differ from the start or from another attempt. With `files`, their differences |
+| `give a task and at least two models` | One `--model` only | Name two to six |
+| `… attempts are at work already, and at most 6 may be at the same time` | Too many at once | Wait, or stop some |
+| `attempt 2: no provider …` | The name of the second model is wrong, or its provider is not set up | See [Models](models.md) |
+| `nothing was changed; add --yes to go ahead without being asked` | There is no terminal to ask at | Run it in a terminal, or add `--yes` after you read the list |
+
+## For programs
+
+| Method | Scope | What it does |
+| --- | --- | --- |
+| `attempt/start` | `send_turns` | `session` as for `session/create`, `text`, `attachments`, and `attempts` with `model` and `budgets`. Gives nothing that `session/create` would refuse |
+| `attempt/list` | `read_events` | Tasks, newest first, without looking at any files |
+| `attempt/get` | `read_events` | The attempts at one task, with what each did |
+| `attempt/diff` | `read_events` | Files that differ from the start or from another attempt. With `files`, their differences |
 
 Everything else is done with the methods for sessions and copies: `turn/interrupt`, `copy/apply`, `copy/discard`, `session/delete`. A
 client that is limited to some sessions sees only those attempts, and can start none. `SessionInfo` has `attempt` with the ID, which one it is and how
 many there are.
-
-## What is not there
-
-- No model that compares them and advises. It would cost more, and could be led by what it reads.
-- Not in the terminal interface: use `stewpot attempts`, and `/copies` for the copy of an open session.
-- No merging of two attempts. Bring back files of both one after the other; what was changed in both is a conflict.
-- A fork or a [rewind](rewind.md) of an attempt goes on in a new session, which is not in the comparison.
-- No attempt can be added later to a task that has begun.
-- Agents cannot start attempts, and schedules neither.

@@ -2,7 +2,9 @@
 
 # Stewpot
 
-**One pot for every agent.** Stewpot runs AI agents on your own computer or server, and you decide what they may do.
+**Let it stew. You hold the lid.**
+
+Stewpot runs AI agents on your own computer or server, and you decide what they may do.
 
 - **One policy.** Every call of a tool is checked by the same rules. What you deny stays denied in every mode.
 - **A sandbox.** Commands of agents run in Seatbelt on macOS and in Bubblewrap on Linux.

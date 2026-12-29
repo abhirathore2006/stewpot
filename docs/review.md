@@ -1,23 +1,56 @@
 # Review and commit
 
-A review shows all files that a session changed, in one place. You read them, comment on lines, and send the comments to the agent as one message. What is good, you commit, push and open a pull request for.
+A review shows all files that a session changed, in one place, for you to comment on, commit and push.
 
-```sh
-stewpot review                                   # what the latest session here changed
-stewpot review last --file src/parser.rs
-stewpot review comment last src/parser.rs:42 "Return an error here instead"
-stewpot review send last                         # all comments, as one message
-stewpot review commit last src/parser.rs         # shows the commit, then asks
-stewpot review pr                                # pushes and opens a pull request, asks first
-```
+**Applies to:** the terminal, the web app and the desktop app. Commits and pushes need a Git repository and a sandbox, so they do not work on Windows. Pull requests need GitHub and its program [`gh`](https://cli.github.com).
 
-In the terminal interface, `/review` lists the files. Choose one to see its change, then `/comment src/parser.rs:42 Return an error here instead`; `:-42` is a line
-that was removed, and without a number the comment is about the file. `/review` then offers to send your comments. Commit with `stewpot review commit`.
+## Review the changes
 
-In the web app and the desktop app, open a session and choose **Changes**. Open a file, and click the number of a line to comment on it,
-or use **Comment** above its lines.
+1. Show what the latest session in this folder changed.
 
-## What is shown
+   ```sh
+   stewpot review
+   ```
+
+   ```text
+   == list.txt (changed)
+   --- a/list.txt
+   +++ b/list.txt
+   @@ -1,3 +1,3 @@
+    one
+   -two
+   +TWO
+    three
+   ```
+
+   `stewpot review last --file list.txt` shows one file. In the web app, open the session and choose **Changes**. In the terminal interface, type `/review`.
+
+2. Comment on a line. Without a number, the comment is about the file. With `--old`, the number is the line before the change, for a line that was removed.
+
+   ```sh
+   stewpot review comment last list.txt:2 "Return it in lower case"
+   ```
+
+   ```text
+   cm_01a2c380c376711482f64fe9837c5c85  list.txt:2
+       > TWO
+       Return it in lower case
+   Not sent yet. Send all comments with: stewpot review send 01a2c380-c188-70c7-ab16-816749087b36
+   ```
+
+   In the web app, click the number of the line. In the terminal interface, look at the file in `/review` first, then type `/comment list.txt:2 Return it in lower case`. `list.txt:-2` is a removed line.
+
+3. Send all comments as one message. A working agent gets it at its next step. Otherwise it starts a turn.
+
+   ```sh
+   stewpot review send last
+   ```
+
+Comments wait with the session until you send them, also on another device. Up to 200 can wait. `stewpot review remove` takes one back.
+
+If a file changed since you commented, the review says so, and the agent is told that the line number is from before.
+
+### What is shown
 
 | The session works in | Shown is |
 | --- | --- |
@@ -36,53 +69,33 @@ Stewpot does not guess. The review says so when
 
 A file that is again as it was before is not listed. Values that [masking](masking.md) hides are hidden here too, line by line, so that line numbers stay right.
 
-## Comments
-
-A comment belongs to a line before or after the change, or to a file as a whole. Comments wait with the session until you send them: they are there after a
-reload, a restart and on another device, and go when the session is deleted. Up to 200 can wait.
-
-**What the agent gets** is one message. Your comments are your words, each with a number. File, line and the quoted line come right after it as data,
-marked as such for the model, because a project's text, its file names included, may hold words that try to steer an agent. So what is in a file never
-counts as said by you: not for the agent, not for the reviewer of auto mode, and not in the log. If a quoted file holds
-[untrusted content](untrusted-content.md), the session counts as having read some.
-
-While the agent works, it gets the message at its next step. Otherwise it starts a turn. If a hook or a guardrail refuses your words, the quotes do not go either.
-
-**When the file changed since** you wrote a comment, the review says so at the comment, and the agent is told that the line number is from before and that it
-is not known where the line is now. Stewpot does not move a comment to a line that looks alike.
-
-Clients use `review/get`, which needs the scope to read, and `review/comment`, `review/uncomment` and `review/send`, which need the one to send turns. Limited to some
-sessions, a client sees and comments on those only. To comment, a client says which `state` of the file it showed. If the file is no longer like that, nothing is written down.
+What you wrote goes to the agent as your words. File names and quoted lines go after it as data, as they may hold words that try to steer an agent. If a quoted file holds [untrusted content](untrusted-content.md), the session counts as having read some.
 
 ## Commit
 
-Tick files, choose **Commit**, and read what comes up: the branch, who the commit is by, and each file **compared with the last commit**. That can be more
-than the session changed, when you had other changes in the file before. Whole files only. Stewpot suggests a message from the names of the files; write a
-better one.
+1. In the web app, tick files and choose **Commit**. At a terminal on the computer with the project:
 
-The commit holds exactly what you were shown. If a file, the branch, the last commit or the author is another by then, nothing is committed and you look again.
-What else you have staged stays staged and out of the commit. A file for which you staged something else is left out.
-When a file or the message holds something that [masking](masking.md) knows as a key, you are warned and have to say yes to that.
+   ```sh
+   stewpot review commit last src/parser.rs
+   ```
 
-**Only a person commits.** There is no method of the protocol and no tool for it, so no agent, project, plugin, editor or program with a token can. It takes
-a browser that is signed in to the [web app](web.md), on a page of the app, or `stewpot review commit` at a terminal on the computer with the project. That has
-no option that says yes for you. While the agent works, there is no commit.
+2. Read what comes up: the branch, who the commit is by, and each file **compared with the last commit**. That can be more than the session changed, when you had other changes in the file.
+3. Write a message, and confirm.
 
-**Nothing of the repository runs.** Git runs programs that a repository names: hooks, filters, a file watcher, a signing program. The agent may have written
-them. So Git does not work in the project's repository. Stewpot makes it a new, empty one for each commit, in the sandbox and without network, that borrows the
-objects and sees the branches. There Git stores the files and moves your branch, with its own locks and its log. This has a price:
+> **Caution:** Your Git hooks, such as `pre-commit`, do not run, and the commit is not signed. Run your [checks](checks.md) first. When Git is set to sign commits, Stewpot does not commit.
 
-- **Your hooks do not run**, such as `pre-commit`, and **the commit is not signed**. Both the dialog and the terminal say so before you commit. Run your [checks](checks.md)
-  first. When Git is set to sign commits (`commit.gpgsign`, yours or the project's), Stewpot does not commit at all.
-- What Git would change or leave out on the way is left out here, with the reason: files that go through a filter (Git LFS), whose line ends or encoding would
-  change, or that Git ignores. All of Git's settings count for this: the computer's, yours, those that are included for this folder, and the project's.
-- The project folder has to be the top of its repository, with a branch checked out. Work in an [own copy](copies.md) is brought back first; commit it with Git then.
+- **Only a person commits.** It takes a browser that is signed in, or a terminal. There is no tool, no method and no option that says yes for you. While the agent works, there is no commit.
+- **The commit holds what you were shown.** If a file, the branch, the last commit or the author is another by then, nothing is committed and you look again.
+- **Whole files only.** What else you staged stays staged. A file for which you staged something else is left out.
+- **A key** in a file or the message, as [masking](masking.md) knows it, needs a clear yes.
+- **Nothing of the repository runs**: no hooks, filters, file watchers or signing programs, as an agent may have written them. Git works in a new, empty repository in the sandbox, without network, that borrows the objects of the project.
+- **Objects are checked.** Stewpot hashes each object that it reads again. If one is not what its ID says, there is no commit. Run `git fsck` then.
+- **Left out, with the reason:** files that go through a filter (Git LFS), whose line ends or encoding Git would change, or that Git ignores.
+- The project's folder has to be the top of its repository. Work in an [own copy](copies.md) is brought back first; commit it with Git then.
 
-**What is stored is checked.** Git takes an object in `.git/objects` for what its name says. An agent that can write there could put another text in place of the last
-commit's, and a line it added would not show as new. So Stewpot hashes again each object it reads, and reads back what it stored. If one is not what its ID says, there
-is no commit, and you should run `git fsck` before you commit or push with Git.
+### States of a repository
 
-**Only a file that is not there counts as empty.** What cannot be read, is not understood or is unusual is refused, before anything in your repository changes:
+What cannot be read, is not understood or is unusual is refused, before anything in your repository changes:
 
 | The repository | A commit |
 | --- | --- |
@@ -111,89 +124,76 @@ is no commit, and you should run `git fsck` before you commit or push with Git.
 | Stewpot is killed at any step | As above, and `.git/index.lock` can be left: remove it. Killed in the moment after the branch moved, the commit is there, and Git shows its files as staged the other way round: `git reset -- <files>` |
 | The computer runs Windows | Refused for now: there is no sandbox for it, and links need a right of their own |
 
-The tests make these with real Git, and compare branches, logs, index and files from before and after. Two have none: a full disk was tried by hand, and Windows not at all.
-The tests ran on a Mac, not yet on Linux.
-
 ## Push and open a pull request
 
-After a commit, choose **Push** or **Push and open a pull request**. Both are also at the button **Push** of the Changes panel. In a terminal:
+Pushing uses your own sign-in. Sign in before: push once with Git, or `gh auth login`.
 
-```sh
-stewpot review push                      # shows where to and which commits, then asks
-stewpot review pr --draft                # the same, and a pull request at GitHub
-stewpot review checks                    # its state and its checks
-stewpot review checks --send "Please fix these"
-```
+1. Choose **Push** or **Push and open a pull request** in the Changes panel. At a terminal:
 
-You see it before it happens: the server, the repository and the address, the branch, each commit that goes with its first line and its author, and which programs run. For a
-pull request also title, text, the branch it is for, and whether it is a draft; all of that you can change. Title and text are suggested from the commits. Exactly what you saw is
-pushed. If your branch, the one on the server, the address or the commits are others by then, nothing is, and you look again.
+   ```sh
+   stewpot review push
+   stewpot review pr --draft
+   ```
 
-**Only a person pushes**, in the same places as for a commit, and not while the agent works. No option says yes for you. Agents, tools, plugins, and programs with a token have no way there.
+2. Read what comes up: the server, the repository, the branch, each commit with its author, and which programs run. For a pull request also title, text and the branch it is for, which you can change.
+3. Confirm. Exactly what you saw is pushed. If something is another by then, nothing is, and you look again.
 
-**Never by force, and never to the branch that others start from.** That is the one the server names, the one this repository knows as `origin/HEAD`, `main`, `master` and names
-like them, and the one a pull request is for. If the server's branch has commits that yours does not have, you are told so; bring them in with Git. The push holds only while
-the branch there is as you saw it: one that somebody reset or deleted a moment ago does not get its commits back.
+- **Only a person pushes**, as for a commit.
+- **Never by force**, and never to a branch that others start from: the one the server or your repository names as such, `main`, `master` and names like them, and the one a pull request is for.
+- **A key in any commit that goes** needs a clear yes, also one that a later commit takes out again.
+- **Too much to look through is not pushed**: more than 500 commits, 100,000 new files or 1 GiB of them, or 90 seconds of looking. Push that with Git.
 
-**A key in any commit that goes** needs a clear yes, also one that a later commit takes out again, as does one in the title or the text. [Masking](masking.md) decides what looks like one.
-Stewpot looks at each new file, at the names of new files and folders, and at everything a commit says: its message, who wrote and who committed it, and lines that Git does not show.
-What is too much to look through is not pushed, and you are told: more than 100,000 new files or 1 GB of them, commits that come after more than 1,000 others, or more than 90 seconds of looking. Push that with Git.
+Your repository stays as it was. It has no upstream for the branch until you run `git push -u origin BRANCH` yourself.
 
 ### What runs, and with what
 
-Pushing needs your sign-in, so `git` and [`gh`](https://cli.github.com) run **outside the sandbox**, as you. Therefore nothing of the project may choose what they do:
+> **Warning: loss of protection.** `git`, `gh` and `ssh` run outside the sandbox, as you, because they need your sign-in. `git` then reads files in `.git/objects` that an agent may have written. A mistake in Git's own reading of them would count there, as whenever you use Git in that folder.
 
-- They never work in the project's repository. For each time Stewpot makes a new one in a private folder, which only borrows the project's objects. From there Git gets one full
-  commit ID, one full branch name and the address that you saw. No hook runs, so `pre-push` does not either; your [checks](checks.md) are the place for that.
-- Your own settings of Git count: credential helpers, `core.sshCommand`, `insteadOf`, and what you include for this folder. Settings of the project do not. If it has one
-  that would run a program for a push or send it elsewhere, there is no push, and the reason is shown. - Files of your own settings may not be where an agent can write, also through a link, as with dotfiles that you keep in a project. Then there is no push, whatever is in them now,
-  and you are told which file it is and what opens its place. This holds for what Git reads, for `~/.ssh/config`, both with all they include, and for the settings of `gh`.
-- An agent can write in this project and in that of every other session, in scratchpads and copies, in Stewpot's own folder, and wherever your settings let it: `write` below
-  `[sandbox]`, for a server, a hook or an external agent, and rules that allow to write. If you open your whole home folder like that, Stewpot does not push.
-- Nor may a program or file be there that these settings name: a credential helper, `core.sshCommand`, and in ssh `ProxyCommand`, `Match exec` and others that start
-  something. Stewpot reads the command line and no further. What a script does in its turn, or which file a variable names, it does not know.
-- `ssh` uses no connection that is open already. When your `core.sshCommand` starts something else than `ssh`, that cannot be made sure, and a `ControlPath` where an agent can write
-  stops the push.
-- Addresses are `https://` or ssh. Without encryption, with a password in it, or of another kind: refused.
-- `git`, `gh` and `ssh` come from the folders of your `PATH` where no agent can write, and you see the full path of those that run. The first one there counts, as in a shell: if
-  it is a link to a place where an agent can write, there is no push. The same goes for every program that these settings name without a folder, such as a credential helper. Your own `core.sshCommand` is shown instead of `ssh`.
-- The commits, folders and new files that go are hashed again first, as for a commit. One that is not what its ID says is not pushed.
-- Neither may ask you something. Sign in before, in a terminal: push once, or `gh auth login`. Stewpot does not read, store or pass on a token. So a sign-in that is only in a
-  variable such as `GH_TOKEN` does not work here.
-- The [lists of hosts](network.md) hold for the server, before anything starts.
+Nothing of the project may choose what these programs do:
 
-What is left: `git` reads files in `.git/objects` outside the sandbox that an agent may have written. A mistake in Git's own reading of them would count there.
-The same happens whenever you use Git in that folder.
+- They work in a new repository in a private folder. No hook runs, `pre-push` neither.
+- Your own settings of Git count, such as credential helpers and `core.sshCommand`. Settings of the project do not. If it has one that would run a program or send the push elsewhere, there is no push.
+- Your settings of Git, ssh and `gh`, and the programs they name, may not lie where an agent can write, also through a link: in a project, a scratchpad, a copy, or a folder that your settings open. Then there is no push, and you are told which file it is.
+- `git`, `gh` and `ssh` come from the folders of your `PATH` where no agent can write. You see the full path of each.
+- `ssh` uses no connection that is open already.
+- Addresses are `https://` or ssh, without a password in them. The [lists of hosts](network.md) hold.
+- None of them may ask you something. A sign-in that is only in a variable such as `GH_TOKEN` does not work.
 
-### Afterwards
+Stewpot reads the command lines in your settings and no further. What a script does in its turn, it does not know.
 
-Your repository stays as it was. It has no upstream for the branch and no `origin/<branch>` until your next `git fetch`, and `git status` says nothing about the push.
-`git push -u origin <branch>` in your terminal sets both. The session's log says what was pushed where, by which client, and which pull request was opened.
+### Checks of a pull request
 
-### Its checks
+**Pull request and checks** in the Changes panel shows the state of the pull request and each check. Stewpot asks GitHub when you open it or press **Look again**, at most once in 15 seconds. At a terminal:
 
-**Pull request and checks** in the Changes panel shows the pull request of the branch that the session pushed, or else of the one that is checked out: its state, and each check with its
-state and a link. Stewpot asks GitHub when you open this or press **Look again**, and at most once in 15 seconds. Nothing asks in the background.
+```sh
+stewpot review checks
+stewpot review checks --send "Please fix these"
+```
 
-**Give the failed checks to the agent** sends one message: your words, and after them the name of each check and the end of its log, for up to five. Those are somebody else's words, so
-they go as [untrusted content](untrusted-content.md), limited and masked, and the session is marked. A link is shown only if it leads to the server of the repository.
+`--send`, or **Give the failed checks to the agent**, sends your words, and after them the name and the end of the log of up to five failed checks. These are somebody else's words, so they go as untrusted content, and the session is marked.
 
 ### Turn it off
 
-`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](administrator.md) it holds for everybody. A project cannot
-open it again. Commits stay possible.
-
-### When you do it yourself
-
-After a commit Stewpot also shows the commands to copy: `git push -u origin <branch>`, and `gh pr create` when the server is GitHub. In your terminal Git does what the repository's
-settings say, and your hooks run. So there are no commands when the project's own settings would run a program for a push or send it elsewhere, or when a file of your own settings is where an agent can write. When there is a hook
-`pre-push`, you are told to look at it first.
+`no_push = true` in `config.toml` closes pushing, pull requests and checks. In the [administrator's file](administrator.md) it holds for everybody. A project cannot open it again. Commits stay possible.
 
 ## What is not there
 
-- Pull requests at other servers than GitHub. The push works, and the address that the server gives is shown.
-- A pull request from a fork to the repository it came from, reviewers, labels and merging.
-- Pushes of files that Git LFS keeps, from a shallow clone, from an [own copy](copies.md), of more than 500 commits at once, as the first branch of an empty repository, and on Windows. Use Git for those.
+- Pull requests at other servers than GitHub, or from a fork to the repository it came from. Reviewers, labels and merging.
+- Pushes of files that Git LFS keeps, from a shallow clone, from an [own copy](copies.md), as the first branch of an empty repository, and on Windows. Use Git for those.
 - The commit of single lines, and signed commits.
+- A push to a real server has not been tried. The tests use a folder as the server, and a stand-in for `gh`.
 
-The tests use real Git with a folder as the server, and a stand-in for `gh`. Nothing was tried with a real server yet.
+## If something goes wrong
+
+| Message | Cause | Do this |
+| --- | --- | --- |
+| `… has no line … that can be shown` | The line is not in the change or near it | Use a number that `stewpot review` shows, or comment on the file |
+| `nothing was committed; this asks a person, so run it at a terminal` | A script or an agent started the command | Run it in a terminal |
+| `nothing was done; this uses your own sign-in and asks a person, so run it at a terminal` | The same, for a push | Run it in a terminal |
+| `… is a branch that others start from` | You are on `main` or a branch like it | Make a branch: `git switch -c NAME` |
+| `… commits that yours does not have` | Somebody pushed to the branch | Bring them in with Git, then push again |
+| `.git/index.lock` is left after a crash | Stewpot was ended in the middle of a commit | Look at `git status`, then remove the file |
+
+## For programs
+
+`review/get` needs the scope `read_events`. `review/comment`, `review/uncomment` and `review/send` need `send_turns`. To comment, a program says which `state` of the file it showed. No method commits or pushes.

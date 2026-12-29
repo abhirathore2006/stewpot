@@ -1,4 +1,4 @@
-<div class="pot"><img src="mark.svg" alt="" width="88" height="88"><h1>One pot for every agent</h1></div>
+<div class="pot"><img src="mark.svg" alt="" width="88" height="88"><h1>Let it stew. You hold the lid.</h1></div>
 
 <p class="lead">Stewpot runs AI agents on your own computer or server. You decide what they may do: each call of a tool is checked by one policy, commands run in a sandbox, and every session is a log that you can resume, review and undo.</p>
 

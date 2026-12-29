@@ -133,9 +133,9 @@ write = ["~/shared-output"]
 | Key | Effect | Default |
 | --- | --- | --- |
 | `network` | Hosts that commands may reach. `"*"` stands for every host | None |
-| `write` | Folders outside the project that programs may change, such as the cache of a build tool | None |
+| `write` | Folders outside the project that commands and [checks](checks.md) may change, such as the cache of a build tool. Folders only: a pattern is left out, and `stewpot config show` says so | None |
 
-A project cannot widen the sandbox.
+A project cannot widen the sandbox. `write` does not count for tools made of a command (`[tools.NAME]`): these name their folders themselves.
 
 A command that writes in a folder of `write`, such as `cp a ~/shared-output/`, is then checked like one that writes in the project: in manual mode it asks. For any other place outside
 the project, Stewpot refuses the call with `write outside declared scope`.

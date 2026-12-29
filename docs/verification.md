@@ -79,6 +79,7 @@ and `docker`, the page about it was among the first four results. The lists of h
 | A deny rule for `.env` holds for the file tool, `cat .e*` and `cat $(echo .env)` | Ran the three calls | All refused |
 | Writing outside the project is refused | Ran | `write outside declared scope` |
 | `[sandbox] write` | Read `Session::capabilities` in `session.rs` and `cli::a_command_writes_where_the_user_opened_a_folder`, which are newer than the program that was run. That one refused a write that the command line shows | As written. **Not run** with the new program |
+| `[sandbox] write` takes folders only, counts for checks, and not for `[tools.NAME]` | **Not checked here.** Taken from the description of a change whose code was not on this branch yet | |
 | 44 cases of `reviewer-test`, when it fails; pause after three refusals | Read `reviewer.rs`, `agent.rs` | As written |
 | How well a real model reviews | **Not tried**, needs a paid model | |
 
@@ -433,6 +434,45 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Required plugins | Read `plugin_sources::a_required_plugin_is_in_every_session_and_stays`, `plugin_sources::nobody_turns_off_or_replaces_a_part_of_a_required_plugin` | As written |
 | All of it with a file in `/etc` | **Not tried**, needs administrator rights | |
 
+## review.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `review`, `--file`, `comment`, `send`; a line that is not there | Ran them in a Git folder with a scripted model | Output as shown |
+| `commit`, `push`, `pr`, `checks` refuse without a terminal | Ran them | Messages as shown |
+| Only a person commits; nothing of the repository runs; a commit holds what was shown; states of a repository | Read `commit::only_a_person_for_all_sessions_can_commit`, `commit::nothing_that_the_repository_names_runs`, `commit::what_changed_since_it_was_shown_is_refused`; looked up `commit::states_of_a_repository_that_work`, `commit::states_of_a_repository_that_are_refused` by name | As written. The table of states was **not compared row by row** |
+| Never by force, never to a branch others start from, no program that a project names, turning off | Read `push::nothing_is_pushed_by_force`, `push::the_branch_others_start_from_is_never_pushed_to`, `push::a_project_does_not_choose_what_a_push_runs_or_where_it_goes`, `push::programs_are_the_users_and_get_no_token`, `push::it_can_be_turned_off` | As written |
+| Limits | Read the constants in `review.rs` and `review/share` | 200 comments, 500 commits, 100,000 files, 1 GiB, 90 s, 15 s, 5 failed checks |
+| A commit at a terminal, a push to a real server, a pull request | **Not tried** | |
+
+## copies.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `run --own-copy`, `copies`, `diff`, `apply`, `--yes`, a conflict, `discard`, `--unmerged` | Ran them in a Git folder with a scripted model | Output as shown |
+| Setup: order, a failure, no network, what it makes is not in the difference, the suggestion for npm | Ran with two commands of our own | As written |
+| A closed file is not copied; nothing of a repository runs; work outlives its session; `own_copy` in the settings | Read `copies::a_copy_opens_nothing`, `copies::a_hostile_repository_runs_nothing`, `copies::work_outlives_its_session`, `copies::configured`, `copies::programs_cannot_write_to_the_source` | As written |
+| Setup after untrusted content; the question about files that it changed | Read `setup::no_network_after_untrusted_content`, `setup::a_person_decides_on_what_the_setup_did` | As written |
+| Limits | Read `copies.rs`, `setup.rs` | 200,000 files, 4 GiB, a week, 600 s and 3600 s |
+| Btrfs, XFS, Git LFS, `reftable`, the locks of an administrator | **Not tried** | |
+
+## attempts.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Start, list, show, `diff` with one and two, `keep`, `discard`, one model only | Ran them with a scripted model under two names | Output as shown |
+| All or none; rights as for a session; limits for each and six at once | Read `attempts::all_or_none_are_started`, `attempts::nobody_gets_more_than_with_a_session`, `attempts::budgets_hold_for_each_and_only_so_many_work_at_once`, `attempts::keeping_one_does_not_change_what_is_compared` | As written |
+| Real models, external agents, `--remote` | **Not tried** | |
+
+## language-servers.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `lsp`, `lsp test`, a new error after a change, a folder that is not trusted | Ran with clangd 17 on a Mac | Output as shown |
+| Sandbox, trust, network after untrusted content, what a server asks for, limits, a broken server, no sandbox | Read `lsp::it_runs_in_the_sandbox`, `lsp::a_project_needs_trust_and_cannot_open_anything`, `lsp::untrusted_content_closes_the_network`, `lsp::untrusted_content_in_another_session_closes_the_network`, `lsp::a_server_gets_nothing_done`, `lsp::words_of_a_server_are_limited_and_masked`, `lsp::a_broken_server_is_left_alone`, `lsp::without_a_sandbox_none_runs_after_untrusted_content` | As written |
+| Limits | Read `lsp.rs`, `lsp/folders.rs` | 10 errors, 300 characters, 3 s and 60 s, 900 s, 3 min, a day |
+| rust-analyzer, gopls, pyright, typescript-language-server; Windows | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -441,7 +481,6 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Group | Pages |
 | --- | --- |
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
-| Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
 | SDKs | . `sdk-reference` is generated |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
