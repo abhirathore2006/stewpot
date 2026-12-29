@@ -476,10 +476,15 @@ fn parse_def(name: &str, v: &Value) -> Result<Def> {
     Ok(Def { name: name.to_owned(), doc: doc(o), shape })
 }
 
+/// What is there only with a flag says so in the words of each SDK (FLG-8).
+fn with_flag(words: &str, flag: Option<&str>) -> String {
+    flag.map_or_else(|| words.to_owned(), |f| format!("{words} Only while the feature `{f}` is on."))
+}
+
 fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
     let at = format!("methods/{name}");
     let o = obj(v, &at)?;
-    check_keys(o, &["params", "result", "scope", "keyed", "about"], &at)?;
+    check_keys(o, &["params", "result", "scope", "keyed", "about", "flag"], &at)?;
     let get_ref = |k: &str| -> Result<String> {
         match parse_ty(o.get(k).ok_or_else(|| anyhow!("{at}: missing {k}"))?, &format!("{at}/{k}"))? {
             Ty::Ref(r) => Ok(r),
@@ -491,7 +496,7 @@ fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
         Some(Value::String(s)) => Some(s.clone()),
         Some(other) => bail!("{at}/scope: expected a string or null, found {other}"),
     };
-    let about = o.get("about").and_then(Value::as_str).map(str::to_owned);
+    let about = o.get("about").and_then(Value::as_str).map(|a| with_flag(a, o.get("flag").and_then(Value::as_str)));
     Ok(MethodDef { name: name.to_owned(), params: get_ref("params")?, result: get_ref("result")?, scope, keyed: o.get("keyed") == Some(&Value::Bool(true)), about })
 }
 
@@ -499,7 +504,7 @@ fn parse_method(name: &str, v: &Value) -> Result<MethodDef> {
 pub fn parse(doc: &Value) -> Result<Model> {
     let root = obj(doc, "#")?;
     let known_top = [
-        "$schema", "$id", "title", "protocolVersion", "methods", "notifications", "event", "eventTypes", "jsonrpc",
+        "$schema", "$id", "title", "protocolVersion", "methods", "notifications", "event", "eventTypes", "eventFlags", "jsonrpc",
         "errorCode", "hooks", "sandboxRequest", "flags", "$defs",
     ];
     for k in root.keys() {
@@ -507,7 +512,7 @@ pub fn parse(doc: &Value) -> Result<Model> {
     }
     let protocol_version =
         root.get("protocolVersion").and_then(Value::as_str).context("#: missing protocolVersion")?.to_owned();
-    let defs = root
+    let mut defs = root
         .get("$defs")
         .and_then(Value::as_object)
         .context("#: missing $defs")?
@@ -552,6 +557,12 @@ pub fn parse(doc: &Value) -> Result<Model> {
         .iter()
         .map(|x| x.as_str().map(str::to_owned).context("eventTypes: expected strings"))
         .collect::<Result<Vec<_>>>()?;
+    let flags = root.get("eventFlags").and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(Shape::Tagged { variants, .. }) = defs.iter_mut().find(|d| d.name == event).map(|d| &mut d.shape) {
+        for v in variants {
+            v.doc = v.doc.as_deref().map(|d| with_flag(d, flags.get(&v.tag_value).and_then(Value::as_str)));
+        }
+    }
     let model = Model { protocol_version, defs, methods, notifications, event_types, event };
     validate(&model)?;
     Ok(model)

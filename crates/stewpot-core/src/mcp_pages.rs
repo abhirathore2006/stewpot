@@ -23,8 +23,10 @@ const MAX_ARGUMENTS: usize = 256 * 1024;
 const MAX_DATA: usize = 1024 * 1024;
 const FOLDER: &str = ".pages";
 
+const FLAG: &str = "mcp.pages";
+
 fn on(s: &Session) -> bool {
-    stewpot_protocol::flags::is_on(&s.flags, "mcp.pages")
+    stewpot_protocol::flags::is_on(&s.flags, FLAG)
 }
 
 /// Whether the results of this tool come with a page.
@@ -70,9 +72,9 @@ struct Call {
 }
 
 /// The call that a page is for, as the log has it.
-fn call_with_page(s: &Session, call_id: &str) -> Result<Call, RpcError> {
+fn call_with_page(s: &Session, method: &str, call_id: &str) -> Result<Call, RpcError> {
     if !on(s) {
-        return Err(RpcError::conflict("pages of MCP servers are turned off (mcp.pages)"));
+        return Err(RpcError::feature_off(method, FLAG));
     }
     let events: Vec<Event> = s.log.read_from(1).map_err(|e| RpcError::internal(e.to_string()))?;
     let done = events.iter().rev().filter(|e| e.call_id.as_deref() == Some(call_id)).find_map(|e| match &e.kind {
@@ -88,7 +90,7 @@ fn call_with_page(s: &Session, call_id: &str) -> Result<Call, RpcError> {
 /// `mcp/page`.
 pub(crate) async fn page(rt: &Arc<Runtime>, client: &ClientCtx, p: McpPageParams) -> Result<McpPageResult, RpcError> {
     let s = crate::dispatch::live_session(rt, client, &p.session_id).await?;
-    let c = call_with_page(&s, &p.call_id)?;
+    let c = call_with_page(&s, "mcp/page", &p.call_id)?;
     let html = c.tool.page().await.map_err(|e| RpcError::conflict(format!("the page of the MCP server {} cannot be shown: {e}", c.of.server)))?;
     let mut kept = kept(&s, &p.call_id);
     let arguments = kept.get_mut("arguments").filter(|a| a.is_object()).map_or_else(|| json!({}), Value::take);
@@ -103,7 +105,7 @@ pub(crate) async fn call(rt: &Arc<Runtime>, client: &ClientCtx, p: McpPageCallPa
         _ => return Err(RpcError::invalid_params(format!("arguments must be an object of at most {MAX_ARGUMENTS} bytes"))),
     };
     let s = crate::dispatch::live_session(rt, client, &p.session_id).await?;
-    let c = call_with_page(&s, &p.call_id)?;
+    let c = call_with_page(&s, "mcp/page_call", &p.call_id)?;
     let theirs = |t: &&Arc<dyn Tool>| t.of_server().is_some_and(|o| o.server == c.of.server && o.name == p.name && o.for_pages);
     let tool = {
         let live = lock(&s.live);

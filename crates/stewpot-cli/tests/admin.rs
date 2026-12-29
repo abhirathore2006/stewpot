@@ -1021,3 +1021,27 @@ fn a_resumed_session_keeps_its_flags_except_for_locked_ones() {
     b.call("session/close", json!({"session_id": id})).unwrap();
     assert_eq!(has(&id), [true, false, true], "and as they were once the lock is gone");
 }
+
+/// FLG-10: timers that the administrator turned off do not wake a session that has some. They wait until timers are on again.
+#[test]
+fn timers_that_are_off_wake_nobody() {
+    let c = Computer::new("");
+    std::fs::write(c.at("script.json"), json!({"steps": [{"text": "", "tool_calls": [{"name": "core.timer", "input": {"delay_seconds": 1, "note": "tea"}}]}, {"text": "pong"}]}).to_string()).unwrap();
+    let mut a = Client::new(&c);
+    let rule = json!([{"id": "t", "match": "tool", "tool": "core.timer"}]);
+    let id = a.call("session/create", json!({"workspace": c.at("ws"), "acknowledge_no_sandbox": true, "allow": rule})).unwrap()["session_id"].clone();
+    let mut events = |method: &str| {
+        a.call(method, json!({"session_id": id, "text": "go"})).unwrap();
+        // Long enough for the timer.
+        std::thread::sleep(std::time::Duration::from_millis(if method == "turn/send" { 500 } else { 1500 }));
+        let all = a.call("events/read", json!({"session_id": id})).unwrap()["events"].clone();
+        a.call("session/close", json!({"session_id": id})).unwrap();
+        let count = |t: &str| all.as_array().unwrap().iter().filter(|e| e["type"] == t).count();
+        (count("timer.set"), count("timer.fired"))
+    };
+    assert_eq!(events("turn/send"), (1, 0));
+    c.admin("[flags]\ntimers = false\n[admin]\nlocked = [\"flags.timers\"]\n");
+    assert_eq!(events("session/resume"), (1, 0));
+    c.admin("");
+    assert_eq!(events("session/resume"), (1, 1));
+}

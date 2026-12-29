@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use stewpot_policy as policy;
+use stewpot_protocol::flags::{is_on, of_method};
 use stewpot_protocol::{
     grants, method_info, ClientCapabilities, ErrorCode, InitializeParams, InitializeResult, Notification, RpcError, Scope,
     ServerInfo, SessionId,
@@ -293,12 +294,13 @@ impl Engine {
                 channel: self.inner.cfg.channel.clone(),
             },
             scopes: client.scopes.clone(),
-            flags,
             methods: stewpot_protocol::METHODS
                 .iter()
                 .filter(|m| m.scope.is_none_or(|s| client.has(s)))
+                .filter(|m| of_method(m.name).is_none_or(|f| is_on(&flags, f)))
                 .map(|m| m.name.to_string())
                 .collect(),
+            flags,
             client_id: client.client_id.clone(),
             keyed_methods: stewpot_protocol::KEYED.iter().map(|m| m.to_string()).collect(),
             default_model: self.inner.cfg.providers.default_model().filter(|m| self.inner.cfg.providers.resolve(m).is_some()),
@@ -312,6 +314,13 @@ impl Engine {
         if let Some(scope) = info.scope {
             if !client.has(scope) {
                 return Err(RpcError::forbidden(format!("{method} needs the {} scope", scope.as_str())));
+            }
+        }
+        // A session can have other flags than the user's settings. Its own are looked at where it is looked up.
+        if let Some(flag) = of_method(method).filter(|_| params.get("session_id").is_none()) {
+            let mut cfg = self.inner.config_for(None);
+            if !is_on(&cfg.settle_flags(&cfg.flags.clone()).0, flag) {
+                return Err(RpcError::feature_off(method, flag));
             }
         }
         let client = &*self.bound(client);

@@ -448,12 +448,17 @@ pub(crate) fn preview(p: &stewpot_protocol::SchedulePreviewParams) -> Result<ste
     Ok(stewpot_protocol::SchedulePreviewResult { next: next.take(5).map(fmt_time).collect() })
 }
 
+/// Whether the user's settings have schedules on. Those of a project have no say: schedules are the user's.
+fn on(rt: &Runtime) -> bool {
+    let cfg = rt.config_for(None);
+    let (flags, _) = stewpot_protocol::flags::resolve(&cfg.flags, &cfg.locked_flags);
+    stewpot_protocol::flags::is_on(&flags, "schedules")
+}
+
 /// Create or update a schedule (SCH-5, SCH-7, SCH-8). `untrusted` is the untrusted content that may be
 /// behind it. What a schedule already has of that stays, whoever changes it (SEC-5).
 pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut untrusted: Vec<UntrustedSource>, create: bool) -> Result<ScheduleInfo, RpcError> {
-    let cfg = rt.config_for(None);
-    let (flags, _) = stewpot_protocol::flags::resolve(&cfg.flags, &cfg.locked_flags);
-    if !stewpot_protocol::flags::is_on(&flags, "schedules") {
+    if !on(rt) {
         return Err(RpcError::new(ErrorCode::Unavailable, "schedules are turned off"));
     }
     if !service_running(rt) {
@@ -791,6 +796,8 @@ async fn tick(rt: &Arc<Runtime>) {
     {
         let Ok((_g, mut f)) = changing(rt) else { return };
         let mut changed = false;
+        // Reads the settings, so only when something is due.
+        let on = std::cell::LazyCell::new(|| on(rt));
         for s in f.schedules.iter_mut() {
             if std::mem::take(&mut s.asked) {
                 changed = true;
@@ -814,7 +821,7 @@ async fn tick(rt: &Arc<Runtime>) {
                 times.push(n);
                 t = n;
             }
-            let (runs, skipped) = plan_runs(&times, now_t, &s.info.spec.missed);
+            let (runs, skipped) = if *on { plan_runs(&times, now_t, &s.info.spec.missed) } else { (0, times.len()) };
             if skipped > 0 {
                 s.info.history.insert(0, ScheduleRun { at: now(), session_id: SessionId(String::new()), outcome: "skipped".into() });
                 s.info.history.truncate(HISTORY);

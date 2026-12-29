@@ -206,7 +206,7 @@ fn only_pages_of_mcp_apps_are_taken_and_only_while_they_are_on() {
     let off = c.session(json!([{"name": "mcp.pages", "enabled": false, "source": "session"}]));
     let done = c.turn(&off);
     assert!(done["page"].is_null() && done["outcome"] == "ok", "{done}");
-    assert!(c.call("mcp/page", json!({"session_id": off, "call_id": done["call_id"]})).unwrap_err().contains("turned off"));
+    assert!(c.call("mcp/page", json!({"session_id": off, "call_id": done["call_id"]})).unwrap_err().contains("the feature mcp.pages is off"));
 }
 
 #[test]

@@ -43,7 +43,7 @@ code and its tests on 27 December 2026.
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
 | [Stability](#stability) | 10 | 0 | 2 | 0 |
-| [Feature flags and releases](#feature-flags-and-releases) | 7 | 2 | 4 | 0 |
+| [Feature flags and releases](#feature-flags-and-releases) | 8 | 2 | 3 | 0 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **462** | **16** | **41** | **8** |
+| **All 527** | **463** | **16** | **40** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -799,7 +799,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-5 | Built, not tested | There is no such flag |
 | FLG-6 | Partial | There is a [checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18); nothing makes sure it is used |
 | FLG-7 | Built | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. In the audit log that telemetry sends: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`. A resumed session and a replay have the recorded ones, except for what the administrator locked: `flags::a_record_goes_before_settings_and_after_locks`, `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`, `replay::a_replay_has_the_flags_of_the_record`. One that is gone is reported: `plugin_programs::a_resumed_session_says_which_flag_is_gone` |
-| FLG-8 | Partial | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. Methods behind a flag are not marked |
+| FLG-8 | Built | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. What belongs to a flag is marked in the schema, as `flag` of a method and in `eventFlags`: `schema::document_has_every_method_and_event`, `flags::what_belongs_to_a_flag_names_one_that_exists`. Methods: `mcp/page`, `mcp/page_call` (`mcp.pages`), and `schedule/create`, `update`, `preview`, `resume`, `run` (`schedules`). With the flag off, `initialize` does not name them and calls are refused: `longrun::methods_of_a_feature_that_is_off_are_not_there`. Events: `checkpoint.created`, `context.compacted`, `skill.loaded`, `subagent.started`, `timer.set`, `timer.fired`. Every test looks after it that a session with the flag off writes none. The rest is not behind a flag today: the user reads artifacts, memory and timers with the feature off too, and checks, setup and language servers that the administrator locked run in any case |
 | FLG-9 | Built | `flags::project_may_disable` |
 | FLG-10 | Partial | Both states are tested for three of thirteen: `engine::parallel_safe_calls_run_together`, `engine::mcp_sharing_flag_controls_instances`, `ecosystem::skills_respect_trust_imports_and_flags` |
 | FLG-11 | Partial | The version is reported, and the channel is always "nightly". There are no releases |

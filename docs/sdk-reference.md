@@ -855,14 +855,14 @@ for server in client.mcp().list().await?.servers {
 
 Returns `McpListResult`: `servers`.
 
-**`client.mcp.page`, `session.mcp.page`**: The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Needs `read_events`.
+**`client.mcp.page`, `session.mcp.page`**: The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `call_id`, text: The call. Its `tool.finished` has `page`.
 
 Returns `McpPageResult`: `html`, `server`, `tool`, `title`, `arguments`, `result`.
 
-**`client.mcp.page_call`, `session.mcp.page_call`**: A page of an MCP server calls a tool of that server, under the policy of the session. Needs `send_turns`.
+**`client.mcp.page_call`, `session.mcp.page_call`**: A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `call_id`, text: The call that the page is for.
@@ -1306,7 +1306,7 @@ for s in client.schedules().list().await?.schedules {
 client.schedules().delete("nightly").await?;
 ```
 
-**`client.schedules.create`**: Have a prompt run at times. Needs `manage_schedules`.
+**`client.schedules.create`**: Have a prompt run at times. Only while the feature `schedules` is on. Needs `manage_schedules`.
 
 - `name`, text: Name.
 - `when`, text: `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.
@@ -1345,28 +1345,28 @@ Returns `ScheduleListResult`: `schedules`.
 
 Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at`, `untrusted`.
 
-**`client.schedules.preview`**: The next times of a rule such as `cron:0 7 * * *`. Keeps nothing. Needs `read_events`.
+**`client.schedules.preview`**: The next times of a rule such as `cron:0 7 * * *`. Keeps nothing. Only while the feature `schedules` is on. Needs `read_events`.
 
 - `when`, text: `once:`, `every:` or `cron:`, as in a schedule.
 - `time_zone`, text: Time zone, as in a schedule.
 
 Returns `SchedulePreviewResult`: `next`.
 
-**`client.schedules.resume`**: Have it run again. Needs `manage_schedules`.
+**`client.schedules.resume`**: Have it run again. Only while the feature `schedules` is on. Needs `manage_schedules`.
 
 - `name`, text: Name.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at`, `untrusted`.
 
-**`client.schedules.run`**: Run it now, besides its times. Needs `manage_schedules`.
+**`client.schedules.run`**: Run it now, besides its times. Only while the feature `schedules` is on. Needs `manage_schedules`.
 
 - `name`, text: Name.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 
-**`client.schedules.update`**: Replace a schedule. Needs `manage_schedules`.
+**`client.schedules.update`**: Replace a schedule. Only while the feature `schedules` is on. Needs `manage_schedules`.
 
 - `name`, text: Name.
 - `when`, text: `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.

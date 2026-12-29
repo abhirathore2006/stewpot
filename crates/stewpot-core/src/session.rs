@@ -605,6 +605,8 @@ impl Session {
 
     /// Append an event, logging failures instead of failing the caller.
     pub fn emit(&self, mut kind: EventKind, meta: EventMeta) -> Option<stewpot_protocol::Event> {
+        // What the schema says of events that belong to a flag (FLG-8). Every test looks after it.
+        debug_assert!(stewpot_protocol::flags::of_event(kind.type_name()).is_none_or(|f| stewpot_protocol::flags::is_on(&self.flags, f)), "{} with its flag off", kind.type_name());
         // The other texts were counted where they came in.
         if matches!(kind, EventKind::ModelMessage { .. } | EventKind::SideQuestionAnswered { .. }) {
             self.mask.count_event(&kind, &mut lock(&self.found));

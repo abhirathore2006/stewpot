@@ -94,6 +94,29 @@ pub fn registry() -> Vec<FlagDef> {
     ]
 }
 
+/// The flag that a method belongs to (FLG-8). While it is off, the method is not among those that `initialize` names, and
+/// calls are refused. What the user has from before stays within reach: the list of schedules, and pausing or deleting one.
+pub fn of_method(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "mcp/page" | "mcp/page_call" => "mcp.pages",
+        "schedule/create" | "schedule/update" | "schedule/preview" | "schedule/resume" | "schedule/run" => "schedules",
+        _ => return None,
+    })
+}
+
+/// The flag that a type of event belongs to (FLG-8). A session in which it is off writes none. Events are not here that can come
+/// with the flag off too, such as `checks.finished` for a check that the administrator locked.
+pub fn of_event(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "checkpoint.created" => "checkpoints",
+        "context.compacted" => "context.compaction",
+        "skill.loaded" => "skills",
+        "subagent.started" => "subagents",
+        "timer.set" | "timer.fired" => "timers",
+        _ => return None,
+    })
+}
+
 /// Where a flag value came from. Lower layers are listed first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -268,6 +291,16 @@ mod tests {
         let gone = as_recorded(&mut s, &[was("skills", true), was("lsp", true), was("old.one", true)]);
         assert_eq!((is_on(&s, "skills"), is_on(&s, "lsp"), is_on(&s, "timers")), (true, false, false));
         assert_eq!(gone, [was("old.one", true)]);
+    }
+
+    #[test]
+    fn what_belongs_to_a_flag_names_one_that_exists() {
+        let known = registry();
+        let methods: Vec<_> = crate::METHODS.iter().filter_map(|m| of_method(m.name)).collect();
+        let events: Vec<_> = crate::KNOWN_EVENT_TYPES.iter().filter_map(|e| of_event(e)).collect();
+        // As many as are named above, so that none has a name that no method or event has.
+        assert_eq!((methods.len(), events.len()), (7, 6));
+        assert!(methods.iter().chain(&events).all(|f| known.iter().any(|d| d.name == **f)));
     }
 
     #[test]

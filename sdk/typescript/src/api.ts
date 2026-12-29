@@ -783,7 +783,7 @@ export class Mcp {
   }
 
   /**
-   * The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+   * The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on.
    * `mcp/page`, needs the `read_events` scope.
    */
   async page(params: Methods["mcp/page"]["params"]): Promise<McpPageResult> {
@@ -791,7 +791,7 @@ export class Mcp {
   }
 
   /**
-   * A page of an MCP server calls a tool of that server, under the policy of the session.
+   * A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on.
    * `mcp/page_call`, needs the `send_turns` scope.
    */
   async pageCall(params: Methods["mcp/page_call"]["params"]): Promise<McpPageCallResult> {
@@ -807,7 +807,7 @@ export class SessionMcp {
   ) {}
 
   /**
-   * The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network.
+   * The page that an MCP server brings for the result of a tool call, and what to tell it. Show it only in a frame without network. Only while the feature `mcp.pages` is on.
    * `mcp/page`, needs the `read_events` scope.
    */
   async page(params: Omit<Methods["mcp/page"]["params"], "session_id"> | string): Promise<McpPageResult> {
@@ -815,7 +815,7 @@ export class SessionMcp {
   }
 
   /**
-   * A page of an MCP server calls a tool of that server, under the policy of the session.
+   * A page of an MCP server calls a tool of that server, under the policy of the session. Only while the feature `mcp.pages` is on.
    * `mcp/page_call`, needs the `send_turns` scope.
    */
   async pageCall(params: Omit<Methods["mcp/page_call"]["params"], "session_id">): Promise<McpPageCallResult> {
@@ -1174,7 +1174,7 @@ export class Schedules {
   constructor(protected readonly client: Caller) {}
 
   /**
-   * Have a prompt run at times.
+   * Have a prompt run at times. Only while the feature `schedules` is on.
    * `schedule/create`, needs the `manage_schedules` scope.
    */
   async create(params: Methods["schedule/create"]["params"]): Promise<ScheduleInfo> {
@@ -1206,7 +1206,7 @@ export class Schedules {
   }
 
   /**
-   * The next times of a rule such as `cron:0 7 * * *`. Keeps nothing.
+   * The next times of a rule such as `cron:0 7 * * *`. Keeps nothing. Only while the feature `schedules` is on.
    * `schedule/preview`, needs the `read_events` scope.
    */
   async preview(params: Methods["schedule/preview"]["params"]): Promise<SchedulePreviewResult> {
@@ -1214,7 +1214,7 @@ export class Schedules {
   }
 
   /**
-   * Have it run again.
+   * Have it run again. Only while the feature `schedules` is on.
    * `schedule/resume`, needs the `manage_schedules` scope.
    */
   async resume(params: Methods["schedule/resume"]["params"] | string): Promise<ScheduleInfo> {
@@ -1222,7 +1222,7 @@ export class Schedules {
   }
 
   /**
-   * Run it now, besides its times.
+   * Run it now, besides its times. Only while the feature `schedules` is on.
    * `schedule/run`, needs the `manage_schedules` scope.
    */
   async run(params: Methods["schedule/run"]["params"] | string): Promise<SessionInfo> {
@@ -1230,7 +1230,7 @@ export class Schedules {
   }
 
   /**
-   * Replace a schedule.
+   * Replace a schedule. Only while the feature `schedules` is on.
    * `schedule/update`, needs the `manage_schedules` scope.
    */
   async update(params: Methods["schedule/update"]["params"]): Promise<ScheduleInfo> {

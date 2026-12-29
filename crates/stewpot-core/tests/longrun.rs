@@ -725,6 +725,63 @@ async fn one_shot_schedule_fires() {
     assert!(list.schedules[0].next_fire.is_none());
 }
 
+/// FLG-8: methods of a feature that is off are neither named nor there. The user can still see what they have, and remove it.
+#[tokio::test]
+async fn methods_of_a_feature_that_is_off_are_not_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), Model::scripted(vec![]), true);
+    let id = h.create(json!({})).await;
+    h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap();
+    let hello = InitializeParams { protocol_version: PROTOCOL_VERSION.into(), client: Default::default(), capabilities: Default::default(), token: None };
+    let flagged: Vec<_> = METHODS.iter().filter_map(|m| Some((m.name, flags::of_method(m.name)?))).collect();
+    let named = |m: &str| h.engine.initialize(&h.client, &hello).unwrap().methods.iter().any(|n| n == m);
+    assert!(flagged.iter().all(|(m, _)| named(m)));
+    std::fs::write(h.root.join("data/config.toml"), "[flags]\nschedules = false\n\"mcp.pages\" = false\n").unwrap();
+    for (m, flag) in &flagged {
+        assert!(!named(m), "{m}");
+        // A page belongs to a session, which has its own flags.
+        let mut p = spec(&h, "nightly", "every:2h");
+        if m.starts_with("mcp/") {
+            let own = h.create(json!({"flags": [{"name": flag, "enabled": false, "source": "session"}]})).await;
+            p = json!({"session_id": own, "call_id": "c", "name": "t", "arguments": {}});
+        }
+        let e = h.call(m, p).await.unwrap_err();
+        assert_eq!((e.kind(), e.message), (ErrorCode::MethodNotFound, format!("{m} is not there, because the feature {flag} is off")));
+    }
+    // The one that has the feature is not affected by what the settings say later.
+    let e = h.call("mcp/page", json!({"session_id": id, "call_id": "c"})).await.unwrap_err();
+    assert_eq!(e.kind(), ErrorCode::NotFound, "{e}");
+    assert_eq!(h.call("schedule/list", json!({})).await.unwrap()["schedules"][0]["spec"]["when"], "every:1h");
+    h.call("schedule/pause", json!({"name": "nightly"})).await.unwrap();
+    h.call("schedule/delete", json!({"name": "nightly"})).await.unwrap();
+}
+
+/// FLG-10: without the feature, no schedule starts anything. Its times pass as skipped ones.
+#[tokio::test]
+async fn schedules_that_are_off_start_nothing() {
+    for on in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("done")), true);
+        h.call("schedule/create", spec(&h, "nightly", "every:1h")).await.unwrap();
+        h.engine.shutdown().await;
+        drop(h);
+        std::fs::write(dir.path().join("data/config.toml"), format!("[flags]\nschedules = {on}\n")).unwrap();
+        back(dir.path(), time::Duration::minutes(61));
+        let h = harness_at(dir.path(), Model::routed(|_| Message::assistant_text("done")), true);
+        let mut outcome = String::new();
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let list: ScheduleListResult = serde_json::from_value(h.call("schedule/list", json!({})).await.unwrap()).unwrap();
+            if let Some(r) = list.schedules[0].history.first() {
+                outcome = r.outcome.clone();
+                break;
+            }
+        }
+        let runs = h.sessions_of_agent("schedule:nightly").await.len();
+        assert_eq!((outcome.as_str(), runs), if on { ("ok", 1) } else { ("skipped", 0) });
+    }
+}
+
 /// A model that answers when the test lets it, and knows how many calls it had at once.
 #[derive(Default)]
 struct Slow {
