@@ -1,74 +1,123 @@
-# Settings for everybody on a computer
+# Set rules for all users
 
-`/etc/stewpot/config.toml`, or `stewpot\config.toml` in the ProgramData folder on Windows. It has the same settings. Each is a
-default, unless `[admin]` says more:
+One file holds settings for everybody on a computer. An administrator uses it to give defaults, and to set limits that nobody can loosen.
 
-```toml
-model = "anthropic/claude-sonnet-5-6"
-mode = "auto"
+| System | File |
+| --- | --- |
+| macOS, Linux | `/etc/stewpot/config.toml` |
+| Windows (not tried) | `stewpot\config.toml` in the ProgramData folder |
 
-[storage]
-scratch_max = "2 GB"
+No option, variable or other setting can name another place.
 
-[[deny]]
-id = "no-production"
-match = "host"
-host = "*.prod.example.com"
+**You need:** administrator rights on the computer.
 
-[admin]
-locked = ["model", "mcp_servers"]
-limited = ["mode", "storage.scratch_max"]
-```
+## Put the file in place
 
-- **A default** counts until a user, an option or a client chooses otherwise.
-- **`locked`** gives everybody the value of this file, or the built-in one if the file has none. For `allow`, `hooks`, `checks`, `setup`, `lsp_servers`, `tools`,
-  `agents`, `external_agents` and `mcp_servers` it means that only those in this file count, also when a plugin or a client brings others. For
-  `sandbox.allow` it covers what a server, hook, setup command or part of a plugin says about itself too. A new session that asks for something else is refused
-  with the reason; flags and budgets it asks for do not count instead.
-  `sandbox.program` or `sandbox.container` that is locked without a value leaves only [the sandbox of the system](sandbox.md); locking one covers both.
-  `dictation` that is locked without a value [forbids it](dictation.md#choose-who-does-it).
-- **`limited`** lets users be stricter and never looser: `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files`
-  and `storage.scratch_total_max`.
-- **Always limits,** without being named: `deny`, `limits`, [`masking`](masking.md), [`guardrails`](guardrails.md),
-  [`attachments`](attachments.md#forbid-them), `after_untrusted`, `review_all`, `own_copy`, [`no_push`](review.md#turn-it-off), `skills.disabled` and `plugins.disabled`, `[network]` and `[approved]`
-  ([network control](network.md)), and in `[telemetry]` `forbid`, `only` and `forbid_content`. Users can still add their own
-  masking rules and guardrails, unless you lock them; what one session asks for can then only be stricter. An address for
-  [telemetry](telemetry.md#for-everybody-on-a-computer) is used besides the user's. With `own_copy = true` every new session
-  works in an own copy; one that began before stays where it is.
+1. Write the settings into a file, for example `new.toml`. [All settings](settings-reference.md) lists what it can hold.
 
-- **[Checks](checks.md)** of this file run besides those of users, who may replace or turn off one of the same name unless you
-  lock it. A locked one runs in every session. The same holds for the commands that [prepare a copy](copies.md#setup-install-what-a-copy-lacks). The same goes for [language servers](language-servers.md).
+   ```toml
+   model = "anthropic/claude-sonnet-5-6"
+   mode = "manual"
 
-There is no built-in budget. So if you lock `budgets` without setting one, users' files cannot set any either, and what one session
-asks for still counts, because it can only stop that session earlier. A locked mode is the same for every new session; a subagent
-may still be stricter.
+   [storage]
+   scratch_max = "2 GB"
 
-A name can be a whole group, such as `"storage"` or `"budgets"`, or one entry, such as `"flags.tools.search"`. A name that is no
-setting is a mistake, so that a typing error does not leave something open. `locked_flags` still works.
+   [[deny]]
+   id = "no-production"
+   match = "host"
+   host = "*.prod.example.com"
 
-What is locked or limited holds for every session: from the command line, the web app, an SDK, a schedule or an editor, and also
-when an earlier session goes on. A session that names no configuration gets the limits, and no defaults, hooks or servers. A
-locked `model` is also used by subagents.
+   [admin]
+   locked = ["model", "mcp_servers"]
+   limited = ["mode", "storage.scratch_max"]
+   ```
 
-### Who can change it
+2. Look for mistakes. The answer begins with `new.toml has no mistakes.`
 
-The file counts only if nobody but the administrator can change it. The file, its folder, every folder above and every link on
-the way must belong to root and not be writable by a group or by others; a Mac's access lists count too. On Windows they must
-belong to the administrators or the system, and nobody else may change them; links are not followed there.
+   ```sh
+   stewpot config check new.toml
+   ```
 
-```sh
-sudo mkdir -p /etc/stewpot && sudo cp new.toml /etc/stewpot/config.toml
-sudo chown -R root /etc/stewpot && sudo chmod 755 /etc/stewpot && sudo chmod 644 /etc/stewpot/config.toml
-stewpot config check
-```
+3. See what would count for you with this file. Nothing uses it yet.
 
-**If the file is there but is not protected, cannot be read or has a mistake, Stewpot starts no session and says exactly why.** It
-never goes on without the limits. A running service reads the file again for every new session. Sessions that are open keep what
-they started with.
+   ```sh
+   stewpot config show --with new.toml
+   ```
 
-No option, environment variable, data folder or setting names another place for it.
+   ```text
+   model                            anthropic/claude-sonnet-5-6              administrator, locked
+   mode                             manual                                   administrator, limited
+   storage.scratch_max              2.0 GB                                   user, limited
+   deny                             no-production                            administrator, limited
+   mcp_servers                      not set                                  built-in, locked
+   ```
 
-### What it does not do
+4. Copy the file, and let only the administrator write to it.
 
-It binds people who use the program you installed. Somebody who can run a program they built themselves can build one without
-these checks. Only the management of the device, which decides what may run, and the network itself hold that.
+   > **Caution:** Stewpot starts no session for anybody while the file has a mistake, cannot be read, or can be changed by others.
+
+   ```sh
+   sudo mkdir -p /etc/stewpot
+   sudo cp new.toml /etc/stewpot/config.toml
+   sudo chown -R root /etc/stewpot
+   sudo chmod 755 /etc/stewpot
+   sudo chmod 644 /etc/stewpot/config.toml
+   ```
+
+5. Check the file in its place.
+
+   ```sh
+   stewpot config check
+   ```
+
+New sessions use the file, also those of a running service. Open sessions keep the settings that they started with.
+
+## Choose how strong a setting is
+
+| How | Effect |
+| --- | --- |
+| Set it | A default. It counts until a user, an option or a client chooses otherwise |
+| Name it in `limited` | Users can be stricter, never looser. For `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files` and `storage.scratch_total_max` |
+| Name it in `locked` | Everybody has the value of this file, or the built-in one when the file has none |
+| Nothing more | Some settings always hold, such as `deny`, `limits`, `masking`, `guardrails`, `network` and `approved`. Others can only add to them. [All settings](settings-reference.md) marks these with "Always holds" |
+
+`locked` and `limited` take one setting, such as `"flags.tools.search"`, or a whole group, such as `"storage"`. A name that does not exist is a mistake.
+
+What is locked or limited holds for the command line, the web app, SDKs, schedules and editors, and when an earlier session goes on. A new session that asks for something else is refused, with the
+reason. A session of an SDK that names no settings gets the limits, not the defaults.
+
+### What locking does for lists
+
+- `allow`, `hooks`, `checks`, `setup`, `lsp_servers`, `tools`, `agents`, `external_agents` and `mcp_servers`: only entries of this file count. What users, projects, plugins and
+  clients bring is left out.
+- `sandbox.program` or `sandbox.container` without a value: only [the sandbox of the system](sandbox.md) can be used. Locking one covers both.
+- `dictation` without a value: nobody can [dictate](dictation.md#choose-who-does-it).
+- `budgets` without a value: files of users cannot set any. A limit that one session asks for still counts, because it only stops that session earlier.
+
+## Common tasks
+
+| Task | How |
+| --- | --- |
+| Forbid auto mode | `mode = "manual"`, and `"mode"` in `limited` |
+| Allow only some providers, models, servers or plugins | [`[approved]`](approved.md) |
+| Allow only some hosts | [`[network]`](network.md) |
+| Make all sessions work in a copy of the project | `own_copy = true` |
+| Forbid pushing and pull requests | [`no_push = true`](review.md#turn-it-off) |
+| Send telemetry for everybody, or forbid it | [`[telemetry]`](telemetry.md#for-everybody-on-a-computer) |
+| Keep projects from bringing rules, hooks and servers | `"allow"`, `"hooks"` and `"mcp_servers"` in `locked` |
+
+## Limits
+
+> **Warning:** this file binds people who use the installed program. Somebody who can run a program that they built can build one without these checks. To prevent that, manage which programs may run
+> on the device, and control the network itself.
+
+The file, its folder, each folder above and each link on the way must belong to root, and no group or other user may write to them. Access lists on macOS count too. On Windows they
+must belong to the administrators or the system, and links are not followed.
+
+## If something goes wrong
+
+| Message | Cause | Action |
+| --- | --- | --- |
+| `[admin] names "…", which is not a setting` | A name with a mistake | Look it up in [All settings](settings-reference.md) |
+| `[admin] limited names "…", which has no stricter and looser values; it can be locked` | The setting cannot be limited | Name it in `locked` |
+| `setting model: locked by the administrator` below `Left out` in `config show` | A user's file sets a locked value | None. The administrator's value counts |

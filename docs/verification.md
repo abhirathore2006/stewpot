@@ -174,3 +174,12 @@ The parser for commands was compared with the program: 210 commands, their optio
 | A subagent may never do more | Read `subagent.rs` | As written |
 | Two agents in one program with one leading, `approvals answer`, messages between programs, following a subagent in the web app | **Not tried**. Taken over from the earlier text and the comments in `leads.rs` and `agents.rs` | |
 
+## administrator.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| The example, `config check FILE`, `config show --with FILE` against a user's file with other values, both messages about names | Ran | As shown |
+| Which settings can be locked or limited | `SETTINGS` in `admin.rs`; the reference page is made from it | As written |
+| Sessions, SDKs, lists that are locked, who may own the file | **Read only**, in `admin.rs` | |
+| The file at its place in `/etc`, Windows | **Not tried**, needs administrator rights | |
+

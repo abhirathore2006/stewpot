@@ -57,7 +57,7 @@ forbid_content = true          # users cannot send prompts, answers or what tool
 locked = ["telemetry"]         # users cannot have their own beside the one above
 ```
 
-- `headers_file` has to be [protected](administrator.md#who-can-change-it) like the settings. If it cannot be used, nothing starts and
+- `headers_file` has to be [protected](administrator.md#limits) like the settings. If it cannot be used, nothing starts and
   the reason is said. **Users can read it,** because Stewpot runs as them; agents' tools cannot. Use a key that can only write.
 - If the collector does not answer, work goes on and what does not fit is dropped, so this is no proof of everything that was
   done. The log of the session, on the computer, is the full one.
