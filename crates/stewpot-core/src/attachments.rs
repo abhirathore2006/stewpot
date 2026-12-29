@@ -505,7 +505,7 @@ pub fn read_local(cfg: &crate::engine::EngineConfig, workspace: &Path, path: &Pa
 fn closed(cfg: &crate::engine::EngineConfig, workspace: &Path, path: &Path) -> Result<Option<String>, String> {
     use stewpot_protocol::ConfigSource;
     let as_policy = |p: &Path| crate::paths::to_policy_path(&crate::paths::normalize(p));
-    let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(workspace), scratch: cfg.scratch_dir.clone(), shared: vec![], home: cfg.home.clone(), project: None };
+    let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(workspace), scratch: cfg.scratch_dir.clone(), shared: Default::default(), home: cfg.home.clone(), project: None };
     let admin = crate::reach::follow(&cfg.data_dir, &cfg.admin)?;
     let loaded: LoadedConfig = crate::config::Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
     if let Some(why) = loaded.broken {

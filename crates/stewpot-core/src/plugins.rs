@@ -2361,7 +2361,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         std::fs::write(kit.join(MANIFEST), "api_version = 2\nname = \"acme\"\nversion = \"1\"\n[tools.t]\ndescription = \"d\"\ncommand = [\"${PLUGIN_ROOT}/t\"]\neffect = \"read_only\"\n[external_agents.a]\ndescription = \"d\"\ncommand = \"${PLUGIN_ROOT}/a\"\n").unwrap();
         std::fs::write(data.join("config.toml"), "[external_agents.\"plugin.acme.a\"]\nenabled = true\nsandbox = { write = [\"~/notes\"] }\n").unwrap();
         install(&data, &Got::folder(&kit), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
-        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), shared: vec![], home, project: None };
+        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), shared: Default::default(), home, project: None };
         let admin = crate::admin::Admin::default();
         let out = crate::config::Loader { data_dir: &data, admin: &admin, env: &env }.load(&[ConfigSource::User]);
         assert_eq!(out.command_tools[0].part.as_ref().unwrap().shared, ["~/notes"], "{:?}", out.skipped);
@@ -2398,7 +2398,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         make_plugin(&src, &format!("{MANIFEST_OK}{agents}"));
         let seen = preview(&data, &src)?;
         install(&data, &Got::folder(&src), Seen::Files(&seen.record.hash), Accepted::default(), &Default::default())?;
-        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), shared: vec![], home: t.path().join("h"), project: None };
+        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), shared: Default::default(), home: t.path().join("h"), project: None };
         finish_load(out, &[ConfigSource::User], &data, &env);
         Ok(seen.does)
     }
@@ -2450,7 +2450,7 @@ command = "${PLUGIN_ROOT}/hook.sh --quiet"
         make_plugin(&src, MANIFEST_OK);
         let rec = install(&data, &Got::folder(&src), Seen::Nothing, Accepted::default(), &Default::default()).unwrap();
         assert!(rec.enabled);
-        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), shared: vec![], home: t.path().join("h"), project: None };
+        let env = PlanEnv { workspace: t.path().join("ws"), scratch: t.path().join("s"), shared: Default::default(), home: t.path().join("h"), project: None };
         let mut out = LoadedConfig::default();
         finish_load(&mut out, &[ConfigSource::User], &data, &env);
         assert_eq!(out.command_tools.len(), 1);

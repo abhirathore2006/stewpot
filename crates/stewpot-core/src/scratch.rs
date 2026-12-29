@@ -38,9 +38,25 @@ pub(crate) fn check_shared(names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The folder of a shared scratchpad. Those of another owner have others, whatever their names are.
-pub(crate) fn shared(dir: &Path, owner: &str, name: &str) -> PathBuf {
-    dir.join(format!("{SHARED}{name}-{}", &crate::ids::sha256_hex(owner.as_bytes())[..12]))
+/// The shared scratchpads as a session sees them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SharedPads {
+    /// Those it has: names, and folders, canonical.
+    pub joined: Vec<(String, PathBuf)>,
+    /// Where all of its owner are, and how the names of their folders end.
+    pub all: Option<(PathBuf, String)>,
+}
+
+impl SharedPads {
+    /// The folder of any one, whether the session has it or not.
+    pub(crate) fn of_name(&self, name: &str) -> Option<PathBuf> {
+        let (dir, end) = self.all.as_ref().filter(|_| check_shared(&[name.into()]).is_ok())?;
+        Some(shared(dir, name, end))
+    }
+}
+
+pub(crate) fn shared(dir: &Path, name: &str, end: &str) -> PathBuf {
+    dir.join(format!("{SHARED}{name}-{end}"))
 }
 
 pub(crate) fn is_shared(folder: &str) -> bool {

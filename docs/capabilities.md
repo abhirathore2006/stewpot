@@ -407,7 +407,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | SCR-5 | Built | `longrun::a_scratchpad_follows_its_session`, `engine::a_fork_starts_from_an_earlier_event` |
 | SCR-6 | Built, not tested | It lies outside the workspace |
 | SCR-7 | Built | A subagent has its own, and its lead agent is told of files in it: `longrun::a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad` |
-| SCR-8 | Built | `scratch::sessions_share_a_scratchpad_when_they_are_let_in`, `scratch::a_subagent_shares_what_its_lead_names`, `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`, `scratch::a_shared_scratchpad_goes_after_its_sessions` |
+| SCR-8 | Built | `cli::a_shared_scratchpad_is_open_to_commands_that_name_it`, `scratch::a_rewind_brings_back_no_shared_scratchpad`, `scratch::a_rule_about_a_shared_scratchpad_holds_everywhere`, `replay::a_replay_has_shared_scratchpads_of_its_own`, `scratch::sessions_share_a_scratchpad_when_they_are_let_in`, `scratch::a_subagent_shares_what_its_lead_names`, `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`, `scratch::a_shared_scratchpad_goes_after_its_sessions` |
 | SCR-9 | Built | Limits: `scratch::a_full_scratchpad_stops_commands_and_file_tools`, `scratch::all_scratchpads_together_have_a_limit`, `denied::a_command_that_fills_the_scratchpad_is_ended`. Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. A command can go over between two looks |
 | SCR-10 | Built, not tested |  |
 | SCR-11 | Built | `longrun::a_scratchpad_follows_its_session` |

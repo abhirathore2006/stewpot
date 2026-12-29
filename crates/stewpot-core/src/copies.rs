@@ -1189,7 +1189,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
 /// The deny rules of a session in the project itself.
 pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
     let admin = rt.admin()?;
-    let env = PlanEnv { workspace: normalize(Path::new(project)), scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: rt.cfg.home.clone(), project: None };
+    let env = PlanEnv { workspace: normalize(Path::new(project)), scratch: rt.cfg.scratch_dir.clone(), shared: Default::default(), home: rt.cfg.home.clone(), project: None };
     let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
     let cfg = loader.load(sources);
     match &cfg.broken {

@@ -287,6 +287,30 @@ fn the_scratchpad_can_be_written_in_the_default_sandbox() {
     assert!(said.contains("refused") || cfg!(target_os = "linux"), "{said}");
 }
 
+/// SCR-8: in the sandbox a shared scratchpad is open to a command that has the name of its folder, and closed to others.
+#[cfg(unix)]
+#[test]
+fn a_shared_scratchpad_is_open_to_commands_that_name_it() {
+    let f = Fixture::new(json!({"steps": [{"text": "hi"}]}));
+    let go = || f.cmd().args(["run", "--approve-all", "--shared-scratch", "plans", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    assert!(go().status.success());
+    let pads = std::fs::read_dir(f.dir.path().join("scratch")).unwrap().map(|e| e.unwrap().path());
+    let at = pads.map(|p| p.canonicalize().unwrap()).find(|p| p.display().to_string().contains("shared-plans-")).unwrap();
+    let above = at.parent().unwrap().display();
+    let steps: Vec<Value> = [format!("echo plums > '{0}/list.txt' && cat '{0}/list.txt'", at.display()), format!("cat '{above}'/shared-*/list.txt || echo closed")]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| json!({"tool_calls": [{"id": format!("c{i}"), "name": "core.shell", "input": {"command": c}}]}))
+        .chain([json!({"text": "hi"})])
+        .collect();
+    std::fs::write(f.dir.path().join("script.json"), json!({"steps": steps}).to_string()).unwrap();
+    let out = go();
+    let said: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|e: &Value| e["type"] == "tool.finished").collect();
+    assert!(said.len() == 2 && said[0].to_string().contains("plums"), "{said:?}");
+    // CI has a job without Bubblewrap.
+    assert!(said[1].to_string().contains("closed") && !said[1].to_string().contains("plums") || cfg!(target_os = "linux"), "{said:?}");
+}
+
 #[test]
 fn resume_picks_the_latest_session_in_this_folder() {
     let f = Fixture::new(json!({"steps": [{"text": "answer"}]}));

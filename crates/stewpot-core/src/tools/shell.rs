@@ -395,7 +395,7 @@ mod tests {
         for f in ["ws/bin/ls", "scratch/ls", "tools/ls"] {
             std::fs::write(at(f), "").unwrap();
         }
-        let env = PlanEnv { workspace: at("ws"), scratch: at("scratch"), shared: vec![], home: at(""), project: None };
+        let env = PlanEnv { workspace: at("ws"), scratch: at("scratch"), shared: Default::default(), home: at(""), project: None };
         let look = |path: &[PathBuf], here_first| Lookup { path: std::env::join_paths(path).unwrap(), endings: vec![".bat".into()], here_first };
         let is = |c: &str, path: &[PathBuf]| look(path, false).replaced(&all(&parse(c)), &env);
         let tools = at("tools");
@@ -442,7 +442,7 @@ mod tests {
         std::fs::create_dir_all(ws.join("fine")).unwrap();
         std::fs::create_dir_all(ws.join("odd")).unwrap();
         std::fs::write(ws.join("odd/HEAD"), "").unwrap();
-        let env = PlanEnv { workspace: ws.clone(), scratch: ws.join("s"), shared: vec![], home: ws.join("h"), project: None };
+        let env = PlanEnv { workspace: ws.clone(), scratch: ws.join("s"), shared: Default::default(), home: ws.join("h"), project: None };
         let quiet = |c: &str| git_is_quiet(&all(&parse(c)), &env);
         assert!(quiet("ls odd") && quiet("git status") && quiet("cd fine && git log") && quiet("cd none && git log"));
         for c in ["cd odd && git status", "(cd odd; /usr/bin/git diff)", "cd fine && cd ../odd && git log", "cd - && git log", "cd && git log"] {

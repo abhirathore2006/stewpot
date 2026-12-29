@@ -127,6 +127,8 @@ impl Replay {
         if let Some(m) = rt.meta(&of.session) {
             folders.push((folder(&m), env.workspace.display().to_string()));
             folders.push((crate::paths::normalize(&rt.scratch_of(&m)).display().to_string(), env.scratch.display().to_string()));
+            let own = |n: &String| env.shared.joined.iter().find(|s| s.0 == *n).map(|s| s.1.display().to_string());
+            folders.extend(rt.shared_of(&m).iter().filter_map(|(n, at)| Some((crate::paths::normalize(at).display().to_string(), own(n)?))));
         }
         // As they are in JSON, where Windows paths look different.
         let quoted = |s: &String| serde_json::to_string(s).unwrap_or_default().trim_matches('"').to_string();

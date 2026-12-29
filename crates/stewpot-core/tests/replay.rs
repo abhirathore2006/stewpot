@@ -311,6 +311,28 @@ async fn another_model_is_told_what_the_record_does_not_hold() {
     assert_eq!(names(&all[0]), names(all.last().unwrap()), "the model sees the same tools");
 }
 
+/// SCR-8: other sessions go on with a shared scratchpad, so a replay does not look there, and rules hold for both.
+#[tokio::test]
+async fn a_replay_has_shared_scratchpads_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path(), |_| ());
+    let plans = json!({"shared_scratch": ["plans"], "deny": [{"id": "keys", "match": "read", "path": "shared:plans/keys.md"}]});
+    let folder = |v: Value| std::fs::canonicalize(v["shared"][0]["root"].as_str().unwrap()).unwrap().display().to_string();
+    let first = h.record(plans.clone(), &[]).await;
+    let of = folder(h.call("scratch/list", json!({"session_id": first.session_id})).await.unwrap());
+    let s = h.record(plans, &[&order(&[&sh(&format!("echo x > '{of}/made.md'"))])]).await;
+    assert!(std::path::Path::new(&of).join("made.md").exists());
+    std::fs::remove_file(std::path::Path::new(&of).join("made.md")).unwrap();
+
+    let (r, _) = h.replay(&s, json!({})).await;
+    let own = folder(h.call("scratch/list", json!({"session_id": r.session.session_id})).await.unwrap());
+    let said = json!(h.events(&r.session).await).to_string();
+    assert!(said.contains(&own) && !said.contains(&of), "{said}");
+    assert!(std::path::Path::new(&own).join("made.md").exists() && !std::path::Path::new(&of).join("made.md").exists());
+    let get = h.call("policy/get", json!({"session_id": r.session.session_id})).await.unwrap()["deny"].to_string();
+    assert_eq!(get.matches("\"keys").count(), 2, "{get}");
+}
+
 /// Nothing runs at all, so this needs neither a sandbox nor a copy.
 #[tokio::test(flavor = "multi_thread")]
 async fn from_the_record_alone_nothing_runs() {

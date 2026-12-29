@@ -40,8 +40,8 @@ impl Over {
     /// For a limit on scratchpads: what is full, what to do about it, and the setting.
     pub fn scratch(&self) -> Option<String> {
         let (what, tip, key) = match self {
-            Over::Scratch(b) => (format!("the scratchpad of this session holds more than {}", size(*b)), "Remove what is no longer needed in it, also from its folder tmp, which is where temporary files go.", "scratch_max"),
-            Over::ScratchFiles(n) => (format!("the scratchpad of this session holds more than {n} files"), "Remove what is no longer needed in it, also from its folder tmp, which is where temporary files go.", "scratch_max_files"),
+            Over::Scratch(b) => (format!("a scratchpad that this session uses holds more than {}", size(*b)), "Remove what is no longer needed in it, also from its folder tmp, which is where temporary files go.", "scratch_max"),
+            Over::ScratchFiles(n) => (format!("a scratchpad that this session uses holds more than {n} files"), "Remove what is no longer needed in it, also from its folder tmp, which is where temporary files go.", "scratch_max_files"),
             Over::Scratchpads(b) => (format!("the scratchpads of all sessions together hold more than {}", size(*b)), "Remove what is no longer needed in this one. `stewpot storage show` lists the others for the user.", "scratch_total_max"),
             _ => return None,
         };

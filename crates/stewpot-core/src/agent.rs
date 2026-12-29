@@ -2055,7 +2055,7 @@ async fn execute(
     let action = token.into_action();
     crate::untrusted::before(s, spec, &action, &input);
     crate::lsp::before(rt, s, &action).await;
-    let mut profile = s.profile_for(spec);
+    let mut profile = s.profile_of_call(spec, &input);
     if let Some(left) = crate::checks::left(s) {
         // The turn, or the session, ends before.
         let l = &mut profile.limits;
@@ -2231,7 +2231,7 @@ mod tests {
         let of = |spec: &ToolSpec, input: Value| most_time(spec, &input, None, &limits).as_secs();
         assert_eq!((of(&spec, json!({})), of(&spec, json!({"timeout_ms": 500_000})), of(&spec, json!({"timeout_ms": 5_000_000}))), (120, 500, 600));
         // A subagent takes as long as it says, whatever a command may.
-        let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), shared: vec![], home: "/h".into(), project: None };
+        let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), shared: Default::default(), home: "/h".into(), project: None };
         let wall = |spec: &ToolSpec| crate::session::profile(&Default::default(), &env, &[], vec![], spec).limits.wall.as_secs();
         let long = |mut s: ToolSpec| { s.capabilities.timeout_ms = Some(3_600_000); s };
         assert_eq!((wall(&crate::subagent::AgentTool.spec()), wall(&long(spec.clone()))), (3600, 3600));

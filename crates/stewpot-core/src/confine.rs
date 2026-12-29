@@ -1445,7 +1445,7 @@ mod tests {
         let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &h.root.join("data"), owner: "me", workspace: &h.root.join("ws"), deny: &deny, limits: ResourceLimits::default() };
         let reads = |f: &str| {
             let grant = SandboxGrant { read: vec![h.at(f)], ..Default::default() };
-            let p = Part { plugin: "p".into(), what: "hook", name: "h".into(), command: "true".into(), grant, project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+            let p = Part { plugin: "p".into(), what: "hook", name: "h".into(), command: "true".into(), grant, project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
             part(&around, &[], &p, None).unwrap().sandbox.unwrap().profile.read_roots.contains(&h.root.join(".ssh"))
         };
         assert_eq!((reads("proj/key"), reads(".ssh")), (false, true));
@@ -1478,7 +1478,7 @@ mod tests {
         h.link("../docs", "notes/agent");
         let grant = SandboxGrant { read: vec!["~/notes/agent".into()], ..Default::default() };
         // The seal is not looked at here: it has a folder of its own that is not there.
-        let p = Part { plugin: "p".into(), what: "external_agent", name: "a".into(), command: "true".into(), grant, project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+        let p = Part { plugin: "p".into(), what: "external_agent", name: "a".into(), command: "true".into(), grant, project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
         let allow = |of: &str, more: &str| toml::from_str::<AllowToml>(&format!("from = 'plugin:p'\n{of} = 'a'\n{more}")).unwrap();
         let docs = |allow: &[AllowToml]| part(&around, allow, &p, None).unwrap().sandbox.unwrap().profile.read_roots.contains(&h.root.join("docs"));
         assert!(docs(&[]) && !docs(&[allow("tool", "write = ['~/notes']")]));
@@ -1531,7 +1531,7 @@ mod tests {
         let (auth, data) = (h.root.join("data/auth"), |id: &str| h.root.join("data/plugin-data/p").join(id));
         let opens = |p: &SandboxProfile, d: &Path| [&p.read_roots, &p.write_roots].iter().any(|l| l.iter().any(|r| r == d)) || p.exceptions.iter().any(|e| e.0 == d);
         for (id, ok) in [("real", true), ("link", false)] {
-            let p = Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: data(id) };
+            let p = Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: data(id) };
             let c = part(&around, &[], &p, None).unwrap().sandbox.unwrap();
             assert_eq!((opens(&c.profile, &data(id)), opens(&c.profile, &auth), c.astray.is_empty()), (ok, false, ok), "a part, {id}");
             let mut s = Loaded { spec: serde_json::from_value(serde_json::json!({"name": "s", "command": "true"})).unwrap(), from: Whose::Plugin("p".into()), own: vec![(h.root.join("r"), false), (data(id), true)], part: None, seal: None };
@@ -1542,7 +1542,7 @@ mod tests {
             assert_eq!((opens(&hook.0, &auth), hook.1.is_empty()), (false, ok), "a hook, {id}");
         }
         // Nor the home of a program.
-        let c = Confined { home: Some(data("link")), ..part(&around, &[], &Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: vec![], secrets: vec![], root: h.root.join("r"), data: data("real") }, None).unwrap().sandbox.unwrap() };
+        let c = Confined { home: Some(data("link")), ..part(&around, &[], &Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: data("real") }, None).unwrap().sandbox.unwrap() };
         let cmd = CommandSpec { program: "true".into(), args: vec![], cwd: h.root.clone(), env: Default::default(), stdin: None };
         assert!(c.wrap(cmd, &Default::default()).unwrap_err().0.contains("is a link"));
     }
@@ -1561,7 +1561,7 @@ mod tests {
         }
         let store: Arc<dyn crate::credentials::CredentialStore> = Arc::new(One);
         let rule = crate::credentials::CredentialRule { id: "k".into(), header: "x-key".into(), path: Some("/v1".into()), ..Default::default() };
-        let mut p = Part { plugin: "p".into(), what: "server", name: "s".into(), command: String::new(), grant: Default::default(), project: vec![], shared: vec![], secrets: vec![rule], root: "/r".into(), data: "/d".into() };
+        let mut p = Part { plugin: "p".into(), what: "server", name: "s".into(), command: String::new(), grant: Default::default(), project: vec![], shared: Default::default(), secrets: vec![rule], root: "/r".into(), data: "/d".into() };
         p.secrets[0].hosts = vec![crate::credentials::check_host("a.example", true).unwrap()];
         for yes in ["https://a.example/v1", "https://a.example/v1/mcp?x=1", "https://a.example:443/v1", "https://a.example/v2/../v1"] {
             assert!(signed(yes, &p, Some(&store)).is_some(), "{yes}");

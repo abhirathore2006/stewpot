@@ -2,7 +2,7 @@
 //! on-disk session index.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -222,7 +222,7 @@ impl Runtime {
     pub(crate) fn config_for(&self, workspace: Option<&str>) -> crate::config::LoadedConfig {
         use stewpot_protocol::ConfigSource;
         let at = workspace.map_or_else(|| self.cfg.data_dir.clone(), |w| crate::paths::normalize(std::path::Path::new(w)));
-        let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), shared: vec![], home: self.cfg.home.clone(), project: None };
+        let env = crate::tool::PlanEnv { workspace: at, scratch: self.cfg.scratch_dir.clone(), shared: Default::default(), home: self.cfg.home.clone(), project: None };
         let sources = [vec![ConfigSource::User], workspace.map(|_| ConfigSource::Project).into_iter().collect()].concat();
         let (admin, broken) = self.admin().map_or_else(|why| (Default::default(), Some(why)), |a| (a, None));
         let mut cfg = crate::config::Loader { data_dir: &self.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
@@ -348,12 +348,20 @@ impl Runtime {
 
     /// The names and folders of the scratchpads that a session shares.
     pub(crate) fn shared_of(&self, m: &SessionMeta) -> Vec<(String, PathBuf)> {
-        // Others go on using them, so a replay has places of its own instead.
-        let at = |n: &String| match &m.replay {
-            Some(_) => self.scratch_of(m).join("shared").join(n),
-            None => crate::scratch::shared(&self.cfg.scratch_dir, &m.owner, n),
-        };
-        m.params.shared_scratch.iter().map(|n| (n.clone(), at(n))).collect()
+        // Others go on using them, so a replay has some of its own instead.
+        let end = if m.replay.is_some() { m.session_id.0.clone() } else { self.end_of_shared(&m.owner) };
+        m.params.shared_scratch.iter().map(|n| (n.clone(), crate::scratch::shared(&self.cfg.scratch_dir, n, &end))).collect()
+    }
+
+    /// How the folders of shared scratchpads end: not the same for two owners, or for two data folders that know nothing
+    /// of each other's sessions.
+    fn end_of_shared(&self, owner: &str) -> String {
+        crate::ids::sha256_hex(format!("{owner}\0{}", self.cfg.data_dir.display()).as_bytes())[..12].into()
+    }
+
+    /// What a session of this owner has to know of them.
+    pub(crate) fn shared_pads(&self, owner: &str, joined: Vec<(String, PathBuf)>) -> crate::scratch::SharedPads {
+        crate::scratch::SharedPads { joined, all: Some((self.cfg.scratch_dir.clone(), self.end_of_shared(owner))) }
     }
 
     /// A new folder for work outside the sandbox. Not where scratchpads are, as some agents can write to all of those.
@@ -379,7 +387,7 @@ impl Runtime {
         for e in rd.flatten() {
             let id = SessionId(e.file_name().to_string_lossy().into_owned());
             if crate::scratch::is_shared(&id.0) {
-                if old(crate::scratch::changed(&e.path())) && self.shared_by_open(&id.0) == Some(false) {
+                if old(crate::scratch::changed(&e.path())) && self.shared_by_open(&e.path()) == Some(false) {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
                 continue;
@@ -394,16 +402,18 @@ impl Runtime {
         }
     }
 
-    /// Whether a session that is not closed uses this shared scratchpad. `None` when that cannot be known.
-    fn shared_by_open(&self, folder: &str) -> Option<bool> {
+    /// Whether a session that is not closed uses this shared scratchpad. `None` when that cannot be known, also because
+    /// no session here ever had it.
+    pub(crate) fn shared_by_open(&self, folder: &Path) -> Option<bool> {
         let all = self.store.get_below("sessions", "meta.json").ok()?;
-        let mut used = false;
+        let mut used = None;
         for (_, bytes) in all {
             let m: SessionMeta = serde_json::from_slice(&bytes).ok()?;
-            let named = |n: &String| crate::scratch::shared("".as_ref(), &m.owner, n).as_os_str() == folder;
-            used |= !m.closed && m.params.shared_scratch.iter().any(named);
+            if self.shared_of(&m).iter().any(|(_, at)| at == folder) {
+                used = Some(used == Some(true) || !m.closed);
+            }
         }
-        Some(used)
+        used
     }
 
     /// Send a notification to a client, ignoring a closed channel.

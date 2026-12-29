@@ -188,14 +188,17 @@ async fn sessions_share_a_scratchpad_when_they_are_let_in() {
     let said = h.tool(&other, "core__read", json!({"path": "shared:plans/fruit/list.md"})).await;
     assert!(!said.contains("buy plums"), "{said}");
 
-    // For commands the folder is open as well, and only for those two.
+    // For commands the folder is open as well, if they name it, and only for those two.
     let list = h.call("scratch/list", json!({"session_id": two})).await.unwrap();
     let at = std::fs::canonicalize(list["shared"][0]["root"].as_str().unwrap()).unwrap();
     assert_eq!((&list["shared"][0]["name"], &list["shared"][0]["files"], &list["files"]), (&json!("plans"), &json!(["fruit/list.md"]), &json!(["notes.md"])));
     for (id, open) in [(&two, true), (&other, false)] {
-        h.sh(id, "true").await;
-        let roots = h.sandbox.0.lock().unwrap().as_ref().unwrap().write_roots.clone();
-        assert_eq!(roots.contains(&at), open, "{roots:?}");
+        for (command, open) in [(format!("ls '{}'", at.display()), open), ("ls ../scratch/shared-*".into(), false)] {
+            h.sh(id, &command).await;
+            let p = h.sandbox.0.lock().unwrap().clone().unwrap();
+            assert_eq!(p.write_roots.contains(&at), open, "{command}: {p:?}");
+            assert_eq!(p.deny_paths.contains(&at), *id == two && !open, "{command}: {p:?}");
+        }
     }
     let read = |id: &str, path: &str| h.call("scratch/read", json!({"session_id": id, "path": path}));
     assert_eq!(read(&two, "shared:plans/fruit/list.md").await.unwrap()["content"], "buy plums");
@@ -206,6 +209,9 @@ async fn sessions_share_a_scratchpad_when_they_are_let_in() {
     assert!(h.call("scratch/list", json!({"session_id": fork})).await.unwrap().get("shared").is_none());
     let fork = h.call("session/fork", json!({"session_id": one, "shared_scratch": ["plans"]})).await.unwrap()["session_id"].clone();
     assert_eq!(h.call("scratch/list", json!({"session_id": fork})).await.unwrap()["shared"][0]["files"], json!(["fruit/list.md"]));
+
+    let from = h.call("events/read", json!({"session_id": one})).await.unwrap();
+    assert!(from["events"].as_array().unwrap().iter().all(|e| e["type"] != "checkpoint.created"));
 
     // Only who answers for the user lets one in.
     let ws = h.dir.path().join("ws");
@@ -262,26 +268,71 @@ async fn a_shared_scratchpad_has_limits_and_keeps_its_label() {
     assert!(marked(h.call("events/read", json!({"session_id": two})).await.unwrap()));
 }
 
+/// A rewind of a fork can lead to a session that shares more than the fork does.
+#[tokio::test]
+async fn a_rewind_brings_back_no_shared_scratchpad() {
+    let mut h = harness(Limits::default());
+    let one = h.with(json!({"shared_scratch": ["plans"]})).await;
+    h.tool(&one, "core__edit", json!({"path": "a.md", "new_string": "a"})).await;
+    let log = h.call("events/read", json!({"session_id": one})).await.unwrap();
+    let point = log["events"].as_array().unwrap().iter().find(|e| e["type"] == "checkpoint.created").unwrap()["checkpoint_id"].clone();
+    for (shares, want) in [(json!([]), Value::Null), (json!(["plans"]), json!("plans"))] {
+        let fork = h.call("session/fork", json!({"session_id": one, "shared_scratch": shares})).await.unwrap()["session_id"].clone();
+        let back = h.call("session/rewind", json!({"session_id": fork, "checkpoint_id": point})).await.unwrap()["session"]["session_id"].clone();
+        assert_ne!(back, fork);
+        assert_eq!(h.call("scratch/list", json!({"session_id": back})).await.unwrap()["shared"][0]["name"], want);
+    }
+}
+
+/// A rule about one holds in a session that does not have it, which may still hear of the folder.
+#[tokio::test]
+async fn a_rule_about_a_shared_scratchpad_holds_everywhere() {
+    let mut h = harness(Limits::default());
+    let one = h.with(json!({"shared_scratch": ["plans"]})).await;
+    h.tool(&one, "core__edit", json!({"path": "shared:plans/keys.md", "new_string": "plums"})).await;
+    let at = h.call("scratch/list", json!({"session_id": one})).await.unwrap()["shared"][0]["root"].as_str().unwrap().to_string();
+    let deny = json!([{"id": "keys", "match": "read", "path": "shared:plans/keys.md"}]);
+    for shares in [json!([]), json!(["plans"])] {
+        let two = h.with(json!({"deny": deny, "shared_scratch": shares})).await;
+        let said = h.tool(&two, "core__read", json!({"path": format!("{at}/keys.md")})).await;
+        assert!(said.contains("keys") && !said.contains("plums"), "{said}");
+    }
+    let said = h.tool(&one, "core__read", json!({"path": format!("{at}/keys.md")})).await;
+    assert!(said.contains("plums"), "{said}");
+}
+
 /// SCR-8, SCR-9: it goes when no open session has it and nobody changed it for as long as scratchpads are kept.
 #[tokio::test]
 async fn a_shared_scratchpad_goes_after_its_sessions() {
     let mut h = harness(Limits::default());
     let id = h.with(json!({"shared_scratch": ["plans"]})).await;
     let at = h.call("scratch/list", json!({"session_id": id})).await.unwrap()["shared"][0]["root"].as_str().unwrap().to_string();
-    for (keep, close, stays) in [(0, false, true), (3600, true, true), (0, false, false)] {
+    let (data, elsewhere) = (h.dir.path().join("data"), h.dir.path().join("other"));
+    // Another data folder knows nothing of who has it.
+    for (keep, close, data, stays) in [(0, false, &data, true), (3600, true, &data, true), (0, false, &elsewhere, true), (0, false, &data, false)] {
         if close {
             h.call("session/resume", json!({"session_id": id})).await.unwrap();
             h.call("session/close", json!({"session_id": id})).await.unwrap();
         }
         h.engine.shutdown().await;
         let mut cfg = EngineConfig::from_home();
-        (cfg.data_dir, cfg.scratch_dir) = (h.dir.path().join("data"), h.dir.path().join("scratch"));
+        (cfg.data_dir, cfg.scratch_dir) = (data.clone(), h.dir.path().join("scratch"));
         (cfg.copies_dir, cfg.home) = (h.dir.path().join("copies"), h.dir.path().join("home"));
         (cfg.scratch_retention, cfg.sandbox) = (Duration::from_secs(keep), h.sandbox.clone());
         cfg.providers = ProviderRegistry::new();
         cfg.providers.add(h.model.clone());
+        cfg.providers.set_default("fake", "m1");
         h.engine = Engine::new(cfg).unwrap();
         assert_eq!(std::path::Path::new(&at).exists(), stays, "{keep} {close}");
+    }
+
+    // Without waiting it goes with the last session that had it.
+    let shared = json!({"shared_scratch": ["plans"]});
+    let (one, two) = (h.with(shared.clone()).await, h.with(shared).await);
+    for (id, stays) in [(id, true), (one, true), (two, false)] {
+        let _ = h.call("session/close", json!({"session_id": id})).await;
+        h.call("session/delete", json!({"session_id": id})).await.unwrap();
+        assert_eq!(std::path::Path::new(&at).exists(), stays);
     }
 }
 

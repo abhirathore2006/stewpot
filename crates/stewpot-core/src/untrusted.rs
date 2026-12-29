@@ -404,8 +404,9 @@ fn named(s: &Session, files: &Files, words: &[Vec<String>], text: &str) -> Optio
         .all
         .iter()
         .find(|(p, _)| {
-            // The folder of a shared scratchpad has a name like no other, so any way to write it down counts.
-            let shared = s.env.shared.iter().any(|(_, at)| key(at) == **p && stands_in(&text, p.rsplit('/').next().unwrap_or(p)));
+            // The folder of a shared scratchpad has a name like no other, and to a command that does not have it in full
+            // it is closed.
+            let shared = s.env.shared.joined.iter().any(|(_, at)| key(at) == **p && stands_in(&text, p.rsplit('/').next().unwrap_or(p)));
             if shared || stands_in(&text, p) {
                 return true;
             }
@@ -545,7 +546,7 @@ pub(crate) fn before(s: &Session, spec: &ToolSpec, action: &policy::Action, inpu
     }
 }
 
-fn strings(v: &Value, out: &mut String) {
+pub(crate) fn strings(v: &Value, out: &mut String) {
     match v {
         Value::String(s) => {
             out.push_str(s);

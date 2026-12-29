@@ -699,7 +699,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     let asked_copy = p.own_copy;
     // What the client left out comes from the config files it asked to load.
     if !p.config_sources.is_empty() {
-        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: rt.cfg.home.clone(), project: None };
+        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), shared: Default::default(), home: rt.cfg.home.clone(), project: None };
         let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
         let cfg = loader.load(&p.config_sources);
         // A client that may not loosen the mode does not get a looser one from config either.
@@ -1204,7 +1204,9 @@ async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindP
     let conflicts = changes.iter().filter(|c| c.conflict.is_some()).map(|c| c.path.clone()).collect();
     let restored = EventKind::CheckpointRestored { checkpoint_id: p.checkpoint_id, files: files.clone(), conflicts, undo: undo.clone() };
     s.emit(restored.clone(), EventMeta::default());
-    let parent = rt.meta(&owner).ok_or_else(|| RpcError::not_found("the session the checkpoint belongs to"))?;
+    let mut parent = rt.meta(&owner).ok_or_else(|| RpcError::not_found("the session the checkpoint belongs to"))?;
+    // That can be one this was forked from, which has shared scratchpads that this has not.
+    parent.params.shared_scratch = lock(&s.meta).params.shared_scratch.clone();
     if crate::external_agents::name_in(&parent.model).is_some() {
         // Its memory of what it did cannot be taken back, so only the files are.
         return Ok(SessionRewindResult { files, session: s.info(), changes, left_out, undo });
@@ -1356,6 +1358,12 @@ pub(crate) async fn clear_after(rt: &Arc<Runtime>, meta: SessionMeta) {
     let scratch = rt.scratch_of(&meta);
     if scratch == rt.cfg.scratch_dir.join(&meta.session_id.0) {
         let _ = std::fs::remove_dir_all(scratch);
+    }
+    // The last one that had a shared one takes it along. What is only in memory cannot know of others.
+    for (_, at) in rt.shared_of(&meta) {
+        if meta.replay.is_some() || rt.store.name() != "memory" && !rt.all_meta().iter().any(|m| rt.shared_of(m).iter().any(|s| s.1 == at)) {
+            let _ = std::fs::remove_dir_all(at);
+        }
     }
     if let Some(place) = meta.copy {
         crate::copies::left(rt, place).await;

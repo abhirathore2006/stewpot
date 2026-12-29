@@ -173,7 +173,7 @@ async fn a_project_has_no_say() {
     let h = harness("");
     std::fs::write(h.root.join("ws/.stewpot/config.toml"), SERVER).unwrap();
     stewpot_core::config::Trust::new(&h.root.join("data")).trust(&h.root.join("ws")).unwrap();
-    let env = stewpot_core::tool::PlanEnv { workspace: h.root.join("ws"), scratch: h.root.join("scratch"), shared: vec![], home: h.root.join("home"), project: None };
+    let env = stewpot_core::tool::PlanEnv { workspace: h.root.join("ws"), scratch: h.root.join("scratch"), shared: Default::default(), home: h.root.join("home"), project: None };
     let admin = Default::default();
     let loaded = stewpot_core::config::Loader { data_dir: &h.root.join("data"), admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
     assert!(loaded.skipped.iter().any(|i| i.note.as_deref() == Some("project config cannot set dictation")), "{:?}", loaded.skipped);
@@ -185,7 +185,7 @@ async fn a_project_has_no_say() {
 #[tokio::test]
 async fn the_settings_show_who_does_it_and_no_address() {
     let h = harness(PROGRAM);
-    let env = stewpot_core::tool::PlanEnv { workspace: h.root.join("ws"), scratch: h.root.join("scratch"), shared: vec![], home: h.root.join("home"), project: None };
+    let env = stewpot_core::tool::PlanEnv { workspace: h.root.join("ws"), scratch: h.root.join("scratch"), shared: Default::default(), home: h.root.join("home"), project: None };
     let shown = stewpot_core::effective::effective(&h.root.join("data"), &Default::default(), &env).unwrap();
     let d = shown.settings.iter().find(|s| s.key == "dictation").unwrap();
     assert_eq!((d.value.as_str(), d.from), ("whisper", "user"));

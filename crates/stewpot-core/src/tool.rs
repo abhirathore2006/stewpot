@@ -30,8 +30,8 @@ pub struct PlanEnv {
     pub workspace: PathBuf,
     /// Scratch root, canonical.
     pub scratch: PathBuf,
-    /// Scratchpads it shares with other sessions: names, and folders, canonical (SCR-8).
-    pub shared: Vec<(String, PathBuf)>,
+    /// Scratchpads it shares with other sessions (SCR-8).
+    pub shared: crate::scratch::SharedPads,
     /// Home directory.
     pub home: PathBuf,
     /// The project, when the workspace is a copy of it.
@@ -41,13 +41,13 @@ pub struct PlanEnv {
 impl PlanEnv {
     /// Its own scratchpad, and those it shares.
     pub(crate) fn scratchpads(&self) -> Vec<PathBuf> {
-        [&self.scratch].into_iter().chain(self.shared.iter().map(|s| &s.1)).cloned().collect()
+        [&self.scratch].into_iter().chain(self.shared.joined.iter().map(|s| &s.1)).cloned().collect()
     }
 
     /// `shared:NAME/PATH`, when it shares that one.
     fn in_shared(&self, p: &str) -> Option<(&Path, String)> {
         let (name, rest) = p.strip_prefix("shared:").map(|r| r.split_once('/').unwrap_or((r, "")))?;
-        let (_, at) = self.shared.iter().find(|s| s.0 == name)?;
+        let (_, at) = self.shared.joined.iter().find(|s| s.0 == name)?;
         Some((at, rest.trim_start_matches('/').to_string()))
     }
 
@@ -418,6 +418,9 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         (scratch, r.to_string())
     } else if let Some((at, r)) = env.in_shared(scope) {
         (to_policy_path(at), r)
+    } else if let Some((at, r)) = scope.strip_prefix("shared:").and_then(|r| r.split_once('/').or(Some((r, "")))).and_then(|(name, r)| Some((env.shared.of_name(name)?, r))) {
+        // A rule about one that this session does not have holds all the same: it can be told the folder.
+        (to_policy_path(&at), r.trim_start_matches('/').to_string())
     } else if let Some(r) = scope.strip_prefix("~/") {
         (home, r.to_string())
     } else {
@@ -471,7 +474,7 @@ fn ascii(host: &str) -> String {
 
 /// The path scopes of a declaration. Who may use the scratchpad may use the shared ones as well.
 pub(crate) fn scopes(all: &[String], env: &PlanEnv) -> Vec<policy::PathPattern> {
-    let shared = env.shared.iter().filter(|_| all.iter().any(|s| s == "scratch")).map(|(_, at)| policy::PathPattern::Under(to_policy_path(at)));
+    let shared = env.shared.joined.iter().filter(|_| all.iter().any(|s| s == "scratch")).map(|(_, at)| policy::PathPattern::Under(to_policy_path(at)));
     all.iter().map(|s| expand_path_scope(s, env)).chain(shared).collect()
 }
 
@@ -594,7 +597,7 @@ mod tests {
     }
 
     fn env(dir: &std::path::Path) -> PlanEnv {
-        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), shared: vec![], home: dir.to_path_buf(), project: None }
+        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), shared: Default::default(), home: dir.to_path_buf(), project: None }
     }
 
     #[test]

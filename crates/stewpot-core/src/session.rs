@@ -463,9 +463,9 @@ pub fn system_prompt(env: &PlanEnv, cfg: &LoadedConfig, extra: Option<&str>, san
         sandbox,
         std::env::consts::OS
     ));
-    if !env.shared.is_empty() {
-        s.push_str("\n\nShared scratchpads, where other agents of the user read and write too. In commands use the folder:");
-        for (name, at) in &env.shared {
+    if !env.shared.joined.is_empty() {
+        s.push_str("\n\nShared scratchpads, where other agents of the user read and write too. A command can use one only if the full name of its folder is in the command:");
+        for (name, at) in &env.shared.joined {
             s.push_str(&format!("\n- shared:{name}/ is {}", at.display()));
         }
     }
@@ -547,14 +547,26 @@ impl Session {
         Some((std::time::Duration::from_secs(max.saturating_sub(age(&meta).unwrap_or(max))), max))
     }
 
-    /// The scratchpads that commands may write to: its own, and those it shares.
-    fn pads(&self) -> Vec<crate::scratch::Pad> {
-        self.env.scratchpads().into_iter().map(|root| crate::scratch::Pad { root, quota: self.pad.quota.clone() }).collect()
+    /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4). Without the call, no shared
+    /// scratchpad is open to a program.
+    pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
+        self.profile_of_call(spec, &serde_json::Value::Null)
     }
 
-    /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4).
-    pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
-        profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, self.pads(), spec)
+    /// A program has only the shared scratchpads that the call names. One that others fill does not end it otherwise,
+    /// and what it reads there is never a surprise.
+    pub(crate) fn profile_of_call(&self, spec: &ToolSpec, input: &serde_json::Value) -> SandboxProfile {
+        let mut text = String::new();
+        crate::untrusted::strings(input, &mut text);
+        let programs = spec.capabilities.exec.allowed || spec.kind != ToolKind::Builtin;
+        let named = |at: &Path| at.file_name().is_some_and(|n| text.contains(&*n.to_string_lossy()));
+        let closed: Vec<PathBuf> = self.env.shared.joined.iter().map(|s| s.1.clone()).filter(|at| programs && !named(at)).collect();
+        let open = self.env.scratchpads().into_iter().filter(|p| !closed.contains(p));
+        let pads = open.map(|root| crate::scratch::Pad { root, quota: self.pad.quota.clone() }).collect();
+        let mut p = profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, pads, spec);
+        p.write_roots.retain(|w| !closed.contains(w));
+        p.deny_paths.extend(closed);
+        p
     }
 
     /// Current description.
@@ -1139,7 +1151,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         shared.push((name, normalize(&at)));
     }
     // Configuration, trust and rules are those of the project, also for a session in a copy of it.
-    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), shared, home: rt.cfg.home.clone(), project: None };
+    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), shared: rt.shared_pads(&meta.owner, shared), home: rt.cfg.home.clone(), project: None };
 
     let loader = Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
@@ -1169,6 +1181,11 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
 
     let mut deny_rules = deny_rules(rt, &cfg, &meta.params.deny, &at_project);
+    if meta.replay.is_some() {
+        // They are about its own ones now, and hold for the others too.
+        let (all, base) = (&at_project.shared, deny_rules.clone());
+        deny_rules.extend(all.joined.iter().filter_map(|(name, own)| Some(crate::copies::also(&base, own, &all.of_name(name)?))).flatten());
+    }
     let closed = crate::instructions::closed_to_reading(&cfg, &at_project, &deny_rules);
     crate::instructions::leave_out_closed(&mut cfg, &closed);
     let (mut env, mut entered) = (at_project.clone(), None);

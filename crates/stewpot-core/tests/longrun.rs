@@ -4383,7 +4383,7 @@ fn plain_ctx() -> ToolContext {
     let approved = stewpot_policy::Action { call_id: "c".into(), tool: "mcp".into(), pipelines: vec![], reads: vec![], writes: vec![], hosts: vec![], mcp: None, effect };
     ToolContext {
         call_id: "c".into(),
-        env: PlanEnv { workspace: tmp.clone(), scratch: tmp.clone(), shared: vec![], home: tmp, project: None },
+        env: PlanEnv { workspace: tmp.clone(), scratch: tmp.clone(), shared: Default::default(), home: tmp, project: None },
         approved,
         sandbox: Arc::new(NoSandbox),
         profile,
