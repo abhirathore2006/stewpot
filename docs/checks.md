@@ -1,4 +1,4 @@
-# Run project checks
+# Project checks
 
 Checks are commands of yours, such as tests or a linter, that Stewpot runs before an agent is done. When one fails, its output goes back to the agent. You see what ran and how it ended.
 

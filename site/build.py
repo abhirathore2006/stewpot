@@ -245,7 +245,7 @@ def without_ids(text):
 def command_reference():
     """The page with every command, from the definitions that the program itself uses."""
     top = names.commands()
-    out = ["# Commands and options", "", "This page is made from the source of the program. `stewpot help COMMAND` shows the same for the version that you have.", "",
+    out = ["# Commands", "", "These are all commands and options of `stewpot`, made from the source of the program. `stewpot help COMMAND` shows the same for the version that you have.", "",
            "- `NAME` stands for a value that you give. `[NAME]` may be left out, and `NAME...` may be repeated.",
            "- [Options for every command](#options-for-every-command) work with all commands below.", ""]
 
@@ -321,7 +321,7 @@ HOLDS = {"Plain": "Can lock it", "Ordered": "Can lock it, or allow only stricter
 
 def settings_reference():
     """The page with every setting, from the types that read config.toml."""
-    out = ["# All settings", "", "This page is made from the source of the program. It has every key that `config.toml` can hold. [Settings files](settings.md) says where the files",
+    out = ["# Settings", "", "These are all keys that `config.toml` can hold, made from the source of the program. [Configuration files](settings.md) says where the files",
            "are and which one counts. `stewpot config check` finds mistakes in yours.", "",
            "- `NAME` stands for a name that you choose. `tables` means that the part can be there several times, as `[[deny]]`.",
            "- **Default** is empty where this page names none.",
@@ -544,6 +544,8 @@ def main():
     src_dir = OUT / "src"
     src_dir.mkdir(parents=True)
 
+    labels = dict(every)
+
     def write(src):
         """Write the page as it is on the site, and return its first sentence."""
         text = fix_links(made_here[f"docs/{src}"] if src in GENERATED else (docs / src).read_text(), f"docs/{src}")
@@ -554,8 +556,16 @@ def main():
         inside = sorted(set(re.findall(r"\b(?:" + "|".join(prefixes()) + r")-\d+\b|`[a-z0-9-]+::[a-z0-9_]{12,}`", text)))
         if inside:
             sys.exit(f"docs/{src}: requirements and tests are nothing for readers of the site: {', '.join(inside)}")
+        if src == "sdk-reference.md":
+            text = re.sub(r"^# .*", f"# {labels[src]}", text, count=1, flags=re.M)
+        # The page of a section shows the first sentence, and the title is what the sidebar says.
+        title, first = re.search(r"^# (.*)", text, re.M)[1], first_sentence(text)
+        if not title.lower().startswith(labels[src].lower()):
+            sys.exit(f"docs/{src}: the title {title!r} does not begin with its label {labels[src]!r}")
+        if not first.endswith(".") or len(first) > 140 or re.match(r"(This|The) page\b", first):
+            sys.exit(f"docs/{src}: a page begins with one sentence of at most 140 characters that says what the thing is, not with {first!r}")
         (src_dir / src).write_text(with_contents(text))
-        return first_sentence(text)
+        return first
 
     summary = ["# Summary", "", "[Overview](index.md)", ""]
     for part, items in PAGES:

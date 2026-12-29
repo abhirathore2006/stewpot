@@ -1,6 +1,6 @@
-# Use the terminal interface
+# Terminal
 
-`stewpot` opens a session in the current folder. `stewpot run "TASK"` does one task and ends.
+The terminal interface is where you work with an agent in a terminal window. `stewpot` opens a session in the current folder. `stewpot run "TASK"` does one task and ends.
 
 **Applies to:** a terminal for input and output. In pipes, with `TERM=dumb` and with `--plain`, Stewpot prints plain lines instead.
 

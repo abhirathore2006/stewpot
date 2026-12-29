@@ -1,5 +1,7 @@
 # Release notes
 
+The release notes list what each version of Stewpot adds and changes.
+
 ## 0.1.0 (not released yet)
 
 The first version. It is a pre-release: the protocol is `0.1` and will change, so use a program and an SDK of the same version.

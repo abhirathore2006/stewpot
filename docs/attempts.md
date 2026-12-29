@@ -1,6 +1,6 @@
-# Several attempts at one task
+# Parallel attempts
 
-Give one task to several models or agents at the same time, look at what each of them did, and keep one:
+Parallel attempts give one task to several models or agents at the same time, so that you can compare them and keep one. For example:
 
 ```sh
 stewpot attempts "fix the total in the cart" --model anthropic/claude-opus-5-6 --model openai/gpt-5.6 --model external/codex

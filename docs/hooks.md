@@ -1,6 +1,7 @@
 # Hooks
 
-Stewpot follows formats that other agents use, so that what you wrote for them works here too:
+Hooks are programs of yours that Stewpot runs at certain moments, such as before a tool call. Stewpot follows formats that other
+agents use, so that what you wrote for them works here too:
 
 | Format | Specification | Support |
 | --- | --- | --- |

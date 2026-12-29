@@ -1,7 +1,7 @@
-# Own copies of a project
+# Separate copies
 
-Sessions and subagents work in the project folder itself unless you say otherwise. With an own copy, an agent works in a
-separate folder that starts out like yours, and nothing it does reaches the project until somebody brings it back:
+With a separate copy, an agent works in a folder of its own that starts out like your project. Sessions and subagents work in the
+project folder itself unless you say otherwise. In an own copy, nothing it does reaches the project until somebody brings it back:
 
 ```sh
 stewpot run --own-copy "try the new parser"

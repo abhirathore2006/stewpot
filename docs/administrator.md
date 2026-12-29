@@ -1,6 +1,6 @@
-# Set rules for all users
+# Managed settings
 
-One file holds settings for everybody on a computer. An administrator uses it to give defaults, and to set limits that nobody can loosen.
+Managed settings are one file that holds settings for everybody on a computer. An administrator uses it to give defaults, and to set limits that nobody can loosen.
 
 | System | File |
 | --- | --- |
@@ -13,7 +13,7 @@ No option, variable or other setting can name another place.
 
 ## Put the file in place
 
-1. Write the settings into a file, for example `new.toml`. [All settings](settings-reference.md) lists what it can hold.
+1. Write the settings into a file, for example `new.toml`. [Settings](settings-reference.md) lists what it can hold.
 
    ```toml
    model = "anthropic/claude-sonnet-5-6"
@@ -79,7 +79,7 @@ New sessions use the file, also those of a running service. Open sessions keep t
 | Set it | A default. It counts until a user, an option or a client chooses otherwise |
 | Name it in `limited` | Users can be stricter, never looser. For `mode`, `budgets`, `storage.scratch_max`, `storage.scratch_max_files` and `storage.scratch_total_max` |
 | Name it in `locked` | Everybody has the value of this file, or the built-in one when the file has none |
-| Nothing more | Some settings always hold, such as `deny`, `limits`, `masking`, `guardrails`, `network` and `approved`. Others can only add to them. [All settings](settings-reference.md) marks these with "Always holds" |
+| Nothing more | Some settings always hold, such as `deny`, `limits`, `masking`, `guardrails`, `network` and `approved`. Others can only add to them. [Settings](settings-reference.md) marks these with "Always holds" |
 
 `locked` and `limited` take one setting, such as `"flags.tools.search"`, or a whole group, such as `"storage"`. A name that does not exist is a mistake.
 
@@ -118,6 +118,6 @@ must belong to the administrators or the system, and links are not followed.
 
 | Message | Cause | Action |
 | --- | --- | --- |
-| `[admin] names "…", which is not a setting` | A name with a mistake | Look it up in [All settings](settings-reference.md) |
+| `[admin] names "…", which is not a setting` | A name with a mistake | Look it up in [Settings](settings-reference.md) |
 | `[admin] limited names "…", which has no stricter and looser values; it can be locked` | The setting cannot be limited | Name it in `locked` |
 | `setting model: locked by the administrator` below `Left out` in `config show` | A user's file sets a locked value | None. The administrator's value counts |

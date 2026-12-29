@@ -1,4 +1,4 @@
-# Storage: files, Postgres, S3
+# Storage
 
 Stewpot keeps its state in files on this computer. That needs no setup, and for most people it is the right choice. You
 can keep it elsewhere instead:
@@ -12,7 +12,7 @@ An S3-compatible service works together with files or with Postgres, and holds o
 the rest.
 
 **Always files on this computer:** memory, which you can read and edit; `config.toml`, skills and plugins; scratchpads; and
-the copies of project files that checkpoints compare with ([Restore earlier files](rewind.md)); own copies of projects that agents work in ([Work in a separate copy](copies.md)); and
+the copies of project files that checkpoints compare with ([Rewind](rewind.md)); own copies of projects that agents work in ([Separate copies](copies.md)); and
 everything that lets someone in or act as you: access tokens, signed-in browsers, model keys, sign-ins, credentials and
 webhook secrets.
 

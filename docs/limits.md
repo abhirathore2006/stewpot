@@ -1,4 +1,4 @@
-# Limit commands and sessions
+# Resource limits
 
 Limits end work that uses too much: one command, a whole session, or too many subagents. You set them in `~/.stewpot/config.toml`.
 

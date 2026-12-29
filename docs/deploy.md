@@ -1,6 +1,6 @@
-# Running Stewpot on a server
+# Server deployment
 
-One container runs `stewpot service` with the web app. There is no published image: it is built from this repository.
+A server deployment runs `stewpot service` with the web app in one container. There is no published image: it is built from this repository.
 You need Docker 24 or newer with Compose, about 2 GB of memory for the build, and a few minutes.
 
 ## First run
@@ -73,7 +73,7 @@ Not tested: Podman, rootless Docker, and hosts with SELinux.
 ## State in a database
 
 The `data` volume is enough for one server. To keep sessions in Postgres, and artifacts in an S3-compatible service, see
-[Store data in Postgres or S3](storage.md). In the container:
+[Storage](storage.md). In the container:
 
 ```sh
 dc exec stewpot sh -c 'umask 077; cat > /data/auth/postgres-password'    # paste the password, then Ctrl-D

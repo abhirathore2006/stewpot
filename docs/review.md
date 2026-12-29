@@ -1,6 +1,6 @@
-# Review: the changes of a session
+# Review and commit
 
-All files a session changed, in one place. You read them, comment on lines, and send the comments to the agent as one message. What is good, you commit, push and open a pull request for.
+A review shows all files that a session changed, in one place. You read them, comment on lines, and send the comments to the agent as one message. What is good, you commit, push and open a pull request for.
 
 ```sh
 stewpot review                                   # what the latest session here changed

@@ -1,6 +1,6 @@
-# Measuring agents on your own tasks
+# Evaluation
 
-Before you change your model, instructions or mode, find out whether the change is one for the better. `stewpot eval` gives an agent
+An evaluation measures how often agents get your own tasks right. Use it before you change your model, instructions or mode. `stewpot eval` gives an agent
 tasks, several times each, checks what it left behind, and says how often that was right, and what it took.
 
 ```sh

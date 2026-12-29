@@ -1,4 +1,4 @@
-# Create named agents
+# Named agents
 
 A named agent has a job, a session that goes on, and a mode, model, rules and limits of its own. Agents can share tasks, write to each other, and be led by another agent.
 

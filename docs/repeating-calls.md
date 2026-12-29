@@ -1,6 +1,6 @@
-# Sending a call again
+# Safe retries
 
-When a connection breaks, a client cannot know whether its last call arrived. Sent again blindly, a message could be given
+A safe retry sends a call again without doing its work twice. When a connection breaks, a client cannot know whether its last call arrived. Sent again blindly, a message could be given
 twice, or a schedule run twice. So calls that change something can carry a key:
 
 ```json

@@ -1,7 +1,7 @@
-# Running a session again with changes
+# Replay
 
-Would another model have done it too? Does a new instruction help, and what would a stricter mode have refused? A replay sends
-the requests of a recorded session to a model once more, with the changes you name, and shows how the two runs differ:
+A replay sends the requests of a recorded session to a model again, with the changes you name, and shows how the runs differ. It
+answers whether another model would have done it too, whether a new instruction helps, and what a stricter mode would have refused:
 
 ```sh
 stewpot replay last --model anthropic/claude-haiku-5-5

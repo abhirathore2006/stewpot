@@ -1,6 +1,6 @@
-# The desktop app
+# Desktop app
 
-Stewpot in a window of its own, for someone who runs it at home. It shows the [web app](web.md) as it is, and
+The desktop app shows Stewpot in a window of its own, for someone who runs it at home. It contains the [web app](web.md) as it is, and
 adds what a browser tab cannot do:
 
 - It uses the Stewpot that runs on your computer, or starts one, and signs in without a link to copy.

@@ -1,6 +1,6 @@
 # Dictation
 
-Speak instead of typing. What you say becomes text in the message box, where you can correct it. It is never sent by itself.
+Dictation lets you speak instead of typing. What you say becomes text in the message box, where you can correct it. It is never sent by itself.
 
 ```
 ╭─────────────────────────────────────────────────────── manual ─╮
@@ -131,4 +131,4 @@ either, it says why, and what to set.
 - This was tried with stand-ins for the recorder, the program and the server, and in Chromium with sound made in the page. It was not tried with a real
   microphone, whisper.cpp or a real service.
 
-Clients have the methods `dictation/get` and `dictation/transcribe`, see the [SDK reference](sdk-reference.md#dictation).
+Clients have the methods `dictation/get` and `dictation/transcribe`, see the [API reference](sdk-reference.md#dictation).

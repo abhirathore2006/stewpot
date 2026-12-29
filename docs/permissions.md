@@ -1,4 +1,4 @@
-# Set modes and rules
+# Modes and permissions
 
 Each time an agent wants to use a tool, Stewpot decides: the call runs, you are asked, or it is refused. The **mode** of the session and your **rules** decide this.
 

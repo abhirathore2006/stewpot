@@ -1,4 +1,4 @@
-# Use the web app
+# Web app
 
 The web app shows sessions, changes, requests, schedules and settings in a browser, on a computer or a phone. It is part of the `stewpot` program and loads
 nothing from elsewhere. The [desktop app](desktop.md) shows the same pages.
@@ -50,7 +50,7 @@ Stewpot refuses an address that other computers can reach when there is no TLS. 
   stewpot service --web 0.0.0.0:7343 --web-url https://pot.example.com:7343 --tls-cert cert.pem --tls-key key.pem
   ```
 
-[Run Stewpot on a server](deploy.md) has a complete setup.
+[Server deployment](deploy.md) has a complete setup.
 
 ## See and sign out browsers
 

@@ -1,6 +1,6 @@
-# Stewpot as an MCP server
+# Stewpot as MCP server
 
-Other programs can give Stewpot work: Claude Code, Codex, Gemini CLI, Goose, OpenCode, or anything else that uses tools over the
+As an MCP server, Stewpot takes work from other programs that use tools. These are Claude Code, Codex, Gemini CLI, Goose, OpenCode, or anything else that uses tools over the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP). They start sessions in your project, follow them, write to them
 and read them, and see your named agents and their task list. You run your own program as usual, and it uses Stewpot as a tool.
 

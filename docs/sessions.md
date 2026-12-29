@@ -1,4 +1,4 @@
-# Resume and manage sessions
+# Manage sessions
 
 A session is one conversation with an agent, with all it did. Stewpot writes each step into a log as it happens, so you can go on later, also after a crash.
 

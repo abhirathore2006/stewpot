@@ -1,4 +1,4 @@
-# Give agents your instructions and skills
+# Instructions and skills
 
 Instructions are text that agents follow in a project. Skills are instructions that an agent loads only when a task needs them.
 

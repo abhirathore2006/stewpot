@@ -1,6 +1,6 @@
-# The work board
+# Work board
 
-A queue of tasks, and a view of where each stands. You write down what is to be done, Stewpot starts the next task when there is room,
+The work board is a queue of tasks, and shows where each stands. You write down what is to be done, Stewpot starts the next task when there is room,
 and the cards move as the sessions do.
 
 ```sh

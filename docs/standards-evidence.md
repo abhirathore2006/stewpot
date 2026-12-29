@@ -59,7 +59,7 @@ Where Stewpot differs or the standard leaves a choice:
 
 ### Starting other agents
 
-Stewpot as the client: [Use external agents](external-agents.md). The tests are in `stewpot-adapters`, file `external_agents`, with a
+Stewpot as the client: [External agents](external-agents.md). The tests are in `stewpot-adapters`, file `external_agents`, with a
 made-up agent. Of published agents, Claude Code, Goose 1.64.0 and OpenCode 1.19.6 have been run, once or twice each, on 27 and
 28 December 2026.
 
@@ -101,7 +101,7 @@ Where Stewpot differs or the standard leaves a choice:
 
 ### Calling other agents
 
-Stewpot as the client, version 1.0 only: [Use external agents](external-agents.md#remote-agents). The tests are in
+Stewpot as the client, version 1.0 only: [External agents](external-agents.md#remote-agents). The tests are in
 `stewpot-adapters`, file `a2a_client`, with a made-up agent and with Stewpot's own server side. No published agent has been
 tried.
 
@@ -142,7 +142,7 @@ requirements in [requirements.md](requirements.md). The tests are in `stewpot-mc
 
 ### Stewpot as the server
 
-MCP-20: [Use Stewpot from another agent](mcp-server.md). The tests are in `stewpot-adapters`, file `mcp_server`, unless noted. Stewpot's own client gets
+MCP-20: [Stewpot as MCP server](mcp-server.md). The tests are in `stewpot-adapters`, file `mcp_server`, unless noted. Stewpot's own client gets
 along with it (`an_mcp_client_can_use_it`). No other published client has been tried.
 
 | Part | State | Test |
@@ -196,7 +196,7 @@ Also:
 
 ## OpenTelemetry
 
-`stewpot telemetry`. What is sent: [Send telemetry](telemetry.md). The tests are in `stewpot-server` unless noted.
+`stewpot telemetry`. What is sent: [Telemetry](telemetry.md). The tests are in `stewpot-server` unless noted.
 
 | ID | Requirement | State | Test, or what is missing |
 | --- | --- | --- | --- |
@@ -220,9 +220,9 @@ Where Stewpot differs or the standard leaves a choice:
 | Standard | Tests |
 | --- | --- |
 | AG-UI | `stewpot-adapters`, file `ag_ui`: `run_streams_text_events`, `approval_is_an_interactive_event` |
-| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [Get notifications](notifications.md). Receiving: `stewpot-server`: `standard_example`, and file `incoming`. What differs: [Start work from webhooks](webhooks.md#what-is-accepted) |
+| Standard Webhooks | `stewpot-server`: `signature_matches_the_published_one`; `stewpot-core`: `a_webhook_says_who_and_what_kind_and_is_tried_again`. What differs: [Notifications](notifications.md). Receiving: `stewpot-server`: `standard_example`, and file `incoming`. What differs: [Webhooks](webhooks.md#what-is-accepted) |
 | Web Push (RFC 8030, 8188, 8291, 8292) | `stewpot-server`: `the_published_example_comes_out_byte_for_byte`, `keys_are_derived_as_published`, `a_proof_is_what_the_standard_describes`, with the values of the RFCs, and file `web`: `a_browser_gets_encrypted_notifications_until_it_is_signed_out`. No real push service has been tried |
 | GitHub webhooks (`X-Hub-Signature-256`) | `stewpot-server`: `github_example`, with the values GitHub publishes, and file `incoming`. No event from GitHub itself has been tried |
-| Hooks | `stewpot-core`, file `ecosystem`: `tool_hooks_get_the_shared_input_and_decide`, `hooks_of_a_project_run_after_trust_and_approval`. What differs: [Run hooks](hooks.md#where-stewpot-differs) |
-| Agent Plugins | `stewpot-core`: `an_agent_plugin_works_and_gets_what_the_schema_says`, `servers_and_hooks_are_checked_one_by_one`. What differs: [Write a plugin](write-plugins.md#agent-plugins) |
+| Hooks | `stewpot-core`, file `ecosystem`: `tool_hooks_get_the_shared_input_and_decide`, `hooks_of_a_project_run_after_trust_and_approval`. What differs: [Hooks](hooks.md#where-stewpot-differs) |
+| Agent Plugins | `stewpot-core`: `an_agent_plugin_works_and_gets_what_the_schema_says`, `servers_and_hooks_are_checked_one_by_one`. What differs: [Plugin development](write-plugins.md#agent-plugins) |
 | Agent Skills | `stewpot-core`: `skills_disclose_progressively_and_record_loads`, `skills_respect_trust_imports_and_flags` |

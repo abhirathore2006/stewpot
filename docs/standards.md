@@ -38,7 +38,7 @@ Specification: <https://modelcontextprotocol.io/specification/2026-07-28>.
 
 ### Stewpot as the client
 
-See [Connect MCP servers](mcp.md).
+See [MCP servers](mcp.md).
 
 | Part | State |
 | --- | --- |
@@ -55,7 +55,7 @@ See [Connect MCP servers](mcp.md).
 
 ### Stewpot as the server
 
-See [Use Stewpot from another agent](mcp-server.md). Of published clients, none has been tried yet.
+See [Stewpot as MCP server](mcp-server.md). Of published clients, none has been tried yet.
 
 | Part | State |
 | --- | --- |
@@ -190,7 +190,7 @@ tried yet.
 
 ## OpenTelemetry
 
-See [Send telemetry](telemetry.md).
+See [Telemetry](telemetry.md).
 
 - Traces and metrics are sent once you name a collector. Logs are sent when `signals` names them.
 - JSON is used unless `encoding` is `protobuf`. gRPC and compression are not supported.

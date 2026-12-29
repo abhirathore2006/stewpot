@@ -1,6 +1,6 @@
 # External agents
 
-Stewpot can give work to other coding agents on your computer: Codex, Gemini CLI, Goose, OpenCode, Claude Agent, or any
+External agents are other coding agents on your computer that Stewpot can give work to. These are Codex, Gemini CLI, Goose, OpenCode, Claude Agent, or any
 program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) version 1. Such an agent works in a
 session like any other: as a subagent, as a member of a team, or by itself. Stewpot starts it, passes messages on, asks you
 when it wants something, keeps its limits, and shows what it did. Agents on other computers work too, see

@@ -1,4 +1,6 @@
-# Approve models, servers and plugins
+# Approved sources
+
+An administrator can limit which models, MCP servers and plugins the users of a computer may use.
 
 ## Which models and servers
 

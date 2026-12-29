@@ -1,4 +1,4 @@
-# Use memory
+# Memory
 
 Agents can remember things between sessions, such as how you deploy. You can see, add and delete what they remember.
 

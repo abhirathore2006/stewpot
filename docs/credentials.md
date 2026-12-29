@@ -1,4 +1,4 @@
-# Credentials that agents use without having them
+# Credentials
 
 An agent's command can call a service that needs a key without holding the key. You store the key once, for exact hosts. A session
 gets it only if you name it, and the first use asks you.

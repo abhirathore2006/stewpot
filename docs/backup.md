@@ -1,4 +1,4 @@
-# Back up, restore and export
+# Backup and restore
 
 A backup is one file with your sessions, agents, tasks, schedules, artifacts, memory, plugins and settings.
 

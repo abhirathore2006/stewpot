@@ -1,6 +1,7 @@
-# Hiding sensitive information
+# Data masking
 
-Files, commands and people put keys and personal data where an agent reads them. Stewpot recognises common forms of them and takes
+Data masking hides keys and personal data before text is stored, shown or sent. Files, commands and people put such values where an
+agent reads them. Stewpot recognises common forms of them and takes
 them out before they are stored, shown, or sent to a model, to telemetry or to a server.
 
 **Applies to:** every session. Credentials are hidden from the start. Personal data is left alone until you choose it, because most

@@ -1,4 +1,6 @@
-# SDKs in detail
+# SDK guide
+
+The SDKs let a program of yours start, control and watch agents.
 
 There are three: `@stewpot/sdk` for TypeScript and JavaScript, `stewpot` for Python (with `asyncio`), and the `stewpot` crate for
 Rust. They speak the same protocol as the web app, the desktop app and the command line, and have a function for each of its

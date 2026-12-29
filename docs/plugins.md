@@ -1,5 +1,7 @@
 # Plugins
 
+Plugins add tools, skills, commands, panels, themes and other parts to Stewpot.
+
 ```sh
 stewpot plugin install ./my-plugin   # shows what it brings, then asks; --yes does not ask
 stewpot plugin install https://git.example/acme/plugin --at v1.4.0      # or from a repository, or acme@team

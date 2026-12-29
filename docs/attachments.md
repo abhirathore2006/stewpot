@@ -1,4 +1,4 @@
-# Pictures and PDFs in a request
+# Pictures and PDFs
 
 Add a screenshot, a photo or a PDF to what you ask. Stewpot takes PNG, JPEG, GIF and WebP pictures, and PDFs.
 

@@ -28,7 +28,7 @@ cd ~/my-project
 stewpot                      # opens a session in this folder
 ```
 
-Stewpot begins in manual mode, and asks before each step that no rule allows. [Run your first session](docs/quick-start.md) explains each step.
+Stewpot begins in manual mode, and asks before each step that no rule allows. [Quickstart](docs/quick-start.md) explains each step.
 
 ## Documentation
 
@@ -40,7 +40,7 @@ Stewpot begins in manual mode, and asks before each step that no rule allows. [R
 | Decide what it may do | [Modes and rules](docs/permissions.md), [auto mode](docs/auto-mode.md), [untrusted content](docs/untrusted-content.md) |
 | Let agents work alone | [Named agents](docs/agents.md), [work board](docs/work-board.md), [schedules](docs/schedules.md) |
 | Connect other programs | [MCP servers](docs/mcp.md), [external agents](docs/external-agents.md), [plugins](docs/plugins.md), [hooks](docs/hooks.md) |
-| Use it from your program | [SDKs](docs/sdks.md), [SDK reference](docs/sdk-reference.md) |
+| Use it from your program | [SDKs](docs/sdks.md), [API reference](docs/sdk-reference.md) |
 | Run it on a server | [Deploy](docs/deploy.md), [back up](docs/backup.md), [rules for all users](docs/administrator.md) |
 
 What the first version holds, and what has not been tried with real services, is in the [release notes](docs/release-notes.md).

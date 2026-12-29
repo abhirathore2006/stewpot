@@ -1,7 +1,7 @@
-# Settings files
+# Configuration files
 
 Stewpot reads its settings from TOML files named `config.toml`. This page says where they are, which one counts, and how to change them.
-[All settings](settings-reference.md) lists every key.
+[Settings](settings-reference.md) lists every key.
 
 ## Which file counts
 
@@ -51,7 +51,7 @@ New sessions use the new settings. An open session keeps those it started with.
 
 ## Turn features on and off
 
-Some parts of Stewpot are features that you can turn on and off. [All settings](settings-reference.md#features) lists them with their defaults. `stewpot config show` lists
+Some parts of Stewpot are features that you can turn on and off. [Settings](settings-reference.md#features) lists them with their defaults. `stewpot config show` lists
 those that you or somebody else set.
 
 | Where | How | Counts for |

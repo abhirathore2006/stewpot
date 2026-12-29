@@ -1,6 +1,6 @@
-# Control network access
+# Network access
 
-Two lists say which hosts Stewpot and all that it runs may reach. They can be in [your settings](settings.md) and in [those of the administrator](administrator.md). Both hold.
+Network access is set by two lists of hosts that Stewpot and all that it runs may or may not reach. They can be in [your settings](settings.md) and in [those of the administrator](administrator.md). Both hold.
 
 ## Set the lists
 

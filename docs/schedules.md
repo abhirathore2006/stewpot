@@ -1,4 +1,4 @@
-# Schedule work
+# Schedules
 
 A schedule gives an agent work at set times, such as a report each morning. The [service](install.md#let-the-service-start-by-itself) does the work.
 
@@ -105,4 +105,4 @@ To resume without a run, first set `--missed skip`. Each change also forgets tim
 ## For programs
 
 In the protocol, `when` takes `cron:`, `every:` and `once:`, and `time_zone` is UTC when it is left out. A token needs the scopes `manage_schedules` and `send_turns`, `answer_approvals` for `allow`, and `change_mode` for auto and
-dangerous mode. The [SDK reference](sdk-reference.md) has the methods.
+dangerous mode. The [API reference](sdk-reference.md) has the methods.

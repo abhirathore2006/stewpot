@@ -1,4 +1,4 @@
-# Run your first session
+# Quickstart
 
 In this procedure an agent changes one file in a project, asks you first, and you undo the change.
 
@@ -120,7 +120,7 @@ stewpot trust --remove   # take trust back
 
 ## Next steps
 
-- [Set modes and rules](permissions.md), so that Stewpot asks less often for what you always allow
-- [Use the terminal interface](terminal.md) or [the web app](web.md)
+- [Modes and permissions](permissions.md), so that Stewpot asks less often for what you always allow
+- [Terminal](terminal.md) or [the web app](web.md)
 - [Give agents your instructions](instructions.md)
-- [Work in a separate copy](copies.md) of the project
+- [Separate copies](copies.md) of the project

@@ -1,6 +1,6 @@
-# Other sandboxes
+# Sandbox
 
-Every command that an agent runs is confined: by Seatbelt on macOS, by Bubblewrap on Linux. In place of these, each command can get a
+The sandbox confines every command that an agent runs: by Seatbelt on macOS, by Bubblewrap on Linux. In place of these, each command can get a
 container, or a program of your own can confine it.
 
 **Applies to:** macOS and Linux. Windows has no sandbox, and neither way works there yet. You choose one in your own `config.toml`, for

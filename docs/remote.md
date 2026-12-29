@@ -1,4 +1,6 @@
-# From another computer
+# Remote access
+
+Remote access lets you work with a Stewpot that runs on another computer, from a terminal, a browser or a phone.
 
 ```sh
 # On the server:

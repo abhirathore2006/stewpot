@@ -1,4 +1,4 @@
-# Make your own commands
+# Custom commands
 
 A command is a prompt in a file. You start it by its name, such as `/release 1.4`, in the terminal, the web app, the desktop app, an editor or an SDK.
 

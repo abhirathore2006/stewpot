@@ -1,6 +1,6 @@
-# Incoming webhooks
+# Webhooks
 
-Another service can start an agent's work: GitHub when an issue is opened, or anything that signs its events as
+A webhook lets another service start an agent's work. Such a service is GitHub when an issue is opened, or anything that signs its events as
 [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md) describes.
 There are none until you add one, at a terminal on the computer that runs Stewpot. Agents and remote clients cannot.
 

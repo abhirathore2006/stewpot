@@ -1,6 +1,6 @@
-# Contribute to Stewpot
+# Contributing
 
-This page is for people who change Stewpot itself. To add tools, hooks or panels without changing it, [write a plugin](write-plugins.md).
+Contributing means changing Stewpot itself. To add tools, hooks or panels without changing it, [write a plugin](write-plugins.md).
 Report a vulnerability as [SECURITY.md](../SECURITY.md) describes, not in an issue.
 
 ## Set up

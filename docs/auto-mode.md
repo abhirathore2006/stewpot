@@ -1,4 +1,4 @@
-# Use auto mode
+# Auto mode
 
 In auto mode a second model, the reviewer, checks calls that would ask you in manual mode. You are asked only when the reviewer is not sure.
 

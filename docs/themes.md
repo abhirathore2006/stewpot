@@ -1,4 +1,4 @@
-# Themes of your own
+# Themes
 
 A theme is one small file with colours. It works in the terminal, the web app and the desktop app. There is no CSS in it, so
 a theme from somebody else can change colours and nothing else. The built-in themes are in [the web app](web.md#themes).
@@ -144,4 +144,4 @@ shown. A file you have already is not written over.
 ## For programs
 
 `theme/list` gives all themes and the files that were refused, and `theme/get` the colours of one: see the
-[SDK reference](sdk-reference.md#themes). Both need the scope `read_events`.
+[API reference](sdk-reference.md#themes). Both need the scope `read_events`.

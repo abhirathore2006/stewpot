@@ -1,4 +1,4 @@
-# Connect a model
+# Models
 
 Stewpot sends the requests of agents to a model provider that you choose. It needs a key or a sign-in for one.
 

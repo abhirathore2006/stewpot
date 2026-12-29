@@ -1,4 +1,4 @@
-# Work with subagents
+# Subagents
 
 An agent can give a part of its work to a subagent: a session of its own with a context of its own. You do not start subagents. Ask the agent for it, for example:
 "Let two subagents look at the parser and the tests."
@@ -30,7 +30,7 @@ tools = ["core.read", "core.search"]
 mode = "plan"
 ```
 
-[All settings](settings-reference.md#agentsname) lists the other keys. Without `tools`, it has the read-only tools of the agent that starts it. It can ask you questions only when
+[Settings](settings-reference.md#agentsname) lists the other keys. Without `tools`, it has the read-only tools of the agent that starts it. It can ask you questions only when
 `core.ask` is among its tools.
 
 ## Limits

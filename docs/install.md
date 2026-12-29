@@ -1,6 +1,7 @@
-# Install, update and remove Stewpot
+# Installation
 
-Stewpot is one program, `stewpot`. **There is no release yet.** Build it from source, or run it [in a container](https://abhirathore2006.github.io/stewpot/deploy.html).
+Stewpot is one program, `stewpot`, that you build from source or run in a container. **There is no release yet.** For a container, see
+[Server deployment](https://abhirathore2006.github.io/stewpot/deploy.html).
 
 | | |
 | --- | --- |

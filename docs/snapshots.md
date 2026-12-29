@@ -1,4 +1,4 @@
-# Keep snapshots of a project
+# Snapshots
 
 A snapshot keeps all files of a folder as they are now. You can go back to it later, whoever changed the files. To take back only what one session did, together with its
 conversation, [go back in the session](rewind.md).

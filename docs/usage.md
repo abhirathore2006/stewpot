@@ -1,4 +1,6 @@
-# See usage, context and inbox
+# Usage and context
+
+Usage shows how many tokens and how much money each session took, and what fills its context.
 
 ## See what was used
 

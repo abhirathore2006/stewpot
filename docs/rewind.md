@@ -1,4 +1,4 @@
-# Go back to earlier files
+# Rewind
 
 Before the agent changes files, Stewpot keeps them as they were. You can go back to before any call that changed something, together with the conversation.
 

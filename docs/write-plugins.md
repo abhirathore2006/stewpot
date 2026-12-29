@@ -1,4 +1,6 @@
-# Write a plugin
+# Plugin development
+
+A plugin is a folder with a manifest that names the parts it adds to Stewpot.
 
 ```sh
 stewpot plugin new acme --with tool,panel   # a folder with parts that work, to change
