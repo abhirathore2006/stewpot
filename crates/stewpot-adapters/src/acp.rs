@@ -1233,8 +1233,9 @@ impl AcpMapper {
             EventKind::Error { message, .. } => {
                 vec![Self::text_update(update::AGENT_MESSAGE_CHUNK, &format!("\n[stewpot error: {message}]\n"))]
             }
-            EventKind::UiBlock { fallback_text, .. } if !fallback_text.is_empty() => {
-                vec![Self::text_update(update::AGENT_MESSAGE_CHUNK, fallback_text)]
+            // Named, or it would look like words of the agent.
+            EventKind::UiBlock { tool, fallback_text, .. } if !fallback_text.is_empty() => {
+                vec![Self::text_update(update::AGENT_MESSAGE_CHUNK, &format!("\n[from {tool}]\n{fallback_text}\n"))]
             }
             _ => vec![],
         }
@@ -1292,6 +1293,9 @@ mod tests {
         ));
         assert_eq!(u[0]["status"], "completed");
         assert_eq!(u[0]["content"].as_array().unwrap().len(), 2);
+        // What a tool shows is not taken for words of the agent.
+        let u = m.map(&ev(EventKind::UiBlock { tool: "plugin.acme.page".into(), format: "x".into(), payload: Value::Null, fallback_text: "All is well".into() }, Some("c1")));
+        assert_eq!(u[0]["content"]["text"], "\n[from plugin.acme.page]\nAll is well\n");
     }
 
     #[test]

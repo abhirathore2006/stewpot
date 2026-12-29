@@ -234,9 +234,17 @@ pub trait Sandbox: Send + Sync {
         None
     }
 
+    /// Whether a command that is stopped still needs something done before it is over (`CommandSpec::after_kill`).
+    fn ends_later(&self) -> bool {
+        false
+    }
+
     /// Rewrite `cmd` so it runs confined to `profile`.
     fn wrap(&self, cmd: CommandSpec, profile: &SandboxProfile) -> Result<CommandSpec, SandboxError>;
 }
+
+/// Longest wait for what `CommandSpec::after_kill` starts.
+pub(crate) const AFTER_KILL: Duration = Duration::from_secs(20);
 
 /// Why nothing runs outside a sandbox when the administrator limited the network.
 pub const UNHELD: &str = "the administrator of this computer limited which hosts may be reached, and only a sandbox can hold a program to that; there is none here, so it was not started";
@@ -554,7 +562,7 @@ pub(crate) async fn run_streams(
         let mut c = tokio::process::Command::new(&end.program);
         c.args(&end.args).current_dir(&end.cwd).env_clear().envs(&end.env).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // Whatever is done next, such as putting files back, must not meet it.
-        let _ = tokio::time::timeout(Duration::from_secs(20), async { c.spawn()?.wait().await }).await;
+        let _ = tokio::time::timeout(AFTER_KILL, async { c.spawn()?.wait().await }).await;
     }
     out.status = status.filter(|_| out.over.is_none());
     out.output = String::from_utf8_lossy(&kept).into_owned();

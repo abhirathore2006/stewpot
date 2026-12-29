@@ -378,5 +378,12 @@ async fn a_session_becomes_a_task_with_checks_from_its_commands() {
     assert_eq!(engine.handle(&other, "evaluation/list", json!({})).await.unwrap()["tasks"], json!([]));
     engine.handle(&me, "evaluation/delete", json!({"task": "fix-a"})).await.unwrap();
     assert!(engine.handle(&me, "evaluation/start", json!({})).await.is_err());
+    // Not while it is measured.
+    add(json!({"name": "again", "checks": [{"file": "a"}]})).await.unwrap();
+    let run = engine.handle(&me, "evaluation/start", json!({"models": ["fake/slow"], "attempts": 1})).await.unwrap()["run"].clone();
+    assert!(engine.handle(&me, "evaluation/delete", json!({"task": "again"})).await.unwrap_err().message.contains("being measured"));
+    engine.handle(&me, "evaluation/stop", json!({"run": run})).await.unwrap();
+    over(&engine, &me, &run).await;
+    engine.handle(&me, "evaluation/delete", json!({"task": "again"})).await.unwrap();
     engine.shutdown().await;
 }

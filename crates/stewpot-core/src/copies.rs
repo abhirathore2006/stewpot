@@ -1183,7 +1183,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
     let mut out = Prepared { rt: rt.clone(), id: None };
     if let Some(place) = &m.copy {
         let (rt2, m2) = (rt.clone(), m.clone());
-        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &crate::session::flags_asked(&m2.params), &[], &m2.params.deny)).await??;
+        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &crate::session::flags_asked(&m2.params), &recorded_for(&rt2, &m2)?, &m2.params.deny)).await??;
         let e = enter(rt, m, place, rules).await?;
         out.id = e.new.then(|| place.id.clone());
     }
@@ -1211,10 +1211,25 @@ pub(crate) fn rules_of_session(rt: &Runtime, m: &SessionMeta) -> Result<Vec<poli
 /// The flags a session was recorded with, if they can matter here (FLG-7): only the one for imported files does, and a log
 /// can be long.
 fn recorded(rt: &Runtime, sources: &[ConfigSource], id: &SessionId) -> Result<Vec<stewpot_protocol::FlagState>, String> {
-    if !sources.iter().any(|s| matches!(s, ConfigSource::Import { .. })) {
+    if !imports(sources) {
         return Ok(vec![]);
     }
     Ok(crate::session::flags_recorded(rt.events(id).map_err(|e| e.to_string())?))
+}
+
+/// The same for a session that begins: only a replay has a record then, that of the session it runs again.
+fn recorded_for(rt: &Runtime, m: &SessionMeta) -> Result<Vec<stewpot_protocol::FlagState>, String> {
+    match &m.replay {
+        Some(of) if imports(&m.params.config_sources) => {
+            let events = rt.events(&of.session).map_err(|e| e.to_string())?;
+            Ok(crate::session::flags_recorded(events.into_iter().filter(|e| e.seq <= of.upto).collect()))
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+fn imports(sources: &[ConfigSource]) -> bool {
+    sources.iter().any(|s| matches!(s, ConfigSource::Import { .. }))
 }
 
 /// The deny rules in a copy.

@@ -307,6 +307,10 @@ pub(crate) fn delete(rt: &Runtime, client: &ClientCtx, p: EvaluationDeleteParams
             if !crate::credentials::is_token(&task) || !d.is_dir() {
                 return Err(RpcError::not_found("no such task"));
             }
+            // The attempts to come would begin with nothing.
+            if lock(&rt.evaluations.0).values().any(|o| o.owner == client.owner && o.info.running && o.info.tasks.contains(&task)) {
+                return Err(RpcError::conflict("it is being measured; stop that first"));
+            }
             gone(d)
         }
         _ => Err(RpcError::invalid_params("name a run or a task")),

@@ -2303,12 +2303,56 @@ async fn a_wait_ends_when_the_other_agent_asks_this_one() {
     let out = h.order(&a, "core__message", json!({"to": "ben", "text": ask, "wait": true, "wait_seconds": 20})).await;
     assert!(out.contains("has a question for you"), "{out}");
     assert!(h.eventually(&a, read("Which plums?")).await);
+    // Nor does a message help that comes after the question: ben reads nothing before he has his answer.
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": "the blue ones", "wait": true, "wait_seconds": 20})).await;
+    assert!(out.contains("waits for your answer to its question"), "{out}");
     h.call("turn/interrupt", json!({"session_id": b})).await.unwrap();
     // One that has no tool to answer with is not asked: the user is, at once.
     h.agent("cat", json!({"mode": "dangerous", "flags": [{"name": "subagents", "enabled": false, "source": "session"}]}), Value::Null).await.unwrap();
     let d = h.agent("dan", free(), json!({"agent": "cat"})).await.unwrap();
     h.call("turn/send", json!({"session_id": d, "text": ask})).await.unwrap();
     assert!(h.eventually(&d, |e| matches!(&e.kind, EventKind::QuestionRequested { lead: None, .. })).await);
+}
+
+/// A sandbox whose commands leave something that has to be ended.
+#[cfg(unix)] // runs a Unix shell command
+struct Lingers(std::path::PathBuf);
+
+#[cfg(unix)]
+impl stewpot_core::sandbox::Sandbox for Lingers {
+    fn name(&self) -> &str {
+        "test"
+    }
+    fn is_enforcing(&self) -> bool {
+        true
+    }
+    fn ends_later(&self) -> bool {
+        true
+    }
+    fn wrap(&self, mut cmd: stewpot_core::sandbox::CommandSpec, _: &stewpot_core::sandbox::SandboxProfile) -> Result<stewpot_core::sandbox::CommandSpec, stewpot_core::sandbox::SandboxError> {
+        let args = vec!["-c".into(), format!("sleep 1; echo x > '{}'", self.0.display())];
+        cmd.after_kill = Some(Box::new(stewpot_core::sandbox::CommandSpec { program: "/bin/sh".into(), args, after_kill: None, stdin: None, ..cmd.clone() }));
+        Ok(cmd)
+    }
+}
+
+/// SBX-1: the turn is not over before a command in a container is, or it could write over files that are put back next.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn an_interrupted_turn_waits_for_the_end_of_its_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = obedient("ok");
+    let mut cfg = engine_cfg(dir.path(), model.clone(), false);
+    let ended = dir.path().join("ended");
+    cfg.sandbox = Arc::new(Lingers(ended.clone()));
+    let h = with_engine(dir.path(), model, cfg);
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": format!("do core__shell {}", json!({"command": "sleep 30"}))})).await.unwrap();
+    assert!(h.eventually(&id, |e| matches!(e.kind, EventKind::ToolStarted { .. })).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.call("turn/interrupt", json!({"session_id": id})).await.unwrap();
+    assert!(h.eventually(&id, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await);
+    assert!(ended.exists());
 }
 
 #[tokio::test]

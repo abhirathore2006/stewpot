@@ -254,15 +254,32 @@ fn run(sb: &dyn Sandbox, cmd: CommandSpec, profile: &SandboxProfile) -> Result<S
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
+/// Each link on the way to a program, in its folders too: who can change one has another program started.
+fn links_to(program: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>().into_iter().rev();
+    let (mut way, mut at, mut left) = (vec![], PathBuf::new(), parts(program).collect::<Vec<_>>());
+    while let Some(part) = left.pop().filter(|_| way.len() < 40) {
+        if part == Component::ParentDir.as_os_str() {
+            at.pop();
+            continue;
+        }
+        let next = canonicalize_lossy(&at).unwrap_or_else(|_| at.clone()).join(&part);
+        match std::fs::read_link(&next) {
+            Ok(to) => {
+                // An absolute one begins anew, as joining it does.
+                left.extend(parts(&to));
+                way.push(next);
+            }
+            Err(_) => at = next,
+        }
+    }
+    way
+}
+
 /// Whoever can change the program is not held by it.
 pub(crate) fn out_of_reach(program: &Path, profile: &SandboxProfile) -> Result<(), SandboxError> {
-    // Each link on the way to it could be changed too.
-    let (mut way, mut at) = (vec![], Some(program.to_path_buf()));
-    while let Some(p) = at.take().filter(|_| way.len() < 40) {
-        let p = p.parent().and_then(|d| Some(canonicalize_lossy(d).ok()?.join(p.file_name()?))).unwrap_or(p);
-        at = std::fs::read_link(&p).ok().map(|to| p.parent().map_or(to.clone(), |d| d.join(&to)));
-        way.push(p);
-    }
+    let mut way = links_to(program);
     way.extend(std::fs::canonicalize(program).ok());
     let writable = |p: &PathBuf| canonicalize_lossy(p).is_ok_and(|p| way.iter().any(|w| w.starts_with(&p)));
     if profile.write_roots.iter().chain(profile.exceptions.iter().filter(|e| e.1).map(|e| &e.0)).any(writable) {

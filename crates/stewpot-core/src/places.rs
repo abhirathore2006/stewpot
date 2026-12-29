@@ -74,14 +74,16 @@ impl Places {
         let (mut out, mut at, mut before) = (String::with_capacity(s.len()), 0, None);
         while let Some(c) = s[at..].chars().next() {
             let rest = &s[at..];
-            let begins = !before.is_some_and(|b: char| word(b) || matches!(b, '/' | '\\'));
+            let begins = !before.is_some_and(|b: char| word(b) || matches!(b, '/' | '\\')) || s[..at].ends_with("://");
             let end = |from: usize| from + rest[from..].find(|c: char| c.is_whitespace() || "\"'`,;:)]}<>|".contains(c)).unwrap_or(rest.len() - from);
-            let len = if let Some(n) = starts(rest, &self.open).filter(|_| begins) {
+            let (open, closed) = if begins { (starts(rest, &self.open), starts(rest, &self.closed)) } else { (None, None) };
+            // What is closed in an open folder stays closed: a client can name any folder as its workspace.
+            let len = if let Some(n) = open.filter(|n| closed.is_none_or(|c| c <= *n)) {
                 // A way out of the folder is a path like any other.
                 let whole = &rest[..end(n)];
                 out.push_str(if whole.split(['/', '\\']).any(|p| p == "..") { HIDDEN } else { whole });
                 whole.len()
-            } else if let Some(n) = starts(rest, &self.closed).filter(|_| begins) {
+            } else if let Some(n) = closed {
                 out.push_str(HIDDEN);
                 end(n)
             } else {
@@ -160,8 +162,14 @@ mod tests {
             ("/home/ann/pads/s_1/notes.md", "/home/ann/pads/s_1/notes.md"),
             ("/home/anna/x and web/home/ann/x", "/home/anna/x and web/home/ann/x"),
             ("GET /v1/messages", "GET /v1/messages"),
+            ("at file:///home/ann/.aws/config", "at file://[a path of this computer]"),
         ] {
             assert_eq!(p.text(was), is);
         }
+        // Naming a folder above opens nothing in it.
+        let p = Places { closed: sorted(vec!["/home/ann".into(), "/home/ann/pot".into()]), open: sorted(vec!["/home".into()]) };
+        assert_eq!(p.text("/home/ann/pot/x and /home/ann and /home/all"), "[a path of this computer] and [a path of this computer] and /home/all");
+        let p = Places { closed: sorted(vec!["/home/ann".into(), "/home/ann/pot".into()]), open: sorted(vec!["/home/ann".into()]) };
+        assert_eq!(p.text("/home/ann/pot/x and /home/ann/a"), "[a path of this computer] and /home/ann/a");
     }
 }

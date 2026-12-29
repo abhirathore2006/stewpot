@@ -225,6 +225,10 @@ fn mount(parts: &[&str]) -> String {
 }
 
 impl Sandbox for ContainerSandbox {
+    fn ends_later(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "container"
     }
@@ -357,6 +361,11 @@ mod tests {
         let linked = ContainerSandbox { program: away.path().join("docker"), ..sb.clone() };
         assert!(linked.wrap(cmd(&ws, &[]), &profile(&[&ws])).unwrap_err().0.contains("could be changed by one"));
         assert!(linked.wrap(cmd(&ws, &[]), &profile(&[&tool])).unwrap_err().0.contains("could be changed by one"));
+        // Or a link in place of one of its folders.
+        std::os::unix::fs::symlink(&tool, ws.join("tools")).unwrap();
+        let linked = ContainerSandbox { program: ws.join("tools/client"), ..sb.clone() };
+        assert!(linked.wrap(cmd(&ws, &[]), &profile(&[&ws])).unwrap_err().0.contains("could be changed by one"));
+        assert!(linked.wrap(cmd(&ws, &[]), &profile(&[])).is_ok());
         let open = |image: &str, program: &str, runtime: Option<&str>| ContainerSandbox::untried(Container { image: image.into(), program: Some(program.into()), runtime: runtime.map(String::from) }).unwrap_err();
         assert!(open("--privileged", "docker", None).contains("not the name of a container image"));
         assert!(open("debian", "docker", Some("a b")).contains("container runtime"));

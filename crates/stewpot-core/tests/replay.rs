@@ -326,6 +326,24 @@ async fn a_replay_has_the_flags_of_the_record() {
     assert_eq!((flags::is_on(flags, "tools.parallel"), flags::is_on(flags, "timers")), (false, true));
 }
 
+/// And so are the files that another harness forbade then: they do not get into the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_copies_nothing_that_was_closed_to_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path(), |_| ());
+    let config = dir.path().join("data/config.toml");
+    std::fs::write(h.ws.join("shut.txt"), "s\n").unwrap();
+    std::fs::create_dir_all(h.ws.join(".claude")).unwrap();
+    std::fs::write(h.ws.join(".claude/settings.json"), r#"{"permissions": {"deny": ["Read(./shut.txt)"]}}"#).unwrap();
+    stewpot_core::config::Trust::new(&dir.path().join("data")).trust(&h.ws).unwrap();
+    std::fs::write(&config, "[flags]\n\"import.cross_harness\" = true\n").unwrap();
+    let s = h.record(json!({"config_sources": [{"kind": "user"}, {"kind": "import", "ecosystem": "claude"}]}), &[&order(&[&sh("true")])]).await;
+    std::fs::write(&config, "[flags]\n\"import.cross_harness\" = false\n").unwrap();
+    let (r, _) = h.replay(&s, json!({})).await;
+    let copy = PathBuf::from(&r.session.copy.as_ref().unwrap().path);
+    assert!(copy.join(".claude/settings.json").exists() && !copy.join("shut.txt").exists());
+}
+
 /// SCR-8: other sessions go on with a shared scratchpad, so a replay does not look there, and rules hold for both.
 #[tokio::test]
 async fn a_replay_has_shared_scratchpads_of_its_own() {

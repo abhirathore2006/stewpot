@@ -1005,11 +1005,10 @@ mod shared_hooks {
         let text = json!(loaded(&live).kind).to_string();
         assert!(!text.contains(&home) && text.contains("[a path of this computer]"), "{text}");
         // Errors.
-        h.user_config("mode = ");
-        let p = json!({"workspace": h.ws.display().to_string(), "config_sources": [{"kind": "user"}]});
+        let p = json!({"folder": h.home.join("nothing").display().to_string()});
         for (client, knows) in [(few(None), false), (all, true)] {
-            let e = h.engine.handle(&client, "session/create", p.clone()).await.unwrap_err().message;
-            assert_eq!(e.contains(&h.data.display().to_string()), knows, "{e}");
+            let e = h.engine.handle(&client, "evaluation/start", p.clone()).await.unwrap_err().message;
+            assert_eq!(e.contains(&home), knows, "{e}");
         }
     }
 

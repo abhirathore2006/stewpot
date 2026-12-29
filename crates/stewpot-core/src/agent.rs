@@ -2167,14 +2167,24 @@ async fn execute(
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));
+    let mut call = Box::pin(crate::extras::scoped(rt, s, meta, tool.run(input, ctx)));
+    let (mut begun, mut stopped) = (false, true);
     let res = tokio::select! {
         // Cancelled first, always: a turn stopped because its log cannot be written must not
         // start another step.
         biased;
-        _ = cancel.cancelled() => { call_cancel.cancel(); Err(ToolError::Cancelled) }
-        r = crate::extras::scoped(rt, s, meta, tool.run(input, ctx)) => r,
-        _ = clock.over(wall + Duration::from_secs(5)) => { call_cancel.cancel(); Err(ToolError::Timeout) }
+        _ = cancel.cancelled() => Err(ToolError::Cancelled),
+        r = async { begun = true; call.as_mut().await } => { stopped = false; r }
+        _ = clock.over(wall + Duration::from_secs(5)) => Err(ToolError::Timeout),
     };
+    if stopped {
+        call_cancel.cancel();
+        // A command in a container is not over when its client is. What comes next, such as putting files back, must not meet it.
+        if begun && rt.cfg.sandbox.ends_later() {
+            let _ = tokio::time::timeout(crate::sandbox::AFTER_KILL + Duration::from_secs(5), call.as_mut()).await;
+        }
+    }
+    drop(call);
     let _ = fwd.await;
     // What runs on in the background is looked at when it ends.
     if !res.as_ref().is_ok_and(|r| r.task_id.is_some()) {

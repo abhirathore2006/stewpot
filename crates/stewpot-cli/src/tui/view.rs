@@ -866,7 +866,8 @@ impl App {
             EventKind::TaskUpdated { task } if task.state.is_terminal() => {
                 self.note(&format!("Background task {}: {}", format!("{:?}", task.state).to_lowercase(), task.title));
             }
-            EventKind::UiBlock { fallback_text, .. } => self.note(fallback_text),
+            // Named, or it would look like words of Stewpot.
+            EventKind::UiBlock { tool, fallback_text, .. } => self.note(&format!("From {}:\n{fallback_text}", fit(&clean(tool), 80))),
             EventKind::TurnFinished { reason, result, structured } => self.turn_finished(reason, result.as_deref(), structured.as_ref(), live),
             _ => {}
         }

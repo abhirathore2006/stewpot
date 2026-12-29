@@ -109,7 +109,8 @@ fn locks(open: &dyn Fn() -> Arc<dyn Store>) {
     assert!(b.try_lock("conf-lock").unwrap().is_none());
     assert!(b.try_lock("conf-other").unwrap().is_some());
     drop(held);
-    assert!(b.try_lock("conf-lock").unwrap().is_some());
+    // A program that another test starts just now has the lock until it runs.
+    assert!((0..100).any(|_| b.try_lock("conf-lock").unwrap().is_some() || { std::thread::sleep(std::time::Duration::from_millis(20)); false }));
 }
 
 /// What a store that keeps large records elsewhere must do as well.

@@ -329,7 +329,7 @@ async fn answer(events: &mut Seen, seen_as: &str, me: Option<&str>, patience: Du
             }
             EventKind::ApprovalResolved { .. } if e.turn_id == turn => stuck = None,
             // It waits for this one, which can only answer when it does not wait itself.
-            EventKind::QuestionRequested { lead: Some(lead), .. } if turn.is_some() && e.turn_id == turn && me == Some(&lead) => {
+            EventKind::QuestionRequested { lead: Some(lead), .. } if me == Some(&lead) => {
                 return "No answer yet: that agent has a question for you, which comes to you as a message. Answer it with core.answer. It goes on then, and you can ask it again.".into();
             }
             EventKind::ChecksFinished { .. } if turn.is_some() && e.turn_id == turn => {
@@ -346,6 +346,20 @@ async fn answer(events: &mut Seen, seen_as: &str, me: Option<&str>, patience: Du
             _ => {}
         }
     }
+}
+
+/// Whether a session waits for the answer of this agent, by its log.
+fn asks(events: &[Event], me: &str) -> bool {
+    let mut open = std::collections::HashSet::new();
+    for e in events {
+        match &e.kind {
+            EventKind::QuestionRequested { request_id, lead: Some(lead), .. } if lead == me => drop(open.insert(request_id)),
+            EventKind::QuestionResolved { request_id, .. } => drop(open.remove(request_id)),
+            EventKind::TurnFinished { .. } => open.clear(),
+            _ => {}
+        }
+    }
+    !open.is_empty()
 }
 
 /// The `core.message` tool.
@@ -436,6 +450,10 @@ impl Tool for MessageTool {
             }
             _ => None,
         };
+        // It reads nothing before it has its answer. A question from now on is among the events.
+        if events.is_some() && me.agent.as_deref().is_some_and(|me| asks(&h.rt.events(&target.session_id).unwrap_or_default(), me)) {
+            return Ok(ToolResult::error("Not sent: that agent waits for your answer to its question, which came to you as a message. Answer it with core.answer first."));
+        }
         let sent = if wait { format!("{text}{REPLY_HINT}") } else { text.to_string() };
         let (message_id, from) = (new_id("msg"), h.session.id.0.as_str());
         let other = match post(&h.rt, &owner, &target, &message_id, from, &sent, hops, h.session.has_untrusted()).await {
