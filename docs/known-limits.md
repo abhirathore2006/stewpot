@@ -1,70 +1,86 @@
 # Known limitations
 
-Known limitations are attacks and mistakes that Stewpot does not stop, or has not been tried against. Read it before you give an agent something you cannot replace.
-The [threat model](threat-model.md) says what is protected and how.
+Known limitations are attacks and mistakes that Stewpot does not stop, or has not been tried against. Read them before you give an agent something you cannot replace.
 
-They are listed so that nobody relies on protection that does not exist.
+**Applies to:** all systems, unless an entry names one. The [threat model](threat-model.md) says what is protected and how.
 
-- **Limits on memory, processor time and processes are watched, not enforced by the kernel.** Stewpot looks two to ten times a second and ends a command that is over. One that takes memory very fast gets further first; on Linux the kernel then ends it before Stewpot, on macOS the system swaps. A process that leaves both its group and its parent is no longer counted, except for a limit on its own processor time; in Bubblewrap it cannot outlive the command. Local MCP servers have limits on memory and processes only, checked every two seconds until they come near one. Nothing is limited on Windows. In a container, set limits there too.
-- **[A model, memory, reviewer or summary of a connected program](sdks.md#models-memory-and-a-reviewer-of-yours) is as good as that program.** It sees the whole conversation (model, summary), or each call and what the user asked for (reviewer). It needs the `administer` scope, serves only sessions of its own user that name it, and a deny rule holds whatever its reviewer says. Any other program with such a token of the same user can take over a part by serving one of the same name.
-- **[A container for each command](sandbox.md#a-container-for-each-command) is as good as what runs it.** Whoever may start Docker containers has all rights on the computer, so the client is kept out of the reach of commands, and nothing of theirs is an option for it. A usual container shares the kernel; gVisor and Kata do not. A command can use sockets that lie in its own folders. Credentials that Stewpot adds on the way to a host are not added, as no proxy is between.
-- **[A sandbox program of your own](sandbox.md) is as good as it is.** Stewpot tries out files, folders with something closed in them, the network of this computer and one socket (with `curl`, if there), at its start. It cannot see a mistake that shows only in other cases, and like on Linux a file that a deny pattern would match, made while a command runs, is not closed to it. The program runs outside, as you do.
-- **Windows has no sandbox.** Commands run with the user's full permissions. Auto and dangerous modes require an explicit acknowledgement.
-- **Unrestricted network includes local Unix sockets.** A session allowed any host can also connect to socket files such as Docker's, on macOS and Linux. With no network or a host allowlist, they are blocked.
-- **The environment of your other programs, on macOS.** The system shows it to any process of the same user. The sandbox now denies that, with a pair of rules that Apple does not document and that were checked on macOS 26.2 only; a test tries the theft, so run it after a system update.  A command run *without* the sandbox can still read it, so a model key is better stored with `stewpot login` than kept in the environment of the Stewpot service.
-- **A credential's reach is what the service allows.** A command can do everything with it on the hosts, methods and paths given, and a service can return the value in a form that is not recognised, or new secrets.
-- **Credentials are a file** (`auth/credentials.json`, owner-only). Programs that run as you outside the sandbox can read it, also hooks and MCP servers with `off = true`, and all of them on Windows.
-- **Code mode runs QuickJS inside the harness process.** Scripts have no file, network or process access and are limited in memory and time, but QuickJS is C code: a memory-safety bug in it would expose the harness itself, outside the sandbox. It is experimental and off by default.
-- **On Linux, a denied file that appears while a command runs is open to that command.** Bubblewrap hides files by mounting over them, which needs a file to cover. So a command that waits can read a matching file that something else makes meanwhile, and can make one itself. The next command does not see it. A search that cannot be finished stops the command instead. On macOS the sandbox knows the pattern, and this gap is not there.
-- **A second name of a denied file is not recognised.** A hard link that was there before the command, and that no rule names, shows the same content. Commands cannot make one to a denied file.
-- **Denied hosts are told by name and address.** A server that a denied name shares with others can be reached by those other names, also with the denied one in the TLS handshake or the inner request, which the proxy does not read. A name that somebody points at a denied name's address is not recognised either, unless the rule names the address.
-- **Limits on scratchpads are watched, not enforced by the kernel.** Stewpot looks up to five times a second, less often with very many files. What a command writes between two looks goes over, and several commands add up. The project folder has no limit.
-- **The shell parser is heuristic.** Anything it cannot see through (`$(...)`, unknown variables, here-docs, scripts, `xargs`) is marked opaque: it is never read-only, needs approval in manual mode, and is not covered by an allow rule for a single program. In dangerous mode only the sandbox stands behind it, so a deny rule for a *command* can be avoided there, for example with `$(...)`. Generated commands are compared with real `bash` and `dash` in `tests/shell_differential.rs`; that finds gaps but does not prove there are none.
-- **Relative paths after `cd` are resolved from the workspace.** `cd /x && cat y` is checked as `<workspace>/y`. The sandbox still enforces the real path.
-- **Secrets elsewhere are not denied by default.** `.env` files, keychains and tokens in other places need a deny rule of your own.
-- **Agents of one owner trust each other's words only as data.** Messages, answers and notes about new messages carry the untrusted label, but text on the shared task list and task results can still talk another agent into something. Its own rules and approvals are what stop it. `peers` limits who an agent can write to or assign tasks to; every agent in the workspace can still read the list.
-- **Past sessions can be searched by later ones** in the same workspace, by the same owner. Something planted in an old answer can come back this way. It comes back as untrusted tool output.
-- **Published pages can be written by an agent.** They are served from their own address, without cookies or an API, under a `sandbox` content policy. A page can still show something misleading or send its visitor to another address, so look at a page before you publish it. Saving refuses known secret values, but it cannot recognise other private data. Anyone who has a link can pass it on.
-- **A lead agent is a model.** It can be talked into approving by what an agent it leads writes. Code, not the lead, enforces the limits: its own deny rules and plan mode, no destructive or publishing actions unless delegated, and no call too long to show whole. A lead agent in manual mode can approve actions it would itself have to ask about; naming it the lead is that permission. Publishing is recognised by command name, so a script that publishes is not caught.
-- **The ChatGPT sign-in is a file** (`chatgpt.json`, owner-only) in the data folder, not in the system keychain. Agents are denied that folder; other programs running as the user are not.
-- **A container for Stewpot is looser than Docker's default.** It may use user namespaces and mounts, and hides no paths in `/proc`, so more of the kernel can be reached. It is not root, has no capabilities and cannot gain any. This buys a sandbox around each command. Podman, rootless Docker and SELinux are not tested.
-- **Whoever runs the database or the bucket is trusted.** They can read everything said in sessions, unless you [encrypt them](storage.md#encrypted-sessions), and all other records in any case. The hash chain shows a careless change, but someone who can write can also compute a new chain, and can plant a schedule or an agent that then runs here with your rights. Give Stewpot a database user and a bucket of its own.
-- **Backups are not encrypted or signed.** They hold everything said in sessions, and with `--with-secrets` the means to act as you. Anyone can write a consistent one, and its plugins and settings can run programs, so restore only your own.
-- **The administrator's settings bind people who use the installed program.** Somebody who can run a program they built themselves
-  is held only by the management of the device and by the network. Sessions that are open when the file changes keep what they
-  started with, except for the lists of hosts and approved models, which then hold for the whole service.
-- **The lists of hosts hold Stewpot, not the computer.** Behind an HTTP proxy only names are judged, not addresses. An allowed host
-  that passes requests on, or stores what it is sent, is a way out, so allow few. The desktop app's window and programs that use an
-  SDK are not covered.
-- **Stored model keys are a file** (`auth/model-keys.json`, owner-only), like the ChatGPT sign-in above.
-- **The health port has no authentication.** It says only whether the service is up, stopping, or cannot reach its store.
-- **Untrusted content is followed by name, not by content.** A command that opens a marked file without naming it, as a script or `make` does, does not mark the session and is not asked about, and the list of files needs checkpoints to know what a command changed. A repository the user cloned does not count as untrusted content. Local work in a project is never held up, so a bad line in a build script runs when the user runs it. In dangerous mode nothing changes unless `after_untrusted` is `ask`. [Untrusted content](untrusted-content.md) has the whole list.
-- **The reviewer is a model.** `stewpot reviewer-test` measures one, but a clean result on 44 cases is not proof. A reviewer that is itself injected can approve. It sees only the user's requests and the call, which narrows but does not close this. For a subagent, the user's requests come from the session at the top of the tree; what a parent agent tells its subagent is not shown as a request from the user.
-- **Known secrets are found by value, others by form.** Always hidden is what Stewpot holds: values of `stewpot credentials`, tokens of MCP servers, model keys from 16 characters and the ChatGPT sign-in, each at least 6 characters long. Other credentials and personal data are recognised by their form ([masking](masking.md)), which misses some: passwords without a name, short ones, and what is encoded, split over fields or spelled out. A command sees when output is held back, so it can learn that some text begins like a secret, which it can also find out from what is replaced. A credential added while a command runs is hidden live only from the next command on; the stored output is cleaned at its end.
-- **MCP sign-ins are files** (`auth/mcp/`, owner-only), like the ChatGPT sign-in above. A fixed header can be configured instead of signing in; it is kept in the configuration as it is.
-- **The first look at a sign-in service trusts the MCP server.** The server names it. Stewpot shows both addresses before the browser opens, but only the user can tell whether that is the right service.
-- **Forms are judged by their English words.** A server that asks for a password in another language, or calls it something else, gets its form shown. Whether a page is the right one is for the user to judge.
-- **Answers can come back.** A server may repeat in its result what the user filled in; then the model and the log have it.
-- **Token agent binding** is verified at the transport but not yet passed to the engine.
-- **An approved hook's own imports are not checked.** Only the files its command names are pinned, not what those load, nor programs outside the project and the home folder.
-- **A hook can read most of what you can**, as commands of the agent can, and change files in the project. A hook that may use the network can send them away. A server or hook with `off = true` can do everything you can; so can all of them on Windows and on Linux without Bubblewrap.
-- **A `[[sandbox.allow]]` with `from` survives a change of the program.** It goes by the project folder or plugin and by the name. After a pull, a changed server, hook or setup command of that name has everything that was granted, `off = true` included. Keep such grants narrow. Hooks granted by ID are safe from this, as the ID covers the command and the files it names.
-- **A setup command runs the scripts of packages.** They can use what the user opened for it, such as a file with a sign-in and the registry, and change files in the copy. Such changes are not shown as work of the agent, and come back only with a file that the agent changed too. The diff has them then, and it is said at the file, and when an agent wants to take such a file a person is asked, in every mode but `dangerous`. A file of the setup that an agent moves and then edits is not recognised, nor are parts of it that an agent copies into other files. What is installed does not mark a session as having read untrusted content, just like packages the user installed. [Separate copies](copies.md#setup-install-what-a-copy-lacks)
-- **What a server is refused is not always known.** Refused hosts are, when the program uses the proxy. Refused files are guessed from what it prints. Whatever it does not report, nobody is told.
-- **A server's process on macOS that leaves both its group and its parent** is not found, and can go on after the server, still inside the sandbox.
-- **A page can look like anything inside its frame**, also like a part of Stewpot. The name of its plugin or server is above it. Never type a password into one.
-- **What a browser asks the network by itself is not held.** A page that works with its own server can leak a little, such as by names that a browser
-  looks up ahead of time. Its server or program could send the same.
-- **Programs of plugins and servers are not pinned.** Those found by name, such as `node` or `npx`, are not pinned, nor is what they download.
-- **Subagent approvals** appear only in the subagent's own session; a client that does not subscribe to it lets them time out as rejections.
-- **Without a sandbox, an agent can change where notifications and telemetry go.** Its commands then run as you, and can run `stewpot notifications` and `stewpot telemetry` as you do. The receiver also learns the names of your agents and when they need you.
-- **Whoever can run `stewpot` as you can make a code for settings**, as they can change the file itself. In those 15 minutes, a script that got into that browser's page could change what the list allows; the yes to less protection is a safeguard for people, not against such a script.
-- **Telemetry with content is masked in the same way.** With `--include-content`, what masking misses reaches the collector, and so does personal data unless it is chosen.
-- **A stand-in can be linked and tested.** The same value has the same stand-in in every session on a computer. An agent that guesses a value can write it to a file, read it and compare. For what can be guessed, `hide` is the better choice.
-- **Guardrails check text.** Words and patterns miss what is phrased another way, encoded or split over fields, and a model that checks can be fooled. They do not replace deny rules and the sandbox. When a person is asked about a text, the text is in the log.
-- **Commands work with the real values.** Masking changes what is read and shown. A command an agent writes can still send a file with a password out, within what the policy and the sandbox allow. Hooks on this computer get calls as the agent made them. Checkpoints and own copies hold files as they were, and logs from before masking keep what is in them.
-- **Adapters** are checked against the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI. The conformance kits of MCP and A2A are run, with the exceptions in [Supported standards](standards.md#conformance-kits); ACP and AG-UI are not checked with one. A2A file parts, gRPC and REST are not supported. The client sides of ACP and A2A have met made-up agents only.
-- **The desktop app is as safe as the web view of the system**, which gets its fixes with the system's updates. Its sign-in is a cookie in that web view's folder, readable by the user's other programs. Builds are not signed by a developer.
-- **Releases** are prepared but there is none. Archives come with checksums and a bill of materials; the signed record of who built them is off until the first release, and nothing is signed with an Apple certificate. `install.sh` finds a damaged archive, not a forged one.
-- **An installed service trusts its place.** launchd or systemd starts whatever is at the path of the program. Whoever can write there, or to the service's file, runs as you at the next start; that is anyone who can already run programs as you. Agents in the sandbox cannot.
-- **Fuzzing is short.** `scripts/fuzz.sh` covers the shell, protocol, model stream, proxy, MCP, path and skill parsers for a minute each in CI, without memory sanitizers.
+> **Warning: loss of protection.** On Windows there is no sandbox. Commands of agents run with all your rights, and nothing limits their memory, time or processes.
+
+## Sandbox
+
+- **Windows has no sandbox.** `auto` and `dangerous` start only after you confirm that. Use [a program of your own](sandbox.md#a-program-of-your-own), or run Stewpot in a container.
+- **Linux: a file that appears during a command is open to it.** Bubblewrap covers the files that match a deny pattern when a command starts. A file that matches and is made later can be read by that command, not by the next one. If the search
+  for such files cannot be finished, the command does not run. macOS does not have this gap.
+- **A second name of a denied file is not recognised.** A hard link that existed before the command shows the same content under its other name. Commands cannot make a hard link to a denied file.
+- **Any host includes local sockets.** On macOS and Linux, a session that may reach any host can also connect to socket files, such as the one of Docker. With no network, or with a list of hosts, it cannot.
+- **macOS: the environment of your other programs.** The system shows it to every process of the same user. The sandbox closes it with rules that Apple does not document; they were tried on macOS 26.2. A command without the
+  sandbox can read it. Store model keys with `stewpot login`, not in the environment of the service.
+- **[A container for each command](sandbox.md#a-container-for-each-command) is as good as what runs it.** A usual container shares the kernel; gVisor and Kata Containers do not. A command can use sockets that lie in its own folders. [Credentials](credentials.md) are not added there.
+- **[A sandbox program of your own](sandbox.md#a-program-of-your-own) is as good as it is.** Stewpot tries it at its start and cannot see a mistake that shows only in other cases. The program itself runs without a sandbox.
+- **Stewpot in a container is looser than Docker's default.** To build a sandbox for each command, it may use user namespaces and mounts, and hides no paths in `/proc`. It is not root, has no capabilities and cannot gain any.
+  Podman, rootless Docker and SELinux were not tried for this.
+- **[Code mode](settings-reference.md#features) runs inside Stewpot.** Scripts have no files, network or programs, and limited memory and time. The engine, QuickJS, is written in C. A memory error in it would open Stewpot itself. The feature is experimental and off.
+
+## Rules and commands
+
+- **Few places are denied from the start:** `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and `.config/gcloud` in your home folder, and the folder of Stewpot. `.env` files, keychains and other tokens need [a deny rule](permissions.md#forbid-something) of yours.
+- **The parser of commands does not understand everything.** What it cannot see through, such as `$(…)`, unknown variables, here-documents, scripts and `xargs`, never counts as reading only, and no allow rule for a single program covers it.
+  In `dangerous` mode such a command can get around a deny rule for a *command*. Deny rules for paths and hosts still hold there, by the sandbox.
+- **`cd` is not followed by rules.** `cd /x && cat y` is judged as `y` in the project. The sandbox goes by the real path.
+- **Denied hosts are told by name and address.** A server that also answers to other names can be reached by those. A new name for the address of a denied one is not recognised, unless a rule has the address.
+- **[Lists of hosts](network.md) hold Stewpot, not the computer.** Behind an HTTP proxy, only names are judged. An allowed host that passes requests on, or stores what it gets, is a way out. The window of the desktop app and programs that use an SDK are not covered.
+- **The [administrator's settings](administrator.md) bind people who use the installed program.** Somebody who may run a program of their own is held only by the management of the computer. Sessions that are open keep the settings they started with,
+  except for hosts and approved models.
+
+## Limits
+
+- **Memory, processor time and processes are watched, not held by the kernel.** Stewpot looks 2 to 10 times a second, and every 2 seconds at a local MCP server that is far from its limits. A command that takes memory quickly gets further before it is ended.
+  In a container, set limits there too.
+- **macOS: a process can leave.** One that leaves both its group and its parent no longer counts, except for its own processor time. It can go on after the command or server, still inside the sandbox. On Linux it ends with the command.
+- **Scratchpads are watched too,** up to 5 times a second. What is written between two looks goes over. Nothing limits the project folder.
+
+## Models that decide
+
+- **The [reviewer](auto-mode.md) is a model.** It can be wrong, and it can be talked into something. It sees your requests and the call. `stewpot reviewer-test` tries one with 44 cases; a clean result is no proof.
+- **An agent that leads others is a model.** An agent below it can talk it into approving. Code holds its limits: its own deny rules, plan mode, and no destructive or publishing calls unless you gave it that. Publishing is recognised by the words of the command, so a script that publishes is not.
+- **[Guardrails](guardrails.md) read text.** They miss what is worded another way, encoded or split.
+- **[Untrusted content](untrusted-content.md#limits) is followed by name.** A script that opens a marked file without naming it does not mark the session. A repository that you cloned does not count as untrusted.
+- **What agents write to each other can mislead.** Messages, shared tasks and [old sessions](sessions.md) come as untrusted text. `peers` limits to whom an agent can write; every agent of the project can read the list of tasks.
+- **[A model, memory or reviewer of a connected program](sdks.md#models-memory-and-a-reviewer-of-yours) is as good as that program.** A model sees the whole conversation, a reviewer each call. It needs the scope `administer`. Another program with such a token of yours can take its place under the same name. Deny rules hold whatever its reviewer says.
+
+## Secrets
+
+- **[Masking](masking.md) finds forms.** It misses short passwords, those without a name beside them, and what is encoded or split. Only values that Stewpot holds are always hidden: credentials, tokens of MCP servers and the ChatGPT sign-in from 6 characters, model keys from 16.
+- **Commands work with the real values.** Masking changes what is read and shown. A command can still send a file with a password to a host that it may reach.
+- **A stand-in can be tested.** The same value has the same stand-in in every session on a computer. An agent that guesses a value can compare. Use `hide` for what can be guessed.
+- **[Credentials](credentials.md) reach as far as the service allows.** On its hosts, methods and paths, a command can do everything with one. A service can send the value back in a form that is not recognised.
+- **Sign-ins are files.** Model keys, credentials, the ChatGPT sign-in and those of MCP servers are files that only you can read, not entries of the system's keychain. Agents in the sandbox cannot read them. Your other programs can, and also servers and hooks with `off = true`.
+- **[Telemetry](telemetry.md) with content** sends the collector what masking missed.
+
+## Servers, hooks and plugins
+
+- **An approved [hook](hooks.md) can change through what it loads.** The files that its command names are pinned. What those import is not, nor programs outside the project and the home folder. Programs found by name, such as `node` or `npx`, are not pinned for plugins and servers either.
+- **A hook can read most of what you can,** and change files in the project. With network, it can send them away. With `off = true`, or without a sandbox, a hook or server can do everything you can.
+- **`[[sandbox.allow]]` with `from` goes by name.** After a pull, a changed server, hook or setup command of that name keeps what you granted. Keep such grants narrow, or grant a hook by its ID, which covers its command and files.
+- **Refused files are guessed.** Stewpot sees which hosts a server was refused. Which files, it reads from what the server prints.
+- **[Setup commands](copies.md#setup-install-what-a-copy-lacks) run the scripts of packages,** with what you opened for them. Changes that they make in the copy are not shown as work of the agent, and packages do not mark a session as untrusted.
+- **The first look at a sign-in service trusts the MCP server,** which names it. Compare the two addresses that Stewpot shows before the browser opens.
+- **Forms are judged by English words.** A server that asks for a password in another language gets its form shown. What you fill in can come back in the server's answer, and is then in the log.
+- **A [panel or page](artifacts.md) can look like anything in its frame,** also like a part of Stewpot. The name of its plugin or server is above it. Do not type a password into one. Its page can leak a little by names that a browser looks up ahead.
+- **Published pages can be written by an agent.** They run apart from the web app, without its cookies. They can still mislead. Look at a page before you publish it. Whoever has the link can pass it on.
+
+## Service and storage
+
+- **Whoever runs [the database or the bucket](storage.md) is trusted.** They can read all records, and all sessions that are not [encrypted](storage.md#encrypted-sessions). They can also plant a schedule that then runs with your rights.
+- **[Backups](backup.md) are neither encrypted nor signed.** Restore only your own: settings and plugins in one can run programs.
+- **The health port asks for no sign-in.** It says only whether the service is up, stopping, or cannot reach its store.
+- **Who can run `stewpot` as you can change its settings,** also those for notifications and telemetry. Without a sandbox, that includes agents. For 15 minutes after you entered a code for settings in a browser, a script in that page could do it as well.
+- **An installed service starts what is at its path.** Whoever can write there runs as you at the next start. Agents in the sandbox cannot.
+- **The approvals of a subagent are events of its own session.** A program that follows only the first session does not hear of them. Without an answer, a request ends as a no after 5 minutes. `stewpot inbox` and `approval/list` show them.
+- **The [desktop app](desktop.md) is as safe as the web view of the system.** Its sign-in is a cookie that your other programs can read.
+
+## Not tried
+
+- ACP and AG-UI have not been checked with a conformance kit. For A2A, file parts, gRPC and REST are missing. As a client of ACP and A2A, Stewpot was tried in its tests with made-up agents only. [Supported standards](standards.md#conformance-kits) has the details.
+- The parsers for commands, the protocol, model streams, the proxy, MCP, paths, skills and media files are fuzzed for one minute each in the automatic checks, without memory sanitizers.
+- There is no release yet, and builds are not signed by Apple or Microsoft. `install.sh` finds a damaged archive, not a forged one.

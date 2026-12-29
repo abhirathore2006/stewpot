@@ -268,6 +268,20 @@ Taken off the page, because nobody can repeat it: a count of 27 December 2026 (`
 | What a container has | Read `container.rs` and `container::a_real_container_confines_commands`, which CI runs on Linux with Docker, Podman and gVisor | As written |
 | A container on macOS, Kata Containers | **Not tried**; the page says so | |
 
+## known-limits.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| A second name of a denied file shows its content, and a command cannot make one | Ran on macOS with a deny rule for a folder and a hard link made before | As written |
+| `cd /tmp && cat y` | Ran `stewpot explain`: judged as reading only, in the project | As written |
+| Files that appear during a command, on Linux and macOS; an unfinished search | Read `bubblewrap_linux::files_that_come_later`, `denied::nothing_runs_when_not_every_match_can_be_found` | As written |
+| Local sockets with any host | Read `bubblewrap_linux::unix_sockets_are_out_of_reach_without_full_network` | As written |
+| How often limits are looked at; how they end | Read `limits.rs`: 100 to 500 ms, 2 s for servers, 200 ms to 10 s for scratchpads | As written |
+| What is denied from the start; what counts as publishing; words of forms; approvals end after 5 minutes; 44 cases; 15 minutes | Read `danger.rs`, `agents.rs`, `questions.rs`, `engine.rs`, `reviewer_cases.json`, `web.rs` | As written |
+| A token for one agent | Read `longrun::a_token_for_one_agent_reaches_nothing_of_the_others` | The page said that this is not built. It is, and the entry was taken off |
+| What is fuzzed | Read `scripts/fuzz.sh` and the CI job | Media files were missing |
+| Windows, Docker with Podman, rootless or SELinux | **Not tried**; the page says so for the last | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -280,7 +294,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
 | Extend and connect | mcp, external-agents, mcp-server, hooks, plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
-| Security | threat-model, known-limits |
+| Security | threat-model |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
