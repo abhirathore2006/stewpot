@@ -779,8 +779,8 @@ impl McpServer {
             return Err(failed(INVALID_PARAMS, format!("_meta needs {VERSION}; this server speaks {MCP_REVISION}, or {} after `initialize`", MCP_OLDER.join(", "))));
         };
         if version != MCP_REVISION {
-            let all: Vec<&str> = [MCP_REVISION].into_iter().chain(MCP_OLDER).collect();
-            return Err(Failed { data: Some(json!({"supported": all, "requested": version})), ..failed(UNSUPPORTED_VERSION, "Unsupported protocol version") });
+            // The same as in `server/discover`: older ones begin with `initialize`, and not with a version in `_meta`.
+            return Err(Failed { data: Some(json!({"supported": [MCP_REVISION], "requested": version})), ..failed(UNSUPPORTED_VERSION, "Unsupported protocol version") });
         }
         match params["_meta"].get(CAPABILITIES).filter(|c| c.is_object()) {
             Some(c) => Ok(Era::Stateless { tasks: c.pointer("/extensions").is_some_and(|e| e.get(TASKS).is_some_and(Value::is_object)) }),
@@ -1016,7 +1016,8 @@ impl McpServer {
                 _ => None,
             };
             let wrong = [
-                ("MCP-Protocol-Version", h.version.clone() != in_body.map(String::from)),
+                // Without one in the body the request itself is wrong, which is said below.
+                ("MCP-Protocol-Version", in_body.is_some() && h.version.as_deref() != in_body),
                 ("Mcp-Method", h.method.as_deref() != method),
                 ("Mcp-Name", name.is_some_and(|n| h.name.as_deref().and_then(plain).as_deref() != n)),
             ];

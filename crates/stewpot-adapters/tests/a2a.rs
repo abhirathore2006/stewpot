@@ -65,6 +65,14 @@ fn uuid() -> String {
 }
 
 #[tokio::test]
+async fn a_public_card_needs_no_token_and_nothing_else_is_public() {
+    let s = serve(Scripted::new(vec![]), A2aOptions { public_agent_card: true, ..Default::default() }).await;
+    let r = s.client.get(format!("{}/.well-known/agent-card.json", s.url)).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.headers()["cache-control"].to_str().unwrap()), (200, "public, max-age=300"));
+    assert_eq!(s.rpc_with(None, "message/send", json!({"message": user("hi")})).await.0, 401);
+}
+
+#[tokio::test]
 async fn every_request_needs_a_valid_token() {
     let s = start(Scripted::new(vec![]), true).await;
     let (status, _) = s.rpc_with(None, "message/send", json!({"message": user("hi")})).await;
@@ -80,7 +88,16 @@ async fn every_request_needs_a_valid_token() {
     let r = s.client.get(format!("{}/.well-known/agent-card.json", s.url)).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 401);
     assert!(r.headers().get("www-authenticate").is_some());
-    let card: Value = s.client.get(format!("{}/.well-known/agent-card.json", s.url)).bearer_auth(&s.token).send().await.unwrap().json().await.unwrap();
+    let get = || s.client.get(format!("{}/.well-known/agent-card.json", s.url)).bearer_auth(&s.token);
+    let r = get().send().await.unwrap();
+    // It can be kept for a while, by the one who has the token, and is not sent again while it is the same.
+    assert_eq!(r.headers()["cache-control"], "private, max-age=300");
+    let tag = r.headers()["etag"].clone();
+    let again = get().header("if-none-match", format!("\"x\", {}", tag.to_str().unwrap())).send().await.unwrap();
+    assert_eq!((again.status().as_u16(), &again.headers()["etag"]), (304, &tag));
+    assert_eq!(again.text().await.unwrap(), "");
+    assert_eq!(get().header("if-none-match", "\"x\"").send().await.unwrap().status().as_u16(), 200);
+    let card: Value = r.json().await.unwrap();
     assert_eq!(card["protocolVersion"], "0.3.0");
     assert_eq!(card["capabilities"]["streaming"], true);
     assert_eq!(card["url"], format!("{}/a2a", s.url));

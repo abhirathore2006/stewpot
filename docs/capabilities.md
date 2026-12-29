@@ -19,12 +19,12 @@ code and its tests on 27 December 2026.
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 30 | 2 | 1 | 0 |
-| [MCP](#mcp) | 31 | 0 | 1 | 1 |
+| [MCP](#mcp) | 32 | 0 | 0 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 28 | 2 | 0 | 0 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
-| [Adapters](#adapters) | 18 | 0 | 1 | 0 |
+| [Adapters](#adapters) | 19 | 0 | 0 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
 | [Guardrails](#guardrails) | 5 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 6 | 0 | 0 | 0 |
-| **All 527** | **479** | **16** | **27** | **5** |
+| **All 527** | **481** | **16** | **25** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -289,7 +289,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | HOOK-5 | Built, not tested | Each run is logged: `ecosystem::plugins_install_load_and_stay_governed`. No test for the order |
 | HOOK-6 | Built | Shared and own events: `hooks::the_schema_has_every_event_that_fires`, `hooks::answers_are_read_as_the_schema_says`, `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `ecosystem::own_hooks_get_the_input_they_always_had`. Hooks of Agent Plugins have the schemas of that specification: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 | HOOK-7 | Built | `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `import::reads_the_shared_hook_format` |
-| PLG-1 | Partial | Tools, hooks, skills and MCP servers: `ecosystem::plugins_install_load_and_stay_governed`. Subagents: `plugins::subagents_are_listed_and_named_after_the_plugin`, `plugins::subagents_that_ask_for_too_much_are_refused`, `ecosystem::a_subagent_of_a_plugin_gets_no_more_than_the_session_has`, `admin::a_plugins_subagent_keeps_to_the_administrators_models_and_locks`. No commands, which Stewpot does not have. No adapters, on purpose: they would run inside Stewpot |
+| PLG-1 | Partial | Tools, hooks, skills and MCP servers: `ecosystem::plugins_install_load_and_stay_governed`. Subagents: `plugins::subagents_are_listed_and_named_after_the_plugin`, `plugins::subagents_that_ask_for_too_much_are_refused`, `ecosystem::a_subagent_of_a_plugin_gets_no_more_than_the_session_has`, `admin::a_plugins_subagent_keeps_to_the_administrators_models_and_locks`. Commands: `ecosystem::commands_come_from_three_places_and_say_whose_words_they_are`, `cli-plugin-programs::a_program_writes_the_text_of_a_command`. No adapters, on purpose: they would run inside Stewpot |
 | PLG-2 | Built | `plugins::api_version_and_capabilities_are_enforced`, `cli::plugin_install_shows_what_it_does_and_asks` |
 | PLG-3 | Built | Declarative and out-of-process: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says`. WebAssembly: `cli-wasm::a_plugin_brings_a_tool_and_a_hook_that_are_webassembly`. In-process Rust, for programs with the engine in them (`EngineConfig::extra_tools` and `hooks`): `engine::a_program_with_the_engine_has_hooks_in_rust`, `engine::tools_get_the_trace_of_their_call` |
 | PLG-4 | Built | Per user and project: `plugins::install_load_tamper_disable`. For one session: `ecosystem::plugins_install_load_and_stay_governed` |
@@ -352,7 +352,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-28 | Built | `broker::per_session_instances_are_separate_processes`, `broker-keys::session_placeholders` |
 | MCP-29 | Built | `broker::concurrency_limit_queues_calls`, `mcp-fair::places_go_round_the_sessions`, `mcp-fair::new_sessions_do_not_go_before_one_that_waits`, `mcp-fair::who_has_fewer_calls_under_way_is_next` |
 | MCP-30 | Built | `broker::owners_and_configurations_are_isolated`, `broker::crashed_server_is_marked_and_restarted`, `broker::sessions_hear_of_a_crash_and_when_it_runs_again`, `broker::a_server_that_does_not_answer_is_ended_and_started_again`, `broker::a_server_elsewhere_that_is_gone_is_told_after_a_call`, `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`. A server elsewhere that goes away between calls is noticed by the next one: [mcp.md](mcp.md#when-a-server-ends) |
-| MCP-31 | Partial | Every Stewpot process has a broker of its own. Servers are not shared between processes |
+| MCP-31 | Built | Every Stewpot process has a broker of its own, so none is ever without one, and the first session that needs a server starts it: `broker::refcount_and_idle_shutdown`, `engine::mcp_sharing_flag_controls_instances`. Servers are not shared between processes |
 | MCP-32 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | MCP-33 | Built | `broker::failed_start_is_listed`, `broker::owners_and_configurations_are_isolated`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others` |
 
@@ -492,7 +492,7 @@ What each asks for: [requirements.md](requirements.md#external-protocol-adapters
 | ADP-7 | Built | Tools of clients and of plugins' programs show parts of a panel, or another format with a text: `engine::a_result_brings_something_to_show_that_the_model_does_not_get`, `cli-plugin-programs::a_program_does_the_work_of_a_tool`, `panels::a_result_shows_only_what_every_client_can_show_in_some_way`. The web app draws the parts; the terminal and ACP show the text. No client of Stewpot draws A2UI itself |
 | ADP-8 | Built | `acp::prompt_streams_updates_and_permission_round_trip`, `a2a::approval_maps_to_input_required_and_back`, `ag-ui::approval_is_an_interactive_event` |
 | ADP-9 | Built | `a2a-client::hostile_agents_only_hurt_their_own_turn`, `a2a::every_request_needs_a_valid_token`, `ag-ui::requests_need_a_valid_token`, `a2a::a_task_from_another_agent_keeps_to_the_users_deny_rules` |
-| ADP-10 | Partial | Versions are pinned, and ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes`. No conformance kit has been run |
+| ADP-10 | Built | Versions are pinned. The kits of MCP and A2A run in continuous integration, with every exception and its reason: `conformance`, and [standards.md](standards.md#conformance-kits). ACP messages are checked against the published schema: `acp::the_schema_check_finds_mistakes` |
 | ADP-11 | Built | `external-agents::a_lead_uses_it_like_any_subagent`, `external-agents::it_can_be_a_member_of_a_team`, `external-agents::both_sides_keep_to_the_schema`. The tests use a made-up agent. Goose and OpenCode were run once each in the sandbox, and Claude Code through an entry of its own. The entries for Codex, Gemini CLI and Claude Agent have not been run |
 | ADP-12 | Built | `external-agents::what_it_asks_for_goes_through_the_rules`, `external-agents::a_guess_at_a_closed_file_is_not_confirmed`, `external-agents::the_sandbox_holds_what_it_does_by_itself`, `external-agents::one_that_leaves_its_mode_between_turns_does_not_work_in_the_next`, `external-agents::claude_agent_is_put_into_the_mode_in_which_it_asks`, `external-agents::its_commands_find_build_tools_and_no_sign_ins`, `external-agents::a_known_agent_finds_its_folders_at_its_first_start`, `external-agents::git_works_in_its_own_copy_and_leaves_the_project_alone`, `external-agents::a_call_is_written_down_when_it_says_what_it_is`, `external-agents::a_session_is_worked_in_by_the_agent` (the user is told) |
 | ADP-13 | Built | `external-agents::only_the_user_and_the_administrator_name_agents`, `external-agents::one_of_a_plugin_works_only_when_the_user_turns_it_on`, `external-config::the_administrators_word_stands` |
@@ -1112,6 +1112,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | sdk-reference | [xtask/src/sdk/reference.rs](../xtask/src/sdk/reference.rs) |
 | rust-extension | [crates/stewpot/src/extension.rs](../crates/stewpot/src/extension.rs) |
 | rust-activity | [crates/stewpot/src/activity.rs](../crates/stewpot/src/activity.rs) |
+| conformance | [scripts/conformance.py](../scripts/conformance.py) |
 | ts-conformance | [sdk/typescript/test/conformance.test.mjs](../sdk/typescript/test/conformance.test.mjs) |
 | ts-hooks | [sdk/typescript/test/hooks.test.mjs](../sdk/typescript/test/hooks.test.mjs) |
 | ts-parts | [sdk/typescript/test/parts.test.mjs](../sdk/typescript/test/parts.test.mjs) |

@@ -3,8 +3,8 @@
 The external standards Stewpot follows, in which version, how far, and the tests that show it. Test names are in the crate
 given with them; run one with `cargo test -p <crate> <name>`.
 
-None of the official conformance suites has been run. What is checked is the shape of messages, against the published
-schemas where there are any, and behaviour, against test programs written for this project. The adapters have also been
+The official conformance kits of MCP and A2A run in continuous integration; see [Conformance kits](#conformance-kits). The
+rest is checked against the published schemas where there are any, and against test programs written for this project. The adapters have also been
 used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, before the changes of 26 December 2026.
 
 | Standard | Version | Supported | Section |
@@ -18,6 +18,21 @@ used with the official client libraries for ACP v1, A2A 1.0 and 0.3, and AG-UI, 
 | Claude Code and Codex hooks | as of December 2026 | Command hooks | [Others](#others) |
 | Agent Plugins | 1.0.0 and 1.1.0 | Installing and running | [Others](#others) |
 | Agent Skills | `SKILL.md` | Local, in plugins and from MCP servers | [Others](#others) |
+
+## Conformance kits
+
+`python3 scripts/conformance.py` runs them. It names every check that may fail, with the reason, and fails when another one
+does, or when one of these passes.
+
+| Kit | Result |
+| --- | --- |
+| MCP 0.2.0, Stewpot as a client, revision 2026-07-28 | 31 of the 32 scenarios that count pass in full, all of those about signing in among them. In `request-metadata` one check gives a warning: Stewpot speaks one revision without a handshake, so it has no other to try |
+| The same, revision 2025-11-25 | 16 of the 18 that count. Servers of this revision cannot ask the user, and a stream that breaks off is not taken up again |
+| The same, as a server | `server-stateless`, `tools-list` and `caching` pass where they apply, and `server-initialize`, `ping` and `tools-list` of 2025-11-25. The other scenarios want tools, resources and prompts that only the kit's own test server has, and were not run. One check wants pages in a browser on this computer let in. Stewpot refuses them until you name them |
+| A2A, commit `5e6f37c`, Stewpot as a server, JSON-RPC | 69 tests pass, 6 fail, and 187 do not apply, most of them for gRPC, REST and push notifications. Five of the six want an agent that answers with prepared files or without a task. The sixth wants an unknown `contextId` refused, and then counts the refusal as a failure |
+
+The optional MCP extensions for signing in without a user, and for keys bound to a program (DPoP), are not built. Results are
+from 29 December 2026.
 
 ## Agent Client Protocol
 

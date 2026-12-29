@@ -182,9 +182,16 @@ async fn requests_that_break_the_rules_get_the_right_errors() {
     let (status, v) = s.post(&s.token, &other, &[("mcp-protocol-version", "1900-01-01"), good[1]]).await;
     assert_eq!((status, &v["error"]["code"]), (400, &json!(-32022)));
     conforms(CURRENT, "UnsupportedProtocolVersionError", &v);
+    let (_, d) = s.ask(&s.token, &modern("server/discover", json!({}), false)).await;
+    assert_eq!(v["error"]["data"]["supported"], d["result"]["supportedVersions"]);
     let mut bare = list.clone();
     bare["params"]["_meta"].as_object_mut().unwrap().remove("io.modelcontextprotocol/clientCapabilities");
     assert_eq!(code(s.post(&s.token, &bare, &good).await), (400, -32602));
+    for gone in ["/params/_meta/io.modelcontextprotocol~1protocolVersion", "/params/_meta"] {
+        let (from, key) = gone.rsplit_once('/').unwrap();
+        bare.pointer_mut(from).unwrap().as_object_mut().unwrap().remove(&key.replace("~1", "/"));
+        assert_eq!(code(s.post(&s.token, &bare, &good).await), (400, -32602), "{gone}");
+    }
     assert_eq!(code(s.ask(&s.token, &modern("prompts/list", json!({}), false)).await), (404, -32601));
     assert_eq!(code(s.ask(&s.token, &modern("tasks/get", json!({"taskId": "x.y"}), false)).await), (400, -32021));
     assert_eq!(code(s.ask(&s.token, &modern("tasks/get", json!({"taskId": "x.y"}), true)).await), (400, -32602));

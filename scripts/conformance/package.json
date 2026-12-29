@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "The official conformance kit of MCP, for ../conformance.py",
+  "dependencies": { "@modelcontextprotocol/conformance": "0.2.0" }
+}

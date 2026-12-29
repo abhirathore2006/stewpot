@@ -254,6 +254,27 @@ jobs:
       - run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
       - run: cargo kani -p stewpot-policy
 
+  # The official kits of MCP and A2A; docs/standards.md says what comes of them.
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/checkout@v7
+        with:
+          repository: a2aproject/a2a-tck
+          ref: 5e6f37c2d38eb3d7684686243c34d365c83df49b
+          path: a2a-tck
+      - run: pipx install uv && cd a2a-tck && uv sync --frozen
+      - run: npm ci --ignore-scripts
+        working-directory: scripts/conformance
+      - run: cargo build --locked -p stewpot-cli && cargo build --locked -p stewpot-mcp --example conformance
+      - run: python3 scripts/conformance.py a2a-tck
+
   sdk-typescript:
     runs-on: ubuntu-latest
     steps:

@@ -295,6 +295,21 @@ pub(crate) fn json_response(status: u16, v: &Value) -> Resp {
     r
 }
 
+/// The agent card, which others keep for a while and then ask whether it is still the same. With a token it is for one of them.
+fn card(v: &Value, had: Option<&str>, public: bool) -> Resp {
+    let tag = format!("\"{}\"", &stewpot_core::ids::sha256_hex(v.to_string().as_bytes())[..32]);
+    let same = had.is_some_and(|h| h.split(',').any(|h| h.trim().trim_start_matches("W/") == tag));
+    let mut r = json_response(200, v);
+    if same {
+        // hyper sends no body with this.
+        *r.status_mut() = StatusCode::NOT_MODIFIED;
+        r.headers_mut().remove(header::CONTENT_TYPE);
+    }
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(if public { "public, max-age=300" } else { "private, max-age=300" }));
+    r.headers_mut().extend(HeaderValue::from_str(&tag).ok().map(|t| (header::ETAG, t)));
+    r
+}
+
 pub(crate) fn error_response(status: u16, message: &str) -> Resp {
     json_response(status, &json!({"error": message}))
 }
@@ -408,7 +423,7 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
         }
     }
     if matches!(target, Target::Card) {
-        return json_response(200, &a2a::agent_card(state));
+        return card(&a2a::agent_card(state), header_str(&req, header::IF_NONE_MATCH), public_card);
     }
     let Some(token) = token else { return unauthorized("missing bearer token") };
     let a2a_version = req.headers().get("a2a-version").and_then(|v| v.to_str().ok()).map(String::from);
