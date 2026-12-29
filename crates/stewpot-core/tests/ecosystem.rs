@@ -881,6 +881,10 @@ mod shared_hooks {
         assert_eq!(log(&h, "PreToolUse")[0]["tool_input"]["prompt"], "look around");
         h.call("session/close", json!({"session_id": id})).await.unwrap();
         assert_eq!(log(&h, "SessionEnd")[0]["reason"], "other");
+        // One that never had a turn did not start for hooks.
+        let idle = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+        h.call("session/close", json!({"session_id": idle})).await.unwrap();
+        assert_eq!(log(&h, "SessionEnd").len(), 1);
     }
 
     #[tokio::test]

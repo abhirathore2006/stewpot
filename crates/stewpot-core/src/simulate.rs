@@ -22,10 +22,21 @@ const MAX_NAMED: usize = 200;
 /// Characters shown of a call.
 const SHOWN: usize = 300;
 
+/// The folder itself and what is in it, but not `/w/app-secrets` for `/w/app`.
+fn there(text: &str, from: &str, to: &str) -> String {
+    let mut parts = text.split(from);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        out.push_str(if p.starts_with(|c: char| c.is_alphanumeric() || "-_.~+@".contains(c)) { from } else { to });
+        out.push_str(p);
+    }
+    out
+}
+
 /// The input of a call in another copy of the project, as if it had been made here.
 fn moved(v: &mut Value, from: &str, to: &str) {
     match v {
-        Value::String(s) if s.contains(from) => *s = s.replace(from, to),
+        Value::String(s) => *s = there(s, from, to),
         Value::Array(a) => a.iter_mut().for_each(|v| moved(v, from, to)),
         Value::Object(o) => o.values_mut().for_each(|v| moved(v, from, to)),
         _ => {}
@@ -102,7 +113,8 @@ fn twice(s: &Session, old: &policy::Policy, new: &policy::Policy, tool: &str, in
     let action = to_action("simulate", &spec.name, &plan, &spec.capabilities);
     let caps = policy_capabilities(&spec.capabilities, &s.env);
     let by = |pol: &policy::Policy| {
-        let asks: Vec<_> = plan.person.clone().filter(|_| pol.mode() != policy::Mode::Dangerous).map(|why| policy::HookVerdict { name: spec.name.clone(), outcome: policy::HookOutcome::Ask(why) }).into_iter().collect();
+        let person = plan.person.clone().filter(|_| pol.mode() != policy::Mode::Dangerous).map(|why| policy::HookVerdict { name: spec.name.clone(), outcome: policy::HookOutcome::Ask(why) });
+        let asks: Vec<_> = crate::schedule::verdict(s, &spec, input).into_iter().chain(person).collect();
         describe(&policy::decide(pol, &caps, &action, &asks), pol.mode().into_protocol())
     };
     let ((was, ..), (now, _, rule, reason)) = (by(old), by(new));
@@ -116,4 +128,14 @@ fn count(c: &mut DecisionCounts, d: DecisionKind) {
         DecisionKind::NeedsUser => &mut c.needs_user,
         DecisionKind::NeedsReview => &mut c.needs_review,
     } += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_paths_of_the_folder_move() {
+        let there = |t: &str| super::there(t, "/w/app", "/c/1");
+        assert_eq!(there("cat /w/app/a '/w/app' /w/app-secrets/key /w/app.old"), "cat /c/1/a '/c/1' /w/app-secrets/key /w/app.old");
+        assert_eq!((there("/w/app").as_str(), there("notes.txt").as_str()), ("/c/1", "notes.txt"));
+    }
 }

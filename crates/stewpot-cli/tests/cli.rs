@@ -1735,6 +1735,26 @@ fn the_parts_of_a_context_are_chosen_in_the_terminal() {
     assert!(!go(&[&id, "--pin", "1"]).0);
 }
 
+/// CLD-24: what an agent was told is listed, and it goes back to it.
+#[test]
+fn an_agent_goes_back_to_an_earlier_version_in_the_terminal() {
+    let f = Fixture::new(json!({"steps": []}));
+    let go = |args: &[&str]| {
+        let o = f.cmd().arg("agents").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    assert!(go(&["create", "baker", "--description", "bread"]).0);
+    assert!(go(&["update", "baker", "--description", "cakes", "--instructions", "Little\u{1b}[31m sugar."]).0);
+    let (ok, said) = go(&["versions", "baker"]);
+    assert!(ok && said.contains("bread") && said.contains("told: Little") && !said.contains('\u{1b}'), "{said}");
+    let (ok, said) = go(&["rollback", "baker", "1"]);
+    assert!(ok && said.contains("bread"), "{said}");
+    let (_, said) = go(&["versions", "baker", "--json"]);
+    let all: Value = serde_json::from_str(&said).unwrap();
+    assert!(all.as_array().unwrap().len() == 3 && all[2]["description"] == "bread" && all[2].get("instructions").is_none(), "{all}");
+    assert!(!go(&["rollback", "baker", "7"]).0);
+}
+
 /// CLD-59: a rule is tried on what was done in the folder, and leaves no session behind.
 #[test]
 fn a_rule_is_tried_on_earlier_calls_in_the_terminal() {

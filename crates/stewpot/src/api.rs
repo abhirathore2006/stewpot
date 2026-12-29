@@ -90,10 +90,16 @@ impl Agents<'_> {
         self.client.ask("agent/team", json!({})).await
     }
 
-    /// Change what an agent is for, its instructions and its credentials.
+    /// Change what an agent is for, its instructions and its credentials, or go back to an earlier version.
     /// `agent/update`, needs the `manage_config` scope.
     pub async fn update(&self, params: p::AgentUpdateParams) -> Result<p::AgentInfo, Error> {
         self.client.ask("agent/update", serde_json::to_value(params)?).await
+    }
+
+    /// What an agent was for and told at different times.
+    /// `agent/versions`, needs the `read_events` scope.
+    pub async fn versions(&self, name: impl Into<String>) -> Result<p::AgentVersionsResult, Error> {
+        self.client.ask("agent/versions", json!({"name": Into::<String>::into(name)})).await
     }
 }
 
@@ -1990,6 +1996,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("agent/stop", "agents.stop", None),
     ("agent/team", "agents.team", None),
     ("agent/update", "agents.update", None),
+    ("agent/versions", "agents.versions", None),
     ("approval/list", "approvals.list", None),
     ("approval/preview", "approvals.preview", Some("approvals.preview")),
     ("approval/respond", "approvals.respond", Some("approvals.respond")),

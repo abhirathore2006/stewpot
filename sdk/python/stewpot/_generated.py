@@ -177,6 +177,9 @@ class _AgentUpdateParamsOptional(TypedDict, total=False):
     #: Its own instructions, in place of the earlier ones. Empty: none.
     instructions: Optional[str]
 
+    #: Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says.
+    version: Optional[int]
+
 
 class AgentUpdateParams(_AgentUpdateParamsOptional):
     """`agent/update` parameters. What is absent stays. Its session is opened again for it, so the agent must not be working, and
@@ -185,6 +188,41 @@ class AgentUpdateParams(_AgentUpdateParamsOptional):
 
     #: Agent to change.
     name: str
+
+
+class _AgentVersionOptional(TypedDict, total=False):
+    #: Credentials it could use, by name.
+    credentials: List[str]
+
+    #: What the agent was for.
+    description: str
+
+    #: Its own instructions.
+    instructions: Optional[str]
+
+
+class AgentVersion(_AgentVersionOptional):
+    """What an agent was for, from one change to the next. Going back to one makes a new version."""
+
+    #: Its number, from 1 on.
+    version: int
+
+    #: Since when it counted.
+    created_at: str
+
+
+class AgentVersionsParams(TypedDict):
+    """`agent/versions` parameters."""
+
+    #: Agent.
+    name: str
+
+
+class AgentVersionsResult(TypedDict):
+    """`agent/versions` result."""
+
+    #: What the agent was told at different times, the oldest first. The last one counts now. At most 50 are kept.
+    versions: List[AgentVersion]
 
 
 # An answer to an approval request (POL-9).
@@ -7855,6 +7893,7 @@ METHODS: Dict[str, MethodSpec] = {
     "agent/stop": MethodSpec("AgentStateParams", "AgentInfo", "send_turns"),
     "agent/team": MethodSpec("Empty", "TeamListResult", "read_events"),
     "agent/update": MethodSpec("AgentUpdateParams", "AgentInfo", "manage_config"),
+    "agent/versions": MethodSpec("AgentVersionsParams", "AgentVersionsResult", "read_events"),
     "approval/list": MethodSpec("Empty", "ApprovalListResult", "read_events"),
     "approval/preview": MethodSpec("ApprovalPreviewParams", "ApprovalPreviewResult", "answer_approvals"),
     "approval/respond": MethodSpec("ApprovalRespondParams", "Empty", "answer_approvals"),
@@ -8051,6 +8090,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["agent/update"], params: AgentUpdateParams
     ) -> AgentInfo: ...
+
+    @overload
+    async def request(
+        self, method: Literal["agent/versions"], params: AgentVersionsParams
+    ) -> AgentVersionsResult: ...
 
     @overload
     async def request(

@@ -444,7 +444,8 @@ enum Cmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// See what other rules would have done with calls that agents made in this folder. Nothing runs or changes.
+    /// See what other rules would have done with calls that agents made in this folder. None of them runs and no rule
+    /// changes. MCP servers of your settings are started, to know their tools.
     Simulate(run::SimulateArgs),
     /// Manage access tokens for remote clients.
     Token {

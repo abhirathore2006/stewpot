@@ -10,6 +10,7 @@ from ._generated import (
     AgentInfo,
     AgentLead,
     AgentListResult,
+    AgentVersionsResult,
     ApprovalDecision,
     ApprovalListResult,
     ApprovalPreviewResult,
@@ -217,11 +218,18 @@ class Agents:
         credentials: Optional[List[str]] = None,
         description: Optional[str] = None,
         instructions: Optional[str] = None,
+        version: Optional[int] = None,
     ) -> AgentInfo:
-        """Change what an agent is for, its instructions and its credentials.
+        """Change what an agent is for, its instructions and its credentials, or go back to an earlier version.
         `agent/update`, needs the `manage_config` scope.
         """
-        return cast(AgentInfo, await self._client.request("agent/update", {"name": name, **_given({"credentials": credentials, "description": description, "instructions": instructions})}))
+        return cast(AgentInfo, await self._client.request("agent/update", {"name": name, **_given({"credentials": credentials, "description": description, "instructions": instructions, "version": version})}))
+
+    async def versions(self, name: str) -> AgentVersionsResult:
+        """What an agent was for and told at different times.
+        `agent/versions`, needs the `read_events` scope.
+        """
+        return cast(AgentVersionsResult, await self._client.request("agent/versions", {"name": name}))
 
 
 class Approvals:
@@ -1948,6 +1956,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "agent/stop": ("agents.stop", None),
     "agent/team": ("agents.team", None),
     "agent/update": ("agents.update", None),
+    "agent/versions": ("agents.versions", None),
     "approval/list": ("approvals.list", None),
     "approval/preview": ("approvals.preview", "approvals.preview"),
     "approval/respond": ("approvals.respond", "approvals.respond"),

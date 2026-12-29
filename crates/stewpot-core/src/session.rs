@@ -939,7 +939,8 @@ pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::Po
             return Err(RpcError::invalid_params(format!("the rule {id} is built in or the administrator's: nobody can take it away")));
         }
         let had = deny.len() + cfg.allow.len() + meta.params.allow.len();
-        deny.retain(|r| r.id != *id);
+        // For a copy each rule is there again, with something behind its name.
+        deny.retain(|r| r.id != *id && !(r.layer != policy::Layer::System && r.id.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#'))));
         cfg.allow.retain(|r| r.id != *id);
         meta.params.allow.retain(|r| r.id != *id);
         if had == deny.len() + cfg.allow.len() + meta.params.allow.len() {

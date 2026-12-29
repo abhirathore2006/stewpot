@@ -1128,6 +1128,11 @@ async fn other_rules_are_tried_on_calls_that_were_made() {
         p["session_id"] = json!(now);
         assert!(h.call("policy/simulate", p).await.unwrap_err().message.contains(why));
     }
+    // In a copy a rule is there twice, and goes as a whole.
+    let copy = h.create(json!({"allow": reads, "deny": deny, "own_copy": true})).await;
+    let r = h.call("policy/simulate", json!({"session_id": copy, "without": ["no-env"]})).await.unwrap();
+    assert_eq!((&r["changed"], &r["before"]["rejected"], &r["after"]["rejected"]), (&json!(1), &json!(1), &json!(0)), "{r}");
+
     // What nobody can take away is not left out here either.
     let built_in = h.call("policy/get", json!({"session_id": now})).await.unwrap()["deny"].as_array().unwrap().iter().find_map(|r| r.as_str()?.split([' ', ':']).next().filter(|r| r.starts_with("default.")).map(String::from)).unwrap();
     assert!(h.call("policy/simulate", json!({"session_id": now, "without": [built_in]})).await.unwrap_err().message.contains("nobody can take it away"));

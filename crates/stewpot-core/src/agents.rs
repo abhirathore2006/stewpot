@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    AgentInfo, AgentLead, AgentListResult, AgentSpec, AgentState, ApprovalDecision, CapabilityDecl, Effect, EventKind, ParentKind,
+    AgentInfo, AgentLead, AgentListResult, AgentSpec, AgentState, AgentVersion, AgentVersionsResult, ApprovalDecision, CapabilityDecl, Effect, EventKind, ParentKind,
     RpcError, Scope, SessionInfo, ToolKind, ToolSpec, Usage,
 };
 
@@ -39,6 +39,26 @@ struct Record {
     state: AgentState,
     session_id: stewpot_protocol::SessionId,
     created_at: String,
+    /// Empty until the first change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<AgentVersion>,
+}
+
+/// Most versions of an agent that are kept.
+const MAX_VERSIONS: usize = 50;
+
+impl Record {
+    fn versions(&self) -> Vec<AgentVersion> {
+        if self.versions.is_empty() {
+            return vec![self.version(1, self.created_at.clone())];
+        }
+        self.versions.clone()
+    }
+
+    fn version(&self, version: u32, created_at: String) -> AgentVersion {
+        let s = &self.spec;
+        AgentVersion { version, created_at, description: s.description.clone(), instructions: s.session.system_prompt.clone(), credentials: s.session.credentials.clone() }
+    }
 }
 
 fn load(rt: &Runtime) -> Vec<Record> {
@@ -207,7 +227,7 @@ pub(crate) async fn create(rt: &Arc<Runtime>, client: &ClientCtx, mut spec: Agen
     params.system_prompt = Some(prompt_of(&spec));
     let s = crate::extras::call(rt, client, "session/create", serde_json::to_value(params).map_err(|e| RpcError::internal(e.to_string()))?).await?;
     let s: SessionInfo = serde_json::from_value(s).map_err(|e| RpcError::internal(e.to_string()))?;
-    let record = Record { owner: client.owner.clone(), spec, state: AgentState::Active, session_id: s.session_id, created_at: now() };
+    let record = Record { owner: client.owner.clone(), spec, state: AgentState::Active, session_id: s.session_id, created_at: now(), versions: vec![] };
     change(rt, |all| {
         all.push(record.clone());
         Ok(())
@@ -260,8 +280,12 @@ pub(crate) fn set_limits(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_proto
     Ok(info(rt, &r))
 }
 
-/// Change what an agent is for, its instructions and its credentials (AON-8, CLD-13).
-pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_protocol::AgentUpdateParams) -> Result<AgentInfo, RpcError> {
+pub(crate) fn versions(rt: &Runtime, client: &ClientCtx, name: &str) -> Result<AgentVersionsResult, RpcError> {
+    Ok(AgentVersionsResult { versions: find(rt, client, name)?.versions() })
+}
+
+/// Change what an agent is for, its instructions and its credentials (AON-8, CLD-13), or go back to what they were (CLD-24).
+pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, mut p: stewpot_protocol::AgentUpdateParams) -> Result<AgentInfo, RpcError> {
     let id = find(rt, client, &p.name)?.session_id;
     let _one = rt.longrun.updates.lock().await;
     // Open here, no other process changes it meanwhile. So only now is it read.
@@ -270,6 +294,12 @@ pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_pro
     let r = find(rt, client, &p.name)?;
     if r.session_id != id {
         return Err(RpcError::conflict("the agent was replaced meanwhile"));
+    }
+    if let Some(n) = p.version {
+        let v = r.versions().into_iter().find(|v| v.version == n).ok_or_else(|| RpcError::not_found(format!("{} has no version {n}", p.name)))?;
+        p.description.get_or_insert(v.description);
+        p.instructions.get_or_insert(v.instructions.unwrap_or_default());
+        p.credentials.get_or_insert(v.credentials);
     }
     let had = &r.spec.session.credentials;
     if let Some(c) = p.credentials.as_ref().filter(|c| c.iter().any(|n| !had.contains(n))) {
@@ -308,7 +338,11 @@ pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_pro
         change(rt, |all| {
             let i = position(all, &client.owner, &p.name)?;
             // Lead and limits can have been changed meanwhile.
+            let mut versions = all[i].versions();
             (all[i].spec.description, all[i].spec.session) = (spec.description, spec.session);
+            versions.push(all[i].version(versions.last().map_or(0, |v| v.version) + 1, now()));
+            versions.drain(..versions.len().saturating_sub(MAX_VERSIONS));
+            all[i].versions = versions;
             Ok(all[i].clone())
         })
     });
@@ -323,9 +357,14 @@ pub(crate) async fn update(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_pro
     s.emit(EventKind::ConfigChanged { what: what.join("; "), origin: stewpot_protocol::Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
     drop(s);
     crate::extras::call(rt, client, "session/close", json!({"session_id": r.session_id})).await?;
-    // Left closed, it would get no messages any more.
+    // Somebody can have stopped it meanwhile. Left closed otherwise, it would get no messages any more.
+    let r = find(rt, client, &p.name)?;
     if r.state != AgentState::Stopped {
         crate::extras::call(rt, client, "session/resume", json!({"session_id": r.session_id, "confirm_dangerous": dangerous})).await?;
+        // A message that came while it was closed did not wake it.
+        if let Some(s) = rt.live(&r.session_id).filter(|_| r.state == AgentState::Active) {
+            crate::extras::settle(rt, &s, None);
+        }
     }
     Ok(info(rt, &r))
 }

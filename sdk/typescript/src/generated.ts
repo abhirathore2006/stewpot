@@ -134,6 +134,34 @@ export interface AgentUpdateParams {
   description?: string | null;
   /** Its own instructions, in place of the earlier ones. Empty: none. */
   instructions?: string | null;
+  /** Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says. */
+  version?: number | null;
+}
+
+/** What an agent was for, from one change to the next. Going back to one makes a new version. */
+export interface AgentVersion {
+  /** Its number, from 1 on. */
+  version: number;
+  /** Since when it counted. */
+  created_at: string;
+  /** Credentials it could use, by name. */
+  credentials?: string[];
+  /** What the agent was for. */
+  description?: string;
+  /** Its own instructions. */
+  instructions?: string | null;
+}
+
+/** `agent/versions` parameters. */
+export interface AgentVersionsParams {
+  /** Agent. */
+  name: string;
+}
+
+/** `agent/versions` result. */
+export interface AgentVersionsResult {
+  /** What the agent was told at different times, the oldest first. The last one counts now. At most 50 are kept. */
+  versions: AgentVersion[];
 }
 
 /** An answer to an approval request (POL-9). */
@@ -5811,6 +5839,7 @@ export interface Methods {
   "agent/stop": { params: AgentStateParams; result: AgentInfo };
   "agent/team": { params: Empty; result: TeamListResult };
   "agent/update": { params: AgentUpdateParams; result: AgentInfo };
+  "agent/versions": { params: AgentVersionsParams; result: AgentVersionsResult };
   "approval/list": { params: Empty; result: ApprovalListResult };
   "approval/preview": { params: ApprovalPreviewParams; result: ApprovalPreviewResult };
   "approval/respond": { params: ApprovalRespondParams & IdempotencyKey; result: Empty };
@@ -5951,6 +5980,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "agent/stop": "send_turns",
   "agent/team": "read_events",
   "agent/update": "manage_config",
+  "agent/versions": "read_events",
   "approval/list": "read_events",
   "approval/preview": "answer_approvals",
   "approval/respond": "answer_approvals",

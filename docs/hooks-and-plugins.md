@@ -54,7 +54,7 @@ timeout_ms = 5000
 | `Stop`, `SubagentStop` | The agent, or a subagent, has finished answering | Have it go on, at most 8 times without a tool call in between |
 | `SubagentStart` | Before a subagent's turn | Add context, end its turn |
 | `PreCompact`, `PostCompact` | Around a summary of the conversation, always `auto` | Before: refuse it, or say what it should keep |
-| `SessionEnd` | A session is closed. Leaving the program does not close it | Watch |
+| `SessionEnd` | A session that had a turn is closed. Leaving the program does not close it | Watch |
 | `Interrupt` | You or a client stop a turn | Watch |
 | `Notification` | [A notification](notifications.md) | Watch |
 

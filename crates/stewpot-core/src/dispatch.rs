@@ -504,6 +504,7 @@ async fn of_agents(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value
             let r: AgentSetLeadParams = params(p)?;
             ok(crate::agents::lead(rt, client, &r.name, r.lead)?)
         }
+        "agent/versions" => ok(crate::agents::versions(rt, client, &params::<AgentVersionsParams>(p)?.name)?),
         "agent/update" => ok(crate::agents::update(rt, client, params(p)?).await?),
         "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
         "artifact/list" => {
@@ -1236,7 +1237,10 @@ pub(crate) async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &Se
         subject: vec!["other".into()],
         ..Default::default()
     };
-    crate::hooks::fire(rt, &s, &EventMeta::default(), &Default::default(), moment).await;
+    // Before its first turn a session has not started for hooks, so it does not end for them either.
+    if s.log.read_from(1).unwrap_or_default().iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. })) {
+        crate::hooks::fire(rt, &s, &EventMeta::default(), &Default::default(), moment).await;
+    }
     s.emit(EventKind::SessionClosed {}, EventMeta::default().with_client(Some(client.client_id.clone())));
     lock(&s.meta).closed = true;
     lock(&s.live).state = SessionState::Closed;

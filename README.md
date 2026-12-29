@@ -231,6 +231,7 @@ stewpot agents add-task "design the parser"                       # prints its I
 stewpot agents add-task "build it" --after t1 --for builder       # builder is told when t1 is done
 stewpot agents tasks
 stewpot agents update builder --instructions "Keep changes small."    # what you leave out stays
+stewpot agents versions builder                                        # what it was told before; `rollback builder 1` goes back
 stewpot agents limits builder --daily-cost 5 --peer planner
 stewpot agents limits planner --team-daily-cost 20                 # planner and all it leads, together
 ```

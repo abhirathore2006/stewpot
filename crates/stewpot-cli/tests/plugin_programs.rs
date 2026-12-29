@@ -1009,6 +1009,9 @@ fn a_program_can_look_back_at_a_session_that_it_closes() {
     let id = c.session(&p, plugins());
     let said = c.status(&id, &format!("call session/create {}", json!({"workspace": p.at("ws")}))).unwrap().replace('\\', "");
     let own = said.split("\"session_id\": \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    // Without a turn it would not end for hooks.
+    c.ok("events/subscribe", json!({"session_id": own, "from_seq": 1}));
+    c.turn(&own, "go");
     let from = Instant::now();
     c.status(&id, &format!("call session/close {}", json!({"session_id": own}))).unwrap();
     // It is asked while it closes the session, and asks something itself.

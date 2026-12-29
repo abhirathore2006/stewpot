@@ -2287,6 +2287,41 @@ pub struct AgentUpdateParams {
     /// administer scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials: Option<Vec<String>>,
+    /// Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+}
+
+/// `agent/versions` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentVersionsParams {
+    /// Agent.
+    pub name: String,
+}
+
+/// `agent/versions` result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentVersionsResult {
+    /// What the agent was told at different times, the oldest first. The last one counts now. At most 50 are kept.
+    pub versions: Vec<AgentVersion>,
+}
+
+/// What an agent was for, from one change to the next. Going back to one makes a new version.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentVersion {
+    /// Its number, from 1 on.
+    pub version: u32,
+    /// Since when it counted.
+    pub created_at: String,
+    /// What the agent was for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Its own instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Credentials it could use, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<String>,
 }
 
 /// Who leads an agent, and how far that goes.
@@ -3431,6 +3466,7 @@ methods! {
     AgentGet = "agent/get", Some(Scope::ReadEvents), AgentRef => AgentInfo;
     AgentSetLead = "agent/set_lead", Some(Scope::ManageConfig), AgentSetLeadParams => AgentInfo;
     AgentSetLimits = "agent/set_limits", Some(Scope::ManageConfig), AgentSetLimitsParams => AgentInfo;
+    AgentVersions = "agent/versions", Some(Scope::ReadEvents), AgentVersionsParams => AgentVersionsResult;
     AgentUpdate = "agent/update", Some(Scope::ManageConfig), AgentUpdateParams => AgentInfo;
     AttachmentRead = "attachment/read", Some(Scope::ReadEvents), AttachmentReadParams => AttachmentReadResult;
     DictationGet = "dictation/get", Some(Scope::SendTurns), Empty => DictationGetResult;

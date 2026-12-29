@@ -20,6 +20,7 @@ pub async fn call(client: &Client, session: Option<&Session>, name: &str, params
         (None, "agents.stop") => give(Box::pin(client.agents().stop(whole(params, "name")?)).await),
         (None, "agents.team") => give(Box::pin(client.agents().team()).await),
         (None, "agents.update") => give(Box::pin(client.agents().update(whole(params, "name")?)).await),
+        (None, "agents.versions") => give(Box::pin(client.agents().versions(one::<String>(&params, "name")?)).await),
         (None, "approvals.list") => give(Box::pin(client.approvals().list()).await),
         (None, "approvals.preview") => give(Box::pin(client.approvals().preview(whole(params, "")?)).await),
         (None, "approvals.respond") => give(Box::pin(client.approvals().respond(whole(params, "")?)).await),

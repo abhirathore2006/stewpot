@@ -91,6 +91,17 @@ const setJob = (name) => async () => {
   refresh(true);
 };
 
+const showVersions = (name) => async () => {
+  const { versions } = await call('agent/versions', { name });
+  const back = (v) => async () => { await call('agent/update', { name, version: v.version }); $('ask').close(); toast(`${name} is as it was in version ${v.version}`); refresh(true); };
+  tell(`Versions of ${name}`, el('ul', { class: 'list' }, versions.reverse().map((v, i) => el('li', { class: 'entry' },
+    el('div', { class: 'wrap' }, el('p', null, `Version ${v.version}`, el('span', { class: 'small quiet' }, ` ${new Date(v.created_at).toLocaleString()}${i ? '' : ', counts now'}`)),
+      v.description && el('p', { class: 'small text' }, v.description), v.instructions && el('p', { class: 'small text' }, v.instructions),
+      v.credentials?.length > 0 && el('p', { class: 'small quiet' }, `May use: ${v.credentials.join(', ')}`)),
+    i > 0 && el('div', { class: 'row' }, button('Go back to it', back(v), '', `v${v.version}`))))));
+  $('ask').classList.add('wide');
+};
+
 /** Who leads an agent: that one is asked first when it needs permission. */
 const setLead = (m, members) => async () => {
   // Everybody it leads, over any number of steps, cannot lead it.
@@ -151,7 +162,7 @@ const team = {
         el('div', { class: 'row' },
           may('send_turns') && button(step[0], set(m, step[1], false), '', `p${m.name}`),
           leads && may('send_turns') && button(`${step[0]} team`, set(m, step[1], true), '', `t${m.name}`),
-          may('manage_config') && iconButton('more', `More for ${m.name}`, (e) => menu(e.currentTarget, { label: `More for ${m.name}`, rows: [knows('agent/update') && { label: 'What it is for', icon: 'edit', on: setJob(m.name) }, { label: 'Daily limits', icon: 'schedules', on: setLimits(m.name) }, { label: 'Who leads it', icon: 'team', on: setLead(m, members) }, m.state !== 'stopped' && { label: 'Stop', icon: 'stop', on: stopAgent(m, leads) }, { label: 'Delete', icon: 'trash', cls: 'bad', on: deleteAgent(m) }].filter(Boolean) })))));
+          may('manage_config') && iconButton('more', `More for ${m.name}`, (e) => menu(e.currentTarget, { label: `More for ${m.name}`, rows: [knows('agent/update') && { label: 'What it is for', icon: 'edit', on: setJob(m.name) }, knows('agent/versions') && { label: 'Earlier versions', icon: 'back', on: showVersions(m.name) }, { label: 'Daily limits', icon: 'schedules', on: setLimits(m.name) }, { label: 'Who leads it', icon: 'team', on: setLead(m, members) }, m.state !== 'stopped' && { label: 'Stop', icon: 'stop', on: stopAgent(m, leads) }, { label: 'Delete', icon: 'trash', cls: 'bad', on: deleteAgent(m) }].filter(Boolean) })))));
       li.firstChild.style.setProperty('--depth', Math.min(depth, 4));
       return li;
     };

@@ -244,6 +244,19 @@ async fn an_agent_gets_and_loses_credentials_of_its_own() {
     assert!(seen[2].contains("bread") && seen[2].contains("Rye only.") && seen[2].contains("forge"));
     let last = seen.last().unwrap();
     assert!(last.contains("cakes") && !last.contains("bread") && !last.contains("Rye") && !last.contains("forge"), "{last}");
+
+    // CLD-24: back to a version, which is a new one. It does not give a credential back to somebody who may not hand it out.
+    let call = |m: &'static str, p: Value| h.engine.handle(&h.client, m, p);
+    let versions = call("agent/versions", json!({"name": "baker"})).await.unwrap()["versions"].as_array().unwrap().iter().map(|v| (v["version"].as_u64().unwrap(), v["description"] == "bread", v["credentials"] == json!(["forge"]))).collect::<Vec<_>>();
+    assert_eq!(versions, [(1, true, false), (2, true, true), (3, false, false)]);
+    let back = json!({"name": "baker", "version": 2});
+    assert!(h.engine.handle(&limited, "agent/update", back.clone()).await.unwrap_err().message.contains("administer"));
+    let now = call("agent/update", json!({"name": "baker", "version": 2, "credentials": []})).await.unwrap();
+    assert_eq!((&now["spec"]["description"], &now["spec"]["session"]["system_prompt"], now["spec"]["session"].get("credentials")), (&json!("bread"), &json!("Rye only."), None));
+    assert_eq!(call("agent/update", back).await.unwrap()["spec"]["session"]["credentials"], json!(["forge"]));
+    assert_eq!(call("agent/versions", json!({"name": "baker"})).await.unwrap()["versions"].as_array().unwrap().len(), 5);
+    assert!(call("agent/update", json!({"name": "baker", "version": 9})).await.unwrap_err().message.contains("no version 9"));
+
     let all = h.engine.handle(&h.client, "events/read", json!({"session_id": id, "from_seq": 1, "limit": 500})).await.unwrap().to_string();
     assert!(all.contains("credentials: forge") && all.contains("credentials: none"), "who changed what is in the log");
 }

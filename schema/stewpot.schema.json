@@ -363,10 +363,86 @@
         "name": {
           "description": "Agent to change.",
           "type": "string"
+        },
+        "version": {
+          "description": "Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
         "name"
+      ],
+      "type": "object"
+    },
+    "AgentVersion": {
+      "description": "What an agent was for, from one change to the next. Going back to one makes a new version.",
+      "properties": {
+        "created_at": {
+          "description": "Since when it counted.",
+          "type": "string"
+        },
+        "credentials": {
+          "description": "Credentials it could use, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "What the agent was for.",
+          "type": "string"
+        },
+        "instructions": {
+          "description": "Its own instructions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "Its number, from 1 on.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "AgentVersionsParams": {
+      "description": "`agent/versions` parameters.",
+      "properties": {
+        "name": {
+          "description": "Agent.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "AgentVersionsResult": {
+      "description": "`agent/versions` result.",
+      "properties": {
+        "versions": {
+          "description": "What the agent was told at different times, the oldest first. The last one counts now. At most 50 are kept.",
+          "items": {
+            "$ref": "#/$defs/AgentVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "versions"
       ],
       "type": "object"
     },
@@ -15541,7 +15617,7 @@
       "scope": "read_events"
     },
     "agent/update": {
-      "about": "Change what an agent is for, its instructions and its credentials.",
+      "about": "Change what an agent is for, its instructions and its credentials, or go back to an earlier version.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/AgentUpdateParams"
@@ -15550,6 +15626,17 @@
         "$ref": "#/$defs/AgentInfo"
       },
       "scope": "manage_config"
+    },
+    "agent/versions": {
+      "about": "What an agent was for and told at different times.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/AgentVersionsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentVersionsResult"
+      },
+      "scope": "read_events"
     },
     "approval/list": {
       "about": "Open approval requests of all sessions this client may see.",

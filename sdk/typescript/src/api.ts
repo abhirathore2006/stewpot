@@ -4,6 +4,7 @@
 import type {
   AgentInfo,
   AgentListResult,
+  AgentVersionsResult,
   ApprovalListResult,
   ApprovalPreviewResult,
   ArtifactInfo,
@@ -184,11 +185,19 @@ export class Agents {
   }
 
   /**
-   * Change what an agent is for, its instructions and its credentials.
+   * Change what an agent is for, its instructions and its credentials, or go back to an earlier version.
    * `agent/update`, needs the `manage_config` scope.
    */
   async update(params: Methods["agent/update"]["params"] | string): Promise<AgentInfo> {
     return this.client.request("agent/update", (typeof params === "string" ? { name: params } : params) as Methods["agent/update"]["params"]);
+  }
+
+  /**
+   * What an agent was for and told at different times.
+   * `agent/versions`, needs the `read_events` scope.
+   */
+  async versions(params: Methods["agent/versions"]["params"] | string): Promise<AgentVersionsResult> {
+    return this.client.request("agent/versions", (typeof params === "string" ? { name: params } : params) as Methods["agent/versions"]["params"]);
   }
 }
 
@@ -1805,6 +1814,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "agent/stop": { client: "agents.stop" },
   "agent/team": { client: "agents.team" },
   "agent/update": { client: "agents.update" },
+  "agent/versions": { client: "agents.versions" },
   "approval/list": { client: "approvals.list" },
   "approval/preview": { client: "approvals.preview", session: "approvals.preview" },
   "approval/respond": { client: "approvals.respond", session: "approvals.respond" },

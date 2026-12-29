@@ -46,6 +46,21 @@ pub enum AgentCmd {
         #[arg(long, conflicts_with = "credentials")]
         no_credentials: bool,
     },
+    /// Show what an agent was for and told at different times.
+    Versions {
+        /// Agent.
+        name: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Go back to an earlier version of an agent. That makes a new one.
+    Rollback {
+        /// Agent.
+        name: String,
+        /// Number of the version, see `stewpot agents versions`.
+        to: u32,
+    },
     /// Set an agent's limits. What you leave out is lifted.
     Limits {
         /// Agent.
@@ -220,6 +235,11 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Lead { name, lead, destructive } => {
             ("agent/set_lead", json!({"name": name, "lead": lead.map(|l| json!({"agent": l, "destructive": destructive}))}))
         }
+        AgentCmd::Versions { name, json } => {
+            as_json = json;
+            ("agent/versions", json!({"name": name}))
+        }
+        AgentCmd::Rollback { name, to } => ("agent/update", json!({"name": name, "version": to})),
         AgentCmd::Update { name, description, instructions, credentials, no_credentials } => {
             let credentials = (no_credentials || !credentials.is_empty()).then_some(credentials);
             ("agent/update", json!({"name": name, "description": description, "instructions": instructions, "credentials": credentials}))
@@ -271,6 +291,21 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         }
     } else if let Some(id) = r.get("created_by").and(r["id"].as_str()) {
         println!("added {id}");
+    } else if let Some(list) = r.get("versions") {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(list)?);
+        } else {
+            let one = |t: &str| crate::tui::clean(t).replace('\n', " ");
+            for v in serde_json::from_value::<Vec<stewpot_protocol::AgentVersion>>(list.clone())? {
+                println!("{:<4} {}  {}", v.version, v.created_at.get(..16).unwrap_or_default().replace('T', " "), one(&v.description));
+                if let Some(i) = &v.instructions {
+                    println!("     told: {}", one(i));
+                }
+                if !v.credentials.is_empty() {
+                    println!("     may use: {}", one(&v.credentials.join(", ")));
+                }
+            }
+        }
     } else if let Some(list) = r.get("agents") {
         if as_json {
             println!("{}", serde_json::to_string_pretty(list)?);

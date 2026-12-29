@@ -81,7 +81,9 @@ fn whole(text: &str, old: &str, new: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(i) = rest.find(old) {
         let (before, after) = (&rest[..i], &rest[i + old.len()..]);
-        let last = before.chars().next_back().or(out.chars().next_back());
+        // In a regular expression, `\\b` before a name is not a letter of it.
+        let bare = before.strip_suffix("\\b").or(before.strip_suffix("\\B")).filter(|b| !b.ends_with('\\'));
+        let last = if bare.is_some() { None } else { before.chars().next_back().or(out.chars().next_back()) };
         // `mcp.outside.send` and, in a regular expression, `mcp\\.outside\\.send`. A `.*` ends in another character.
         let alone = !last.is_some_and(|c| part(c) || c == '.') && !after.starts_with(part);
         out.push_str(before);
@@ -214,6 +216,7 @@ mod tests {
             let text = format!("[[hooks]]\nevent = \"PreToolUse\"\nmatcher = \"{m}\"\ncommand = \"c\"\n");
             assert_eq!(super::migrate(&text).unwrap(), (text, vec![]));
         }
+        assert_eq!(super::whole(r"\bcore__board\b", "core__board", "x"), r"\bx\b");
         assert_eq!(super::whole("a|core__board|core__board.*", "core__board", "x"), "a|x|x.*");
         assert!(super::migrate("[notices]\nweb = true\n[notifications]\nweb = false").unwrap_err().contains("by hand"));
         assert!(!super::migrate("password = \"hunter2").unwrap_err().contains("hunter2"));
