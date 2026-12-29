@@ -934,13 +934,14 @@ pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::Po
     let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), home: rt.cfg.home.clone(), project: None };
     let (mut deny, mode) = { let live = lock(&s.live); (live.deny_rules.clone(), live.policy.mode()) };
     let mut cfg = s.cfg.clone();
+    // For a copy each rule is there again, with something behind its name.
+    let tags: Vec<String> = meta.copy.iter().flat_map(|c| c.of.iter().chain([&c.path])).map(|f| crate::copies::tag(&crate::paths::to_policy_path(Path::new(f)))).collect();
     for id in &p.without {
         if deny.iter().chain(&cfg.allow).any(|r| r.id == *id && r.layer == policy::Layer::System) {
             return Err(RpcError::invalid_params(format!("the rule {id} is built in or the administrator's: nobody can take it away")));
         }
         let had = deny.len() + cfg.allow.len() + meta.params.allow.len();
-        // For a copy each rule is there again, with something behind its name.
-        deny.retain(|r| r.id != *id && !(r.layer != policy::Layer::System && r.id.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#'))));
+        deny.retain(|r| r.id != *id && !(r.layer != policy::Layer::System && r.id.strip_prefix(id.as_str()).is_some_and(|rest| tags.iter().any(|t| t == rest))));
         cfg.allow.retain(|r| r.id != *id);
         meta.params.allow.retain(|r| r.id != *id);
         if had == deny.len() + cfg.allow.len() + meta.params.allow.len() {
@@ -1280,12 +1281,19 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     let theirs = meta.params.config_sources.contains(&stewpot_protocol::ConfigSource::User);
     let off = keeper.as_ref().filter(|k| theirs && !cfg.programs.contains_key(k.split('.').next().unwrap_or_default())).map(|k| format!("the plugin of {k} is off in this session"));
     let (own, whose) = (rt.cfg.memory.clone(), meta.owner.clone());
-    let store_of = |files: crate::memory::FileMemoryStore| -> Arc<dyn crate::interfaces::MemoryStore> {
-        match (own, keeper) {
+    let model = crate::memory_meaning::chosen_for(rt, &meta.params.config_sources).map_err(RpcError::internal)?;
+    let store_of = |files: crate::memory::FileMemoryStore, outside: Option<crate::memory::Outside>| -> Arc<dyn crate::interfaces::MemoryStore> {
+        let store: Arc<dyn crate::interfaces::MemoryStore> = match (own, keeper) {
             (Some(own), _) => own,
             (None, Some(by)) => Arc::new(crate::plugin_memory::OfProgram::new(rt, &whose, &by, files).off(off)),
             (None, None) => Arc::new(files),
-        }
+        };
+        // Narrowed first, so that what is not for an external agent is not looked through for it either.
+        let store = match outside {
+            Some(by) => Arc::new(crate::memory::Narrowed { store, by }),
+            None => store,
+        };
+        crate::memory_meaning::with(rt, model, store)
     };
     let eco = crate::plugins::session_ecosystem(&rt.cfg.memory_root(), store_of, &meta, &flags, crate::external_agents::outside(rt, &meta, &cfg), &closed, &mut cfg).await;
     custom.extend(eco.custom);

@@ -4443,6 +4443,9 @@ class _MemoryAddParamsOptional(TypedDict, total=False):
     #: Agent whose `agent` memory is meant.
     agent: Optional[str]
 
+    #: Forget it after so many days, up to 3650. Without it, it stays.
+    days: Optional[int]
+
     #: `user`, `project` or `agent`. Without it, `project`.
     scope: Optional[str]
 
@@ -4457,7 +4460,12 @@ class MemoryAddParams(_MemoryAddParamsOptional):
     text: str
 
 
-class MemoryItem(TypedDict):
+class _MemoryItemOptional(TypedDict, total=False):
+    #: From when on it is no longer there, RFC 3339. Without it, it stays.
+    expires_at: Optional[str]
+
+
+class MemoryItem(_MemoryItemOptional):
     """Something the agents remember across sessions."""
 
     #: ID.
@@ -4492,6 +4500,9 @@ class MemoryListParams(_MemoryListParamsOptional):
 
 
 class _MemoryListResultOptional(TypedDict, total=False):
+    #: Why a search was by words only, though a model is named that searches by meaning.
+    note: Optional[str]
+
     #: The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files.
     plugin: Optional[str]
 

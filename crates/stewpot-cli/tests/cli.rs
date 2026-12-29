@@ -1735,6 +1735,23 @@ fn the_parts_of_a_context_are_chosen_in_the_terminal() {
     assert!(!go(&[&id, "--pin", "1"]).0);
 }
 
+/// CLD-26: what is added for a time says until when, and what is there already is not added again.
+#[test]
+fn memory_for_a_time_is_added_in_the_terminal() {
+    let f = Fixture::new(json!({"steps": []}));
+    let go = |args: &[&str]| {
+        let o = f.cmd().arg("memory").args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    assert!(go(&["add", "The old door is locked"]).0);
+    assert!(!go(&["list"]).1.contains("until"));
+    assert!(go(&["add", "the old door is locked.", "--days", "14"]).0);
+    let (_, said) = go(&["list"]);
+    let day = stewpot_core::ids::in_days(14).unwrap();
+    assert!(said.matches("door").count() == 1 && said.contains(&format!(", until {}", &day[..10])), "{said}");
+    assert!(go(&["add", "x", "--days", "0"]).1.contains("days is from 1 to 3650"));
+}
+
 /// CLD-24: what an agent was told is listed, and it goes back to it.
 #[test]
 fn an_agent_goes_back_to_an_earlier_version_in_the_terminal() {

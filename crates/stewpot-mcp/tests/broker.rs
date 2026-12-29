@@ -99,7 +99,7 @@ async fn refcount_and_idle_shutdown() {
     broker.detach(&sid("a")).await;
     assert_eq!(info(&broker, "alice", "fake").sessions, 1);
     // A detached session's tools are refused.
-    let e = find(&a, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+    let e = call(find(&a, "mcp.fake.echo"), json!({"text": "x"})).await.unwrap_err();
     assert!(matches!(e, ToolError::Failed(ref m) if m.contains("not attached")), "{e:?}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(info(&broker, "alice", "fake").state, "running");
@@ -138,7 +138,7 @@ async fn crashed_server_is_marked_and_restarted() {
     let b = broker.connect(&spec, &Default::default(), &sid("b"), "alice").await.unwrap();
     let pid = pid_of(&a, "fake").await;
 
-    let e = find(&a, "mcp.fake.echo").run(json!({"crash": true}), ctx()).await.unwrap_err();
+    let e = call(find(&a, "mcp.fake.echo"), json!({"crash": true})).await.unwrap_err();
     assert!(matches!(e, ToolError::Failed(ref m) if m.contains("closed")), "{e:?}");
 
     let crashed = next_event(&mut events, |e| matches!(e, BrokerEvent::Crashed { .. })).await;
@@ -150,7 +150,7 @@ async fn crashed_server_is_marked_and_restarted() {
     assert_eq!(info(&broker, "alice", "fake").state, "failed");
 
     // During the backoff, calls are refused with a clear reason.
-    let e = find(&b, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+    let e = call(find(&b, "mcp.fake.echo"), json!({"text": "x"})).await.unwrap_err();
     assert!(matches!(e, ToolError::Failed(ref m) if m.contains("restarting")), "{e:?}");
 
     next_event(&mut events, |e| matches!(e, BrokerEvent::Restarted { .. })).await;
@@ -292,7 +292,7 @@ async fn sessions_hear_of_a_crash_and_when_it_runs_again() {
     let _c = broker.connect(&spec, &Default::default(), &sid("c"), "bob").await.unwrap();
     // The start of the one of each owner.
     assert_eq!((told.next(0).await.2, told.next(1).await.2), (ServerNotice::Runs, ServerNotice::Runs));
-    let _ = find(&a, "mcp.fake.echo").run(json!({"crash": true}), ctx()).await;
+    let _ = call(find(&a, "mcp.fake.echo"), json!({"crash": true})).await;
     let (sessions, server, notice) = told.next(2).await;
     assert_eq!((sessions, server.as_str()), (vec!["a".to_string(), "b".into()], "fake"), "those that use it, and not others");
     assert!(matches!(notice, ServerNotice::Ended { ref reason, restarting: true } if reason.contains("exited")), "{notice:?}");
@@ -313,7 +313,7 @@ async fn a_server_that_cannot_be_started_again_is_told_and_so_is_its_return() {
     let tools = broker.connect(&spec, &Default::default(), &sid("a"), "alice").await.unwrap();
     std::fs::write(&broken, "").unwrap();
     let echo = find(&tools, "mcp.fake.echo");
-    let _ = echo.run(json!({"crash": true}), ctx()).await;
+    let _ = call(echo, json!({"crash": true})).await;
     assert!(matches!(told.next(1).await.2, ServerNotice::Ended { restarting: true, .. }));
     assert!(matches!(told.next(2).await.2, ServerNotice::Ended { restarting: false, .. }), "not each try, only the last");
     std::fs::remove_file(&broken).unwrap();
@@ -336,7 +336,7 @@ async fn a_server_that_does_not_answer_is_ended_and_started_again() {
         assert_eq!(told.0.lock().unwrap().len(), 1, "one that answers is let alone");
         assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"then_hangs_ms": 60_000})).await, "hangs");
         if !by_itself {
-            let e = find(&tools, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.unwrap_err();
+            let e = call(find(&tools, "mcp.fake.echo"), json!({"text": "x"})).await.unwrap_err();
             assert!(matches!(e, ToolError::Failed(ref m) if m.contains("timed out")) || matches!(e, ToolError::Timeout), "{e:?}");
         }
         assert_eq!(why(&told.next(1).await.2), "it stopped answering");
@@ -365,7 +365,7 @@ async fn a_server_may_finish_what_nobody_waits_for() {
     let told = Told::by(&broker);
     let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
     let pid = pid_of(&tools, "fake").await;
-    assert!(find(&tools, "mcp.fake.echo").run(json!({"text": "x", "busy_ms": 1500}), ctx()).await.is_err());
+    assert!(call(find(&tools, "mcp.fake.echo"), json!({"text": "x", "busy_ms": 1500})).await.is_err());
     tokio::time::sleep(Duration::from_millis(1800)).await;
     assert_eq!(pid_of(&tools, "fake").await, pid);
     assert_eq!(told.0.lock().unwrap().len(), 1);
@@ -393,10 +393,10 @@ async fn a_server_that_reads_nothing_is_ended_while_an_agent_tries_again() {
     let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
     let pid = pid_of(&tools, "fake").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let _ = find(&tools, "mcp.fake.echo").run(json!({"floods": true}), ctx()).await;
+    let _ = call(find(&tools, "mcp.fake.echo"), json!({"floods": true})).await;
     let again = async {
         while told.0.lock().unwrap().len() < 2 {
-            let _ = find(&tools, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await;
+            let _ = call(find(&tools, "mcp.fake.echo"), json!({"text": "x"})).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(15), again).await.expect("trying again keeps it alive");
@@ -414,7 +414,7 @@ async fn a_server_that_takes_no_more_requests_is_started_again() {
     let told = Told::by(&broker);
     let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
     assert_eq!(run(find(&tools, "mcp.fake.echo"), json!({"deaf": true})).await, "deaf");
-    assert!(find(&tools, "mcp.fake.echo").run(json!({"text": "x"}), ctx()).await.is_err());
+    assert!(call(find(&tools, "mcp.fake.echo"), json!({"text": "x"})).await.is_err());
     assert_eq!(why(&told.next(1).await.2), "it takes no more requests");
     assert_eq!(told.next(2).await.2, ServerNotice::Runs);
     broker.shutdown().await;
@@ -431,7 +431,7 @@ async fn an_answer_does_not_end_the_time_to_finish_something_else() {
     let first = run(echo, json!({"text": "first", "busy_ms": 500}));
     let left = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let _ = tokio::time::timeout(Duration::from_millis(100), echo.run(json!({"text": "x", "busy_ms": 1200}), ctx())).await;
+        let _ = tokio::time::timeout(Duration::from_millis(100), call(echo, json!({"text": "x", "busy_ms": 1200}))).await;
     };
     assert_eq!(tokio::join!(first, left).0, "first");
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -456,7 +456,7 @@ async fn a_server_that_always_hangs_is_given_up() {
     let tools = broker.connect(&fake_spec("fake", &[]), &Default::default(), &sid("a"), "alice").await.unwrap();
     let over = async {
         while !told.0.lock().unwrap().iter().any(|n| matches!(n.2, ServerNotice::Ended { restarting: false, .. })) {
-            let _ = tokio::time::timeout(Duration::from_millis(500), find(&tools, "mcp.fake.echo").run(json!({"then_hangs_ms": 60_000}), ctx())).await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), call(find(&tools, "mcp.fake.echo"), json!({"then_hangs_ms": 60_000}))).await;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };

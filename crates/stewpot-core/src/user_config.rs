@@ -393,7 +393,7 @@ pub(crate) fn save_catalogue(data_dir: &Path, name: &str, to: Option<&crate::plu
 pub fn save_memory(data_dir: &Path, admin: &Admin, plugin: Option<&str>) -> io::Result<()> {
     may_change(admin, "memory.plugin")?;
     may_change(admin, "storage.memory")?;
-    crate::plugin_memory::MemoryToml { plugin: plugin.map(String::from) }.check().map_err(bad)?;
+    crate::plugin_memory::MemoryToml { plugin: plugin.map(String::from), ..Default::default() }.check().map_err(bad)?;
     edit(data_dir, |doc| {
         let t = table(doc, "memory")?;
         put(t, "plugin", plugin.map(value));

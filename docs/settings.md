@@ -30,6 +30,7 @@ Keys are never in it. It names them where that is needed, and they are kept in t
 | `[telemetry]`: address, names of headers, whether content is sent | The values of the headers |
 | `[notifications]`: `web` and `kinds` | The address for notifications, which is often a key itself, its signing secret, and whose notifications they are |
 | `[dictation]`: the program or the server | The key of the server |
+| `[memory]`: `search_model`, a model that [searches by meaning](https://github.com/abhirathore2006/stewpot#what-it-remembers) | Its key, as for other models |
 | `[memory]`, `[telemetry]`, `[dictation]`: `plugin`, and `channels` of `[notifications]` | The [settings of the plugin](hooks-and-plugins.md#settings-of-a-plugin) that are secret |
 | `[storage.postgres]`, `[storage.s3]` | The password and the keys: the file you name, or the environment |
 

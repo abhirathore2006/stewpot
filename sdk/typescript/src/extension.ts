@@ -112,6 +112,8 @@ export interface KeptEntry {
   /** Who saved it, and what had been read by then. Give it back as it was. */
   origin: string;
   created_at: string;
+  /** From when on it is over. Give it back as it was, and delete the entry then. */
+  expires_at?: string;
 }
 
 /** Keeps memory. More than one of the program can run at once, so guard what they share. */

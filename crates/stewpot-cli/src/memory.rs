@@ -32,6 +32,9 @@ pub enum MemoryCmd {
         /// Only for this named agent.
         #[arg(long)]
         agent: Option<String>,
+        /// Forget it after so many days.
+        #[arg(long)]
+        days: Option<u32>,
     },
     /// Show who keeps what is remembered on this computer, or choose it: files, or a plugin.
     Store {
@@ -117,9 +120,9 @@ pub async fn main(common: &Common, cmd: MemoryCmd) -> Result<()> {
             ("memory/list", json!({"workspace": ws, "agent": agent, "query": query}))
         }
         MemoryCmd::Store { .. } => return Ok(()),
-        MemoryCmd::Add { text, user, agent } => {
+        MemoryCmd::Add { text, user, agent, days } => {
             let scope = if user { "user" } else if agent.is_some() { "agent" } else { "project" };
-            ("memory/add", json!({"workspace": ws, "agent": agent, "scope": scope, "text": text}))
+            ("memory/add", json!({"workspace": ws, "agent": agent, "scope": scope, "text": text, "days": days}))
         }
         MemoryCmd::Undo { entry, agent } => ("memory/undo", one(entry, agent)?),
         MemoryCmd::Forget { entry, agent } => ("memory/erase", one(entry, agent)?),
@@ -133,15 +136,19 @@ pub async fn main(common: &Common, cmd: MemoryCmd) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&r["entries"])?);
         return Ok(());
     }
-    let MemoryListResult { entries, plugin } = serde_json::from_value(r)?;
+    let MemoryListResult { entries, plugin, note } = serde_json::from_value(r)?;
     if let Some(p) = plugin {
         println!("kept by the plugin {}", clean(&p));
+    }
+    if let Some(n) = note {
+        eprintln!("{}", clean(&n));
     }
     if entries.is_empty() {
         println!("nothing remembered");
     }
     for e in entries {
-        println!("{}/{}  {}\n    {}", e.scope, e.id, e.created_at.get(..10).unwrap_or_default(), clean(&e.text).replace('\n', "\n    "));
+        let until = e.expires_at.as_deref().and_then(|t| t.get(..10)).map(|t| format!(", until {}", clean(t))).unwrap_or_default();
+        println!("{}/{}  {}{until}\n    {}", e.scope, e.id, e.created_at.get(..10).unwrap_or_default(), clean(&e.text).replace('\n', "\n    "));
     }
     Ok(())
 }

@@ -172,6 +172,9 @@ pub struct KeptEntry {
     pub origin: String,
     /// When.
     pub created_at: String,
+    /// From when on it is over. Give it back as it was, and delete the entry then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 /// Keeps memory. More than one of the program can run at once, so guard what they share.
@@ -529,7 +532,7 @@ mod tests {
         struct One;
         impl MemoryKeeper for One {
             async fn list(&self, spaces: Vec<String>) -> Result<Vec<KeptEntry>, String> {
-                Ok(vec![KeptEntry { space: spaces[0].clone(), id: "a".into(), text: "tea".into(), origin: "agent".into(), created_at: String::new() }])
+                Ok(vec![KeptEntry { space: spaces[0].clone(), id: "a".into(), text: "tea".into(), origin: "agent".into(), created_at: String::new(), expires_at: None }])
             }
             async fn search(&self, _: Vec<String>, query: String, limit: usize) -> Result<Vec<KeptEntry>, String> {
                 Err(format!("{query} {limit}"))

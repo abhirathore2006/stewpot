@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use stewpot_core::policy;
 use stewpot_core::sandbox::{NetworkAccess, NoSandbox, ResourceLimits, SandboxProfile};
 use stewpot_core::secrets::EnvSecrets;
-use stewpot_core::tool::{PlanEnv, Tool, ToolContext};
+use stewpot_core::tool::{PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_protocol::McpServerSpec;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -82,13 +82,21 @@ pub fn ctx() -> ToolContext {
     }
 }
 
+/// Call a tool with the time that a session gives a call of it.
+#[allow(dead_code)]
+pub async fn call(tool: &Arc<dyn Tool>, input: Value) -> Result<ToolResult, ToolError> {
+    let mut c = ctx();
+    c.profile.limits.wall = std::time::Duration::from_millis(tool.spec().capabilities.timeout_ms.unwrap());
+    tool.run(input, c).await
+}
+
 pub fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
     tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"))
 }
 
 /// Run a wrapped tool and return its output text.
 pub async fn run(tool: &Arc<dyn Tool>, input: Value) -> String {
-    let r = tool.run(input, ctx()).await.expect("tool run");
+    let r = call(tool, input).await.expect("tool run");
     assert!(!r.is_error, "unexpected error result: {}", r.output);
     r.output
 }

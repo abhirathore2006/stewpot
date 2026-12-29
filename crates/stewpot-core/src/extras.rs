@@ -82,6 +82,8 @@ pub struct LongRun {
     pub(crate) resting: Mutex<HashMap<String, std::time::Instant>>,
     /// Held while attempts are started, so that together they are not more than may work at once.
     pub(crate) attempts: tokio::sync::Mutex<()>,
+    /// What texts of memory mean, in numbers.
+    pub(crate) meanings: crate::memory_meaning::Kept,
     /// Held while an agent is changed, so that two changes do not undo each other.
     pub(crate) updates: tokio::sync::Mutex<()>,
 }

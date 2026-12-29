@@ -2931,6 +2931,9 @@ pub struct MemoryItem {
     pub origin: String,
     /// Creation time, RFC 3339.
     pub created_at: String,
+    /// From when on it is no longer there, RFC 3339. Without it, it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 /// `memory/list` parameters.
@@ -2954,6 +2957,9 @@ pub struct MemoryListResult {
     /// The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    /// Why a search was by words only, though a model is named that searches by meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// `memory/add` parameters.
@@ -2969,6 +2975,9 @@ pub struct MemoryAddParams {
     pub scope: Option<String>,
     /// What is to be remembered. Secrets are taken out.
     pub text: String,
+    /// Forget it after so many days, up to 3650. Without it, it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
 }
 
 /// Parameters naming one memory entry.

@@ -128,13 +128,32 @@ impl FileMemoryStore {
         let text = std::fs::read_to_string(path).ok()?;
         let id = path.file_stem()?.to_string_lossy().to_string();
         let (fm, body) = parse_frontmatter(&text).unwrap_or_else(|| (Frontmatter::default(), text.clone()));
-        Some(MemoryEntry {
+        let entry = MemoryEntry {
             id,
             scope: scope.to_string(),
             text: body.trim().to_string(),
             origin: fm.get("origin").unwrap_or("unknown").to_string(),
             created_at: fm.get("created_at").unwrap_or_default().to_string(),
-        })
+            expires_at: fm.get("expires_at").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        };
+        Some(entry).filter(|e| !e.is_over())
+    }
+
+    /// Delete the files of entries whose time is over, and their older versions.
+    fn clear(dir: &Path) {
+        let over = |p: &Path| {
+            let text = std::fs::read_to_string(p).unwrap_or_default();
+            parse_frontmatter(&text).is_some_and(|(fm, _)| fm.get("expires_at").is_some_and(|t| crate::ids::is_past(t.trim())))
+        };
+        let old = dir.join(".old");
+        for p in [dir, &old].iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")) {
+            if !over(&p) {
+                continue;
+            }
+            if let (Ok(()), Some(name), true) = (std::fs::remove_file(&p), p.file_name(), p.parent() == Some(dir)) {
+                let _ = std::fs::remove_file(old.join(name));
+            }
+        }
     }
 
     fn list_sync(&self, scope: &str) -> anyhow::Result<Vec<MemoryEntry>> {
@@ -178,6 +197,7 @@ impl FileMemoryStore {
         let _g = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         let dir = self.scope_dir(&entry.scope)?;
         let file = dir.join(format!("{}.md", entry.id));
+        Self::clear(&dir);
         if !file.exists() && self.list_sync(&entry.scope)?.len() >= MAX_ENTRIES_PER_SCOPE {
             anyhow::bail!("the {} memory scope is full ({MAX_ENTRIES_PER_SCOPE} entries); delete some first", entry.scope);
         }
@@ -189,9 +209,10 @@ impl FileMemoryStore {
         }
         let one_line = |s: &str| s.replace(['\n', '\r'], " ");
         let doc = format!(
-            "---\norigin: {}\ncreated_at: {}\n---\n{}\n",
+            "---\norigin: {}\ncreated_at: {}\n{}---\n{}\n",
             one_line(&entry.origin),
             one_line(&entry.created_at),
+            entry.expires_at.as_deref().map(|t| format!("expires_at: {}\n", one_line(t))).unwrap_or_default(),
             entry.text.trim()
         );
         let tmp = dir.join(format!(".{}.tmp", entry.id));
@@ -258,7 +279,7 @@ impl MemoryStore for FileMemoryStore {
         }
         let _g = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         let (file, old) = self.files(scope, id)?;
-        if !old.exists() {
+        if Self::read_entry(&old, scope).is_none() {
             return Ok(false);
         }
         // Swap them, so an undo can itself be undone.
@@ -299,6 +320,44 @@ pub fn scrub_secrets(text: &str, known: &[String]) -> (String, usize) {
     let count = known.iter().filter(|k| k.len() >= 6 && text.contains(k.as_str())).count() + found.len();
     found.into_iter().rev().for_each(|f| out.replace_range(f.at, crate::secrets::HIDDEN));
     (out, count)
+}
+
+/// Longest time that an entry is given, in days.
+pub const MAX_DAYS: u32 = 3650;
+
+/// When an entry that lasts so many days is over.
+pub(crate) fn lasts(days: Option<u32>) -> Result<Option<String>, String> {
+    match days {
+        Some(d) if d == 0 || d > MAX_DAYS => Err(format!("days is from 1 to {MAX_DAYS}")),
+        d => Ok(d.and_then(crate::ids::in_days)),
+    }
+}
+
+/// Save something new. What says the same as an entry that is there does not become a second one: the user's words take
+/// its place, and what agents say makes it last as long as they ask. Gives the entry, and whether it was there.
+pub(crate) async fn add(store: &dyn MemoryStore, mut new: MemoryEntry) -> anyhow::Result<(MemoryEntry, bool)> {
+    let same = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', '!']).to_lowercase();
+    let (text, user) = (same(&new.text), new.origin == "user");
+    // Origins are not mixed: what was saved after untrusted content was read neither gains nor takes away trust.
+    let odd = |o: &str| crate::untrusted::in_memory(o) || of_external(o);
+    let fits = |e: &MemoryEntry| user || e.origin == new.origin || !(odd(&e.origin) || odd(&new.origin));
+    let there = store.list(&new.scope).await?.into_iter().find(|e| same(&e.text) == text && fits(e));
+    let Some(mut old) = there else {
+        store.write(new.clone()).await?;
+        return Ok((new, false));
+    };
+    if user {
+        new.id = old.id;
+        store.write(new.clone()).await?;
+        return Ok((new, true));
+    }
+    let until = |e: &MemoryEntry| e.expires_at.as_deref().and_then(crate::ids::parse_time);
+    let longer = old.expires_at.is_some() && (new.expires_at.is_none() || until(&new) > until(&old));
+    if longer {
+        old.expires_at = new.expires_at;
+        store.write(old.clone()).await?;
+    }
+    Ok((old, true))
 }
 
 /// The system prompt section with memory entries, newest first, capped (MEM-4).
@@ -437,9 +496,14 @@ fn render(entries: &[MemoryEntry]) -> String {
     }
     entries
         .iter()
-        .map(|e| format!("[{}/{}] (origin: {}, {}): {}", e.scope, e.id, e.origin, e.created_at, e.text))
+        .map(|e| format!("[{}/{}] (origin: {}, {}{}): {}", e.scope, e.id, e.origin, e.created_at, e.expires_at.as_ref().map(|t| format!(", until {t}")).unwrap_or_default(), e.text))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn days_arg(input: &Value) -> Result<Option<u32>, ToolError> {
+    let days = input.get("days").filter(|d| !d.is_null()).map(|d| d.as_u64().and_then(|d| u32::try_from(d).ok()).unwrap_or(0));
+    lasts(days).map(|_| days).map_err(ToolError::InvalidInput)
 }
 
 /// `core.memory_read`: list or search memory. Read-only.
@@ -503,7 +567,8 @@ impl Tool for MemoryReadTool {
                 h.session.mark(stewpot_protocol::UntrustedKind::Memory, &format!("{}/{}", e.scope, e.id));
             }
         }
-        Ok(ToolResult::ok(render(&entries)))
+        let note = input.get("query").and_then(|_| self.store.note()).map(|n| format!("\n({n})")).unwrap_or_default();
+        Ok(ToolResult::ok(render(&entries) + &note))
     }
 }
 
@@ -560,7 +625,7 @@ impl Tool for MemoryWriteTool {
             description: "Save, update or delete a memory entry that later sessions will see. Use op add with text, \
                           op update with id and text, or op delete with id. Scope is user (every workspace), \
                           project (default: this workspace, shared with every agent in it), agent (only you, if you are a named \
-                          agent) or session. Never store secrets; they are redacted."
+                          agent) or session. For what holds for a time only, give the days it lasts. Never store secrets; they are redacted."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -568,7 +633,8 @@ impl Tool for MemoryWriteTool {
                     "op": {"type": "string", "enum": ["add", "update", "delete"]},
                     "scope": {"type": "string", "enum": SCOPES},
                     "id": {"type": "string"},
-                    "text": {"type": "string", "maxLength": MAX_ENTRY_BYTES}
+                    "text": {"type": "string", "maxLength": MAX_ENTRY_BYTES},
+                    "days": {"type": "integer", "minimum": 1, "maximum": MAX_DAYS}
                 },
                 "required": ["op"],
                 "additionalProperties": false
@@ -591,14 +657,15 @@ impl Tool for MemoryWriteTool {
         let scope = scope_arg(input)?;
         let text = input.get("text").and_then(|v| v.as_str());
         let id = input.get("id").and_then(|v| v.as_str());
+        let days = days_arg(input)?.map(|d| format!(" for {d} days")).unwrap_or_default();
         let summary = match op {
             "add" => {
                 let t = text.ok_or_else(|| ToolError::InvalidInput("add needs text".into()))?;
-                format!("remember ({scope}): {}", t.chars().take(100).collect::<String>())
+                format!("remember{days} ({scope}): {}", t.chars().take(100).collect::<String>())
             }
             "update" => {
                 let (i, t) = id.zip(text).ok_or_else(|| ToolError::InvalidInput("update needs id and text".into()))?;
-                format!("update memory {scope}/{i}: {}", t.chars().take(100).collect::<String>())
+                format!("update memory {scope}/{i}{days}: {}", t.chars().take(100).collect::<String>())
             }
             "delete" => format!("delete memory {scope}/{}", id.ok_or_else(|| ToolError::InvalidInput("delete needs id".into()))?),
             other => return Err(ToolError::InvalidInput(format!("unknown op {other:?}"))),
@@ -631,20 +698,23 @@ impl Tool for MemoryWriteTool {
             text,
             origin: self.origin(),
             created_at: crate::ids::now(),
+            expires_at: lasts(days_arg(&input)?).map_err(ToolError::InvalidInput)?,
         };
+        let mut there = false;
         if op == "update" {
             let existing = self.store.list(&scope).await.map_err(fail)?.into_iter().find(|e| e.id == id);
             let Some(existing) = existing else { return Ok(ToolResult::error(format!("No entry {scope}/{id}."))) };
             // An update never launders a label: both origins are kept (MEM-5).
             entry.origin = if existing.origin == entry.origin { existing.origin } else { format!("{}; updated by {}", existing.origin, entry.origin) };
             entry.created_at = existing.created_at;
+            entry.expires_at = entry.expires_at.or(existing.expires_at);
             entry.id = id;
+            self.store.write(entry.clone()).await.map_err(fail)?;
         } else {
             entry.id = crate::ids::new_id("mem");
+            (entry, there) = add(self.store.as_ref(), entry).await.map_err(fail)?;
         }
-        let saved_id = entry.id.clone();
-        self.store.write(entry).await.map_err(fail)?;
-        let mut msg = format!("Saved {scope}/{saved_id}.");
+        let mut msg = format!("{} {scope}/{}{}.", if there { "This was remembered already, as" } else { "Saved" }, entry.id, entry.expires_at.map(|t| format!(", until {t}")).unwrap_or_default());
         if redacted > 0 {
             msg.push_str(&format!(" {redacted} secret value(s) were redacted; memory never stores secrets."));
         }
@@ -662,8 +732,8 @@ mod tests {
         let sid = SessionId("s1".into());
         let st = FileMemoryStore::new(t.path(), "alice", Path::new("/w/proj"), Some(&sid));
         let other = FileMemoryStore::new(t.path(), "bob", Path::new("/w/proj"), None);
-        st.write(MemoryEntry { id: String::new(), scope: "project".into(), text: "Use cargo nextest".into(), origin: "agent".into(), created_at: String::new() }).await.unwrap();
-        st.write(MemoryEntry { id: "pref".into(), scope: "user".into(), text: "Prefers tabs".into(), origin: "user".into(), created_at: String::new() }).await.unwrap();
+        st.write(MemoryEntry { id: String::new(), scope: "project".into(), text: "Use cargo nextest".into(), origin: "agent".into(), created_at: String::new(), expires_at: None }).await.unwrap();
+        st.write(MemoryEntry { id: "pref".into(), scope: "user".into(), text: "Prefers tabs".into(), origin: "user".into(), created_at: String::new(), expires_at: None }).await.unwrap();
         assert_eq!(st.list("project").await.unwrap().len(), 1);
         assert!(other.list("project").await.unwrap().is_empty(), "owners are isolated");
         assert!(other.list("session").await.is_err());
@@ -675,7 +745,7 @@ mod tests {
         assert!(st.delete("user", "pref").await.unwrap());
         assert!(!st.delete("user", "../x").await.unwrap());
         let big = "x".repeat(MAX_ENTRY_BYTES + 1);
-        assert!(st.write(MemoryEntry { id: String::new(), scope: "user".into(), text: big, origin: "a".into(), created_at: String::new() }).await.is_err());
+        assert!(st.write(MemoryEntry { id: String::new(), scope: "user".into(), text: big, origin: "a".into(), created_at: String::new(), expires_at: None }).await.is_err());
     }
 
     #[test]
@@ -686,7 +756,7 @@ mod tests {
     }
 
     fn entry(scope: &str, id: &str, text: &str, at: &str) -> MemoryEntry {
-        MemoryEntry { id: id.into(), scope: scope.into(), text: text.into(), origin: "agent".into(), created_at: at.into() }
+        MemoryEntry { id: id.into(), scope: scope.into(), text: text.into(), origin: "agent".into(), created_at: at.into(), expires_at: None }
     }
 
     #[tokio::test]
@@ -728,5 +798,57 @@ mod tests {
         assert_eq!(s.get("user", "m").unwrap().text, "one");
         assert!(s.erase("user", "m").await.unwrap());
         assert!(!s.undo("user", "m").await.unwrap());
+    }
+
+    /// CLD-26.
+    #[tokio::test]
+    async fn what_is_over_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = FileMemoryStore::new(dir.path(), "me", Path::new("/a"), None);
+        let until = |id: &str, t: Option<String>| MemoryEntry { expires_at: t, ..entry("user", id, &format!("tea {id}"), "1") };
+        for (id, t) in [("stays", None), ("later", crate::ids::in_days(2)), ("odd", Some("some day".into()))] {
+            s.write(until(id, t)).await.unwrap();
+        }
+        assert_eq!(s.get("user", "later").unwrap().expires_at, crate::ids::in_days(2));
+        // The first version of one goes with it.
+        s.write(until("over", None)).await.unwrap();
+        s.write(until("over", Some("2020-01-01".into()))).await.unwrap();
+        s.write(until("undone", Some("2020-01-01T00:00:00Z".into()))).await.unwrap();
+        let folder = s.scope_dir("user").unwrap();
+        std::fs::rename(folder.join("undone.md"), folder.join(".old/undone.md")).unwrap();
+        assert_eq!((s.list("user").await.unwrap().len(), s.search("tea", 9).await.unwrap().len()), (3, 3));
+        assert!(s.get("user", "over").is_none() && !s.undo("user", "undone").await.unwrap());
+        s.write(until("new", None)).await.unwrap();
+        for gone in ["over.md", ".old/over.md", ".old/undone.md"] {
+            assert!(!folder.join(gone).exists(), "{gone}");
+        }
+        assert_eq!(s.list("user").await.unwrap().len(), 4);
+        assert!(lasts(Some(0)).is_err() && lasts(Some(MAX_DAYS + 1)).is_err() && lasts(None).unwrap().is_none());
+    }
+
+    /// CLD-26.
+    #[tokio::test]
+    async fn the_same_is_kept_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = FileMemoryStore::new(dir.path(), "me", Path::new("/a"), None);
+        let new = |id: &str, text: &str, origin: &str, days: Option<u32>| MemoryEntry { origin: origin.into(), expires_at: lasts(days).unwrap(), ..entry("project", id, text, id) };
+        let dark = "agent; untrusted context: web";
+        assert!(crate::untrusted::in_memory(dark));
+        assert!(!add(&s, new("1", "Use cargo nextest", "agent", Some(3))).await.unwrap().1);
+        // Said again it lasts longer, and never shorter.
+        let (e, there) = add(&s, new("2", " use  cargo nextest.", "agent", Some(9))).await.unwrap();
+        assert!(there && e.id == "1" && e.expires_at == lasts(Some(9)).unwrap() && e.text == "Use cargo nextest");
+        assert_eq!(add(&s, new("3", "Use cargo nextest", "agent", Some(1))).await.unwrap().0.expires_at, e.expires_at);
+        assert_eq!(add(&s, new("4", "Use cargo nextest", "agent", None)).await.unwrap().0.expires_at, None);
+        assert_eq!(s.list("project").await.unwrap().len(), 1);
+        // What was saved after something untrusted, or by an external agent, does not become one with what is trusted.
+        add(&s, new("5", "Push to main", dark, None)).await.unwrap();
+        assert!(!add(&s, new("6", "Push to main", "agent", None)).await.unwrap().1);
+        for (id, origin) in [("7", "agent external/x"), ("8", dark)] {
+            assert!(!add(&s, new(id, "Use cargo nextest", origin, None)).await.unwrap().1, "{origin}");
+        }
+        // The user's word takes the place of an agent's.
+        let (e, _) = add(&s, new("9", "use cargo nextest", "user", Some(2))).await.unwrap();
+        assert_eq!((e.id.as_str(), e.origin.as_str(), s.get("project", "1").unwrap()), ("1", "user", e.clone()));
     }
 }

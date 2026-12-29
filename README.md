@@ -454,13 +454,26 @@ ChatGPT sign-in are left out of a backup unless you ask for them.
 ```sh
 stewpot memory list                     # or: list <words>, list --agent builder
 stewpot memory add "Deploys go out on Tuesdays"
+stewpot memory add --days 14 "The old API is still up"   # forgotten after two weeks
 stewpot memory undo project/mem_…       # take back the last change or deletion
 stewpot memory forget user/mem_…        # erase it for good
 ```
 
 Saving a memory passes the same approval rules as any change. Secrets are redacted, and each entry records whether
 untrusted content was in the context when it was written. Memory is given to the model as data and cannot change
-permissions. Search matches words, not meaning. Erasing a memory does not remove it from the session logs.
+permissions. What says the same as an entry that is there does not become a second one. Erasing a memory does not remove it from the
+session logs.
+
+Search matches words. To find what means the same in other words too, name a model for it, from OpenAI or any provider that
+speaks its protocol, such as one on your own computer:
+
+```toml
+[memory]
+search_model = "openai/text-embedding-3-small"
+```
+
+What is remembered is then sent to that model when somebody searches, secrets left out, and what it costs is not in Stewpot's
+figures. If it does not answer, words alone are looked for, and the answer says so. A plugin that keeps memory searches its own way.
 
 ## The terminal interface
 

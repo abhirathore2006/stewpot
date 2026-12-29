@@ -1237,8 +1237,10 @@ pub(crate) async fn session_close(rt: &Arc<Runtime>, client: &ClientCtx, id: &Se
         subject: vec!["other".into()],
         ..Default::default()
     };
-    // Before its first turn a session has not started for hooks, so it does not end for them either.
-    if s.log.read_from(1).unwrap_or_default().iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. })) {
+    // Before its first turn since it was opened or forked, a session has not started for hooks, so it does not end for them either.
+    let copied = lock(&s.meta).copied.unwrap_or(0);
+    let new = s.log.read_from(copied + 1).unwrap_or_default();
+    if new.iter().rev().take_while(|e| !matches!(e.kind, EventKind::SessionClosed {})).any(|e| matches!(e.kind, EventKind::TurnStarted { .. })) {
         crate::hooks::fire(rt, &s, &EventMeta::default(), &Default::default(), moment).await;
     }
     s.emit(EventKind::SessionClosed {}, EventMeta::default().with_client(Some(client.client_id.clone())));
@@ -1329,7 +1331,7 @@ pub(crate) async fn clear_after(rt: &Arc<Runtime>, meta: SessionMeta) {
 }
 
 fn remembered(e: crate::interfaces::MemoryEntry) -> MemoryItem {
-    MemoryItem { id: e.id, scope: e.scope, text: e.text, origin: e.origin, created_at: e.created_at }
+    MemoryItem { id: e.id, scope: e.scope, text: e.text, origin: e.origin, created_at: e.created_at, expires_at: e.expires_at }
 }
 
 pub(crate) async fn memory_list(rt: &Arc<Runtime>, owner: &str, r: MemoryListParams) -> Result<MemoryListResult, RpcError> {
@@ -1344,7 +1346,7 @@ pub(crate) async fn memory_list(rt: &Arc<Runtime>, owner: &str, r: MemoryListPar
             }
         }
     }
-    Ok(MemoryListResult { entries: found.into_iter().map(remembered).collect(), plugin: store.kept_by().map(|k| k.0) })
+    Ok(MemoryListResult { entries: found.into_iter().map(remembered).collect(), plugin: store.kept_by().map(|k| k.0), note: r.query.and_then(|_| store.note()) })
 }
 
 /// `origin`: who says it.
@@ -1355,9 +1357,9 @@ pub(crate) async fn memory_add(rt: &Arc<Runtime>, owner: &str, r: MemoryAddParam
         return Err(RpcError::invalid_params("only an agent saves what belongs to its session"));
     }
     let text = crate::memory::scrub_secrets(&r.text, &rt.cfg.secrets.known_values()).0;
-    let e = crate::interfaces::MemoryEntry { id: new_id("mem"), scope, text, origin: origin.into(), created_at: now() };
-    store.write(e.clone()).await.map_err(|e| RpcError::invalid_params(e.to_string()))?;
-    Ok(remembered(e))
+    let expires_at = crate::memory::lasts(r.days).map_err(RpcError::invalid_params)?;
+    let e = crate::interfaces::MemoryEntry { id: new_id("mem"), scope, text, origin: origin.into(), created_at: now(), expires_at };
+    crate::memory::add(store.as_ref(), e).await.map(|e| remembered(e.0)).map_err(|e| RpcError::invalid_params(e.to_string()))
 }
 
 async fn turn_send(rt: &Arc<Runtime>, client: &ClientCtx, p: TurnSendParams) -> Result<TurnSendResult, RpcError> {
@@ -1516,7 +1518,7 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     let taken = risk.as_ref().and_then(|_| crate::untrusted::taken(&s, &spec, &action, &p.input));
     let care = crate::untrusted::care(&s, risk.as_deref(), taken.as_ref());
     let pol = lock(&s.live).policy.clone().with_care(care);
-    let mut asks: Vec<_> = crate::schedule::verdict(&s, &spec, &p.input).into_iter().collect();
+    let mut asks: Vec<_> = crate::schedule::verdict(&s, lock(&s.live).policy.mode(), &spec, &p.input).into_iter().collect();
     if let Some(why) = plan.person.filter(|_| pol.mode() != stewpot_policy::Mode::Dangerous) {
         asks.push(stewpot_policy::HookVerdict { name: spec.name.clone(), outcome: stewpot_policy::HookOutcome::Ask(why) });
     }

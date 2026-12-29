@@ -885,6 +885,13 @@ mod shared_hooks {
         let idle = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
         h.call("session/close", json!({"session_id": idle})).await.unwrap();
         assert_eq!(log(&h, "SessionEnd").len(), 1);
+        // Nor did one that was opened again or forked, and then closed at once.
+        h.call("session/resume", json!({"session_id": id})).await.unwrap();
+        let fork = h.call("session/fork", json!({"session_id": id})).await.unwrap()["session_id"].clone();
+        for id in [json!(id), fork] {
+            h.call("session/close", json!({"session_id": id})).await.unwrap();
+        }
+        assert_eq!(log(&h, "SessionEnd").len(), 1);
     }
 
     #[tokio::test]

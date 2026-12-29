@@ -24,15 +24,17 @@ struct Model {
     steps: Mutex<VecDeque<Message>>,
     reply: Box<Reply>,
     seen: Mutex<Vec<ModelRequest>>,
+    /// Texts whose meaning it was asked for.
+    compared: Mutex<Vec<String>>,
 }
 
 impl Model {
     fn scripted(steps: Vec<Message>) -> Arc<Self> {
-        Arc::new(Model { steps: Mutex::new(steps.into()), reply: Box::new(|_| Message::assistant_text("done")), seen: Mutex::new(vec![]) })
+        Arc::new(Model { steps: Mutex::new(steps.into()), reply: Box::new(|_| Message::assistant_text("done")), seen: Mutex::new(vec![]), compared: Mutex::default() })
     }
 
     fn routed(reply: impl Fn(&ModelRequest) -> Message + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Model { steps: Mutex::new(VecDeque::new()), reply: Box::new(reply), seen: Mutex::new(vec![]) })
+        Arc::new(Model { steps: Mutex::new(VecDeque::new()), reply: Box::new(reply), seen: Mutex::new(vec![]), compared: Mutex::default() })
     }
 
     fn saw(&self, needle: &str) -> bool {
@@ -51,6 +53,15 @@ fn block_text(b: &ContentBlock) -> String {
 impl ModelProvider for Model {
     fn id(&self) -> &str {
         "fake"
+    }
+    /// Its texts are about food, or about travel.
+    async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>, ProviderError> {
+        if model != "small" {
+            return Err(ProviderError::new(stewpot_core::provider::ProviderErrorKind::Other, "no such model"));
+        }
+        self.compared.lock().unwrap().extend(texts.iter().cloned());
+        let about = |t: &str, words: &[&str]| words.iter().filter(|w| t.to_lowercase().contains(**w)).count() as f32;
+        Ok(texts.iter().map(|t| vec![about(t, &["soup", "lunch", "eat"]), about(t, &["train", "trip"]), 0.01]).collect())
     }
     async fn complete(&self, req: &ModelRequest, _deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         self.seen.lock().unwrap().push(req.clone());
@@ -2507,6 +2518,50 @@ async fn an_agent_remembers_for_itself_and_the_user_can_correct_it() {
     h.call("memory/erase", one.clone()).await.unwrap();
     assert!(h.call("memory/undo", one).await.is_err());
     assert_eq!(h.call("memory/list", list).await.unwrap()["entries"].as_array().unwrap().len(), 1);
+}
+
+/// CLD-26: with a model for it, other words for the same thing are found as well.
+#[tokio::test]
+async fn memory_is_found_by_what_it_means() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = obedient("ok");
+    let mut h = harness_at(dir.path(), model.clone(), false);
+    let ws = h.ws.display().to_string();
+    for text in ["Soup on Mondays", "The train leaves at nine", "Lunch money is in the drawer"] {
+        h.call("memory/add", json!({"workspace": ws, "text": text})).await.unwrap();
+    }
+    // Written by hand, so nobody took the key out.
+    let key = format!("AKIA{}", "ABCDEFGHIJKLMNOP");
+    let project = std::fs::read_dir(dir.path().join("data/memory/tester/project")).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(project.join("own.md"), format!("a trip with {key}")).unwrap();
+    let found = |v: &Value| v["entries"].as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap().split(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+    let ask = json!({"workspace": ws, "query": "eat mondays"});
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    assert_eq!(found(&h.call("memory/list", ask.clone()).await.unwrap()), ["Soup"]);
+
+    let set = |m: &str| std::fs::write(dir.path().join("data/config.toml"), format!("[memory]\nsearch_model = \"{m}\"\n")).unwrap();
+    set("fake/small");
+    let r = h.call("memory/list", ask.clone()).await.unwrap();
+    assert_eq!((found(&r), r.get("note")), (vec!["Soup".to_string(), "Lunch".into()], None));
+    let sent = model.compared.lock().unwrap().clone();
+    assert!(sent.len() == 5 && !sent.iter().any(|t| t.contains(&key)), "{sent:?}");
+    // What it knows already is not sent again.
+    h.call("memory/list", ask.clone()).await.unwrap();
+    assert_eq!(model.compared.lock().unwrap().len(), 5);
+
+    // An agent finds it too, once its session knows the model. One that loads no settings of the user sends nothing.
+    let look = json!({"query": "eat"});
+    assert!(!h.order(&id, "core__memory_read", look.clone()).await.contains("Lunch"));
+    let bare = h.create(json!({"config_sources": []})).await;
+    assert!(!h.order(&bare, "core__memory_read", look.clone()).await.contains("Lunch"));
+    let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+    let said = h.order(&id, "core__memory_read", look).await;
+    assert!(said.contains("Lunch") && said.contains("Soup") && !said.contains("train"), "{said}");
+
+    // Without its answer the words count, and that is said.
+    set("fake/gone");
+    let r = h.call("memory/list", ask).await.unwrap();
+    assert!(found(&r) == ["Soup"] && r["note"].as_str().unwrap().contains("fake/gone did not help: "), "{r}");
 }
 
 #[tokio::test]

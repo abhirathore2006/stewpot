@@ -1,7 +1,7 @@
 //! What other rules would have done with calls that were made (CLD-59). Each call is planned and judged twice, by the rules
 //! that count now and by the changed ones. Nothing runs, and no rule changes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use stewpot_policy as policy;
@@ -58,13 +58,13 @@ pub(crate) async fn simulate(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicySim
     }
     let new = crate::session::changed_policy(rt, &s, &p)?;
     let (rt, client) = (rt.clone(), client.clone());
-    // It reads whole logs.
-    tokio::task::spawn_blocking(move || judge(&rt, &client, &s, &new, sessions as usize)).await.map_err(|e| RpcError::internal(e.to_string()))
+    let (old, here) = (lock(&s.live).policy.clone(), lock(&s.meta).clone());
+    // It reads whole logs. The session is not held meanwhile: one that is closed could not be opened again.
+    let s = Arc::downgrade(&s);
+    tokio::task::spawn_blocking(move || judge(&rt, &client, &s, (&old, &new), &here, sessions as usize)).await.map_err(|e| RpcError::internal(e.to_string()))?
 }
 
-fn judge(rt: &Runtime, client: &ClientCtx, s: &Session, new: &policy::Policy, sessions: usize) -> PolicySimulateResult {
-    let old = lock(&s.live).policy.clone();
-    let here = lock(&s.meta).clone();
+fn judge(rt: &Runtime, client: &ClientCtx, s: &Weak<Session>, (old, new): (&policy::Policy, &policy::Policy), here: &SessionMeta, sessions: usize) -> Result<PolicySimulateResult, RpcError> {
     let mut out = PolicySimulateResult::default();
     let same = |m: &SessionMeta| m.workspace == here.workspace && client.may_see(&m.owner, &m.session_id);
     for m in rt.all_meta().into_iter().filter(same) {
@@ -80,12 +80,13 @@ fn judge(rt: &Runtime, client: &ClientCtx, s: &Session, new: &policy::Policy, se
         for e in events {
             let EventKind::ToolRequested { tool, mut input, .. } = e.kind else { continue };
             if out.calls + out.skipped >= MAX_CALLS {
-                return out;
+                return Ok(out);
             }
-            if folder(&m) != folder(&here) {
-                moved(&mut input, folder(&m), folder(&here));
+            if folder(&m) != folder(here) {
+                moved(&mut input, folder(&m), folder(here));
             }
-            let Some((was, now, reason, rule)) = twice(s, &old, new, &tool, &input) else {
+            let s = s.upgrade().filter(|s| !lock(&s.meta).closed).ok_or_else(|| RpcError::conflict("the session was closed meanwhile"))?;
+            let Some((was, now, reason, rule)) = twice(&s, old, new, &tool, &input) else {
                 out.skipped += 1;
                 continue;
             };
@@ -102,7 +103,7 @@ fn judge(rt: &Runtime, client: &ClientCtx, s: &Session, new: &policy::Policy, se
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// What both make of a call. Nothing if its tool is gone or does not take it any more.
@@ -114,7 +115,7 @@ fn twice(s: &Session, old: &policy::Policy, new: &policy::Policy, tool: &str, in
     let caps = policy_capabilities(&spec.capabilities, &s.env);
     let by = |pol: &policy::Policy| {
         let person = plan.person.clone().filter(|_| pol.mode() != policy::Mode::Dangerous).map(|why| policy::HookVerdict { name: spec.name.clone(), outcome: policy::HookOutcome::Ask(why) });
-        let asks: Vec<_> = crate::schedule::verdict(s, &spec, input).into_iter().chain(person).collect();
+        let asks: Vec<_> = crate::schedule::verdict(s, pol.mode(), &spec, input).into_iter().chain(person).collect();
         describe(&policy::decide(pol, &caps, &action, &asks), pol.mode().into_protocol())
     };
     let ((was, ..), (now, _, rule, reason)) = (by(old), by(new));

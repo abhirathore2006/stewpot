@@ -128,7 +128,8 @@ args = ["--acp"]` }],
   servers: [{ key: 'mcp_servers', name: 'MCP servers', about: 'Programs and services that bring tools of their own. Each call goes through the same rules.', words: 'model context protocol tools', line: `[mcp_servers.docs]
 url = "https://mcp.example.com/mcp"` }],
   memory: [{ key: 'flags.memory', name: 'Memory', about: 'What agents keep from one session to the next. It is on unless the file says otherwise.', on: 'On', line: `[flags]
-memory = false` }],
+memory = false` }, { key: 'memory.search_model', name: 'Model that searches memory by meaning', about: 'Without one, only words are looked for. What is remembered is sent to it.', words: 'embedding semantic vector', line: `[memory]
+search_model = "openai/text-embedding-3-small"` }],
   budgets: [
     { key: 'budgets.max_cost_usd', name: 'Most US dollars for a session', about: 'The session stops there.', words: 'cost money', line: `[budgets]
 max_cost_usd = 5.0` },

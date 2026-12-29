@@ -343,6 +343,19 @@ impl ModelProvider for OpenAiProvider {
         http::models(self.api_key.iter().fold(req, |r, k| r.bearer_auth(k)), self.api_key.as_deref().as_slice()).await
     }
 
+    async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>, ProviderError> {
+        let req = self.client.post(format!("{}/embeddings", self.base_url)).json(&json!({"model": model, "input": texts, "encoding_format": "float"}));
+        let v = http::json(self.api_key.iter().fold(req, |r, k| r.bearer_auth(k)), self.api_key.as_deref().as_slice(), "its answer").await?;
+        let odd = || ProviderError::new(ProviderErrorKind::Other, "its answer is not understood");
+        let mut all = vec![vec![]; texts.len()];
+        for (at, one) in v["data"].as_array().ok_or_else(odd)?.iter().enumerate() {
+            let at = one["index"].as_u64().map_or(at, |i| i as usize);
+            let numbers = one["embedding"].as_array().ok_or_else(odd)?.iter().map(|x| x.as_f64().map(|x| x as f32)).collect::<Option<Vec<_>>>().ok_or_else(odd)?;
+            *all.get_mut(at).ok_or_else(odd)? = numbers;
+        }
+        if all.iter().any(Vec::is_empty) { Err(odd()) } else { Ok(all) }
+    }
+
     async fn complete(&self, req: &ModelRequest, deltas: &DeltaSink) -> Result<ModelResponse, ProviderError> {
         let body = self.build_body(req);
         let secret = self.api_key.as_deref();

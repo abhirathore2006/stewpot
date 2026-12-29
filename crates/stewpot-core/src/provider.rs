@@ -164,6 +164,11 @@ pub trait ModelProvider: Send + Sync {
         Err(ProviderError::new(ProviderErrorKind::Other, "this provider has no list"))
     }
 
+    /// What texts mean, as numbers: one list for each text, in their order (CLD-26).
+    async fn embed(&self, _model: &str, _texts: &[String]) -> Result<Vec<Vec<f32>>, ProviderError> {
+        Err(ProviderError::new(ProviderErrorKind::Other, "this provider cannot compare texts by meaning"))
+    }
+
     /// Which files a model of its takes. Nothing, when that is not known.
     fn takes(&self, _model: &str) -> Takes {
         Takes::default()

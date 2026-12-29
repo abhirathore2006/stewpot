@@ -112,6 +112,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("telemetry.forbid_content", Kind::Always),
     ("dictation", Kind::Plain),
     ("memory.plugin", Kind::Plain),
+    ("memory.search_model", Kind::Plain),
     ("notifications.web", Kind::Plain),
     ("notifications.kinds", Kind::Plain),
     ("notifications.channels", Kind::Plain),
@@ -985,7 +986,7 @@ mod tests {
         }
         assert_eq!(held("[telemetry]\nforbid_content = true\n"), (true, true, false));
         assert!(Admin::from_text("[telemetry]\nplugin = \"a.b\"\n", Path::new("system.toml")).unwrap_err().contains("for users"));
-        for bad in ["[memory]\nplugin = \"a\"", "[memory]\nplugin = \"a. \"", "[telemetry]\nplugin = \"a.b\"\nendpoint = \"https://x.example\"", "[telemetry]\nplugin = \"a.b\"\nencoding = \"json\""] {
+        for bad in ["[memory]\nplugin = \"a\"", "[memory]\nplugin = \"a. \"", "[memory]\nsearch_model = \"small\"", "[memory]\nsearch_model = \"external/x\"", "[telemetry]\nplugin = \"a.b\"\nendpoint = \"https://x.example\"", "[telemetry]\nplugin = \"a.b\"\nencoding = \"json\""] {
             assert!(crate::config::parse_config(bad, "x").is_err(), "{bad}");
         }
     }

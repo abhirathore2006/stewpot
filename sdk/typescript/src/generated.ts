@@ -3293,6 +3293,8 @@ export interface MemoryAddParams {
   text: string;
   /** Agent whose `agent` memory is meant. */
   agent?: string | null;
+  /** Forget it after so many days, up to 3650. Without it, it stays. */
+  days?: number | null;
   /** `user`, `project` or `agent`. Without it, `project`. */
   scope?: string | null;
 }
@@ -3309,6 +3311,8 @@ export interface MemoryItem {
   origin: string;
   /** Creation time, RFC 3339. */
   created_at: string;
+  /** From when on it is no longer there, RFC 3339. Without it, it stays. */
+  expires_at?: string | null;
 }
 
 /** `memory/list` parameters. */
@@ -3325,6 +3329,8 @@ export interface MemoryListParams {
 export interface MemoryListResult {
   /** Entries. */
   entries: MemoryItem[];
+  /** Why a search was by words only, though a model is named that searches by meaning. */
+  note?: string | null;
   /** The plugin whose program keeps them, as `PLUGIN.NAME`. Without it, they are files. */
   plugin?: string | null;
 }

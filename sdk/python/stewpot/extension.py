@@ -238,7 +238,8 @@ class Extension:
         """Keep memory, for a ``[memory]`` part in the manifest. ``keeper`` has these methods, plain or async:
 
         - ``list(spaces)`` and ``search(spaces, query, limit)`` give entries, the best first. An entry is a dict with
-          ``space``, ``id``, ``text``, ``origin`` and ``created_at``.
+          ``space``, ``id``, ``text``, ``origin`` and ``created_at``, and with ``expires_at`` if it is over
+          then. Give all of it back as it was, and delete the entry when its time is over.
         - ``write(entry)`` adds one, or replaces the one with this ID in its space.
         - ``delete(space, id)`` says whether it was there, and so do the next two, which it need not have.
         - ``undo(space, id)`` takes back the last change or deletion of an entry.

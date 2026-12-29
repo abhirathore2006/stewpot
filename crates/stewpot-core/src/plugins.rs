@@ -1866,7 +1866,7 @@ pub struct SessionEcosystem {
 /// `memory` and `import.cross_harness` flags. `closed` says what no deny rule lets the agent read.
 pub async fn session_ecosystem(
     memory_root: &Path,
-    store_of: impl FnOnce(FileMemoryStore) -> Arc<dyn MemoryStore>,
+    store_of: impl FnOnce(FileMemoryStore, Option<crate::memory::Outside>) -> Arc<dyn MemoryStore>,
     meta: &crate::session::SessionMeta,
     flags: &[FlagState],
     outside: Option<crate::memory::Outside>,
@@ -1909,13 +1909,9 @@ pub async fn session_ecosystem(
         // A subagent is not a named agent, though it can have the same name as one.
         let subagent = meta.parent.as_ref().is_some_and(|p| p.kind == stewpot_protocol::ParentKind::Subagent);
         let agent = meta.agent.as_deref().filter(|_| !subagent);
-        let store: Arc<dyn MemoryStore> =
-            store_of(FileMemoryStore::new(memory_root, &meta.owner, &crate::paths::normalize(Path::new(&meta.workspace)), Some(&meta.session_id)).with_agent(agent));
         let by = outside.as_ref().map(|o| o.by.clone());
-        let store: Arc<dyn MemoryStore> = match outside {
-            Some(o) => Arc::new(crate::memory::Narrowed { store, by: o }),
-            None => store,
-        };
+        let store: Arc<dyn MemoryStore> =
+            store_of(FileMemoryStore::new(memory_root, &meta.owner, &crate::paths::normalize(Path::new(&meta.workspace)), Some(&meta.session_id)).with_agent(agent), outside);
         cfg.memory = crate::memory::entries_for_prompt(store.as_ref()).await;
         if let Some((name, problem)) = store.kept_by() {
             match problem {
@@ -2178,13 +2174,14 @@ impl crate::Engine {
 
 /// The memory of an owner outside a session: for a workspace and, if given, a named agent.
 pub(crate) fn store_for(rt: &Arc<crate::runtime::Runtime>, owner: &str, workspace: &Path, agent: Option<&str>) -> Result<Arc<dyn MemoryStore>, String> {
+    let model = crate::memory_meaning::chosen(rt)?;
     if let Some(m) = &rt.cfg.memory {
-        return Ok(m.clone());
+        return Ok(crate::memory_meaning::with(rt, model, m.clone()));
     }
     let files = FileMemoryStore::new(&rt.cfg.memory_root(), owner, &crate::paths::normalize(workspace), None).with_agent(agent);
     Ok(match crate::plugin_memory::chosen(rt)? {
         Some(plugin) => Arc::new(crate::plugin_memory::OfProgram::new(rt, owner, &plugin, files)),
-        None => Arc::new(files),
+        None => crate::memory_meaning::with(rt, model, Arc::new(files)),
     })
 }
 

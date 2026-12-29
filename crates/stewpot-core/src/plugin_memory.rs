@@ -22,20 +22,26 @@ const WAIT: Duration = Duration::from_secs(10);
 /// Longest origin, in characters.
 const MAX_ORIGIN: usize = 1000;
 
-/// `[memory]`: who keeps memory. In the user's and the administrator's file only.
+/// `[memory]`: who keeps memory, and what searches it. In the user's and the administrator's file only.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryToml {
     /// A plugin whose program does it, as `PLUGIN.NAME`. Otherwise it is files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    /// A model that compares texts by meaning, as `PROVIDER/MODEL`. What is remembered is sent to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_model: Option<String>,
 }
 
 impl MemoryToml {
     pub(crate) fn check(&self) -> Result<(), String> {
         match &self.plugin {
             Some(p) if !p.split_once('.').is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty()) => Err("[memory] plugin is written as PLUGIN.NAME".into()),
-            _ => Ok(()),
+            _ => match &self.search_model {
+                Some(m) if m.starts_with(crate::external_agents::PREFIX) || !m.split_once('/').is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty()) => Err("[memory] search_model is written as PROVIDER/MODEL".into()),
+                _ => Ok(()),
+            },
         }
     }
 }
@@ -67,6 +73,8 @@ struct Item {
     origin: String,
     #[serde(default)]
     created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<String>,
 }
 
 /// A space as the program knows it. What different users of one Stewpot save is kept apart, and it does not learn who they are.
@@ -139,7 +147,8 @@ impl OfProgram {
             let said = line(&i.origin, MAX_ORIGIN);
             let origin = if said.trim().is_empty() { self.mark() } else { format!("{}; {}", said.trim(), self.mark()) };
             let at = time::OffsetDateTime::parse(&i.created_at, &time::format_description::well_known::Rfc3339).map_or(String::new(), |_| i.created_at.clone());
-            Some(MemoryEntry { id: i.id, scope: scope.into(), text: text.into(), origin, created_at: at })
+            let expires_at = i.expires_at.filter(|t| crate::ids::parse_time(t).is_some());
+            Some(MemoryEntry { id: i.id, scope: scope.into(), text: text.into(), origin, created_at: at, expires_at }).filter(|e| !e.is_over())
         };
         Ok(all.iter().filter_map(|i| Item::deserialize(i).ok()).filter_map(fits).take(most).collect())
     }
@@ -167,7 +176,7 @@ impl MemoryStore for OfProgram {
         anyhow::ensure!(there.len() < MAX_ENTRIES_PER_SCOPE || there.iter().any(|x| x.id == e.id), "the {} memory scope is full ({MAX_ENTRIES_PER_SCOPE} entries); delete some first", e.scope);
         // It is put there again when the entry comes back.
         let origin = e.origin.replace(&format!("; {}", self.mark()), "").replace(&self.mark(), "");
-        let entry = Item { space: self.space(&e.scope)?, id: e.id, text: e.text, origin, created_at: e.created_at };
+        let entry = Item { space: self.space(&e.scope)?, id: e.id, text: e.text, origin, created_at: e.created_at, expires_at: e.expires_at };
         self.ask(json!({"op": "write", "entry": entry})).await.map(|_| ())
     }
 
@@ -229,7 +238,7 @@ impl crate::Engine {
         let all = FileMemoryStore::everything(&self.config().memory_root(), owner).map_err(|e| e.to_string())?;
         let n = all.len();
         for (at, (space, e)) in all.into_iter().enumerate() {
-            let entry = Item { space: space_of(owner, &space), id: e.id, text: e.text, origin: e.origin, created_at: e.created_at };
+            let entry = Item { space: space_of(owner, &space), id: e.id, text: e.text, origin: e.origin, created_at: e.created_at, expires_at: e.expires_at };
             ask(&self.inner, owner, by, json!({"op": "write", "entry": entry})).await.map_err(|e| format!("{e} ({at} of {n} entries were copied)"))?;
         }
         Ok(n)

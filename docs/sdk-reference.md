@@ -895,10 +895,11 @@ for m in client.memory().list(query).await?.entries {
 - `workspace`, text: Workspace whose `project` memory is meant.
 - `text`, text: What is to be remembered. Secrets are taken out.
 - `agent`, text, may be left out: Agent whose `agent` memory is meant.
+- `days`, integer, may be left out: Forget it after so many days, up to 3650. Without it, it stays.
 - `scope`, text, may be left out: `user`, `project` or `agent`. Without it, `project`.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
-Returns `MemoryItem`: `id`, `scope`, `text`, `origin`, `created_at`.
+Returns `MemoryItem`: `id`, `scope`, `text`, `origin`, `created_at`, `expires_at`.
 
 **`client.memory.erase`**: Delete an entry and every older version of it. Needs `manage_config`.
 
@@ -916,7 +917,7 @@ Returns nothing.
 - `agent`, text, may be left out: Agent whose `agent` memory is meant.
 - `query`, text, may be left out: Only entries with these words, best first.
 
-Returns `MemoryListResult`: `entries`, `plugin`.
+Returns `MemoryListResult`: `entries`, `note`, `plugin`.
 
 **`client.memory.undo`**: Take back the last change of an entry. Needs `manage_config`.
 

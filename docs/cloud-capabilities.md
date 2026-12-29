@@ -131,7 +131,7 @@ a smoke test, not a ranking: a second run of Sonnet blocked no safe commands.
 | CLD-16 | **Metrics and traces** through OpenTelemetry | Built. `stewpot telemetry send-to` sends both over OTLP, without content unless asked, and the audit log as logs with `--audit-log` |
 | CLD-24 | **Agent versions and rollback** | Built. Each change of what an agent is for, its instructions or its credentials is a version; `stewpot agents versions` and `rollback`, `agent/versions`, and the menu of an agent in the web app. Its model, rules and limits have no versions |
 | CLD-25 | **Sessions that last for weeks** | Partial |
-| CLD-26 | **Memory in layers**, that can be reviewed and undone | Mostly built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Missing: search by meaning, entries that expire or are merged |
+| CLD-26 | **Memory in layers**, that can be reviewed and undone | Built. Notes for one session, memory per user, workspace, named agent and session, and search over past sessions (`core.history`). `stewpot memory` lists, undoes and erases. Entries can last for a time only, the same is kept once, and a model can search by meaning |
 | CLD-49 | **Agents on different Stewpots working together**, over A2A | Partial. Others can call Stewpot, and get push updates if the operator allows it; it cannot call them |
 
 ## Not planned

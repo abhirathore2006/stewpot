@@ -1532,7 +1532,8 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
     }
     // An agent may ask for a schedule, but no mode, rule, reviewer or lead stands in for the user.
     let mut only_user = None;
-    if let Some(v) = crate::schedule::verdict(s, &spec, &input) {
+    let now = lock(&s.live).policy.mode();
+    if let Some(v) = crate::schedule::verdict(s, now, &spec, &input) {
         if let policy::HookOutcome::Ask(why) = &v.outcome {
             only_user = Some(why.clone());
         }

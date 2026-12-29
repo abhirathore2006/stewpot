@@ -1068,11 +1068,11 @@ fn as_written(r: &policy::Rule) -> RuleSpec {
 
 /// The schedule an agent asks for, with the limits of its session, so that runs can do no more than
 /// the session could.
-fn proposed(s: &Session, input: &Value) -> Result<ScheduleSpec, String> {
+fn proposed(s: &Session, mode: policy::Mode, input: &Value) -> Result<ScheduleSpec, String> {
     let p: Proposal = serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
     let meta = lock(&s.meta).clone();
     let live = lock(&s.live);
-    let current: Mode = live.policy.mode().into_protocol();
+    let current: Mode = mode.into_protocol();
     if p.mode == Mode::Dangerous || p.mode.strictness() < current.strictness() {
         return Err("Runs cannot be in a looser mode than this session, nor in dangerous mode. The user can make such a schedule.".into());
     }
@@ -1100,8 +1100,8 @@ fn proposed(s: &Session, input: &Value) -> Result<ScheduleSpec, String> {
 }
 
 /// Why the user is asked, with what the call itself does not show.
-pub(crate) fn question(s: &Session, input: &Value) -> Result<String, String> {
-    let p = proposed(s, input)?;
+pub(crate) fn question(s: &Session, mode: policy::Mode, input: &Value) -> Result<String, String> {
+    let p = proposed(s, mode, input)?;
     let mode = serde_json::to_value(p.mode).ok().and_then(|m| m.as_str().map(String::from)).unwrap_or_default();
     let allow = match p.allow.len() {
         0 => "asking you for what no rule allows".to_string(),
@@ -1113,10 +1113,10 @@ pub(crate) fn question(s: &Session, input: &Value) -> Result<String, String> {
     Ok(format!("only you can approve a schedule. Its runs start on their own, in {mode} mode, {allow}{untrusted}"))
 }
 
-/// What a call of [`ScheduleTool`] needs before anything else is asked: the user.
-pub(crate) fn verdict(s: &Session, spec: &ToolSpec, input: &Value) -> Option<policy::HookVerdict> {
+/// What a call of [`ScheduleTool`] needs before anything else is asked: the user. `mode`: the one the call is judged in.
+pub(crate) fn verdict(s: &Session, mode: policy::Mode, spec: &ToolSpec, input: &Value) -> Option<policy::HookVerdict> {
     let mine = spec.name == TOOL && spec.kind == ToolKind::Builtin;
-    let outcome = || question(s, input).map_or_else(policy::HookOutcome::Reject, policy::HookOutcome::Ask);
+    let outcome = || question(s, mode, input).map_or_else(policy::HookOutcome::Reject, policy::HookOutcome::Ask);
     mine.then(|| policy::HookVerdict { name: spec.name.clone(), outcome: outcome() })
 }
 
@@ -1160,7 +1160,8 @@ impl Tool for ScheduleTool {
 
     async fn run(&self, input: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("schedules are not available here".into()))?;
-        let spec = match proposed(&h.session, &input) {
+        let mode = lock(&h.session.live).policy.mode();
+        let spec = match proposed(&h.session, mode, &input) {
             Ok(s) => s,
             Err(why) => return Ok(ToolResult::error(why)),
         };

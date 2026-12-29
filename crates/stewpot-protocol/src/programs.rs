@@ -32,7 +32,8 @@ pub enum ProgramPart {
     Provider,
     /// Memory. The input has the `op`: `list` and `search` give the `entries` of `spaces`, `write` keeps an `entry`,
     /// and `delete`, `undo` and `erase` say with `done` whether the one with the `id` in the `space` was there. An
-    /// entry has `space`, `id`, `text`, `origin` and `created_at`.
+    /// entry has `space`, `id`, `text`, `origin` and `created_at`, and `expires_at` if it is
+    /// over then: it comes back as it was, and the program deletes it when its time is over.
     Memory,
     /// Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
     /// form. Any answer without an error says that it got there; one with `retry` has it sent again.

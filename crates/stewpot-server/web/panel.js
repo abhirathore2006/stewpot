@@ -521,9 +521,9 @@ async function limitsAndRules(id) {
     const p = { session_id: id, deny: added(deny, now.deny), allow: added(allow, now.allow), without: [...gone(deny, now.deny), ...gone(allow, now.allow)] };
     if (!p.deny.length && !p.allow.length && !p.without.length) { seen.replaceChildren('Change a rule first.'); return; }
     const r = await call('policy/simulate', p), ends = { approved: 'runs', rejected: 'is refused', needs_user: 'asks you', needs_review: 'asks the reviewer' };
-    seen.replaceChildren(el('p', null, `${plural(r.changed, 'call')} of ${r.calls} in ${plural(r.sessions, 'session')} of this folder would end differently.`),
+    seen.replaceChildren(...[el('p', null, `${plural(r.changed, 'call')} of ${r.calls} in ${plural(r.sessions, 'session')} of this folder would end differently.`),
       r.skipped > 0 && el('p', null, `${plural(r.skipped, 'more call')} could not be judged: the tool is not there now, or does not take them.`),
-      r.items.length > 0 && pathList(r.items.slice(0, 50).map((c) => `${toolName(c.tool)}: ${c.call} (${ends[c.was]}, then ${ends[c.now]})`), 'Calls that would end differently'));
+      r.items.length > 0 && pathList(r.items.slice(0, 50).map((c) => `${toolName(c.tool)}: ${c.call} (${ends[c.was]}, then ${ends[c.now]})`), 'Calls that would end differently')].filter(Boolean));
   };
   return ask({
     title: 'Limits and rules of this session', action: 'Save', wide: true,

@@ -51,9 +51,9 @@ code and its tests on 27 December 2026.
 | [Safe auto mode (cloud)](#safe-auto-mode-cloud) | 3 | 0 | 1 | 0 |
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
-| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 2 | 0 | 5 | 4 |
+| [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 3 | 0 | 4 | 4 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **444** | **16** | **47** | **20** |
+| **All 527** | **445** | **16** | **46** | **20** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -909,7 +909,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#stage-2-more-r
 | CLD-16 | Built | `otlp::spans_and_metrics_follow_the_conventions_and_hold_no_content`. The audit log goes as logs: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content` |
 | CLD-24 | Built | `credentials::an_agent_gets_and_loses_credentials_of_its_own`. Description, instructions and credentials; not its model, rules and limits |
 | CLD-25 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `longrun::missed_runs_fire_once_after_a_restart`. No session has run that long |
-| CLD-26 | Partial | `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it`, `longrun::earlier_sessions_can_be_searched`. No search by meaning; entries do not expire and are not merged |
+| CLD-26 | Built | In layers, for one agent too, and undone: `longrun::an_agent_remembers_for_itself_and_the_user_can_correct_it`. Earlier sessions: `longrun::earlier_sessions_can_be_searched`. For a time only: `memory::what_is_over_is_gone`. The same is not kept twice: `memory::the_same_is_kept_once`. By meaning: `longrun::memory_is_found_by_what_it_means`, `openai::says_what_texts_mean` |
 | CLD-27 | Partial | Old sessions: `longrun::old_sessions_are_deleted_only_when_the_configuration_says_so`. Nothing is encrypted |
 | CLD-49 | Partial | Others can call Stewpot: `a2a::updates_are_pushed_in_order_and_until_the_task_ends`. It cannot call them |
 

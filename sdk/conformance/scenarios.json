@@ -128,6 +128,7 @@
         {"do": "client.memory.list", "with": "$workspace", "get": {"entries": [{"text": "plums are ripe", "scope": "project"}]}, "keep": {"memory": "entries.0.id"}},
         {"do": "client.memory.undo", "with": {"workspace": "$workspace", "scope": "project", "id": "none"}, "fails": "not_found"},
         {"do": "client.memory.add", "with": {"workspace": "$workspace", "scope": "user", "text": "likes plums"}, "get": {"scope": "user", "origin": "user", "text": "likes plums"}, "keep": {"own_memory": "id"}},
+        {"do": "client.memory.add", "with": {"workspace": "$workspace", "scope": "user", "text": "Likes  plums.", "days": 9}, "get": {"id": "$own_memory", "text": "Likes  plums."}},
         {"do": "client.memory.erase", "with": {"workspace": "$workspace", "scope": "user", "id": "$own_memory"}},
         {"do": "client.memory.erase", "with": {"workspace": "$workspace", "scope": "project", "id": "$memory"}},
         {"do": "client.memory.list", "with": {"workspace": "$workspace"}, "get": {"entries": []}},

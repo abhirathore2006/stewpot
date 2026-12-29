@@ -1330,7 +1330,7 @@ async fn memory(p: &Place, scope: &str) -> Vec<Value> {
 /// Put something into memory, as the user or an earlier session of theirs did.
 async fn remember(p: &Place, scope: &str, text: &str) -> String {
     let store = FileMemoryStore::new(&p.root.join("data/memory"), "tester", &p.root.join("ws"), None);
-    store.write(MemoryEntry { id: "mem_before".into(), scope: scope.into(), text: text.into(), origin: "user".into(), created_at: "2026-01-01T00:00:00Z".into() }).await.unwrap();
+    store.write(MemoryEntry { id: "mem_before".into(), scope: scope.into(), text: text.into(), origin: "user".into(), created_at: "2026-01-01T00:00:00Z".into(), expires_at: None }).await.unwrap();
     "mem_before".into()
 }
 

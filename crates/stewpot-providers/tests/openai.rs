@@ -149,3 +149,20 @@ async fn lists_its_models() {
     let e = p.models().await.unwrap_err();
     assert!(!e.message.contains("sk-test-key"), "{e}");
 }
+
+/// CLD-26: the numbers of texts come in the order of the texts, however the server sorts them.
+#[tokio::test]
+async fn says_what_texts_mean() {
+    let one = |i: u32, v: serde_json::Value| json!({"index": i, "embedding": v});
+    let answers = [json!({"data": [one(1, json!([0.5, 2])), one(0, json!([1, 0]))]}), json!({"data": [one(0, json!([1]))]}), json!({"data": [one(7, json!([1])), one(0, json!([1]))]}), json!({"data": [one(0, json!(["x"]))]})];
+    let server = MockServer::start(answers.iter().map(|a| MockResponse::error(200, &a.to_string())).collect()).await;
+    let p = OpenAiProvider::new("openai", format!("{}/v1", server.url), Some("sk-test-key".into()));
+    let texts = ["tea".to_string(), "soup".to_string()];
+    assert_eq!(p.embed("small", &texts).await.unwrap(), [vec![1.0, 0.0], vec![0.5, 2.0]]);
+    let r = &server.requests()[0];
+    assert_eq!((r.request_line.as_str(), r.header("authorization")), ("POST /v1/embeddings HTTP/1.1", Some("Bearer sk-test-key")));
+    assert_eq!((&r.body["model"], &r.body["input"]), (&json!("small"), &json!(texts)));
+    for _ in 1..4 {
+        assert!(p.embed("small", &texts).await.unwrap_err().message.contains("not understood"));
+    }
+}

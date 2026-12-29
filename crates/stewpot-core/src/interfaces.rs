@@ -11,7 +11,7 @@ use stewpot_protocol::{Event, McpServerInfo, McpServerSpec, Message, SessionId, 
 use crate::tool::Tool;
 
 /// One memory entry.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemoryEntry {
     /// ID (file stem for the file store).
     pub id: String,
@@ -23,6 +23,16 @@ pub struct MemoryEntry {
     pub origin: String,
     /// Creation time.
     pub created_at: String,
+    /// From when on it is no longer there, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+impl MemoryEntry {
+    /// Whether its time is over.
+    pub fn is_over(&self) -> bool {
+        self.expires_at.as_deref().is_some_and(crate::ids::is_past)
+    }
 }
 
 /// Where cross-session memory is kept (MEM-1).
@@ -43,6 +53,10 @@ pub trait MemoryStore: Send + Sync {
     /// Delete an entry and every older version of it.
     async fn erase(&self, scope: &str, id: &str) -> anyhow::Result<bool> {
         self.delete(scope, id).await
+    }
+    /// What whoever searched last should know of it.
+    fn note(&self) -> Option<String> {
+        None
     }
     /// The plugin whose program keeps it, as `PLUGIN.NAME`, and why it did not answer the last time.
     fn kept_by(&self) -> Option<(String, Option<String>)> {

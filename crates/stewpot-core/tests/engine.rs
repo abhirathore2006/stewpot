@@ -1128,7 +1128,11 @@ async fn other_rules_are_tried_on_calls_that_were_made() {
         p["session_id"] = json!(now);
         assert!(h.call("policy/simulate", p).await.unwrap_err().message.contains(why));
     }
-    // In a copy a rule is there twice, and goes as a whole.
+    // In a copy a rule is there twice, and goes as a whole. One that is only called like it stays.
+    let two = json!([deny[0], {"id": "no-env#2", "match": "read", "path": "workspace/notes.txt"}]);
+    let r = h.create(json!({"allow": reads, "deny": two})).await;
+    let r = h.call("policy/simulate", json!({"session_id": r, "without": ["no-env"]})).await.unwrap();
+    assert_eq!((&r["changed"], &r["after"]["rejected"]), (&json!(1), &json!(1)), "{r}");
     let copy = h.create(json!({"allow": reads, "deny": deny, "own_copy": true})).await;
     let r = h.call("policy/simulate", json!({"session_id": copy, "without": ["no-env"]})).await.unwrap();
     assert_eq!((&r["changed"], &r["before"]["rejected"], &r["after"]["rejected"]), (&json!(1), &json!(1), &json!(0)), "{r}");

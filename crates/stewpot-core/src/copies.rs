@@ -221,11 +221,16 @@ fn moved(rule: &policy::Rule, from: &str, to: &str) -> Option<Matcher> {
     })
 }
 
+/// What stands behind the name of a rule that is there for `to` too.
+pub(crate) fn tag(to: &str) -> String {
+    format!("#{}", &crate::ids::sha256_hex(to.as_bytes())[..8])
+}
+
 /// What `rules` say about paths below `from`, said about `to` as well.
 pub(crate) fn also(rules: &[policy::Rule], from: &Path, to: &Path) -> Vec<policy::Rule> {
     let (from, to) = (to_policy_path(from), to_policy_path(to));
-    let tag = crate::ids::sha256_hex(to.as_bytes());
-    rules.iter().filter(|r| guards(r).is_none()).filter_map(|r| Some(policy::Rule::new(format!("{}#{}", r.id, &tag[..8]), r.layer, moved(r, &from, &to)?))).collect()
+    let tag = tag(&to);
+    rules.iter().filter(|r| guards(r).is_none()).filter_map(|r| Some(policy::Rule::new(format!("{}{tag}", r.id), r.layer, moved(r, &from, &to)?))).collect()
 }
 
 /// An allow rule about `from`, as it is for a copy of that in `to`: about the copy, and no longer about

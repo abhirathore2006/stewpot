@@ -177,20 +177,25 @@ pub(crate) async fn checked(resp: reqwest::Response, secret: &[&str]) -> Result<
     Err(status_error(status.as_u16(), retry, &String::from_utf8_lossy(&body), secret))
 }
 
-/// The largest list of models that is read.
+/// The largest such answer that is read, as a list of models.
 const MAX_LIST: usize = 16 << 20;
 
-/// The models in the answer of `GET /models`, which most APIs write alike.
-pub(crate) async fn models(req: reqwest::RequestBuilder, secret: &[&str]) -> Result<Vec<ModelEntry>, ProviderError> {
+/// A short answer in JSON. `what` it is, for people. Without JSON it is null.
+pub(crate) async fn json(req: reqwest::RequestBuilder, secret: &[&str], what: &str) -> Result<serde_json::Value, ProviderError> {
     let mut resp = send(req.timeout(Duration::from_secs(10)), secret).await?;
     let mut body = vec![];
     while let Some(c) = resp.chunk().await.map_err(network_error)? {
         body.extend_from_slice(&c);
         if body.len() > MAX_LIST {
-            return Err(ProviderError::new(ProviderErrorKind::Other, "its list of models is too long"));
+            return Err(ProviderError::new(ProviderErrorKind::Other, format!("{what} is too long")));
         }
     }
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    Ok(serde_json::from_slice(&body).unwrap_or_default())
+}
+
+/// The models in the answer of `GET /models`, which most APIs write alike.
+pub(crate) async fn models(req: reqwest::RequestBuilder, secret: &[&str]) -> Result<Vec<ModelEntry>, ProviderError> {
+    let v = json(req, secret, "its list of models").await?;
     let list = v["data"].as_array().ok_or_else(|| ProviderError::new(ProviderErrorKind::Other, "its list of models is not understood"))?;
     let text = |m: &serde_json::Value, keys: &[&str]| keys.iter().find_map(|k| m[*k].as_str()).map(|s| redact(s, secret));
     let count = |m: &serde_json::Value, keys: &[&str]| keys.iter().find_map(|k| m[*k].as_u64());

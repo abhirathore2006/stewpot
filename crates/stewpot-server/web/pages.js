@@ -321,10 +321,10 @@ const memory = (() => {
       const p = await places();
       const workspace = at.workspace || p.workspaces[0] || '';
       if (!workspace) return { ...p, entries: [] };
-      const { entries, plugin } = await call('memory/list', { workspace, agent: at.agent || undefined, query: at.query || undefined });
-      return { ...p, entries, plugin, workspace };
+      const { entries, plugin, note } = await call('memory/list', { workspace, agent: at.agent || undefined, query: at.query || undefined });
+      return { ...p, entries, plugin, note, workspace };
     },
-    draw: ({ workspaces, agents, entries, plugin, workspace }) => {
+    draw: ({ workspaces, agents, entries, plugin, note, workspace }) => {
       if (!workspace) return [head('Memory'), el('div', { class: 'empty' }, el('h2', null, 'Nothing remembered yet'), el('p', null, 'What agents learn about you and your folders is listed here after the first session.'))];
       const set = (k) => (e) => { at = { ...at, [k]: e.target.value }; refresh(true); };
       const change = (m, method, said) => async () => {
@@ -332,6 +332,15 @@ const memory = (() => {
         toast(said);
         refresh();
       };
+      const add = () => ask({
+        title: 'Remember something', action: 'Remember',
+        fields: [
+          el('label', null, 'What', el('textarea', { name: 'text', rows: 3, required: true, maxlength: 4000 })),
+          el('label', null, 'Who for', el('select', { name: 'scope' }, [['project', `Everyone in ${folder(workspace)}`], ['user', 'All your agents'], ...(at.agent ? [['agent', `Only ${at.agent}`]] : [])].map(([v, t]) => el('option', { value: v }, t)))),
+          el('label', null, 'Forget it after days', el('input', { type: 'number', name: 'days', min: '1', max: '3650', step: '1', placeholder: 'Never' })),
+        ],
+        work: async (v) => { await call('memory/add', { workspace, agent: at.agent || undefined, scope: v.scope, text: v.text, days: v.days ? Number(v.days) : undefined }); toast('Remembered'); refresh(); },
+      });
       const forget = (m) => async () => {
         if (await ask({ title: 'Forget this for good?', body: el('p', { class: 'text' }, m.text), action: 'Forget', danger: true })) await change(m, 'memory/erase', 'Forgotten')();
       };
@@ -339,16 +348,17 @@ const memory = (() => {
       const pick = (label, k, options) => el('label', null, label, el('select', { 'data-key': k, on: { change: set(k) } }, options.map(([v, t]) => el('option', { value: v, selected: v === (k === 'workspace' ? workspace : at[k]) }, t))));
       const scopes = [...new Set(entries.map((m) => m.scope))];
       return [
-        head('Memory'),
+        head('Memory', may('manage_config') && button('Remember something', add)),
         el('div', { class: 'filters' },
           pick('Folder', 'workspace', workspaces.map((w) => [w, short(w)])),
           pick('Agent', 'agent', [['', 'Shared memory'], ...agents.map((a) => [a.spec.name, `Shared and ${a.spec.name}`])]),
           el('label', null, 'Search', el('input', { type: 'search', value: at.query, 'data-key': 'query', on: { change: set('query') } }))),
         plugin && el('p', { class: 'small quiet' }, `The plugin ${plugin} keeps this memory.`),
+        note && el('p', { class: 'small quiet', role: 'status' }, note),
         scopes.length
           ? scopes.map((s) => el('section', { class: 'group' }, el('h2', null, names[s] || s), el('ul', { class: 'list' }, entries.filter((m) => m.scope === s).map((m) => el('li', { class: 'stack' },
             el('p', { class: 'text' }, m.text),
-            el('p', { class: 'small quiet' }, [m.id, `from ${m.origin}`, m.created_at && ago(m.created_at)].filter(Boolean).join(', ')),
+            el('p', { class: 'small quiet' }, [m.id, `from ${m.origin}`, m.created_at && ago(m.created_at), m.expires_at && `until ${new Date(m.expires_at).toLocaleDateString()}`].filter(Boolean).join(', ')),
             may('manage_config') && el('div', { class: 'row' }, button('Undo last change', change(m, 'memory/undo', 'Took back the last change'), '', `u${s}${m.id}`), button('Forget', forget(m), 'danger', `f${s}${m.id}`)))))))
           : el('div', { class: 'empty' }, el('h2', null, at.query ? 'No match' : 'Nothing remembered here'), el('p', null, at.query ? 'Try fewer or other words.' : 'Agents save what is worth keeping about you and this folder.')),
       ];

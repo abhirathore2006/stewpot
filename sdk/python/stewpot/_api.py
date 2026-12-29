@@ -876,13 +876,14 @@ class Memory:
         workspace: str,
         text: str,
         agent: Optional[str] = None,
+        days: Optional[int] = None,
         scope: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> MemoryItem:
         """Remember something, as the user's own words.
         `memory/add`, needs the `manage_config` scope.
         """
-        return cast(MemoryItem, await self._client.request("memory/add", {"workspace": workspace, "text": text, **_given({"agent": agent, "scope": scope, "idempotency_key": idempotency_key})}))
+        return cast(MemoryItem, await self._client.request("memory/add", {"workspace": workspace, "text": text, **_given({"agent": agent, "days": days, "scope": scope, "idempotency_key": idempotency_key})}))
 
     async def erase(
         self,
