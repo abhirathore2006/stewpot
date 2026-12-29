@@ -219,7 +219,8 @@ pub trait McpConnector: Send + Sync {
     /// this computer is started.
     async fn connect(&self, spec: &McpServerSpec, run: &crate::confine::ServerRun, session: &SessionId, owner: &str) -> anyhow::Result<Vec<Arc<dyn Tool>>>;
     /// The skills of a server that the session is connected to, if it has any.
-    fn skills(&self, _server: &str, _session: &SessionId, _owner: &str) -> Option<Arc<dyn SkillServer>> {
+    /// `spec` and `run` are those it was connected with, as two can have one name.
+    fn skills(&self, _spec: &McpServerSpec, _run: &crate::confine::ServerRun, _session: &SessionId, _owner: &str) -> Option<Arc<dyn SkillServer>> {
         None
     }
     /// Detach a session from all servers.

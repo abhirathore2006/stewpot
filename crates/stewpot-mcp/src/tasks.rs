@@ -49,6 +49,8 @@ pub(crate) struct AtServer {
 pub(crate) struct Answers {
     /// Questions that were answered. The server may name them until it has taken the answer in.
     keys: HashSet<String>,
+    /// How many were asked in all.
+    asked: usize,
     /// What the server has not got yet. The user is not asked again because of that.
     unsent: Option<Value>,
 }
@@ -69,8 +71,17 @@ impl AtServer {
     async fn send(&self) -> Result<(), LookError> {
         let unsent = self.answers().unsent.clone();
         if let Some(answers) = unsent {
-            self.request("tasks/update", json!({ "inputResponses": answers })).await.map_err(failed)?;
-            self.answers().unsent = None;
+            let sent = self.request("tasks/update", json!({ "inputResponses": answers })).await;
+            let refused = matches!(sent, Err(McpError::Rpc { code: UNKNOWN, .. }));
+            if !refused {
+                sent.map_err(failed)?;
+            }
+            let mut a = self.answers();
+            a.unsent = None;
+            if refused {
+                // It may have had them, and lost only its word on that. If not, it still names the questions.
+                a.keys.retain(|k| answers.get(k).is_none());
+            }
         }
         Ok(())
     }
@@ -129,7 +140,7 @@ impl ServerTask for AtServer {
 
     async fn answer(&self, open: Value, ask: &dyn AskUser) -> Result<(), LookError> {
         let keys: Vec<String> = open.as_object().into_iter().flat_map(|o| o.keys().cloned()).collect();
-        if self.answers().keys.len() + keys.len() > MAX_QUESTIONS {
+        if self.answers().asked + keys.len() > MAX_QUESTIONS {
             return Err(LookError::Gone(format!("MCP server {} kept asking", self.server)));
         }
         let (answers, _) = questions::answer(&self.server, &open, ask).await.map_err(|e| match e {
@@ -138,6 +149,7 @@ impl ServerTask for AtServer {
         })?;
         {
             let mut a = self.answers();
+            a.asked += keys.len();
             a.keys.extend(keys);
             a.unsent = Some(answers);
         }
@@ -196,8 +208,19 @@ mod tests {
         // Taken in at last. The server still names the question.
         assert!(task.look().await.ok().unwrap().questions.is_none());
         assert!(matches!(task.look().await, Err(LookError::Gone(_))));
-        assert_eq!(user.0.into_inner(), 1);
+        assert_eq!(user.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(*says.1.lock().unwrap(), ["tasks/get", "tasks/get", "tasks/update", "tasks/update", "tasks/update", "tasks/get", "tasks/get"]);
+    }
+
+    /// Only a look says that a task is gone.
+    #[tokio::test]
+    async fn an_answer_that_is_refused_loses_no_task() {
+        let gone = || Err(McpError::Rpc { code: -32602, message: "had that".into(), data: Value::Null });
+        let done = json!({"status": "completed", "result": {"content": [{"type": "text", "text": "ok"}]}});
+        let says = Arc::new(Says(Mutex::new(vec![gone(), Ok(done)]), Default::default()));
+        let task = AtServer { server: "s".into(), id: "t".into(), target: says, answers: Default::default() };
+        task.answers().unsent = Some(json!({"q": {}}));
+        assert_eq!(task.look().await.ok().unwrap().result.as_deref(), Some("ok"));
     }
 
     #[test]

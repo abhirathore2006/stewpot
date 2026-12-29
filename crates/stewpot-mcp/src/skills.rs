@@ -18,6 +18,8 @@ pub(crate) const SKILLS: Extension = Extension { id: "io.modelcontextprotocol/sk
 const MAX_PAGES: usize = 20;
 /// More than a session offers, so that it can say that there are more.
 const MAX_SKILLS: usize = 1000;
+/// Files of one. That is more than are taken, so one with as many is refused.
+const MAX_FILES: usize = 1000;
 /// Time for all pages of the list together, as a session waits for it when it opens.
 const LIST: Duration = Duration::from_secs(20);
 const READ: Duration = Duration::from_secs(60);
@@ -29,7 +31,7 @@ pub(crate) struct OfServer {
 fn skill(v: &Value) -> PublishedSkill {
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
     let file = |f: &Value| PublishedFile { uri: text(f, "uri"), digest: text(f, "digest"), size: f["size"].as_u64().unwrap_or(u64::MAX) };
-    PublishedSkill { uri: text(v, "uri"), frontmatter: v["frontmatter"].clone(), files: v["resources"].as_array().map(|a| a.iter().map(file).collect()) }
+    PublishedSkill { uri: text(v, "uri"), frontmatter: v["frontmatter"].clone(), files: v["resources"].as_array().map(|a| a.iter().take(MAX_FILES).map(file).collect()) }
 }
 
 #[async_trait]
@@ -41,7 +43,7 @@ impl SkillServer for OfServer {
             let opts = CallOptions { timeout: Some(until.saturating_duration_since(tokio::time::Instant::now())), ..Default::default() };
             let params = cursor.map_or_else(|| json!({}), |c| json!({ "cursor": c }));
             let page = self.target.request("skills/list", params, opts).await.map_err(|e| e.to_string())?;
-            out.extend(page["skills"].as_array().ok_or("the server answered without a list")?.iter().map(skill));
+            out.extend(page["skills"].as_array().ok_or("the server answered without a list")?.iter().take(MAX_SKILLS + 1 - out.len()).map(skill));
             cursor = page["nextCursor"].as_str().map(String::from);
             if cursor.is_none() || out.len() > MAX_SKILLS {
                 break;

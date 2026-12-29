@@ -777,6 +777,11 @@ pub fn expand_spec(spec: &McpServerSpec, vars: &BTreeMap<String, String>) -> Mcp
     }
 }
 
+fn key_of(spec: &McpServerSpec, expanded: &McpServerSpec, run: &ServerRun, session: &SessionId, owner: &str) -> InstanceKey {
+    let per_session = spec.instance == "per_session" || references_session_values(spec);
+    InstanceKey { owner: owner.to_string(), hash: spec_hash(expanded) + &hex::encode(Sha256::digest(run.key())), session: per_session.then(|| session.clone()) }
+}
+
 /// Hash of everything that affects the running process: name, command, args,
 /// env (which is where credentials go for stdio servers), cwd, url and headers.
 pub fn spec_hash(spec: &McpServerSpec) -> String {
@@ -826,13 +831,9 @@ impl McpBroker {
         opts: &ConnectOptions,
     ) -> Result<Vec<Arc<dyn Tool>>, McpError> {
         validate(spec)?;
-        let per_session = spec.instance == "per_session" || references_session_values(spec);
         let expanded = expand_spec(spec, &opts.vars);
-        let key = InstanceKey {
-            owner: owner.to_string(),
-            hash: spec_hash(&expanded) + &hex::encode(Sha256::digest(opts.run.key())),
-            session: per_session.then(|| session.clone()),
-        };
+        let key = key_of(spec, &expanded, &opts.run, session, owner);
+        let per_session = key.session.is_some();
         let mut config = self.inner.config.clone();
         if config.sign_ins_of.as_deref().is_some_and(|o| o != owner) {
             config.client.sign_ins = None;
@@ -943,8 +944,9 @@ impl McpConnector for McpBroker {
         Ok(self.connect_with(spec, session, owner, &ConnectOptions { run: run.clone(), ..Default::default() }).await?)
     }
 
-    fn skills(&self, server: &str, session: &SessionId, owner: &str) -> Option<Arc<dyn SkillServer>> {
-        let inst = lock(&self.inner.instances).values().find(|i| i.name == server && i.owner == owner && i.has_session(session)).cloned()?;
+    fn skills(&self, spec: &McpServerSpec, run: &ServerRun, session: &SessionId, owner: &str) -> Option<Arc<dyn SkillServer>> {
+        let key = key_of(spec, &expand_spec(spec, &BTreeMap::new()), run, session, owner);
+        let inst = lock(&self.inner.instances).get(&key).filter(|i| i.has_session(session)).cloned()?;
         inst.live_client()?.negotiated()?.has(&crate::skills::SKILLS)?;
         Some(Arc::new(crate::skills::OfServer { target: Arc::new(SessionHandle { inst, session: session.clone() }) }))
     }

@@ -613,12 +613,15 @@ async fn a_call_can_become_a_task() {
 async fn a_server_publishes_skills() {
     let broker = McpBroker::new(BrokerConfig::default());
     let id = SessionId("s1".into());
-    for (name, args) in [("fake", &["--stateless", "--skills"][..]), ("plain", &["--stateless"])] {
-        broker.connect(&fake_spec(name, args), &Default::default(), &id, "me").await.unwrap();
+    // Two of one name are not taken for each other.
+    let (spec, plain) = (fake_spec("fake", &["--stateless", "--skills"]), fake_spec("fake", &["--stateless"]));
+    for s in [&spec, &plain] {
+        broker.connect(s, &Default::default(), &id, "me").await.unwrap();
     }
-    assert!(broker.skills("plain", &id, "me").is_none());
-    assert!(broker.skills("fake", &id, "somebody else").is_none() && broker.skills("fake", &SessionId("s2".into()), "me").is_none());
-    let from = broker.skills("fake", &id, "me").unwrap();
+    let of = |s, id: &SessionId, who: &str| broker.skills(s, &Default::default(), id, who);
+    assert!(of(&plain, &id, "me").is_none());
+    assert!(of(&spec, &id, "somebody else").is_none() && of(&spec, &SessionId("s2".into()), "me").is_none());
+    let from = of(&spec, &id, "me").unwrap();
     let all = from.list().await.unwrap();
     let files: Vec<_> = all.iter().map(|s| (s.uri.as_str(), s.files.as_ref().map(|f| f.len()))).collect();
     assert_eq!(files, [("skill://one/SKILL.md", Some(2)), ("skill://two/SKILL.md", None)]);

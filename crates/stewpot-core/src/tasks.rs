@@ -320,17 +320,20 @@ async fn stopped(task: &dyn ServerTask, stop: &CancellationToken) -> Ended {
     let ended = |state, summary: String, output| Ended { state, summary, output };
     let mut why = "it does not answer".to_string();
     let asking = async {
-        loop {
+        let refused = loop {
             match task.cancel().await {
-                Ok(()) => break,
-                Err(LookError::Gone(_)) => return ended(TaskState::Cancelled, "cancelled; the server does not know it any more".into(), String::new()),
+                Ok(()) => break None,
+                // Also said of one that is over by now, or that is not the caller's to stop.
+                Err(LookError::Gone(e)) => break Some(e),
                 Err(LookError::Later(e)) => why = e,
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        };
         // It may have ended before it heard of this.
-        match task.look().await {
-            Ok(Look { state: TaskState::Completed, result, .. }) => ended(TaskState::Completed, "done".into(), result.unwrap_or_default()),
+        match (task.look().await, refused) {
+            (Ok(Look { state: TaskState::Completed, result, .. }), _) => ended(TaskState::Completed, "done".into(), result.unwrap_or_default()),
+            (Err(LookError::Gone(_)), _) => ended(TaskState::Cancelled, "cancelled; the server does not know it any more".into(), String::new()),
+            (Ok(l), Some(e)) if !l.state.is_terminal() => ended(TaskState::Cancelled, format!("cancelled here, but the server refused to stop, so its work may go on: {}", plain(&e)), String::new()),
             _ => ended(TaskState::Cancelled, "cancelled; the server was asked to stop".into(), String::new()),
         }
     };
@@ -474,9 +477,27 @@ fn follow_on(rt: &Arc<Runtime>, s: &Arc<Session>, mut info: TaskInfo, task: Arc<
 }
 
 /// Stop a session's tasks at servers, while it is still connected to them.
-pub(crate) async fn stop_at_servers(rt: &Arc<Runtime>, s: &Session) {
+pub(crate) async fn stop_at_servers(rt: &Arc<Runtime>, s: &Arc<Session>) {
     let open = || lock(&s.tasks).values().filter(|t| t.at_server.is_some() && !t.state.is_terminal()).map(|t| t.task_id.clone()).collect::<Vec<_>>();
     let ids = open();
+    // Nobody follows them any more when Stewpot ends.
+    if rt.stopping.is_cancelled() {
+        let one = |id: &String| {
+            let info = lock(&s.tasks).get(id).cloned();
+            let task = info.as_ref().and_then(|i| i.at_server.as_ref()).and_then(|a| lock(&s.live).tools.get(&a.tool).cloned()?.server_task(&a.handle));
+            async move {
+                let (mut info, never) = (info?, CancellationToken::new());
+                let told = tokio::time::timeout(Duration::from_secs(2), stopped(&*task?, &never)).await;
+                (info.state, info.summary) = (TaskState::Cancelled, Some(told.map_or("cancelled as Stewpot ended; the server did not answer, so its work may go on".into(), |e| e.summary)));
+                info.doing = None;
+                Some(info)
+            }
+        };
+        for info in futures::future::join_all(ids.iter().map(one)).await.into_iter().flatten() {
+            update(rt, s, info);
+        }
+        return;
+    }
     for (_, token) in ids.iter().filter_map(|id| lock(&rt.longrun.tasks).get(id).cloned()) {
         token.cancel();
     }

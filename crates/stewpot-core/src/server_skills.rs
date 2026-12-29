@@ -15,7 +15,7 @@ use stewpot_protocol::{ConfigItem, McpServerSpec};
 use crate::ids::sha256_hex;
 use crate::interfaces::{PublishedFile, PublishedSkill, SkillInfo, SkillServer};
 use crate::questions::{Answer, AskUser, Question};
-use crate::skills::{parse_frontmatter, valid_name, MAX_DESCRIPTION_CHARS, MAX_SKILLS, MAX_SKILL_BYTES};
+use crate::skills::{parse_frontmatter, unquote, valid_name, MAX_DESCRIPTION_CHARS, MAX_SKILLS, MAX_SKILL_BYTES};
 use crate::store::{put_json, read_json, wait_lock, Store};
 
 /// What the user allowed.
@@ -85,6 +85,10 @@ fn take(p: PublishedSkill, server: &McpServerSpec, owner: &str, from: &Arc<dyn S
     let text = |k: &str| p.frontmatter.get(k).and_then(Value::as_str).map(one_line).filter(|t| !t.is_empty());
     let name = text("name").ok_or("it has no name")?;
     let description = text("description").ok_or("it has no description")?;
+    let odd = |c: char| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`');
+    if p.uri.len() > 1000 || p.uri.contains(odd) {
+        return Err("its address is not usable".into());
+    }
     let folder = p.uri.strip_suffix(MAIN).filter(|f| f.ends_with('/')).ok_or("its address is not that of a SKILL.md")?;
     if !valid_name(&name) || folder.trim_end_matches('/').rsplit('/').next() != Some(name.as_str()) {
         return Err("its name is not usable, or not that of its folder".into());
@@ -164,7 +168,10 @@ pub(crate) async fn of_server(
         }
     };
     let mut out: Vec<Served> = vec![];
-    for p in announced {
+    if announced.len() > MAX_SKILLS {
+        skipped.push(item(&server.name, format!("the server has more than {MAX_SKILLS} skills; the others are not offered")));
+    }
+    for p in announced.into_iter().take(MAX_SKILLS) {
         let uri: String = p.uri.chars().filter(|c| !c.is_control()).take(200).collect();
         let s = match take(p, server, owner, &from, store) {
             Ok(s) => s,
@@ -177,8 +184,6 @@ pub(crate) async fn of_server(
             "disabled in config".to_string()
         } else if out.iter().any(|o| o.info.name == s.info.name) {
             "the server has another one of this name".into()
-        } else if out.len() >= MAX_SKILLS {
-            format!("more than {MAX_SKILLS} skills")
         } else if s.user_only.as_deref() == Some("true") {
             "it says that the model may not choose it: not offered".into()
         } else {
@@ -245,7 +250,8 @@ impl Served {
     pub(crate) async fn body(&self) -> Result<String, String> {
         let text = String::from_utf8(self.file(MAIN).await?).map_err(|_| "SKILL.md is not UTF-8")?;
         let (head, body) = parse_frontmatter(&text).ok_or("SKILL.md has no frontmatter block")?;
-        let same = |k: &str, v: &str| head.get(k).map(one_line).as_deref() == Some(v);
+        // Another reader of YAML drops a comment behind the value.
+        let same = |k: &str, v: &str| head.get(k).is_some_and(|h| one_line(h) == v || h.split_once(" #").is_some_and(|(h, _)| one_line(&unquote(h)) == v));
         let name = self.info.name.rsplit(':').next().unwrap_or_default();
         if !same("name", name) || !same("description", &self.description) || head.get("disable-model-invocation").map(str::trim) != self.user_only.as_deref() {
             return Err(format!("the SKILL.md of {} says something else about itself than the server did", self.info.name));
@@ -336,12 +342,13 @@ mod tests {
             assert!(other.key == s.key && other.set != s.set);
         }
         let file = |v: &mut Value, uri: &str| v["files"].as_array_mut().unwrap().push(json!([uri, hash, 1]));
-        let bad: [(&str, Change); 14] = [
+        let bad: [(&str, Change); 15] = [
             ("its files", &|v| v["files"] = Value::Null),
             ("lack the SKILL.md", &|v| drop(v["files"].as_array_mut().unwrap().remove(0))),
             ("name", &|v| v["name"] = json!("c")),
             ("no description", &|v| v["d"] = json!(" ")),
             ("address", &|v| v["uri"] = json!("skill://a/b/OTHER.md")),
+            ("address", &|v| v["uri"] = json!("skill://a\" folder=\"/b/SKILL.md")),
             ("digest", &|v| v["files"][1][1] = json!("sha256:abc")),
             ("more than", &|v| v["files"][1][2] = json!(u64::MAX)),
             ("larger", &|v| v["files"][0][2] = json!(MAX_SKILL_BYTES + 1)),

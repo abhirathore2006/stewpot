@@ -812,7 +812,10 @@ pub(crate) async fn answer(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta
 /// Whether a call reaches out of this computer, or can.
 pub(crate) fn reaches_out(s: &Session, spec: &ToolSpec) -> bool {
     // Nothing is known of how far the tools of an external agent reach.
-    crate::agent::goes_outside(spec) || spec.name == crate::external_agents::PERMISSION || spec.capabilities.exec.allowed && s.profile_for(spec).network != crate::sandbox::NetworkAccess::None
+    crate::agent::goes_outside(spec)
+        // Some are of MCP servers.
+        || spec.name == "core.skill" && !s.cfg.served_skills.is_empty()
+        || spec.name == crate::external_agents::PERMISSION || spec.capabilities.exec.allowed && s.profile_for(spec).network != crate::sandbox::NetworkAccess::None
 }
 
 /// The guardrails for a call: what the policy is to make of it, and the input when a part of it
