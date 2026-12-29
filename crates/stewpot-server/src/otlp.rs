@@ -604,8 +604,10 @@ impl Otlp {
     fn audit(&self, st: &mut State, e: &Event) {
         let mut why = None;
         let (warn, a) = match &e.kind {
-            EventKind::SessionStarted { agent, model, mode, sandbox, resumed, .. } => (*mode == stewpot_protocol::Mode::Dangerous || sandbox == "none", json!({
+            EventKind::SessionStarted { agent, model, mode, sandbox, resumed, flags, .. } => (*mode == stewpot_protocol::Mode::Dangerous || sandbox == "none", json!({
                 "gen_ai.agent.name": agent, "gen_ai.request.model": model, "stewpot.policy.mode": mode, "stewpot.sandbox": sandbox, "stewpot.session.resumed": resumed,
+                // Those of plugins name what was loaded, which is content.
+                "stewpot.flags": flags.iter().filter(|f| f.enabled && !f.name.starts_with(stewpot_protocol::flags::PLUGIN)).map(|f| &f.name).collect::<Vec<_>>(),
             })),
             EventKind::SessionClosed {} => (false, json!({})),
             EventKind::PolicyDecided { tool, decision, source, rule, reason, mode, effect, dangerous } => {
@@ -1282,7 +1284,7 @@ mod tests {
         };
         let outside = |o: &Otlp| {
             for (n, (call, kind)) in [
-                (None, json!({"type": "session.started", "model": "external/codex-acp", "mode": "manual", "sandbox": "seatbelt", "workspace": "/SECRET-FOLDER", "system_prompt": "SECRET-ROLE", "tools": [], "flags": [], "budgets": {}})),
+                (None, json!({"type": "session.started", "model": "external/codex-acp", "mode": "manual", "sandbox": "seatbelt", "workspace": "/SECRET-FOLDER", "system_prompt": "SECRET-ROLE", "tools": [], "flags": [{"name": "skills", "enabled": true, "stage": "beta"}, {"name": "lsp", "enabled": false, "stage": "beta"}, {"name": "plugin.SECRET-PLUGIN.fast", "enabled": true, "stage": "beta"}], "budgets": {}})),
                 (None, json!({"type": "config.changed", "what": "external agent codex-acp started (ACP), SECRET-HOW", "origin": "config"})),
                 (Some("o1"), json!({"type": "tool.requested", "tool": "external.permission", "input": {"title": "SECRET-TITLE", "input": {"command": "SECRET-COMMAND"}}, "client_side": false})),
                 (Some("o1"), json!({"type": "policy.decided", "tool": "external.permission", "decision": "needs_user", "source": "static_check", "reason": "SECRET-REASON", "mode": "manual", "effect": "destructive", "dangerous": false})),
@@ -1327,6 +1329,8 @@ mod tests {
             // Whatever an external agent does or asks for says which one it was, and nobody else's does.
             let theirs: Vec<_> = all.iter().filter(|r| *attr(r, "gen_ai.conversation.id") == json!({"stringValue": "theirs"})).collect();
             assert_eq!(theirs.len(), 4, "{theirs:?}");
+            assert_eq!(attr(theirs[0], "stewpot.flags"), &list("skills"), "which features were on (FLG-7)");
+            assert!(!all.iter().any(|r| r.to_string().contains("SECRET-PLUGIN")));
             assert!(theirs.iter().all(|r| *attr(r, "stewpot.external.agent") == json!({"stringValue": "codex-acp"})));
             assert!(attr(policy, "stewpot.external.agent").is_null());
             let text = Value::Array(all.clone()).to_string();

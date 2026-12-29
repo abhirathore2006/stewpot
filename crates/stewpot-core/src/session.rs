@@ -1274,8 +1274,26 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         }
         settings.push(f);
     }
-    let (flags, unknown) = cfg.settle_flags(&settings);
-    for u in unknown {
+    // One that goes on, or runs again, has those it was recorded with (FLG-7).
+    let recorded = match (&kind, &meta.replay) {
+        (OpenKind::Resume { .. }, _) => log.read_from(0).unwrap_or_default(),
+        (OpenKind::Create, Some(of)) => rt.events(&of.session).unwrap_or_default().into_iter().filter(|e| e.seq <= of.upto).collect(),
+        (OpenKind::Create, None) => vec![],
+    };
+    let mut had: BTreeMap<String, FlagState> = BTreeMap::new();
+    for e in recorded {
+        if let EventKind::SessionStarted { flags, .. } = e.kind {
+            // What an administrator locked for a while was not the session's own.
+            had.extend(flags.into_iter().filter(|f| !f.locked).map(|f| (f.name.clone(), f)));
+        }
+    }
+    let recorded: Vec<FlagState> = had.into_values().collect();
+    let crate::plugins::SettledFlags { flags, unknown, gone, by_settings } = cfg.settle_flags_as(&settings, &recorded);
+    for g in &gone {
+        let note = format!("the session had it {}, and there is no such flag any more", if g.enabled { "on" } else { "off" });
+        cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "flag".into(), name: g.name.clone(), origin: "record".into(), note: Some(note) });
+    }
+    for u in unknown.into_iter().filter(|u| gone.iter().all(|g| g.name != *u)) {
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "flag".into(), name: u, origin: "session".into(), note: Some("unknown flag".into()) });
     }
 
@@ -1604,10 +1622,11 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             EventMeta::default().with_provenance(Provenance::System),
         );
     }
-    let now = settings_seen(rt, &session.cfg, &session.flags);
+    let now = settings_seen(rt, &session.cfg, &by_settings);
     let was = lock(&session.meta).settings_seen.replace(now.clone());
-    // The settings count as they are now, so that a rule somebody took away stays away (SID-10). That is not done silently.
-    if let Some(what) = was.filter(|_| resumed).and_then(|was| changed_since(&was, &now)) {
+    // The rules count as they are now, so that one somebody took away stays away (SID-10). That is not done silently, and
+    // neither is keeping a flag that the settings have otherwise by now.
+    if let Some(what) = was.filter(|_| resumed).and_then(|was| changed_since(&was, &now, &session.flags)) {
         session.emit(EventKind::ConfigChanged { what, origin: Origin::Config }, EventMeta::default());
     }
     let _ = session.log.sync();
@@ -1629,14 +1648,17 @@ fn settings_seen(rt: &Runtime, cfg: &LoadedConfig, flags: &[stewpot_protocol::Fl
 }
 
 /// What is different about the settings, for the log.
-fn changed_since(was: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+fn changed_since(was: &BTreeMap<String, String>, now: &BTreeMap<String, String>, used: &[stewpot_protocol::FlagState]) -> Option<String> {
     const SHOWN: usize = 20;
     let version = |v: &str| v.split(' ').next().unwrap_or_default().to_string();
     let gone = was.keys().filter(|k| !now.contains_key(*k)).map(|k| format!("{k} is gone"));
     let other = now.iter().filter_map(|(k, v)| match was.get(k) {
         None => Some(format!("{k} is new")),
         Some(old) if old == v => None,
-        Some(_) if k.starts_with("flag ") => Some(format!("{k} is {v}")),
+        Some(_) if k.starts_with("flag ") => {
+            let kept = used.iter().find(|f| k[5..] == f.name).filter(|f| f.enabled != (v == "on"));
+            Some(format!("{k} is {v}{}", kept.map_or("", |f| if f.enabled { ", and stays on in this session" } else { ", and stays off in this session" })))
+        }
         Some(old) => (version(old) == version(v)).then(|| format!("{k} says something else")),
     });
     let all: Vec<String> = gone.chain(other).collect();

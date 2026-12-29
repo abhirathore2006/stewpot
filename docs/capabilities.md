@@ -43,7 +43,7 @@ code and its tests on 27 December 2026.
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
 | [Stability](#stability) | 10 | 0 | 2 | 0 |
-| [Feature flags and releases](#feature-flags-and-releases) | 6 | 2 | 5 | 0 |
+| [Feature flags and releases](#feature-flags-and-releases) | 7 | 2 | 4 | 0 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **461** | **16** | **42** | **8** |
+| **All 527** | **462** | **16** | **41** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -148,7 +148,7 @@ What each asks for: [requirements.md](requirements.md#session-identity-and-resum
 | SID-7 | Built | `engine::other_owners_cannot_see_sessions` |
 | SID-8 | Built | `acp::sessions_are_listed_resumed_closed_and_deleted`, `a2a::stream_emits_task_then_updates_and_context_continues`. A2A task IDs are forgotten when the service restarts |
 | SID-9 | Built, not tested | Remote agents do not get it: `a2a-client::it_gets_a_task_and_answers`. The MCP client never sends it either, but no test looks for that |
-| SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Rules and flags from files are read again, not restored as they were: a rule that was taken away must not come back. The log says what is different: `engine::a_resumed_session_says_what_changed_in_the_settings` |
+| SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Feature flags come back too: `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`. Rules from files are read again, not restored as they were: a rule that was taken away must not come back. The log says what is different: `engine::a_resumed_session_says_what_changed_in_the_settings` |
 | SID-11 | Built | `engine::dangerous_mode_is_confirmed_again_on_resume` |
 | SID-12 | Built | `engine::sessions_are_listed_by_folder_agent_and_time`, `engine::resume_in_a_new_engine_keeps_context` |
 | SID-13 | Built | `aside::a_side_question_is_answered_and_leaves_no_trace_for_the_agent`, `aside::a_side_question_does_not_wait_for_the_turn`, `aside::a_side_question_counts_for_budgets`, `aside::a_side_question_goes_through_the_same_checks`, `aside::a_side_question_ends_with_the_session`, `cli::a_side_question_from_the_command_line`. One at a time; external agents answer none |
@@ -798,7 +798,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable`, `plugin_programs::a_plugin_has_flags_of_its_own` |
 | FLG-5 | Built, not tested | There is no such flag |
 | FLG-6 | Partial | There is a [checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18); nothing makes sure it is used |
-| FLG-7 | Partial | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. A resumed session works them out again |
+| FLG-7 | Built | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. In the audit log that telemetry sends: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`. A resumed session and a replay have the recorded ones, except for what the administrator locked: `flags::a_record_goes_before_settings_and_after_locks`, `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`, `replay::a_replay_has_the_flags_of_the_record`. One that is gone is reported: `plugin_programs::a_resumed_session_says_which_flag_is_gone` |
 | FLG-8 | Partial | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. Methods behind a flag are not marked |
 | FLG-9 | Built | `flags::project_may_disable` |
 | FLG-10 | Partial | Both states are tested for three of thirteen: `engine::parallel_safe_calls_run_together`, `engine::mcp_sharing_flag_controls_instances`, `ecosystem::skills_respect_trust_imports_and_flags` |

@@ -1045,14 +1045,33 @@ pub(crate) fn flags_of(plugin: &str, all: &[FlagState]) -> BTreeMap<String, bool
     all.iter().filter_map(|f| Some((f.name.strip_prefix(&own)?.to_string(), f.enabled))).collect()
 }
 
+/// All flags of a session.
+pub(crate) struct SettledFlags {
+    pub flags: Vec<FlagState>,
+    /// Names in the settings that nothing here knows.
+    pub unknown: Vec<String>,
+    /// Those the session had, and that do not exist any more.
+    pub gone: Vec<FlagState>,
+    /// What a new session with the same settings has.
+    pub by_settings: Vec<FlagState>,
+}
+
 impl LoadedConfig {
     /// Work out all flags, those of plugins too, and take out what is there only with one that is off. The second list
     /// has the names that nothing here knows.
     pub fn settle_flags(&mut self, settings: &[stewpot_protocol::FlagSetting]) -> (Vec<FlagState>, Vec<String>) {
+        let s = self.settle_flags_as(settings, &[]);
+        (s.flags, s.unknown)
+    }
+
+    /// The same for a session that has had flags before (FLG-7).
+    pub(crate) fn settle_flags_as(&mut self, settings: &[stewpot_protocol::FlagSetting], recorded: &[FlagState]) -> SettledFlags {
         let mut locked = self.locked_flags.clone();
         locked.extend(self.plugin_flags.iter().filter(|f| f.required || self.admin.locked(&format!("flags.{}", f.def.name))).map(|f| f.def.name.clone()));
         let reg: Vec<_> = stewpot_protocol::flags::registry().into_iter().chain(self.plugin_flags.iter().map(|f| f.def.clone())).collect();
-        let (states, unknown) = stewpot_protocol::flags::resolve_in(&reg, settings, &locked);
+        let (by_settings, unknown) = stewpot_protocol::flags::resolve_in(&reg, settings, &locked);
+        let mut states = by_settings.clone();
+        let gone = stewpot_protocol::flags::as_recorded(&mut states, recorded);
         for mut f in std::mem::take(&mut self.plugin_flags) {
             if !stewpot_protocol::flags::is_on(&states, &f.def.name) {
                 for (kind, name) in &std::mem::take(&mut f.parts) {
@@ -1070,7 +1089,7 @@ impl LoadedConfig {
             self.items.retain(|i| i.kind != "mcp_server" || i.name != *name || i.origin != origin);
             self.skipped.push(item("mcp_server", name, &origin, Some(TAKEN.into())));
         }
-        (states, unknown)
+        SettledFlags { flags: states, unknown, gone, by_settings }
     }
 
     fn take_out(&mut self, kind: &str, name: &str, origin: &str) {

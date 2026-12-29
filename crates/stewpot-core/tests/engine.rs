@@ -691,7 +691,7 @@ async fn a_resumed_session_says_what_changed_in_the_settings() {
         told.push(all.map(String::from).collect::<Vec<_>>());
     }
     assert!(told[0].is_empty() && told[1].len() == 1 && told[2] == told[1], "{told:?}");
-    assert_eq!(told[1][0], "the settings, since this session was last open: deny rule a (User) is gone; deny rule b (User) says something else; deny rule d (User) is new; flag tools.parallel is off");
+    assert_eq!(told[1][0], "the settings, since this session was last open: deny rule a (User) is gone; deny rule b (User) says something else; deny rule d (User) is new; flag tools.parallel is off, and stays on in this session");
 }
 
 #[tokio::test]

@@ -707,6 +707,9 @@ its tools, and each call passes the same policy checks as a direct one.
 `STEWPOT_FLAGS="tools.code_mode, skills=off"` does the same for a shell or a container. It goes before the files and after
 options, and an administrator's lock holds against it. `stewpot config show` lists what is set, and where.
 
+A session keeps the features it started with, also when you resume or replay it after you changed the settings. Its log says what
+is different. A new session or a fork has the settings of now. What an administrator locked holds for every session.
+
 Tool search (TOOL-12) is experimental too: with `--enable tools.search` and more than 20 outside
 tools, the model sees a search tool instead of the whole catalogue.
 

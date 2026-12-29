@@ -188,6 +188,21 @@ pub fn resolve_in(reg: &[FlagDef], settings: &[FlagSetting], locked: &[String]) 
     (states, unknown)
 }
 
+/// Give a session the values that were recorded for it (FLG-7). Flags that are newer than the record keep the value in
+/// `states`, and so do locked ones: what an administrator locked holds for old sessions too. The recorded flags that no
+/// longer exist are returned.
+pub fn as_recorded(states: &mut [FlagState], recorded: &[FlagState]) -> Vec<FlagState> {
+    let mut gone = vec![];
+    for was in recorded {
+        match states.iter_mut().find(|s| s.name == was.name) {
+            Some(s) if s.locked => {}
+            Some(s) => s.enabled = was.enabled,
+            None => gone.push(was.clone()),
+        }
+    }
+    gone
+}
+
 /// Look up a resolved flag.
 pub fn is_on(states: &[FlagState], name: &str) -> bool {
     states.iter().any(|s| s.name == name && s.enabled)
@@ -243,6 +258,16 @@ mod tests {
         let settings = [set("subagents", false, FlagSource::System), set("subagents", true, FlagSource::Cli)];
         let (s, _) = resolve(&settings, &["subagents".into()]);
         assert!(!is_on(&s, "subagents"));
+    }
+
+    #[test]
+    fn a_record_goes_before_settings_and_after_locks() {
+        let was = |name: &str, enabled| FlagState { name: name.into(), enabled, stage: FlagStage::Beta, locked: false };
+        let settings = [set("skills", false, FlagSource::User), set("lsp", false, FlagSource::System), set("timers", false, FlagSource::User)];
+        let (mut s, _) = resolve(&settings, &["lsp".into()]);
+        let gone = as_recorded(&mut s, &[was("skills", true), was("lsp", true), was("old.one", true)]);
+        assert_eq!((is_on(&s, "skills"), is_on(&s, "lsp"), is_on(&s, "timers")), (true, false, false));
+        assert_eq!(gone, [was("old.one", true)]);
     }
 
     #[test]

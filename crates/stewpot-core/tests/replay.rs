@@ -311,6 +311,21 @@ async fn another_model_is_told_what_the_record_does_not_hold() {
     assert_eq!(names(&all[0]), names(all.last().unwrap()), "the model sees the same tools");
 }
 
+/// FLG-7: what is on or off in the record is so in its replay, whatever the settings say by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_has_the_flags_of_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path(), |_| ());
+    let config = dir.path().join("data/config.toml");
+    std::fs::write(&config, "[flags]\n\"tools.parallel\" = false\n").unwrap();
+    let s = h.record(json!({"config_sources": [{"kind": "user"}]}), &[&order(&[&post("one")])]).await;
+    std::fs::write(&config, "[flags]\ntimers = false\n").unwrap();
+    let (r, _) = h.replay(&s, json!({})).await;
+    let events = h.events(&r.session).await;
+    let flags = events.iter().find_map(|e| if let EventKind::SessionStarted { flags, .. } = &e.kind { Some(flags) } else { None }).unwrap();
+    assert_eq!((flags::is_on(flags, "tools.parallel"), flags::is_on(flags, "timers")), (false, true));
+}
+
 /// SCR-8: other sessions go on with a shared scratchpad, so a replay does not look there, and rules hold for both.
 #[tokio::test]
 async fn a_replay_has_shared_scratchpads_of_its_own() {
