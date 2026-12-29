@@ -77,7 +77,7 @@ const measure = {
   title: 'Measure', cls: 'roomy',
   load: () => call('evaluation/list'),
   draw: ({ tasks: all, runs, problem }) => [
-    head('Measure', all.length > 0 && may('send_turns') && button('Measure models', () => startMeasure(all), 'main', 'start')),
+    head('Measure', all.length > 0 && may('answer_approvals') && button('Measure models', () => startMeasure(all), 'main', 'start')),
     problem && el('p', { class: 'problem wrap' }, `Your tests cannot be used: ${problem}`),
     !all.length && !runs.length && !problem && empty('No tests yet', 'Open a session that went well and choose “Make a test of it”. Then you can see here how often other models get the same work done, and what they cost.'),
     runs.length > 0 && el('section', null, el('h2', null, 'Measurements'), el('ul', { class: 'list' }, runs.slice(0, 100).map((r) => el('li', null, el('a', { class: 'open entry', href: measureLink(r.run), 'data-key': r.run },

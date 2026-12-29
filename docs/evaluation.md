@@ -60,7 +60,8 @@ shows the limits before anything begins. The page of a measurement has the resul
 that stops it. One measurement runs at a time for each user. `stewpot eval run` without a folder runs the same tests.
 
 Programs use `evaluation/start`, `evaluation/list`, `evaluation/get`, `evaluation/stop`, `evaluation/add_task` and
-`evaluation/delete`, `client.evaluations` in the SDKs. Another folder with tasks can be named there, if you trust it. Clients that
+`evaluation/delete`, `client.evaluations` in the SDKs. To begin one or to make a test takes the right to answer approvals (`answer_approvals`), because checks are
+commands that nobody is asked about. Another folder with tasks can be named there, if you trust it. Clients that
 are limited to some sessions cannot use them.
 
 ## What to compare

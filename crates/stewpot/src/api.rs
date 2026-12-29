@@ -499,7 +499,7 @@ pub struct Evaluations<'a> {
 
 impl Evaluations<'_> {
     /// Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
-    /// `evaluation/add_task`, needs the `send_turns` scope.
+    /// `evaluation/add_task`, needs the `answer_approvals` scope.
     pub async fn add_task(&self, params: p::EvaluationAddTaskParams) -> Result<p::EvaluationAddTaskResult, Error> {
         self.client.ask("evaluation/add_task", serde_json::to_value(params)?).await
     }
@@ -523,7 +523,7 @@ impl Evaluations<'_> {
     }
 
     /// Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.
-    /// `evaluation/start`, needs the `send_turns` scope.
+    /// `evaluation/start`, needs the `answer_approvals` scope.
     pub async fn start(&self, params: p::EvaluationStartParams) -> Result<p::EvaluationStartResult, Error> {
         self.client.ask("evaluation/start", serde_json::to_value(params)?).await
     }
@@ -544,7 +544,7 @@ pub struct SessionEvaluations<'a> {
 
 impl SessionEvaluations<'_> {
     /// Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
-    /// `evaluation/add_task`, needs the `send_turns` scope.
+    /// `evaluation/add_task`, needs the `answer_approvals` scope.
     pub async fn add_task(&self, params: args::EvaluationsAddTask) -> Result<p::EvaluationAddTaskResult, Error> {
         self.client.ask("evaluation/add_task", with_session(self.id, &params)?).await
     }

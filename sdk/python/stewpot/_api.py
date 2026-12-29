@@ -708,7 +708,7 @@ class Evaluations:
         idempotency_key: Optional[str] = None,
     ) -> EvaluationAddTaskResult:
         """Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
-        `evaluation/add_task`, needs the `send_turns` scope.
+        `evaluation/add_task`, needs the `answer_approvals` scope.
         """
         return cast(EvaluationAddTaskResult, await self._client.request("evaluation/add_task", {"session_id": session_id, **_given({"checks": checks, "name": name, "preview": preview, "request": request, "idempotency_key": idempotency_key})}))
 
@@ -742,7 +742,7 @@ class Evaluations:
         idempotency_key: Optional[str] = None,
     ) -> EvaluationStartResult:
         """Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.
-        `evaluation/start`, needs the `send_turns` scope.
+        `evaluation/start`, needs the `answer_approvals` scope.
         """
         return cast(EvaluationStartResult, await self._client.request("evaluation/start", _given({"attempts": attempts, "folder": folder, "max_cost_usd": max_cost_usd, "models": models, "preview": preview, "tasks": tasks, "idempotency_key": idempotency_key})))
 
@@ -770,7 +770,7 @@ class SessionEvaluations:
         idempotency_key: Optional[str] = None,
     ) -> EvaluationAddTaskResult:
         """Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
-        `evaluation/add_task`, needs the `send_turns` scope.
+        `evaluation/add_task`, needs the `answer_approvals` scope.
         """
         return cast(EvaluationAddTaskResult, await self._client.request("evaluation/add_task", {"session_id": self._id, **_given({"checks": checks, "name": name, "preview": preview, "request": request, "idempotency_key": idempotency_key})}))
 

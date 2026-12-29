@@ -142,7 +142,7 @@ function sessionScreen(id) {
       { name: 'rewind', label: 'Go back to before a change', icon: 'again', on: () => { location.hash = `#/rewind/${encodeURIComponent(id)}`; } },
       { name: 'fork', label: 'Go on in a second session', icon: 'agents', on: () => fork(info) },
       { name: 'rerun', label: 'Run it again with another model', icon: 'play', on: () => runAgain(info) },
-      ...(knows('evaluation/add_task') && may('send_turns') ? [{ name: 'test', label: 'Make a test of it, to measure models with', icon: 'measure', on: () => makeTask(info) }] : []),
+      ...(knows('evaluation/add_task') && may('answer_approvals') ? [{ name: 'test', label: 'Make a test of it, to measure models with', icon: 'measure', on: () => makeTask(info) }] : []),
       { name: 'keys', label: 'Keys of this app', icon: 'keys', on: showKeys },
       ...prompts.map((c) => ({ name: c.name, label: Logic.commandAbout(c), icon: 'play', prompt: true, on: () => { write.box.value = `/${c.name} `; write.box.dispatchEvent(new Event('input')); write.box.focus(); } })),
     ];

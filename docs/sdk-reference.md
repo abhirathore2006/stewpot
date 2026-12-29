@@ -692,7 +692,7 @@ said.push(format!("{} runs, at most ${}", plan.runs, plan.max_cost_usd));
 client.evaluations().delete(EvaluationDeleteParams { task: Some(test.name), run: None }).await?;
 ```
 
-**`client.evaluations.add_task`, `session.evaluations.add_task`**: Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them. Needs `send_turns`.
+**`client.evaluations.add_task`, `session.evaluations.add_task`**: Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them. Needs `answer_approvals`.
 
 - `session_id`, `SessionId`: The session. A session fills it in.
 - `checks`, list of `EvaluationCheck`, may be left out: What has to hold afterwards. Without it, what a preview suggests.
@@ -721,7 +721,7 @@ Returns `EvaluationResults`: `info`, `pass_untouched`, `summary`, `attempts`.
 
 Returns `EvaluationListResult`: `tasks`, `runs`, `problem`.
 
-**`client.evaluations.start`**: Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost. Needs `send_turns`.
+**`client.evaluations.start`**: Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost. Needs `answer_approvals`.
 
 - `attempts`, integer, may be left out: Attempts for each task and model, 1 to 100. Without it, 3.
 - `folder`, text, may be left out: Folder with tasks, which the user has to trust. Without one, the tasks made with `evaluation/add_task`.

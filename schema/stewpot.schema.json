@@ -17457,7 +17457,7 @@
       "result": {
         "$ref": "#/$defs/EvaluationAddTaskResult"
       },
-      "scope": "send_turns"
+      "scope": "answer_approvals"
     },
     "evaluation/delete": {
       "about": "Delete a measurement with its logs, or a task made from a session.",
@@ -17505,7 +17505,7 @@
       "result": {
         "$ref": "#/$defs/EvaluationStartResult"
       },
-      "scope": "send_turns"
+      "scope": "answer_approvals"
     },
     "evaluation/stop": {
       "about": "Stop a measurement. What is done so far is kept.",

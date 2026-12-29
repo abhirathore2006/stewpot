@@ -646,7 +646,7 @@ export class Evaluations {
 
   /**
    * Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
-   * `evaluation/add_task`, needs the `send_turns` scope.
+   * `evaluation/add_task`, needs the `answer_approvals` scope.
    */
   async addTask(params: Methods["evaluation/add_task"]["params"] | string): Promise<EvaluationAddTaskResult> {
     return this.client.request("evaluation/add_task", (typeof params === "string" ? { session_id: params } : params) as Methods["evaluation/add_task"]["params"]);
@@ -678,7 +678,7 @@ export class Evaluations {
 
   /**
    * Give agents the user's own tasks several times each, and check what they left behind. With `preview`, only say what it may cost.
-   * `evaluation/start`, needs the `send_turns` scope.
+   * `evaluation/start`, needs the `answer_approvals` scope.
    */
   async start(params: Methods["evaluation/start"]["params"] = {}): Promise<EvaluationStartResult> {
     return this.client.request("evaluation/start", params);
@@ -702,7 +702,7 @@ export class SessionEvaluations {
 
   /**
    * Make a task from a recorded session, with checks from the commands that worked there. With `preview`, only show them.
-   * `evaluation/add_task`, needs the `send_turns` scope.
+   * `evaluation/add_task`, needs the `answer_approvals` scope.
    */
   async addTask(params: Omit<Methods["evaluation/add_task"]["params"], "session_id"> = {}): Promise<EvaluationAddTaskResult> {
     return this.client.request("evaluation/add_task", { ...params, session_id: this.id });

@@ -291,6 +291,11 @@ async fn a_client_measures_and_sees_the_results() {
     }
     let limited = ClientCtx { sessions: Some(vec![]), ..me.clone() };
     assert!(engine.handle(&limited, "evaluation/list", json!({})).await.unwrap_err().message.contains("limited to some sessions"));
+    // Checks are commands that nobody is asked about, so only who may say yes to one can begin.
+    let turns = ClientCtx { scopes: vec![stewpot_protocol::Scope::ReadEvents, stewpot_protocol::Scope::SendTurns], ..me.clone() };
+    for m in ["evaluation/start", "evaluation/add_task"] {
+        assert!(engine.handle(&turns, m, json!({"session_id": "s"})).await.unwrap_err().message.contains("answer_approvals"), "{m}");
+    }
 
     let run = start(json!({"tasks": ["one"]})).await.unwrap()["run"].clone();
     let r = over(&engine, &me, &run).await;

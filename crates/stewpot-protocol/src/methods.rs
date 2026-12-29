@@ -3621,11 +3621,11 @@ methods! {
     SessionRewind = "session/rewind", Some(Scope::SendTurns), SessionRewindParams => SessionRewindResult;
     SessionReplay = "session/replay", Some(Scope::SendTurns), SessionReplayParams => SessionReplayResult;
     SessionTrace = "session/trace", Some(Scope::ReadEvents), SessionRef => SessionTraceResult;
-    EvaluationStart = "evaluation/start", Some(Scope::SendTurns), EvaluationStartParams => EvaluationStartResult;
+    EvaluationStart = "evaluation/start", Some(Scope::AnswerApprovals), EvaluationStartParams => EvaluationStartResult;
     EvaluationList = "evaluation/list", Some(Scope::ReadEvents), EvaluationListParams => EvaluationListResult;
     EvaluationGet = "evaluation/get", Some(Scope::ReadEvents), EvaluationRef => EvaluationResults;
     EvaluationStop = "evaluation/stop", Some(Scope::SendTurns), EvaluationRef => Empty;
-    EvaluationAddTask = "evaluation/add_task", Some(Scope::SendTurns), EvaluationAddTaskParams => EvaluationAddTaskResult;
+    EvaluationAddTask = "evaluation/add_task", Some(Scope::AnswerApprovals), EvaluationAddTaskParams => EvaluationAddTaskResult;
     EvaluationDelete = "evaluation/delete", Some(Scope::ManageConfig), EvaluationDeleteParams => Empty;
     CopyList = "copy/list", Some(Scope::ReadEvents), CopyListParams => CopyListResult;
     CopyDiff = "copy/diff", Some(Scope::ReadEvents), CopyDiffParams => CopyDiffResult;
