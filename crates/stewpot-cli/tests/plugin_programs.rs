@@ -173,7 +173,7 @@ for line in sys.stdin:
         answer(p["id"], output={"decision": "reject", "reason": "not on Fridays"} if "forbidden" in text else None if "nothing" in text else {})
     elif part == "tool" and words[0] == "fails":
         answer(p["id"], output={"text": "no such page", "is_error": True})
-    elif words[0] == "sleep":
+    elif words[0] in ("sleep", "wait"):
         pass
     elif words[0] == "quit":
         print("out of soup", file=sys.stderr, flush=True)
@@ -573,7 +573,7 @@ fn a_program_does_the_work_of_a_tool() {
     let Some(p) = Place::new("") else { return };
     p.manifest("", PARTS);
     let page = |t: &str| ("plugin.acme.page", json!({"text": t}));
-    p.calls(&[page("soup"), page("fails"), ("plugin.acme.page", json!({})), page("sleep"), ("plugin.acme.send", json!({})), page("quit"), page("again")]);
+    p.calls(&[page("soup"), page("fails"), ("plugin.acme.page", json!({})), page("wait"), ("plugin.acme.page", json!({"text": "wait", "timeout_ms": 1000})), ("plugin.acme.send", json!({})), page("quit"), page("again")]);
     let said = p.install();
     assert!(said.contains("tool plugin.acme.page, which says that it only reads and so runs without asking you in auto mode: its program does that"), "{said}");
     assert!(said.contains("hook careful on pre_tool: its program does that") && said.contains("guardrail acme.words on requests: asks its program"), "{said}");
@@ -593,7 +593,9 @@ fn a_program_does_the_work_of_a_tool() {
     assert_eq!(of(&c.turn(&id, "go"), "tool.finished")[0]["outcome"], "error");
     assert!(!p.log()[before..].iter().any(|l| l["asked"]["part"] == "tool"));
     let e = c.turn(&id, "go");
-    assert!(output(&e).contains("did not answer in 3 s"), "{}", output(&e));
+    assert!(output(&e).contains("did not answer in 3 s. If it needs longer, call it again with \"timeout_ms\""), "{}", output(&e));
+    let e = c.turn(&id, "go");
+    assert!(output(&e).contains("did not answer in 1 s"), "{}", output(&e));
     let e = c.turn(&id, "go");
     assert_eq!(of(&e, "approval.requested").len(), 1, "one that can change things asks: {e:?}");
     assert!(!p.log().iter().any(|l| l["asked"]["name"] == "send"));

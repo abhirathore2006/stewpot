@@ -468,7 +468,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-7 | Built | `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. Budgets are not kept |
 | SCH-8 | Built | `longrun::schedules_need_the_service` |
 | SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notification_an_hour` |
-| TMR-1 | Partial | Every tool has one: `sandbox::timeout_kills_tree`. Only shell commands can ask for another, up to the configured longest: `command-limits::only_the_user_raises_a_limit`, `agent::a_command_gets_the_time_it_asks_for` |
+| TMR-1 | Built | Every tool has one: `sandbox::timeout_kills_tree`. A call can ask for another, up to the configured longest: `command-limits::only_the_user_raises_a_limit`, `agent::a_command_gets_the_time_it_asks_for`, `engine::a_slow_tool_gets_the_time_a_call_asks_for` |
 | TMR-2 | Built | `sandbox::timeout_kills_tree`, `seatbelt::timeout_still_kills_a_sandboxed_sleep`, `bubblewrap::timeout_still_kills_a_sandboxed_sleep` |
 | TMR-3 | Built | For a turn: `engine::every_kind_of_budget_ends_the_turn`. For a session, and closing it when it is not used: `longrun::a_session_ends_its_work_in_time_and_closes_when_nobody_uses_it`. A task in the background has `timeout_ms`, a subagent `max_wall_secs` |
 | TMR-4 | Built | `longrun::timer_fires_and_wakes_the_session` |

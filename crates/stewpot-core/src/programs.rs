@@ -370,10 +370,13 @@ impl Tool for Served {
 
     async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let h = crate::extras::current().ok_or_else(|| ToolError::Failed("only a session can ask the program of a plugin".into()))?;
-        let wait = Duration::from_millis(self.spec.capabilities.timeout_ms.unwrap_or(crate::declarative::DEFAULT_TIMEOUT_MS));
+        let (wait, begun) = (ctx.timeout(), std::time::Instant::now());
         let input = json!({"call_id": ctx.call_id, "input": input});
         let v = tokio::select! {
-            v = ask(&h.rt, &h.session, &self.plugin, ProgramPart::Tool, &self.key, input, wait) => v.map_err(ToolError::Failed)?,
+            v = ask(&h.rt, &h.session, &self.plugin, ProgramPart::Tool, &self.key, input, wait) => v.map_err(|e| {
+                let more = if begun.elapsed() >= wait { crate::agent::more_time(&self.spec, &ctx.profile.limits) } else { String::new() };
+                ToolError::Failed(format!("{e}{}{more}", if more.is_empty() { "" } else { "." }))
+            })?,
             _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
         };
         let text = v["text"].as_str().ok_or_else(|| ToolError::Failed(format!("the program of the plugin {} gave no text", self.plugin)))?;

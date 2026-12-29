@@ -609,7 +609,7 @@ hook or local MCP server does, whether or not the command names the file or host
 | Memory | Three quarters of the computer's (or the container's); below about 10 GB all of it, up to 8 GB | `memory = "6 GB"` |
 | Processor time | Two hours for each core | `cpu = "90m"` |
 | Processes at once | 1024, or 16 for each core if that is more; never over half of what the system lets you have | `processes = 300` |
-| The longest time it may ask for | Ten minutes; two if it asks for nothing. Commands in the background have up to four hours | `time = "30m"` |
+| The longest time it may ask for | Ten minutes; two if it asks for nothing. Calls of other tools can ask for as much. Commands in the background have up to four hours | `time = "30m"` |
 
 A whole session has limits of its own under `[budgets]`: `max_tokens`, `max_cost_usd`, `max_turns`, and `max_steps_per_turn` and
 `max_wall_secs` for one message. `max_age_secs` ends its work that long after it was created, and `max_idle_secs` closes it when

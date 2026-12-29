@@ -495,6 +495,40 @@ fn a_thread_with_a_small_stack_is_enough() {
     std::thread::Builder::new().stack_size(1_000_000).spawn(work).unwrap().join().unwrap();
 }
 
+/// A tool that was too slow gets more time when the call asks for it, and does not see that (TMR-1).
+#[tokio::test]
+async fn a_slow_tool_gets_the_time_a_call_asks_for() {
+    let slow = |id: &str, more: Value| call(id, "app__lookup", more);
+    let model = Scripted::new(vec![slow("c1", json!({"q": "x"})), slow("c2", json!({"q": "x", "timeout_ms": 20_000})), Message::assistant_text("found")]);
+    let mut h = harness(model);
+    let id = h.create(json!({"allow": [{"id": "app", "match": "tool", "tool": "app.*"}]})).await;
+    let spec = json!({
+        "name": "app.lookup", "description": "look up", "kind": "client",
+        "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}, "additionalProperties": false},
+        "capabilities": {"effect": "read_only", "timeout_ms": 200}
+    });
+    h.call("tool/register", json!({"session_id": id, "spec": spec})).await.unwrap();
+    h.call("turn/send", json!({"session_id": id, "text": "look"})).await.unwrap();
+    let mut out = vec![];
+    loop {
+        let n = h.rx.recv().await.unwrap();
+        let e = serde_json::from_value::<EventNotification>(n.params).unwrap().event;
+        if let (EventKind::ToolRequested { client_side: true, input, .. }, Some("c2")) = (&e.kind, e.call_id.as_deref()) {
+            assert_eq!(*input, json!({"q": "x"}));
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            h.call("tool/result", json!({"session_id": id, "call_id": "c2", "output": "42 results"})).await.unwrap();
+        }
+        let done = matches!(e.kind, EventKind::TurnFinished { .. });
+        out.push(e);
+        if done {
+            break;
+        }
+    }
+    let outs = finished_outputs(&out);
+    assert!(outs[0].0 == ToolOutcome::Timeout && outs[0].1.contains("\"timeout_ms\"") && outs[0].1.contains("600000"), "{outs:?}");
+    assert_eq!(outs[1], (ToolOutcome::Ok, "42 results".into()));
+}
+
 #[tokio::test]
 async fn client_side_tools_round_trip() {
     let model = Scripted::new(vec![call("c1", "app__lookup", json!({"q": "x"})), Message::assistant_text("found")]);

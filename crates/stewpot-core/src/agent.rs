@@ -1433,6 +1433,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
         }
     };
     let mut input = input;
+    let longer = asked_time(&spec, &mut input);
     let given = for_the_call(s, &spec, &mut input);
     let sig = signature(&spec.name, &input);
     if !of_page {
@@ -1784,14 +1785,14 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
     let running = Instant::now();
     let (result, outcome) = if client_side {
         crate::untrusted::before(s, &spec, &action, &input);
-        let (result, outcome) = client_call(s, &meta, &spec, input.clone(), cancel).await;
+        let (result, outcome) = client_call(s, &meta, &spec, input.clone(), longer, cancel).await;
         crate::untrusted::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
         (result, outcome)
     } else {
         if keep_open && spec.name == crate::leads::ASK {
             s.no_crash();
         }
-        execute(rt, s, &meta, tool, &spec, input.clone(), (token, shown), cancel).await
+        execute(rt, s, &meta, tool, &spec, input.clone(), longer, (token, shown), cancel).await
     };
     // A question is asked again when the service is back.
     if keep_open && spec.name == crate::leads::ASK && outcome == ToolOutcome::Cancelled && rt.stopping.is_cancelled() {
@@ -1959,6 +1960,7 @@ async fn client_call(
     meta: &EventMeta,
     spec: &ToolSpec,
     input: Value,
+    longer: Option<u64>,
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
     let call_id = meta.call_id.clone().unwrap_or_default();
@@ -1966,7 +1968,7 @@ async fn client_call(
     lock(&s.client_calls).insert(call_id.clone(), tx);
     // For client tools, tool.requested is sent only after approval, so a client never runs an unapproved call.
     s.emit(EventKind::ToolRequested { tool: spec.name.clone(), input, client_side: true }, meta.clone());
-    let timeout = Duration::from_millis(spec.capabilities.timeout_ms.unwrap_or(120_000));
+    let timeout = most_time(spec, &Value::Null, longer, &s.profile_for(spec).limits);
     let res = tokio::select! {
         r = rx => r.ok(),
         _ = tokio::time::sleep(timeout) => None,
@@ -2005,10 +2007,33 @@ fn confined(rt: &Runtime, s: &Session, spec: &ToolSpec, profile: &crate::sandbox
     }))
 }
 
-/// How long a call may take. A command can ask for more or less than is usual.
-fn most_time(spec: &ToolSpec, input: &Value, limits: &crate::sandbox::ResourceLimits) -> Duration {
-    let asked = input["timeout_ms"].as_u64().filter(|_| spec.name == "core.shell");
-    asked.map_or(limits.wall, |ms| Duration::from_millis(ms).min(limits.longest))
+/// Whether a call of this tool can say how long it may take, besides what the tool itself is given. Not when the
+/// tool means something of its own by the word.
+fn takes_time(spec: &ToolSpec) -> bool {
+    spec.kind != ToolKind::Builtin && spec.input_schema["properties"].get("timeout_ms").is_none()
+}
+
+/// What the model is told when a call was too slow and another may take longer.
+pub(crate) fn more_time(spec: &ToolSpec, limits: &crate::sandbox::ResourceLimits) -> String {
+    match takes_time(spec) && limits.longest > limits.wall {
+        true => format!(" If it needs longer, call it again with \"timeout_ms\" beside its other input, up to {}.", limits.longest.as_millis()),
+        false => String::new(),
+    }
+}
+
+/// Take out of the input how long the call may take (TMR-1). The model learns of it when a call was too slow, so that it
+/// costs nothing in every tool's description.
+fn asked_time(spec: &ToolSpec, input: &mut Value) -> Option<u64> {
+    match input.as_object_mut().filter(|i| takes_time(spec) && i.get("timeout_ms").is_some_and(Value::is_u64)) {
+        Some(i) => i.remove("timeout_ms").and_then(|v| v.as_u64()),
+        None => None,
+    }
+}
+
+/// How long a call may take. It can ask for more or less than is usual, up to the longest that the settings allow.
+fn most_time(spec: &ToolSpec, input: &Value, longer: Option<u64>, limits: &crate::sandbox::ResourceLimits) -> Duration {
+    let asked = longer.or(input["timeout_ms"].as_u64().filter(|_| spec.name == "core.shell"));
+    asked.map_or(limits.wall, |ms| Duration::from_millis(ms).min(limits.longest.max(limits.wall)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2019,6 +2044,7 @@ async fn execute(
     tool: Arc<dyn Tool>,
     spec: &ToolSpec,
     input: Value,
+    longer: Option<u64>,
     (token, shown): (policy::ApprovalToken, Option<String>),
     cancel: &CancellationToken,
 ) -> (Result<ToolResult, ToolError>, ToolOutcome) {
@@ -2031,7 +2057,10 @@ async fn execute(
         let l = &mut profile.limits;
         (l.longest, l.wall) = (l.longest.min(left), l.wall.min(left));
     }
-    let wall = most_time(spec, &input, &profile.limits);
+    let wall = most_time(spec, &input, longer, &profile.limits);
+    if longer.is_some() {
+        profile.limits.wall = wall;
+    }
     let (otx, mut orx) = mpsc::unbounded_channel::<String>();
     let s2 = s.clone();
     let m2 = meta.clone();
@@ -2126,7 +2155,9 @@ async fn deliver(
     let own = matches!(result, Err(ToolError::Timeout | ToolError::Cancelled));
     let (raw, changes, task_id, provenance, data) = match result {
         Ok(r) => (r.output, r.changes, r.task_id, r.provenance, r.data),
-        Err(ToolError::Timeout) => ("The call timed out and its process tree was killed.".to_string(), vec![], None, None, None),
+        Err(ToolError::Timeout) => {
+            (format!("The call timed out and its process tree was killed.{}", more_time(spec, &s.profile_for(spec).limits)), vec![], None, None, None)
+        }
         Err(e) => (e.to_string(), vec![], None, None, None),
     };
     let mut text = s.clean(&raw);
@@ -2193,7 +2224,7 @@ mod tests {
     fn a_command_gets_the_time_it_asks_for() {
         let limits = crate::sandbox::ResourceLimits::default();
         let spec = crate::tools::shell::ShellTool.spec();
-        let of = |spec: &ToolSpec, input: Value| most_time(spec, &input, &limits).as_secs();
+        let of = |spec: &ToolSpec, input: Value| most_time(spec, &input, None, &limits).as_secs();
         assert_eq!((of(&spec, json!({})), of(&spec, json!({"timeout_ms": 500_000})), of(&spec, json!({"timeout_ms": 5_000_000}))), (120, 500, 600));
         // A subagent takes as long as it says, whatever a command may.
         let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: "/h".into(), project: None };
@@ -2203,7 +2234,16 @@ mod tests {
         let set = crate::config::LoadedConfig { limits: crate::limits::LimitsToml { time: Some(600), ..Default::default() }, ..Default::default() };
         let held = |spec: &ToolSpec| crate::session::profile(&set, &env, &[], None, spec).limits.wall.as_secs();
         assert_eq!((held(&crate::subagent::AgentTool.spec()), held(&long(spec.clone()))), (3600, 600));
-        // Another tool may mean something else by the word.
-        assert_eq!(of(&ToolSpec { name: "acme.wait".into(), ..spec }, json!({"timeout_ms": 500_000})), 120);
+        let agent = crate::subagent::AgentTool.spec();
+        assert!(!takes_time(&agent) && agent.input_schema["properties"].get("timeout_ms").is_none(), "one of Stewpot's own has its own limits");
+        // Other tools never see it, unless they mean something else by the word.
+        let own = ToolSpec { name: "acme.wait".into(), kind: ToolKind::Mcp, ..spec };
+        let mut input = json!({"timeout_ms": 500_000, "a": 1});
+        assert_eq!((asked_time(&own, &mut input), input["timeout_ms"].as_u64(), of(&own, input)), (None, Some(500_000), 120));
+        let other = ToolSpec { input_schema: json!({"type": "object"}), ..own };
+        let mut input = json!({"timeout_ms": 500_000, "a": 1});
+        assert_eq!((asked_time(&other, &mut input), &input), (Some(500_000), &json!({"a": 1})));
+        let long = |ms| most_time(&other, &input, Some(ms), &limits).as_secs();
+        assert_eq!((long(500_000), long(1_000), long(5_000_000)), (500, 1, 600));
     }
 }
