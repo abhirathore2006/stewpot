@@ -115,7 +115,7 @@ reason    blocked by deny rule env-files
 - A path starts with `/`, `~/` or `workspace/`, which is the folder of the session.
 - `*.example.com` matches `example.com` and all hosts below it.
 - An allow rule for a command with several parts, such as `a && b`, has to allow each part.
-- `after_untrusted = true` lets an allow rule also count for risky calls [after untrusted content](untrusted-content.md#your-allow-rules).
+- `after_untrusted = true` lets an allow rule also count for risky calls [after untrusted content](untrusted-content.md#allow-rules-that-count-anyway).
 
 ## What is always closed
 

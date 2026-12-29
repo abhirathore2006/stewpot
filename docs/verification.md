@@ -207,6 +207,57 @@ The parser for commands was compared with the program: 210 commands, their optio
 | A command cannot reach a host that `only` leaves out, although `sandbox.network` is `["*"]` | Ran a request to a real host | Refused, with the event |
 | All other rows of "What asks the lists" | **Read only**, taken over from the earlier text | |
 
+## untrusted-content.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| A command that reached a host marks the session; `ls` goes on; the next command with network is refused without a terminal; the file is listed, marks a second session, and is forgotten | Ran `curl` against a server on this computer | Output as shown |
+| `explain`, `untrusted list`, `untrusted forget` with and without a file, `--after-untrusted ask` | Ran | As written |
+| Rules with `after_untrusted`, answers for the session, modes, project, client scope | Read `untrusted::a_rule_can_say_that_it_counts_after_untrusted_content`, `untrusted::approvals_for_the_session_count_only_when_given_after`, `untrusted::in_auto_mode_the_reviewer_decides_and_gets_no_untrusted_content`, `untrusted::a_project_and_a_weak_client_can_only_make_it_stricter` | As written |
+| The administrator's value is the least | Read `config::nobody_goes_below_what_the_administrator_set_for_untrusted_content` | A client can go below the user's own value; the page says so |
+| How it spreads and what ends it | Read the tests for subagents, messages, files, memory, copies, tasks, artifacts, schedules, forks, restarts and summaries in `tests/untrusted.rs` | As written |
+| Which calls are risky | Read `risk` in `untrusted.rs` | Proposing a schedule and sending to a remote agent were missing |
+| How well a model reviews in auto mode; dangerous mode | **Not tried** | The page says the first |
+
+## guardrails.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `use`, `sets`, `show`, `drop`, `try`, a run with two guardrails, a broken rule | Ran | Output as shown |
+| The five examples under Limits | Ran `guardrails try` | As shown |
+| What each `then` does at each moment, order, layers, limits, programs, what is held back | Read all tests in `tests/guardrails.rs` and `guardrails.rs` | As written. With no `model` in a file, the first of another file is taken: added |
+| A real model answering a question | **Not tried** | |
+
+Taken off the page, because nobody can repeat it: a count of 27 December 2026 (`prompt-injection` found 7 of 14 made-up attempts and none in 1,219 documents, `destructive-commands` 10 of 15; a real model judged eight texts rightly).
+
+## masking.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| The run with `.env`, `show`, `try`, `set`, `--mask`, a refused request, an unknown kind; the value is not in the log | Ran, with made-up values | Output as shown |
+| All examples under "What is found and what is not" | Ran `masking try` with a rule for every kind | As shown |
+| Edits, stand-ins, places, layers, refusals, old sessions, subagents, artifacts | Read all tests in `tests/masking.rs` | As written |
+| The counts of `cargo run --example scan` of 27 December 2026 | **Not repeated**, taken off the page | |
+
+## credentials.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `add` and `remove` refuse without a terminal; an unknown name | Ran | As written |
+| Storing and using one | **Not tried.** The command wants a person at a terminal, and that was not got around | |
+| Every row of "What is refused" | Read the tests in `intercept_attacks.rs`, which use a server on the same computer and a made-up value | As written |
+| Asking, refusing, removing, subagents, forks, scopes, agents | Read the tests in `tests/credentials.rs` | As written |
+| Real services, and programs such as Git or `gh` with a credential | **Not tried**; the page says so. The earlier list of programs that worked was taken off | |
+
+## sandbox.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| The example program confines a script that writes outside; `doctor`; a program that does not hold; a wrong path; a missing image | Ran on macOS | Output as shown |
+| What a program is told, that one a command could change runs nothing | Read the tests in `tests/program.rs` | As written |
+| What a container has | Read `container.rs` and `container::a_real_container_confines_commands`, which CI runs on Linux with Docker, Podman and gVisor | As written |
+| A container on macOS, Kata Containers | **Not tried**; the page says so | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -219,7 +270,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
 | Extend and connect | mcp, external-agents, mcp-server, hooks, plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
-| Security | untrusted-content, guardrails, masking, credentials, sandbox, threat-model, known-limits |
+| Security | threat-model, known-limits |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
