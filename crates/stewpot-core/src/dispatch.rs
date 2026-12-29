@@ -214,7 +214,9 @@ async fn of_work(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) 
             check_visible(rt, client, &r.session_id)?;
             let events = rt.events(&r.session_id).map_err(|e| RpcError::internal(e.to_string()))?.into_iter().filter(|e| e.seq >= r.from_seq);
             let limit = r.limit.unwrap_or(u64::MAX) as usize;
-            ok(EventsReadResult { events: events.take(limit).collect() })
+            let places = crate::places::Places::of(rt, client, Some(&r.session_id), None);
+            let shown = |e: stewpot_protocol::Event| places.as_ref().map(|p| p.event(&e).into_owned()).unwrap_or(e);
+            ok(EventsReadResult { events: events.take(limit).map(shown).collect() })
         }
         "approval/respond" => {
             crate::approvals::respond(rt, client, params(p)?).await?;
@@ -1534,6 +1536,11 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
     let history = s.log.read_from(p.from_seq).map_err(|e| RpcError::internal(e.to_string()))?;
     let tx = client.outbound.clone();
     let sub2 = sub.clone();
+    let places = crate::places::Places::of(rt, client, Some(&s.id), None);
+    let shown = move |e: &stewpot_protocol::Event| match &places {
+        Some(p) => Notification::event(&sub2, &p.event(e)),
+        None => Notification::event(&sub2, e),
+    };
     // Hold only the receiver and the store, never the session: a subscription must not keep a
     // closed session (and its writer lock) alive. The receiver ends when the session drops.
     let (store, id) = (rt.store.clone(), s.id.clone());
@@ -1542,7 +1549,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
         let mut last = p.from_seq.saturating_sub(1);
         for e in history {
             last = e.seq;
-            if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+            if !Runtime::notify(&tx, shown(&e)) {
                 return;
             }
         }
@@ -1555,7 +1562,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
                     if !e.ephemeral {
                         last = e.seq;
                     }
-                    if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                    if !Runtime::notify(&tx, shown(&e)) {
                         return;
                     }
                 }
@@ -1565,7 +1572,7 @@ async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscr
                         let from = last;
                         for e in missed.into_iter().filter(|e| e.seq > from) {
                             last = e.seq;
-                            if !Runtime::notify(&tx, Notification::event(&sub2, &e)) {
+                            if !Runtime::notify(&tx, shown(&e)) {
                                 return;
                             }
                         }

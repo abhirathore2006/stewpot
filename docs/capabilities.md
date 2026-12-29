@@ -13,7 +13,7 @@ code and its tests on 27 December 2026.
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 12 | 0 | 0 | 0 |
 | [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
-| [SDKs](#sdks) | 17 | 0 | 3 | 0 |
+| [SDKs](#sdks) | 18 | 0 | 2 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
 | [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **467** | **16** | **36** | **8** |
+| **All 527** | **468** | **16** | **35** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -176,7 +176,7 @@ What each asks for: [requirements.md](requirements.md#sdk-requirements).
 | SDK-15 | Built | `config::sdk_sessions_load_nothing_by_default` |
 | SDK-16 | Built | `config::sdk_sessions_load_nothing_by_default`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `broker::owners_and_configurations_are_isolated` |
 | SDK-17 | Built | `engine::other_owners_cannot_see_sessions`, `authz::token_matrix` |
-| SDK-18 | Partial | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Errors can still name folders of this computer |
+| SDK-18 | Built | Secrets are taken out: `masking-rules::events_are_cleaned_where_they_tell_something`. Folders are named to clients that may read the configuration, and not to others: `ecosystem::folders_of_this_computer_are_told_only_to_who_may_read_the_configuration`, `places::only_paths_of_this_computer_are_hidden`. What tools print and people are asked stays as it is |
 | SDK-19 | Built | `config::the_administrators_limits_hold_for_every_session`. Before this list was written, sessions that name no source did not get them |
 | SDK-20 | Built | A test fails when the protocol gets a method without a function: `ts-conformance::every method has a function`, `py-conformance::test_every_method_has_a_function`, `sdk-conformance::every_method_has_a_function`. What the web app reckons from events comes out the same: `web-logic::the SDKs work out the same from events as this app`. [What is closed](sdks.md#what-the-apps-can-do-and-the-sdks-cannot) is written by hand |
 
@@ -970,6 +970,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | engine | [crates/stewpot-core/tests/engine.rs](../crates/stewpot-core/tests/engine.rs) |
 | longrun | [crates/stewpot-core/tests/longrun.rs](../crates/stewpot-core/tests/longrun.rs) |
 | subagents | [crates/stewpot-core/tests/subagents.rs](../crates/stewpot-core/tests/subagents.rs) |
+| places | [crates/stewpot-core/src/places.rs](../crates/stewpot-core/src/places.rs) |
 | ecosystem | [crates/stewpot-core/tests/ecosystem.rs](../crates/stewpot-core/tests/ecosystem.rs) |
 | credentials | [crates/stewpot-core/tests/credentials.rs](../crates/stewpot-core/tests/credentials.rs) |
 | live-output | [crates/stewpot-core/tests/live_output.rs](../crates/stewpot-core/tests/live_output.rs) |

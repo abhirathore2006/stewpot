@@ -33,6 +33,13 @@ them, and calling one fails with `method_not_found`. The reference says which th
 Nothing that you do not name: no settings of the user or the project, no MCP servers, hooks, plugins, skills or memory. Name them in
 `config_sources` when you create the session. What the administrator of the computer set holds in any case.
 
+### What it is told of the computer
+
+A client whose token does not have `manage_config`, or is for single sessions or one agent, is not told where things are on the computer. Paths in
+your home folder and in the folders of Stewpot, and next to the project, are `[a path of this computer]` in errors and in events. Those of the
+session's own workspace, copy and scratchpads stay. So does what agents, tools and people say, and what somebody is asked to allow. An event that was changed
+for this has no `hash`.
+
 ## Turns
 
 `session.run` sends a message and waits for the end of the turn. `session.send` only sends it, and `session.events` gives everything

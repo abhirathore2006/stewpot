@@ -129,7 +129,7 @@ An SDK session starts from nothing: it sees only the tools, servers and configur
 |SDK-15 |An SDK session MUST NOT load user or project configuration, MCP servers, hooks, plugins, skills, memory or other harnesses’ files unless the caller names each source. A caller MAY name a repository or folder, which loads the configuration found there, such as its MCP server file, subject to the trust rules for imported configuration. |
 |SDK-16 |The core MUST NOT return configuration the caller did not supply. MCP server definitions, credentials, host file paths and other sessions stay hidden. |
 |SDK-17 |config/get and config/explain MUST be scoped to the caller’s own configuration. |
-|SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. |
+|SDK-18 |Errors and events sent to an SDK client MUST NOT reveal host configuration or secrets. Folders of the computer outside of the session are named only to clients that may read the configuration, such as a person at the command line. |
 |SDK-19 |The administrator-level deny list and security settings MUST still apply to SDK sessions. |
 |SDK-20 |Each SDK MUST have a typed function, of the same name, for everything the web and desktop apps do over the protocol. What the apps can do and an SDK cannot MUST be closed on purpose, and listed with the reason. |
 

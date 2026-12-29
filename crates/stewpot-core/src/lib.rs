@@ -61,6 +61,7 @@ pub mod panels;
 pub mod path_rules;
 pub mod paths;
 pub mod patterns;
+mod places;
 pub mod plugin_memory;
 pub mod plugin_models;
 pub mod plugin_sources;
