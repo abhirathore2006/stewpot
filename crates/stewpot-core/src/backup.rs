@@ -444,6 +444,8 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
             return fail(running);
         }
     }
+    // A deletion that was cut short is finished here, and not on what is moved aside or restored.
+    store.inspect(false)?;
 
     // What the restore would mix with, by the place it is in.
     let root = store.local_paths().first().cloned();
@@ -696,12 +698,19 @@ mod tests {
         let store = q.cfg().open_store();
         store.put(&format!("sessions/{}/meta.json", ids[0].0), b"{}").unwrap();
         EventLog::open(store, ids[0].clone()).unwrap();
+        // The deletion of an encrypted one was cut short before it began.
+        let cut = crate::ids::new_session_id();
+        let store = on(&q).open_store();
+        store.put(&format!("sessions/{}/meta.json", cut.0), b"{}").unwrap();
+        let key = std::fs::read_dir(q.dir().join("session-keys")).unwrap().next().unwrap().unwrap().path();
+        let note = &crate::ids::sha256_hex(store.place().as_bytes())[..16];
+        std::fs::write(key.with_extension(format!("{note}.deleting")), "").unwrap();
         restore(&EngineConfig { keys_dir: Some(q.0.path().join("elsewhere")), ..q.cfg() }, &bytes[..], true).unwrap();
         for id in [&ids[0].0, &plain] {
             assert!(q.text(&format!("sessions/{id}/events.jsonl")).starts_with("stewpot-sealed-1:"), "{id}");
             assert_eq!(q.cfg().open_store().read_log(&SessionId(id.clone())).unwrap(), p.cfg().open_store().read_log(&SessionId(id.clone())).unwrap());
         }
-        assert!(!q.0.path().join("elsewhere").exists());
+        assert!(!q.0.path().join("elsewhere").exists() && key.exists());
     }
 
     #[test]

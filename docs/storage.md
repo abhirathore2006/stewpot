@@ -94,6 +94,8 @@ The keys are small files in `~/.stewpot/session-keys`, and never go to the datab
 - **Encrypted are** the log of a session, its description, its checkpoints and its attachments. **Not encrypted are** scratchpads, memory,
   artifacts, tasks, messages between agents, notifications, and the copies of project files that Stewpot compares with to see what a
   command changed.
+- If Stewpot is stopped in the middle of a deletion, it finishes that the next time it uses the same storage. If you change the
+  address of the storage before that, the key stays.
 - Sessions from before stay as they are, and can be used side by side. `stewpot storage move` to another place encrypts them on the
   way, with new keys; the old copy keeps its own, also when you delete a session in the new place, until you remove both. If you turn the setting off, encrypted sessions go on being encrypted.
 

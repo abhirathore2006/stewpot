@@ -241,9 +241,8 @@ impl SealedStore {
         let key = match self.there(id)? {
             Some(None) => None,
             Some(Some(name)) => Some(self.keys.get(id, &name)?),
-            None if self.on => Some(self.keys.make(id)?),
-            // Another store has the session.
-            None => return Ok(None),
+            // Also when the setting is off: then it is encrypted elsewhere, and is being moved here.
+            None => Some(self.keys.make(id)?),
         };
         self.keys.used().insert(id.into(), key.clone());
         Ok(key)
@@ -523,9 +522,10 @@ mod tests {
         a.open_log(&plain).unwrap().unwrap().0.append(1, "plain").unwrap();
         a.put(&format!("sessions/{}/meta.json", plain.0), b"plain").unwrap();
         write(&open(&a), &id, "one");
-        for (s, text) in [(&plain, "plain"), (&id, "one")] {
-            write(&open(&b), s, text);
-        }
+        write(&open(&b), &plain, "plain");
+        // What is moved stays encrypted, also when the setting is off by now.
+        write(&SealedStore::new(b.clone(), &keys, false), &id, "one");
+        assert!(b.read_log(&id).unwrap()[0].starts_with(LINE));
         let reads = |s: &Arc<MemStore>, id: &SessionId| (open(s).read_log(id).unwrap(), String::from_utf8(open(s).get(&format!("sessions/{}/meta.json", id.0)).unwrap().unwrap()).unwrap());
         let is = |t: &str| (vec![t.to_string()], t.to_string());
         assert_eq!((reads(&a, &plain), reads(&a, &id), reads(&b, &plain), reads(&b, &id)), (is("plain"), is("one"), is("plain"), is("one")));
