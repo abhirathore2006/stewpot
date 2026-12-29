@@ -152,3 +152,14 @@ The parser for commands was compared with the program: 210 commands, their optio
 | 500 entries, 8 KiB, 10 seconds | Read `memory.rs`, `memory_meaning.rs` | As written |
 | `search_model` | **Not tried**, needs a model | |
 
+## rewind.md, snapshots.md and usage.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Going back after a command changed three files, with preview, without a terminal, with a file changed by somebody else | Ran | Messages as shown |
+| Snapshots: create, diff, restore, delete | Ran | As shown. `delete` does not ask |
+| Sizes and times | Read `shared.rs`, `checkpoint.rs`, `copies.rs`, `copies/saved.rs` | As written |
+| `usage`, `context` with `--parts`, `--part`, `--pin`, `--leave-out`, `--restore`, an empty `inbox` | Ran | As written |
+| Conflicts between sessions, an inbox with entries, `--overwrite`, `--file` | **Read only** | |
+| How long going back takes | Left out; the measured times were from an earlier version | |
+

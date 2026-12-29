@@ -50,7 +50,7 @@ changed in all of them, the comparison says that its text at the start is not ke
 ## Going on, stopping, keeping
 
 - **Open** an attempt like any other session, and go on talking to it. Its requests wait in the
-  [inbox](usage.md#inbox), and the command line says which attempt asks.
+  [inbox](usage.md#see-what-waits-for-you), and the command line says which attempt asks.
 - **Stop** one or all. What they did so far stays.
 - **Keep** one: its changes come back like those of [any copy](copies.md), with a preview, conflicts and the same rights. You can also take
   only some files, or files of several attempts.
