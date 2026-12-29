@@ -419,7 +419,13 @@ async fn route(state: &Arc<HttpState>, req: Request<Incoming>) -> Resp {
     };
     if let Some(t) = &token {
         if state.limiter.check(&t.id).is_err() {
-            return error_response(429, "rate limit exceeded");
+            // Clients of these protocols read an error of JSON-RPC, and take a text for a broken server.
+            let mut r = match target {
+                Target::A2a | Target::Mcp => json_response(429, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": "too many requests; try again in a second"}})),
+                _ => error_response(429, "rate limit exceeded"),
+            };
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            return r;
         }
     }
     if matches!(target, Target::Card) {

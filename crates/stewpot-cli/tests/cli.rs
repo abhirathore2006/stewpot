@@ -392,7 +392,7 @@ fn what_the_user_opened_is_for_commands_and_checks() {
     std::os::unix::fs::symlink("far", f.dir.path().join("way")).unwrap();
     let at = |d: &str| f.dir.path().join(d).display().to_string();
     let config = format!(
-        "[sandbox]\nwrite = [{:?}, {:?}]\n[checks.copy]\nrun = \"cp README.md '{}/checked'\"\n[tools.put]\ndescription = \"d\"\ncommand = [\"cp\", \"README.md\", \"{{to}}\"]\npaths = {{ to = \"write\" }}\n\
+        "[sandbox]\nwrite = [{:?}, {:?}]\n[checks.copy]\nrun = \"touch '{}/checked'\"\n[tools.put]\ndescription = \"d\"\ncommand = [\"cp\", \"README.md\", \"{{to}}\"]\npaths = {{ to = \"write\" }}\n\
          [tools.put.input_schema]\ntype = \"object\"\nproperties = {{ to = {{ type = \"string\" }} }}\n[tools.put.capabilities]\nfs_write = [\"workspace\"]\n",
         at("way"),
         at("far/*.log"),

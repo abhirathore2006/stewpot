@@ -1930,6 +1930,10 @@ mod tests {
         let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared: Default::default(), home: h.root.clone(), project: None };
         let all = || not_led_away(&env, ["proj/out", "work/cache", "way"].map(at).to_vec(), ["~/work".to_string(), "~/*.log".to_string()].iter());
         assert_eq!(all(), [at("proj/out"), at("work/cache"), at("far")], "a link of the user's own is followed");
+        h.put("logs/x", "");
+        h.link("../far", "logs/way");
+        let by_pattern = not_led_away(&env, vec![at("logs/way")], ["~/logs/*.log".to_string()].iter());
+        assert_eq!(by_pattern, [at("far")], "a pattern of a tool opens nothing for writing, so nobody made this link with it");
         for f in ["proj/out", "work/cache"] {
             std::fs::rename(at(f), at("before")).unwrap();
             h.link(&at("secret").display().to_string(), f);
