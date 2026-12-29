@@ -266,7 +266,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-7 | Built | `token::expiry_and_future_iat`, `connection::revocation_takes_effect_on_open_connections`, `connection::session_binding_and_owner_come_from_token`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `a2a::a_token_for_one_agent_works_with_that_agent_only` |
 | CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required`, `engine::a_change_is_not_made_to_a_file_that_changed_since_it_was_shown`, `engine::a_preview_opens_no_file` |
 | CSEC-9 | Built | `presets::automation_never_changes_mode`, `authz::token_matrix` |
-| CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection` |
+| CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection`, `mcp_server::too_many_requests_are_refused_in_the_words_of_the_protocol` |
 | CSEC-11 | Built | `masking-rules::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
 | CSEC-12 | Built | `engine::other_owners_cannot_see_sessions`, `connection::session_binding_and_owner_come_from_token` |
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |
