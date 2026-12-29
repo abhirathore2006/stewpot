@@ -8,17 +8,30 @@ can keep it elsewhere instead:
 | Session logs, agents, tasks, schedules, timers, locks | yes | yes | no: it has no locks that end with their holder |
 | Artifacts, files of checkpoints, webhook bodies | yes | yes | yes, from 64 kB on |
 
-An S3-compatible service works together with files or with Postgres, and holds only large things. Smaller ones stay with
-the rest.
+An S3-compatible service holds only large things. Smaller ones stay with the rest.
 
-**Always files on this computer:** memory, which you can read and edit; `config.toml`, skills and plugins; scratchpads; and
-the copies of project files that checkpoints compare with ([Rewind](rewind.md)); own copies of projects that agents work in ([Separate copies](copies.md)); and
-everything that lets someone in or act as you: access tokens, signed-in browsers, model keys, sign-ins, credentials and
-webhook secrets.
+**Applies to:** Postgres 14 or newer, and S3-compatible services that take addresses of the form `host/bucket/key`. One service at a time works with a database schema.
 
-## Setting it up
+**Always files on this computer:** memory, `config.toml`, skills, plugins, scratchpads, [own copies](copies.md) of projects, and the copies of project files for [Rewind](rewind.md). So is everything that lets someone in or act as you: access tokens, signed-in browsers, model keys, sign-ins, credentials and webhook secrets.
 
-1. Describe the place in `~/.stewpot/config.toml`. Describing it changes nothing yet.
+See where yours is with `stewpot storage show`:
+
+```text
+sessions, records and artifacts: files in /home/ada/.stewpot
+memory:        /home/ada/.stewpot/memory
+scratchpads:   /home/ada/.local/share/stewpot/scratch
+               0 MB in 1 of them (limit 20.0 GB; each limit 5.0 GB)
+own copies:    /home/ada/.local/share/stewpot/copies
+settings and sign-ins: /home/ada/.stewpot
+1 sessions; it answered in 0 ms
+```
+
+## Move to a database
+
+> **Caution:** Connect to the database directly, or through a pool in *session* mode. PgBouncer in transaction mode shares connections and with them the locks, so it must not be used. Do not turn on rules that delete old objects in the bucket.
+
+1. Prepare the place. Postgres needs a UTF-8 database and a user who may create a schema or owns the one you name. Stewpot makes its tables itself. S3 needs a bucket that exists, and keys that may read, write, delete and list in it.
+2. Describe it in `~/.stewpot/config.toml`. This changes nothing yet.
 
    ```toml
    [storage.postgres]
@@ -34,16 +47,38 @@ webhook secrets.
    keys_file = "~/.stewpot/auth/s3-keys"
    ```
 
-2. Put the password in its file, and the two S3 keys in theirs: the key ID on the first line, the secret key on the
-   second. Only you may be able to read them (`chmod 600`); otherwise Stewpot refuses them.
-3. Stop the service, move, and start it again:
+3. Put the password in its file. Put the S3 keys in theirs, the key ID on the first line and the secret key on the second. Let only yourself read them (`chmod 600`); otherwise Stewpot refuses them.
+4. Stop the service and close all sessions.
+5. Move.
 
    ```sh
    stewpot storage move --state postgres --large s3
    ```
 
-To start with a new, empty database instead of moving, write `state = "postgres"` and, if you like, `large = "s3"` under
-`[storage]` yourself.
+   It copies everything, reads it back and compares, and only then changes `config.toml`:
+
+   ```text
+   moved 1 sessions with 14 events and 2 other records. Every one was read back and is the same.
+   ```
+
+6. Check, and start the service again.
+
+   ```sh
+   stewpot storage check
+   ```
+
+   ```text
+   Everything can be read, and every hash chain holds.
+   ```
+
+To start with a new, empty database instead, write `state = "postgres"` and, if you like, `large = "s3"` under `[storage]` yourself.
+
+- **The old copy stays** until you remove it: the folders `sessions`, `artifacts`, `webhooks`, `calls` and the `.json` files beside them; `DROP SCHEMA stewpot CASCADE`; or the prefix in the bucket. Stewpot does not use it any more.
+- **If it is interrupted**, run the same command again. Until it has switched, the old place stays in use.
+- **The new place must be empty.** To move to files while a copy is still there, name another folder with `--folder`. For the same database, name another schema with `--schema`.
+- **A damaged log stops it.** `--keep-damaged` copies such a session as it is.
+
+## Settings
 
 | Setting | Meaning |
 | --- | --- |
@@ -62,19 +97,15 @@ Without a file, the password comes from `STEWPOT_POSTGRES_PASSWORD`, and the key
 There is no setting to turn it off. `ca_file` names the authority of a private certificate, in PEM form. For Postgres it
 replaces the public ones, and also turns encryption on for this computer.
 
-**What Postgres needs:** version 14 or later, a UTF-8 database, and a user who may create a schema or owns the one you
-name. Stewpot makes its tables itself. Connect to the database directly or through a pool in *session* mode. PgBouncer in
-transaction mode shares connections, and with them the locks, so it must not be used.
-
-**What S3 needs:** a bucket that exists, and keys that may read, write, delete and list in it. Addresses have the form
-`host/bucket/key`. Do not turn on rules that delete old objects.
-
 ## Encrypted sessions
 
 ```toml
 [storage]
 encrypt = true
 ```
+
+> **Warning: loss of data.** Without its key a session is lost. If you copy `~/.stewpot` by hand, take the keys in `~/.stewpot/session-keys` along. If you
+> change `keys`, move the files there first.
 
 Each new session is then encrypted with a key of its own (AES-256-GCM) before it goes to the disk, the database or the bucket. **When
 you delete the session, its key is deleted too.** Whatever is left of it elsewhere can then no longer be read: in a backup of the
@@ -83,8 +114,7 @@ database, in an old version of an object, or in a part of the disk that was not 
 
 The keys are small files in `~/.stewpot/session-keys`, and never go to the database or the bucket.
 
-- **Without its key a session is lost.** If you copy `~/.stewpot` by hand, take the keys along, and if you change `keys`, move the
-  files there first. A session without its key is not in the list; `stewpot storage check` names it, and a backup leaves it out. `stewpot backup` does not need
+- **A session without its key** is not in the list; `stewpot storage check` names it, and a backup leaves it out. `stewpot backup` does not need
   them: it writes the sessions as they are, readable, and restoring encrypts them again if the setting is on.
 - **A copy of the keys undoes the deletion.** If a backup program saves the folder with the keys, a deleted session can be read with
   that backup. Name another folder with `keys`, one that is not backed up, or take the folder out of the backup. Exports and
@@ -126,21 +156,9 @@ folder. The first session makes it.
 
 | Command | What it does |
 | --- | --- |
-| `stewpot storage show` | Where everything is, and whether it answers |
+| `stewpot storage show` | Says where everything is, and whether it answers |
 | `stewpot storage check` | Reads everything and checks the hash chain of every session, also while the service runs. `--clean` removes uploads that belong to nothing any more |
-| `stewpot storage move --state files\|postgres --large state\|s3` | Moves everything and switches |
-
-A move copies everything, reads it back and compares, checks every hash chain, and only then changes `config.toml`. The
-rest of that file stays as it is.
-
-- **Nothing is deleted.** The old copy stays until you remove it: the folders `sessions`, `artifacts`, `webhooks`, `calls`
-  and the `.json` files beside them; `DROP SCHEMA stewpot CASCADE`; or the prefix in the bucket. It is marked, so Stewpot
-  does not use it by accident.
-- **It can be interrupted.** Run the same command again and it goes on. Until it has switched, the old place stays in use.
-- **It refuses while Stewpot is running** with that data, or when a session is open in a terminal.
-- **It needs an empty place.** To move back to files while the first copy is still there, name another folder with
-  `--folder`. For the same database, name another schema with `--schema`.
-- **A damaged log stops it.** `--keep-damaged` copies such a session as it is.
+| `stewpot storage move` | Moves everything to `--state files` or `postgres`, and large things to `--large state` or `s3` |
 
 ## When it is away
 
@@ -157,9 +175,19 @@ rest of that file stays as it is.
 ## Limits
 
 - Every event is a round trip to the database, so keep it close. With 1 ms you will not notice; with 100 ms you will.
-- One service at a time works with a database schema. A second one does not start its scheduler.
+- A second service on the same database schema does not start its scheduler.
 - Postgres takes a record of up to about 1 GB, and it goes over the wire whole. Use `large = "s3"` for big artifacts.
 - Without `encrypt`, whoever runs the database or the bucket can read what is stored. With it they can still read what
   [is not encrypted](#encrypted-sessions). See the [threat model](threat-model.md).
+- The tests run against Postgres and one S3-compatible service (Versity Gateway). No hosted service has been tried.
 - `stewpot backup` works with every kind of storage and holds the large things as well. `stewpot restore` writes to the
   storage that the restored `config.toml` names, which must be empty; `--replace` can move only files aside.
+
+## If something goes wrong
+
+| Message or sign | Cause | Do this |
+| --- | --- | --- |
+| `storage.state is "postgres", but there is no [storage.postgres] that says where` | The place is not described | Do step 2 of [Move to a database](#move-to-a-database) |
+| `move` refuses because Stewpot is running | The service or a session in a terminal has the data | Stop the service, close the terminals, and run it again |
+| The health check says `store unavailable` | The database does not answer | Bring it back. The next message goes on in the same session |
+| A session is missing from the list | Its key is missing | `stewpot storage check` names it. Bring the key back from a copy |

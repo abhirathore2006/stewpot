@@ -1,24 +1,44 @@
 # Telemetry
 
-Stewpot can send traces, metrics and its audit log to an OpenTelemetry collector of yours. This is off until you turn it on, on
-the computer that runs Stewpot, or [the administrator does](#for-everybody-on-a-computer):
+Telemetry sends traces, metrics and the audit log of your sessions to an OpenTelemetry collector of yours.
 
-```sh
-stewpot telemetry send-to https://collector.example.com                       # tries the address first
-stewpot telemetry send-to http://localhost:4318 --allow-internal              # a collector on this computer
-stewpot telemetry send-to https://collector.example.com --with-header authorization   # asks for the value
-stewpot telemetry send-to https://collector.example.com --audit-log --protobuf        # more, and in the other form
-stewpot telemetry show
-stewpot telemetry off                                                         # forgets the address and headers
-```
+**Applies to:** collectors that take OTLP over HTTP. It is off until you turn it on, or [the administrator does](#for-everybody-on-a-computer). Without a collector, see the same spans under **Calls** in the [web app](web.md#calls-and-telemetry).
 
-The settings are `[telemetry]` in [`config.toml`](settings.md). The values of headers are kept apart from it, in the `auth` folder.
+## Turn it on
 
-Every Stewpot process started after that sends its own: `run`, `serve`, `service` and `acp`. The address comes from that file or
-the administrator's. A project's configuration cannot, and `OTEL_EXPORTER_OTLP_ENDPOINT` and the other usual variables are ignored,
-because they are often set for other programs.
+1. Name the address. The command tries it first.
 
-`[telemetry]` can also have `labels`, such as `labels = { team = "kitchen" }`, which go with everything that is sent.
+   ```sh
+   stewpot telemetry send-to http://localhost:4318 --allow-internal
+   ```
+
+   ```text
+   Traces, metrics, without prompts, answers or what tools read and write, go to localhost:4318.
+   A running service starts with this after a restart.
+   ```
+
+2. Run a session. Your collector gets its spans when the turn ends.
+
+   ```sh
+   stewpot run "What does the README say?"
+   ```
+
+3. If you use the service, restart it: `stewpot service restart`.
+
+| Option of `send-to` | What it does |
+| --- | --- |
+| `--allow-internal` | Allows an address on this computer or in your network, and `http://` there |
+| `--with-header NAME` | Sends a header with each request, such as `authorization`. Asks for its value |
+| `--audit-log` | Sends the audit log too |
+| `--include-content` | Sends prompts, answers and what tools read and write too |
+| `--protobuf` | Sends protobuf in place of JSON |
+
+> **Warning: exposure of secrets.** With `--include-content`, a secret that [masking](masking.md) does not recognise is sent as it is.
+
+`stewpot telemetry show` says what is sent and where. `stewpot telemetry off` stops it and forgets the address and the headers.
+
+The settings are `[telemetry]` in [`config.toml`](settings.md). The values of headers are kept apart, in the `auth` folder. `labels = { team = "kitchen" }` there go with everything that is sent.
+A project cannot set the address, and `OTEL_EXPORTER_OTLP_ENDPOINT` and similar variables are ignored, because they are often set for other programs.
 
 ## To a plugin
 
@@ -65,7 +85,7 @@ locked = ["telemetry"]         # users cannot have their own beside the one abov
 
 ## What is sent
 
-OTLP over HTTP, to `/v1/traces`, `/v1/metrics` and `/v1/logs` under the address, as JSON or, with `--protobuf`, as protobuf.
+The data goes as OTLP over HTTP to `/v1/traces`, `/v1/metrics` and `/v1/logs` under the address, as JSON or, with `--protobuf`, as protobuf.
 The definitions are those of opentelemetry-proto 1.12. Names follow OpenTelemetry's
 [conventions for generative AI](https://github.com/open-telemetry/semantic-conventions-genai), as they were in December 2026.
 They are still in development and may change.
@@ -107,17 +127,12 @@ each up to 16 KiB. Stored model keys, the collector's headers, and the values of
 `SECRET`, `PASSWORD` or `CREDENTIAL` are taken out first, and so is what [masking](masking.md) recognises. A secret it does not
 recognise is sent as it is.
 
-## Without a collector
-
-The [web app](web.md#calls-and-telemetry) shows the same spans for each session, under **Calls**, and saves them as OTLP JSON. That is made from
-the session's log on your computer, holds no content, and works while telemetry is off.
-
-## The trace goes along
+## Traces of others
 
 Calls to MCP servers carry `traceparent` in `_meta`, so a server that sends traces to the same place shows up under the tool
 call. [Remote agents](external-agents.md#remote-agents) get it as an HTTP header. Without telemetry nothing is added. The trace a client or an A2A caller sends is not taken over.
 
-## When the collector is slow or gone
+## Limits
 
 Agents only add to a list in memory, and never wait for the collector. Spans are sent every 5 seconds and metrics every minute.
 Up to 2,048 spans and as many audit records wait; what comes on top is dropped, with a line in the log. An answer of 429, 502, 503 or 504, or none, is
@@ -126,3 +141,11 @@ tried again up to three times. When a command ends it waits up to 2 seconds for 
 The [rules for addresses](threat-model.md) are those for notifications: encrypted across the internet, internal addresses only with
 `--allow-internal`, never the one where cloud machines hand out credentials, no redirects and no proxy. The lists of
 [network control](network.md) hold as well.
+
+## If something goes wrong
+
+| Message or sign | Cause | Do this |
+| --- | --- | --- |
+| `the address must start with https://; nothing was changed` | It starts with `http://` | For a collector on this computer or in your network, add `--allow-internal`. Otherwise use HTTPS |
+| Nothing arrives from the service | It started before the change | `stewpot service restart` |
+| Nothing arrives at all | The collector does not take OTLP over HTTP, or answers with an error | Look at the log of Stewpot, and of the collector |

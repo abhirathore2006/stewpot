@@ -396,6 +396,33 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | What is stored | Looked at the file; read `repeat::nothing_of_the_call_is_stored_in_the_clear`, `repeat::the_answer_is_deleted_with_the_session` | The page said that no message is in it. An answer can repeat some of what was sent. Corrected |
 | After a crash; 24 and 48 hours | Read `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at`, `repeat::keys_are_forgotten_after_a_day` | As written |
 
+## deploy.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Compose files, variables, options | `docker compose config` accepts both files; read them and the `Dockerfile` | As written |
+| Where the state is in the container | Read the `Dockerfile` (`HOME=/data`) and `scripts/container-test.sh` | The page named `/data/config.toml` and `/data/auth`. It is `/data/.stewpot/…`. Corrected |
+| Building, starting, signing in, a session, an upgrade, a backup | **Not run** here, as it needs a long build. `scripts/container-test.sh` does it in CI, with and without the AppArmor profile | |
+| A proxy with HTTPS, Debian 13, moving to a database in the container | **Not tried** | |
+
+## storage.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| `storage show`, `check`; a move of files to another folder; refused while the service runs; no `[storage.postgres]` | Ran them | Output as shown |
+| Encrypted sessions; the key goes with the session; the old copy keeps its own key | Ran: made a session, looked for its text in the files, moved it, deleted it | As written |
+| Postgres and S3 | Read `real::a_move_there_and_back`, `real::an_old_writer_cannot_write_any_more`, `real::a_cut_line_loses_and_invents_nothing`, `postgres::without_encryption_nothing_is_sent`, `lib::secrets_come_from_private_files` | As written. **Not run**, as there is no database here |
+| Shared scratchpads, times when the storage is away | Read `postgres.rs` | **(read)** |
+
+## telemetry.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Turning on and off, what arrives with and without content and audit log, names of spans and metrics, the refused address | Ran with a small collector on this computer. A word from the prompt and the command was in what arrived only with `--include-content` | As written |
+| The audit log holds no content; secrets are taken out; a collector that is silent | Read `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`, `otlp::content_goes_only_when_asked_for_and_without_secrets`, `otlp::a_collector_that_never_answers_holds_nobody_up` | As written |
+| Limits | Read `otlp.rs` | 5 s, 1 min, 2 s, 2,048, 16 KiB |
+| The administrator's telemetry, protobuf, a plugin, a real collector | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -407,6 +434,6 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
 | SDKs | . `sdk-reference` is generated |
-| Administer | deploy, storage, approved, telemetry |
+| Administer | approved |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 

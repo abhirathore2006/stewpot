@@ -109,7 +109,7 @@ inside the page, unless Web Push is on.
 
 ## On a phone, or with the app closed
 
-This is Web Push. The browser needs an address with `https://` ([how to get one](deploy.md#first-run)), or
+This is Web Push. The browser needs an address with `https://` ([how to get one](deploy.md#install)), or
 `http://127.0.0.1` on the computer that runs Stewpot. The service has to run, and has to reach the internet.
 
 **iPhone or iPad**, iOS 16.4 or newer:
