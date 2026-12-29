@@ -21,7 +21,7 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 28 | 2 | 3 | 0 |
 | [MCP](#mcp) | 31 | 0 | 1 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 25 | 2 | 2 | 1 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 26 | 2 | 2 | 0 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **458** | **16** | **42** | **11** |
+| **All 527** | **459** | **16** | **42** | **10** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -350,7 +350,7 @@ What each asks for: [requirements.md](requirements.md#mcp-support).
 | MCP-26 | Built | `broker::owners_and_configurations_are_isolated`, `broker-keys::hash_covers_process_config_only` |
 | MCP-27 | Built | `mcp-client::wrapped_tools_map_annotations_by_trust`, `invariants::rules_match_mcp_servers_and_tools` |
 | MCP-28 | Built | `broker::per_session_instances_are_separate_processes`, `broker-keys::session_placeholders` |
-| MCP-29 | Built | `broker::concurrency_limit_queues_calls`, `mcp-fair::places_go_round_the_sessions`, `mcp-fair::who_has_fewer_calls_under_way_is_next` |
+| MCP-29 | Built | `broker::concurrency_limit_queues_calls`, `mcp-fair::places_go_round_the_sessions`, `mcp-fair::new_sessions_do_not_go_before_one_that_waits`, `mcp-fair::who_has_fewer_calls_under_way_is_next` |
 | MCP-30 | Built | `broker::owners_and_configurations_are_isolated`, `broker::crashed_server_is_marked_and_restarted`, `broker::sessions_hear_of_a_crash_and_when_it_runs_again`, `broker::a_server_that_does_not_answer_is_ended_and_started_again`, `broker::a_server_elsewhere_that_is_gone_is_told_after_a_call`, `engine::a_server_that_ends_is_told_to_the_session_and_its_agent`. A server elsewhere that goes away between calls is noticed by the next one: [mcp.md](mcp.md#when-a-server-ends) |
 | MCP-31 | Partial | Every Stewpot process has a broker of its own. Servers are not shared between processes |
 | MCP-32 | Built | `config::sdk_sessions_load_nothing_by_default` |
@@ -407,7 +407,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | SCR-5 | Built | `longrun::a_scratchpad_follows_its_session`, `engine::a_fork_starts_from_an_earlier_event` |
 | SCR-6 | Built, not tested | It lies outside the workspace |
 | SCR-7 | Built | A subagent has its own, and its lead agent is told of files in it: `longrun::a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad` |
-| SCR-8 | Missing |  |
+| SCR-8 | Built | `scratch::sessions_share_a_scratchpad_when_they_are_let_in`, `scratch::a_subagent_shares_what_its_lead_names`, `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`, `scratch::a_shared_scratchpad_goes_after_its_sessions` |
 | SCR-9 | Built | Limits: `scratch::a_full_scratchpad_stops_commands_and_file_tools`, `scratch::all_scratchpads_together_have_a_limit`, `denied::a_command_that_fills_the_scratchpad_is_ended`. Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. A command can go over between two looks |
 | SCR-10 | Built, not tested |  |
 | SCR-11 | Built | `longrun::a_scratchpad_follows_its_session` |

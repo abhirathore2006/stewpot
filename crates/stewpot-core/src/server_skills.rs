@@ -24,6 +24,7 @@ const LOCK: &str = "server-skills";
 /// Files of one skill, and their size together.
 const MAX_FILES: usize = 512;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const USER_ONLY: &str = "disable-model-invocation";
 const MAIN: &str = "SKILL.md";
 
 /// A skill at a server.
@@ -129,7 +130,7 @@ fn take(p: PublishedSkill, server: &McpServerSpec, owner: &str, from: &Arc<dyn S
             extra_fields: p.frontmatter.as_object().into_iter().flat_map(|o| o.keys()).filter(|k| *k != "name" && *k != "description").take(20).map(|k| k.chars().take(64).collect()).collect(),
         },
         description,
-        user_only: text_of(&p.frontmatter, "disable-model-invocation"),
+        user_only: text_of(&p.frontmatter, USER_ONLY),
         server: server.name.clone(),
         uri: p.uri,
         files,
@@ -251,9 +252,9 @@ impl Served {
         let text = String::from_utf8(self.file(MAIN).await?).map_err(|_| "SKILL.md is not UTF-8")?;
         let (head, body) = parse_frontmatter(&text).ok_or("SKILL.md has no frontmatter block")?;
         // Another reader of YAML drops a comment behind the value.
-        let same = |k: &str, v: &str| head.get(k).is_some_and(|h| one_line(h) == v || h.split_once(" #").is_some_and(|(h, _)| one_line(&unquote(h)) == v));
+        let same = |k: &str, v: &str| head.get(k).is_some_and(|h| one_line(h) == v || h.match_indices(" #").any(|(i, _)| one_line(&unquote(&h[..i])) == v));
         let name = self.info.name.rsplit(':').next().unwrap_or_default();
-        if !same("name", name) || !same("description", &self.description) || head.get("disable-model-invocation").map(str::trim) != self.user_only.as_deref() {
+        if !same("name", name) || !same("description", &self.description) || !self.user_only.as_deref().map_or_else(|| head.get(USER_ONLY).is_none(), |v| same(USER_ONLY, v)) {
             return Err(format!("the SKILL.md of {} says something else about itself than the server did", self.info.name));
         }
         Ok(body)

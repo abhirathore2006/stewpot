@@ -360,7 +360,8 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
         "file/find" => ok(crate::files::find(rt, client, params(p)?).await?),
         "scratch/list" => {
             let r: SessionRef = params(p)?;
-            let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
+            let meta = check_visible(rt, client, &r.session_id)?;
+            let (root, shared) = (rt.scratch_of(&meta), rt.shared_of(&meta));
             let quota = rt.scratch.clone();
             // Looks at every file.
             let listed = tokio::task::spawn_blocking(move || {
@@ -373,14 +374,19 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
                     total_bytes: quota.all(Some(&root)).iter().map(|(_, u)| u.bytes).sum(),
                     max_total_bytes: l.total,
                 };
-                ScratchListResult { root: root.display().to_string(), files: crate::scratch::list(&root), usage: Some(usage) }
+                let of = |(name, at): (String, std::path::PathBuf)| SharedScratch { name, root: at.display().to_string(), files: crate::scratch::list(&at), bytes: quota.measure(&at).bytes };
+                ScratchListResult { root: root.display().to_string(), files: crate::scratch::list(&root), usage: Some(usage), shared: shared.into_iter().map(of).collect() }
             });
             ok(listed.await.map_err(|e| RpcError::internal(e.to_string()))?)
         }
         "scratch/read" => {
             let r: ScratchReadParams = params(p)?;
-            let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
-            let bytes = crate::scratch::read(&root, &r.path).ok_or_else(|| RpcError::invalid_params("path escapes the scratchpad"))?;
+            let meta = check_visible(rt, client, &r.session_id)?;
+            let (root, path) = match r.path.strip_prefix("shared:").and_then(|p| p.split_once('/')) {
+                Some((name, path)) => (rt.shared_of(&meta).into_iter().find(|s| s.0 == name).ok_or_else(|| RpcError::not_found("the session has no such shared scratchpad"))?.1, path),
+                None => (rt.scratch_of(&meta), r.path.as_str()),
+            };
+            let bytes = crate::scratch::read(&root, path).ok_or_else(|| RpcError::invalid_params("path escapes the scratchpad"))?;
             let bytes = bytes.map_err(|_| RpcError::not_found("no such scratch file"))?;
             ok(ScratchReadResult { content: String::from_utf8_lossy(&bytes).into_owned() })
         }
@@ -681,6 +687,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     if !p.allow.is_empty() && !client.has(Scope::AnswerApprovals) {
         return Err(RpcError::forbidden("allow rules need the answer_approvals scope"));
     }
+    may_share(client, &mut p.shared_scratch)?;
     let ws = std::path::Path::new(&p.workspace);
     if !ws.is_absolute() {
         return Err(RpcError::invalid_params("workspace must be an absolute path"));
@@ -692,7 +699,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     let asked_copy = p.own_copy;
     // What the client left out comes from the config files it asked to load.
     if !p.config_sources.is_empty() {
-        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone(), project: None };
+        let env = crate::tool::PlanEnv { workspace: crate::paths::normalize(ws), scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: rt.cfg.home.clone(), project: None };
         let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
         let cfg = loader.load(&p.config_sources);
         // A client that may not loosen the mode does not get a looser one from config either.
@@ -832,8 +839,21 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
     Ok(resume_inner(rt, client, m, p.confirm_dangerous).await?.info())
 }
 
-async fn session_fork(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionForkParams) -> Result<SessionInfo, RpcError> {
-    let parent = check_visible(rt, client, &p.session_id)?;
+/// Files of other sessions are there, so it takes who answers for the user to let one in (SCR-8).
+fn may_share(client: &ClientCtx, names: &mut Vec<String>) -> Result<(), RpcError> {
+    if !names.is_empty() && !client.has(Scope::AnswerApprovals) {
+        return Err(RpcError::forbidden("shared scratchpads need the answer_approvals scope"));
+    }
+    names.sort();
+    names.dedup();
+    crate::scratch::check_shared(names).map_err(RpcError::invalid_params)
+}
+
+async fn session_fork(rt: &Arc<Runtime>, client: &ClientCtx, mut p: SessionForkParams) -> Result<SessionInfo, RpcError> {
+    may_share(client, &mut p.shared_scratch)?;
+    let mut parent = check_visible(rt, client, &p.session_id)?;
+    // Those of the session were given to it alone.
+    parent.params.shared_scratch = p.shared_scratch.clone();
     let events = if p.salvage {
         crate::eventlog::read_undamaged(&*rt.store, &p.session_id)
     } else {

@@ -128,6 +128,9 @@ pub struct RunArgs {
     /// with `stewpot copies apply` (default: from config, or no).
     #[arg(long)]
     pub own_copy: bool,
+    /// Let it use a scratchpad that sessions share, by name. A new one is made. May be repeated.
+    #[arg(long = "shared-scratch", value_name = "NAME")]
+    pub shared_scratch: Vec<String>,
     /// A name to resume the session by later.
     #[arg(long)]
     pub name: Option<String>,
@@ -1102,6 +1105,9 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     }
     if a.own_copy {
         p["own_copy"] = json!(true);
+    }
+    if !a.shared_scratch.is_empty() {
+        p["shared_scratch"] = json!(a.shared_scratch);
     }
     let info = backend.call("session/create", p).await.map_err(|e| {
         if let Some(r) = backend.remote() {

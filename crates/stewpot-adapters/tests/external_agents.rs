@@ -383,6 +383,9 @@ async fn it_gets_nothing_of_ours() {
 async fn stopping_and_starting_again() {
     let p = place(Setting::default());
     let sid = p.create(json!({})).await.unwrap();
+    // It is no part of what the user let that agent have.
+    let e = p.create(json!({"shared_scratch": ["plans"]})).await.unwrap_err();
+    assert!(e.message.contains("cannot use a shared scratchpad"), "{e:?}");
     p.send(&sid, &task(json!([{"say": "Began."}, {"update": {"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Look around"}}, {"wait": 0}]))).await;
     p.until(&sid, "words", |l| !all(l, "model.message").is_empty()).await;
     p.call("turn/interrupt", json!({"session_id": sid})).await.unwrap();

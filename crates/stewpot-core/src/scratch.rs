@@ -20,6 +20,46 @@ pub fn ensure(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How the folder of a shared one begins, beside those of the sessions (SCR-8).
+const SHARED: &str = "shared-";
+/// Of a session.
+const MAX_SHARED: usize = 8;
+
+/// Look at the names of shared scratchpads that somebody gave.
+pub(crate) fn check_shared(names: &[String]) -> Result<(), String> {
+    let good = |n: &str| (1..=40).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if let Some(n) = names.iter().find(|n| !good(n)) {
+        let n: String = n.chars().filter(|c| !c.is_control()).take(60).collect();
+        return Err(format!("{n:?} is no name for a shared scratchpad: use up to 40 small letters, digits, - and _"));
+    }
+    if names.len() > MAX_SHARED {
+        return Err(format!("a session can share at most {MAX_SHARED} scratchpads"));
+    }
+    Ok(())
+}
+
+/// The folder of a shared scratchpad. Those of another owner have others, whatever their names are.
+pub(crate) fn shared(dir: &Path, owner: &str, name: &str) -> PathBuf {
+    dir.join(format!("{SHARED}{name}-{}", &crate::ids::sha256_hex(owner.as_bytes())[..12]))
+}
+
+pub(crate) fn is_shared(folder: &str) -> bool {
+    folder.starts_with(SHARED)
+}
+
+/// Make the folder. A link in its place is not taken for it.
+pub(crate) fn ensure_shared(at: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(at)?;
+    if std::fs::symlink_metadata(at)?.is_dir() { Ok(()) } else { Err(std::io::Error::other("it is a link")) }
+}
+
+/// When something in it was last changed.
+pub(crate) fn changed(root: &Path) -> Option<std::time::SystemTime> {
+    let mut last = std::fs::symlink_metadata(root).and_then(|m| m.modified()).ok();
+    walk(root, |_, m| last = last.max(m.modified().ok()));
+    last
+}
+
 /// Resolve a path relative to the scratch root, refusing anything that escapes it.
 pub fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);

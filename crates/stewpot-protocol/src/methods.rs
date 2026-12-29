@@ -316,6 +316,10 @@ pub struct SessionCreateParams {
     /// Names of the project's checks that this session does without, or `*` for all (CHK-1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip_checks: Vec<String>,
+    /// Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is
+    /// not there yet is made. Needs the answer_approvals scope (SCR-8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_scratch: Vec<String>,
     /// Somebody other than the user writes the turns, such as another company's agent. The session
     /// then counts as having read untrusted content from its start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -495,6 +499,10 @@ pub struct SessionForkParams {
     /// same one.
     #[serde(default)]
     pub own_copy: bool,
+    /// The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are
+    /// named here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_scratch: Vec<String>,
 }
 
 /// `session/list` parameters (SID-12).
@@ -1672,6 +1680,22 @@ pub struct ScratchListResult {
     /// What it holds, and the limits. Not from servers before this was added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ScratchUsage>,
+    /// The scratchpads it shares with other sessions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<SharedScratch>,
+}
+
+/// A scratchpad that several sessions share (SCR-8).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SharedScratch {
+    /// Its name. Tools and `scratch/read` find a file in it as `shared:NAME/PATH`.
+    pub name: String,
+    /// Its folder.
+    pub root: String,
+    /// Files, relative to the folder.
+    pub files: Vec<String>,
+    /// Bytes on the disk. The limits are those of any scratchpad.
+    pub bytes: u64,
 }
 
 /// What a scratchpad holds, and the most it may hold. A limit that is not there is off.
@@ -1699,7 +1723,7 @@ pub struct ScratchUsage {
 pub struct ScratchReadParams {
     /// Session.
     pub session_id: SessionId,
-    /// Path relative to the scratch root.
+    /// Path relative to the scratch root, or `shared:NAME/PATH` in a scratchpad it shares.
     pub path: String,
 }
 

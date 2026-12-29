@@ -153,7 +153,10 @@
         {"do": "session.scratch.list", "get": {"files": ["notes.md"]}},
         {"do": "client.scratch.list", "with": "$session", "get": {"files": ["notes.md"]}},
         {"do": "session.scratch.read", "with": "notes.md", "get": {"content": "~"}},
-        {"do": "client.scratch.read", "with": {"session_id": "$session", "path": "notes.md"}, "get": {"content": "~"}}
+        {"do": "client.scratch.read", "with": {"session_id": "$session", "path": "notes.md"}, "get": {"content": "~"}},
+        {"do": "client.sessions.fork", "with": {"session_id": "$session", "shared_scratch": ["plans"]}, "keep": {"sharing": "session_id"}},
+        {"do": "client.scratch.list", "with": "$sharing", "get": {"shared": [{"name": "plans", "files": []}]}},
+        {"do": "client.scratch.read", "with": {"session_id": "$sharing", "path": "shared:plans/x"}, "fails": "not_found"}
       ]
     },
     {

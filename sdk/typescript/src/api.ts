@@ -1243,7 +1243,7 @@ export class Scratch {
   constructor(protected readonly client: Caller) {}
 
   /**
-   * The files in the scratchpad of a session.
+   * The files in the scratchpad of a session, and in those it shares with others.
    * `scratch/list`, needs the `read_events` scope.
    */
   async list(params: Methods["scratch/list"]["params"] | string): Promise<ScratchListResult> {
@@ -1267,7 +1267,7 @@ export class SessionScratch {
   ) {}
 
   /**
-   * The files in the scratchpad of a session.
+   * The files in the scratchpad of a session, and in those it shares with others.
    * `scratch/list`, needs the `read_events` scope.
    */
   async list(): Promise<ScratchListResult> {

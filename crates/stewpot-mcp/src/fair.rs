@@ -49,6 +49,9 @@ impl Places {
                 return Place { all: self.clone(), session: session.clone() };
             }
             let (tx, rx) = oneshot::channel();
+            // It waits from now on, so those that come later are not before it, also not when they are new.
+            let last = st.turn.saturating_sub(1);
+            st.of.entry(session.clone()).or_insert(Share { running: 0, last });
             st.waiting.push((session.clone(), tx));
             rx
         };
@@ -128,6 +131,25 @@ mod tests {
         assert_eq!(order.lock().unwrap().concat(), "bcabaaa");
         let st = all.st();
         assert_eq!((st.free, st.of.len(), st.waiting.len()), (1, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn new_sessions_do_not_go_before_one_that_waits() {
+        let all = Places::new(1);
+        let of = |s: &str| SessionId(s.into());
+        let (first, a) = (all.get(&of("a")).await, of("a"));
+        let mut waits = Box::pin(all.get(&a));
+        assert!(futures::poll!(waits.as_mut()).is_pending());
+        let (mut now, mut turns) = (first, 0);
+        while futures::poll!(waits.as_mut()).is_pending() {
+            assert!(turns < 3, "it starves");
+            let id = of(&format!("new {turns}"));
+            let mut next = Box::pin(all.get(&id));
+            assert!(futures::poll!(next.as_mut()).is_pending());
+            drop(now);
+            let std::task::Poll::Ready(place) = futures::poll!(next.as_mut()) else { return };
+            (now, turns) = (place, turns + 1);
+        }
     }
 
     #[tokio::test]

@@ -237,7 +237,7 @@ async fn a_replay_runs_in_a_copy_and_reaches_nothing() {
     std::fs::write(h.ws.join("gone"), "here\n").unwrap();
     let absolute = h.ws.join("a").display().to_string();
     let first = order(&[&read("a"), &tool("core__edit", json!({"path": "a", "old_string": "old", "new_string": "new"})), &sh("echo run >> log; rm gone"), &post("one"), &read(&absolute)]);
-    let s = h.record(json!({"config_sources": [{"kind": "user"}]}), &[&first, &order(&[&sh("cat log"), &post("one")])]).await;
+    let s = h.record(json!({"config_sources": [{"kind": "user"}], "shared_scratch": ["plans"]}), &[&first, &order(&[&sh("cat log"), &post("one")])]).await;
     assert_eq!((h.posted(), h.read("log").as_deref()), (2, Some("run\n")));
     let before = h.events(&s).await;
     assert!(h.sandbox.0.lock().unwrap().iter().any(|c| c.1 == NetworkAccess::Any));
@@ -265,6 +265,9 @@ async fn a_replay_runs_in_a_copy_and_reaches_nothing() {
         assert_eq!(*network, NetworkAccess::None, "{cmd}");
         assert!(!writes.is_empty() && writes.iter().all(|w| !w.starts_with(&h.ws)), "{writes:?}");
     }
+    let of = h.call("scratch/list", json!({"session_id": s.session_id})).await.unwrap()["shared"][0]["root"].clone();
+    let mine = h.call("scratch/list", json!({"session_id": r.session.session_id})).await.unwrap()["shared"][0].clone();
+    assert!(mine["name"] == "plans" && mine["root"] != of, "{mine}");
     // What the MCP server said is untrusted content here, too.
     let info: SessionInfo = as_(h.call("session/get", json!({"session_id": r.session.session_id})).await.unwrap());
     assert_eq!(info.untrusted.iter().map(|u| u.kind).collect::<Vec<_>>(), [UntrustedKind::McpServer]);

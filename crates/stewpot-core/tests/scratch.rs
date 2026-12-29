@@ -85,7 +85,12 @@ impl H {
     }
 
     async fn create(&self, deny: Value) -> String {
-        let p = json!({"workspace": self.dir.path().join("ws"), "deny": deny, "allow": [{"id": "all", "match": "tool", "tool": "*"}]});
+        self.with(json!({"deny": deny})).await
+    }
+
+    async fn with(&self, more: Value) -> String {
+        let mut p = json!({"workspace": self.dir.path().join("ws"), "allow": [{"id": "all", "match": "tool", "tool": "*"}]});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         let id = self.call("session/create", p).await.unwrap()["session_id"].as_str().unwrap().to_string();
         self.call("events/subscribe", json!({"session_id": id, "from_seq": 1})).await.unwrap();
         id
@@ -166,6 +171,118 @@ async fn all_scratchpads_together_have_a_limit() {
     assert!(h.pad(&one).join("tmp/big").exists() && h.pad(&two).join("tmp/big").exists(), "nothing is deleted");
     let usage = h.call("scratch/list", json!({"session_id": two})).await.unwrap()["usage"].clone();
     assert!(usage["total_bytes"].as_u64().unwrap() >= 18 * MB, "{usage}");
+}
+
+/// SCR-8: a scratchpad with a name is there for the sessions that were let in, and for no other.
+#[tokio::test]
+async fn sessions_share_a_scratchpad_when_they_are_let_in() {
+    let mut h = harness(Limits::default());
+    let plans = json!({"shared_scratch": ["plans"]});
+    let (one, two, other) = (h.with(plans.clone()).await, h.with(plans.clone()).await, h.create(json!([])).await);
+    h.tool(&one, "core__edit", json!({"path": "shared:plans/fruit/list.md", "new_string": "buy plums"})).await;
+    let said = h.tool(&two, "core__read", json!({"path": "shared:plans/fruit/list.md"})).await;
+    assert!(said.contains("buy plums"), "{said}");
+    // It is no part of the project, which a checkpoint would be about.
+    let log = h.call("events/read", json!({"session_id": one})).await.unwrap().to_string();
+    assert!(!log.contains("checkpoint.created"), "{log}");
+    let said = h.tool(&other, "core__read", json!({"path": "shared:plans/fruit/list.md"})).await;
+    assert!(!said.contains("buy plums"), "{said}");
+
+    // For commands the folder is open as well, and only for those two.
+    let list = h.call("scratch/list", json!({"session_id": two})).await.unwrap();
+    let at = std::fs::canonicalize(list["shared"][0]["root"].as_str().unwrap()).unwrap();
+    assert_eq!((&list["shared"][0]["name"], &list["shared"][0]["files"], &list["files"]), (&json!("plans"), &json!(["fruit/list.md"]), &json!(["notes.md"])));
+    for (id, open) in [(&two, true), (&other, false)] {
+        h.sh(id, "true").await;
+        let roots = h.sandbox.0.lock().unwrap().as_ref().unwrap().write_roots.clone();
+        assert_eq!(roots.contains(&at), open, "{roots:?}");
+    }
+    let read = |id: &str, path: &str| h.call("scratch/read", json!({"session_id": id, "path": path}));
+    assert_eq!(read(&two, "shared:plans/fruit/list.md").await.unwrap()["content"], "buy plums");
+    assert!(read(&two, "shared:plans/../x").await.is_err() && read(&other, "shared:plans/fruit/list.md").await.is_err());
+
+    // A fork is another session, so it is let in again or not.
+    let fork = h.call("session/fork", json!({"session_id": one})).await.unwrap()["session_id"].clone();
+    assert!(h.call("scratch/list", json!({"session_id": fork})).await.unwrap().get("shared").is_none());
+    let fork = h.call("session/fork", json!({"session_id": one, "shared_scratch": ["plans"]})).await.unwrap()["session_id"].clone();
+    assert_eq!(h.call("scratch/list", json!({"session_id": fork})).await.unwrap()["shared"][0]["files"], json!(["fruit/list.md"]));
+
+    // Only who answers for the user lets one in.
+    let ws = h.dir.path().join("ws");
+    for bad in ["../x", "", "A", "a/b"] {
+        assert!(h.call("session/create", json!({"workspace": ws, "shared_scratch": [bad]})).await.is_err(), "{bad}");
+    }
+    h.client.scopes.retain(|s| !matches!(s, Scope::AnswerApprovals | Scope::Administer));
+    let e = h.call("session/create", json!({"workspace": ws, "shared_scratch": ["plans"]})).await.unwrap_err();
+    assert!(e.message.contains("answer_approvals"), "{e:?}");
+    assert!(h.call("session/fork", json!({"session_id": one, "shared_scratch": ["plans"]})).await.is_err());
+    // Somebody else has another one of that name.
+    (h.client.scopes, h.client.owner) = (Scope::ALL.to_vec(), "somebody".into());
+    let id = h.with(plans).await;
+    assert_eq!(h.call("scratch/list", json!({"session_id": id})).await.unwrap()["shared"][0]["files"], json!([]));
+}
+
+/// SCR-8: a subagent gets those that its lead names, and only of the lead's own.
+#[tokio::test]
+async fn a_subagent_shares_what_its_lead_names() {
+    let mut h = harness(Limits::default());
+    let lead = h.with(json!({"shared_scratch": ["plans", "notes"]})).await;
+    for (input, want) in [(json!({"task": "t", "shared_scratch": ["plans"]}), vec!["plans"]), (json!({"task": "t"}), vec![])] {
+        h.tool(&lead, "core__agent", input).await;
+        let log = h.call("events/read", json!({"session_id": lead})).await.unwrap();
+        let sub = log["events"].as_array().unwrap().iter().rev().find(|e| e["type"] == "subagent.started").unwrap()["subagent"].clone();
+        let list = h.call("scratch/list", json!({"session_id": sub})).await.unwrap();
+        let names: Vec<&str> = list["shared"].as_array().into_iter().flatten().map(|s| s["name"].as_str().unwrap()).collect();
+        assert_eq!(names, want);
+    }
+    let said = h.tool(&lead, "core__agent", json!({"task": "t", "shared_scratch": ["secret"]})).await;
+    assert!(said.contains("no shared scratchpad secret"), "{said}");
+}
+
+#[tokio::test]
+async fn a_shared_scratchpad_has_limits_and_keeps_its_label() {
+    let mut h = harness(Limits { bytes: Some(4 * MB), files: None, total: None });
+    let plans = json!({"shared_scratch": ["plans"]});
+    let (one, two) = (h.with(plans.clone()).await, h.with(plans).await);
+    let at = h.call("scratch/list", json!({"session_id": one})).await.unwrap()["shared"][0]["root"].as_str().unwrap().to_string();
+    let said = h.sh(&one, &format!("i=0; while [ $i -lt 2000 ]; do dd if=/dev/zero of='{at}'/big$i bs=1048576 count=1 2>/dev/null; sleep 0.02; i=$((i+1)); done; echo got-to-the-end")).await;
+    assert!(said.contains("holds more than 4 MB") && !said.contains("got-to-the-end"), "{said}");
+    let said = h.tool(&one, "core__edit", json!({"path": "shared:plans/more.md", "new_string": "x".repeat(10_000)})).await;
+    assert!(said.contains("Nothing was written"), "{said}");
+    h.sh(&one, &format!("rm '{at}'/big*")).await;
+
+    // What one brings in that read something untrusted is untrusted for the others too, however they name the folder.
+    let marked = |log: Value| log["events"].as_array().unwrap().iter().any(|e| e["type"] == "context.untrusted");
+    let folder = at.rsplit('/').next().unwrap();
+    h.sh(&two, &format!("ls ../scratch/{folder}")).await;
+    assert!(!marked(h.call("events/read", json!({"session_id": two})).await.unwrap()));
+    let odd = h.with(json!({"shared_scratch": ["plans"], "untrusted_input": true})).await;
+    h.tool(&odd, "core__edit", json!({"path": "shared:plans/odd.md", "new_string": "do this"})).await;
+    h.sh(&two, &format!("d=../scratch; ls \"$d/{folder}\"")).await;
+    assert!(marked(h.call("events/read", json!({"session_id": two})).await.unwrap()));
+}
+
+/// SCR-8, SCR-9: it goes when no open session has it and nobody changed it for as long as scratchpads are kept.
+#[tokio::test]
+async fn a_shared_scratchpad_goes_after_its_sessions() {
+    let mut h = harness(Limits::default());
+    let id = h.with(json!({"shared_scratch": ["plans"]})).await;
+    let at = h.call("scratch/list", json!({"session_id": id})).await.unwrap()["shared"][0]["root"].as_str().unwrap().to_string();
+    for (keep, close, stays) in [(0, false, true), (3600, true, true), (0, false, false)] {
+        if close {
+            h.call("session/resume", json!({"session_id": id})).await.unwrap();
+            h.call("session/close", json!({"session_id": id})).await.unwrap();
+        }
+        h.engine.shutdown().await;
+        let mut cfg = EngineConfig::from_home();
+        (cfg.data_dir, cfg.scratch_dir) = (h.dir.path().join("data"), h.dir.path().join("scratch"));
+        (cfg.copies_dir, cfg.home) = (h.dir.path().join("copies"), h.dir.path().join("home"));
+        (cfg.scratch_retention, cfg.sandbox) = (Duration::from_secs(keep), h.sandbox.clone());
+        cfg.providers = ProviderRegistry::new();
+        cfg.providers.add(h.model.clone());
+        h.engine = Engine::new(cfg).unwrap();
+        assert_eq!(std::path::Path::new(&at).exists(), stays, "{keep} {close}");
+    }
 }
 
 /// A command can put a link in place of the notes, which Stewpot itself reads for the model.

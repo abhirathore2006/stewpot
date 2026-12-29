@@ -499,7 +499,7 @@ type Prepared = (CommandSpec, std::collections::BTreeMap<String, String>, crate:
 fn found(rt: &Runtime, owner: &str, plugin: &str) -> Result<(Arc<OfPlugin>, Prepared), String> {
     // It is in none of the projects, so nothing in one is its own.
     let data = &rt.cfg.data_dir;
-    let env = PlanEnv { workspace: data.join("plugins"), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone(), project: None };
+    let env = PlanEnv { workspace: data.join("plugins"), scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: rt.cfg.home.clone(), project: None };
     let cfg = crate::config::Loader { data_dir: data, admin: &rt.admin()?, env: &env }.load(&[stewpot_protocol::ConfigSource::User]);
     let of = cfg.programs.get(plugin).cloned().ok_or_else(|| {
         let why = cfg.skipped.iter().find(|i| i.name == plugin && matches!(i.kind.as_str(), "plugin" | "program")).and_then(|i| i.note.clone());

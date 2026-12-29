@@ -426,11 +426,12 @@ class Session(SessionApi):
         return self.info
 
     async def fork(
-        self, *, from_seq: Optional[int] = None, own_copy: bool = False, salvage: bool = False, idempotency_key: Optional[str] = None
+        self, *, from_seq: Optional[int] = None, own_copy: bool = False, salvage: bool = False,
+        shared_scratch: Sequence[str] = (), idempotency_key: Optional[str] = None
     ) -> "Session":
         """Start a second session with what this one said, up to ``from_seq`` or its end."""
         return await self._stewpot.sessions.fork(
-            self.id, from_seq=from_seq, own_copy=own_copy, salvage=salvage, idempotency_key=idempotency_key
+            self.id, from_seq=from_seq, own_copy=own_copy, salvage=salvage, shared_scratch=shared_scratch, idempotency_key=idempotency_key
         )
 
     async def attachment(self, id: str) -> Tuple[Attachment, bytes]:
@@ -710,10 +711,13 @@ class Sessions(SessionsBase):
         return self._stewpot.adopt(await self._stewpot.request("session/resume", cast(Any, p)))
 
     async def fork(
-        self, session_id: str, *, from_seq: Optional[int] = None, own_copy: bool = False, salvage: bool = False, idempotency_key: Optional[str] = None
+        self, session_id: str, *, from_seq: Optional[int] = None, own_copy: bool = False, salvage: bool = False,
+        shared_scratch: Sequence[str] = (), idempotency_key: Optional[str] = None
     ) -> Session:
         """Start a second session with what the first one said, up to a point."""
         p: Dict[str, Any] = {"session_id": session_id, "own_copy": own_copy, "salvage": salvage}
+        if shared_scratch:
+            p["shared_scratch"] = list(shared_scratch)
         if from_seq is not None:
             p["from_seq"] = from_seq
         if idempotency_key is not None:

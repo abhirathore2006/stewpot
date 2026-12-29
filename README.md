@@ -540,6 +540,8 @@ scratch_total_max = "20 GB"  # in all of them
 Sessions of named agents, those with a timer, those that a schedule goes on with and those of a task that is not done stay, whatever `sessions_retention_days` says.
 A copy of a project with changes that were not brought back stays as well.
 
+Sessions that work together can [share one](docs/storage.md#shared-scratchpads).
+
 **A full scratchpad** stops what fills it, and nothing is deleted for that. File tools are refused, and a command that goes over a
 limit is ended with everything it started; you and the agent are told which limit it was. A command that only removes files still
 runs. Temporary files of commands count, because they go there. `"off"` lifts a limit, `stewpot storage show` lists the largest
@@ -711,11 +713,11 @@ tools, the model sees a search tool instead of the whole catalogue.
 **[What is built, one by one](docs/capabilities.md)** has every requirement with its state, the test that shows it, and the
 largest gaps in order. In short, not built yet:
 
-- **MCP:** long-running tasks, skills from servers, and file uploads.
+- **MCP:** file uploads.
 - **Plugins:** WASM and in-process Rust plugins.
 - **SDKs:** published packages.
 - **Other:** releases, which are [prepared but not published](docs/publishing.md),
-  OpenTelemetry logs, scratchpads shared between sessions, and a Windows sandbox.
+  OpenTelemetry logs, and a Windows sandbox.
 
 [docs/release-notes.md](docs/release-notes.md) says what the first version will have, and what nobody has tried for real yet.
 

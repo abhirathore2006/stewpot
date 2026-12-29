@@ -979,7 +979,7 @@ impl crate::Engine {
         let scratch = rt.cfg.scratch_dir.join(crate::ids::new_id("lsp"));
         crate::scratch::ensure(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let _gone = crate::checks::Gone(scratch.clone());
-        let env = PlanEnv { workspace: crate::paths::normalize(workspace), scratch: crate::paths::normalize(&scratch), home: rt.cfg.home.clone(), project: None };
+        let env = PlanEnv { workspace: crate::paths::normalize(workspace), scratch: crate::paths::normalize(&scratch), shared: vec![], home: rt.cfg.home.clone(), project: None };
         let sources = [stewpot_protocol::ConfigSource::User, stewpot_protocol::ConfigSource::Project];
         let cfg = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
         if let Some(why) = cfg.broken.as_ref().or(cfg.unsafe_config.as_ref()) {
@@ -994,7 +994,7 @@ impl crate::Engine {
             return Err(why);
         }
         let deny = crate::session::deny_rules(rt, &cfg, &[], &env);
-        let profile = crate::session::profile(&cfg, &env, &deny, None, &LspTool.spec());
+        let profile = crate::session::profile(&cfg, &env, &deny, vec![], &LspTool.spec());
         let mask = crate::masking::Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key);
         let clean = |t: &str| mask.at(stewpot_protocol::MaskPlace::Stored).text(t).into_owned();
         let site = Site { rt, project: env.workspace.clone(), env: &env, copy: None, owner: owner.into(), deny, limits: cfg.command_limits(), idle: Duration::from_secs(600), allow: cfg.sandbox_allow.clone() };

@@ -77,7 +77,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "file/read" => "A text file of the workspace.",
         "file/find" => "Find files by a part of their path.",
         "model/list" => "The models that can be used, and the usual one.",
-        "scratch/list" => "The files in the scratchpad of a session.",
+        "scratch/list" => "The files in the scratchpad of a session, and in those it shares with others.",
         "scratch/read" => "Read one of them.",
         "timer/list" => "The timers an agent set for itself.",
         "timer/cancel" => "Remove a timer.",

@@ -30,6 +30,8 @@ pub struct PlanEnv {
     pub workspace: PathBuf,
     /// Scratch root, canonical.
     pub scratch: PathBuf,
+    /// Scratchpads it shares with other sessions: names, and folders, canonical (SCR-8).
+    pub shared: Vec<(String, PathBuf)>,
     /// Home directory.
     pub home: PathBuf,
     /// The project, when the workspace is a copy of it.
@@ -37,10 +39,22 @@ pub struct PlanEnv {
 }
 
 impl PlanEnv {
+    /// Its own scratchpad, and those it shares.
+    pub(crate) fn scratchpads(&self) -> Vec<PathBuf> {
+        [&self.scratch].into_iter().chain(self.shared.iter().map(|s| &s.1)).cloned().collect()
+    }
+
+    /// `shared:NAME/PATH`, when it shares that one.
+    fn in_shared(&self, p: &str) -> Option<(&Path, String)> {
+        let (name, rest) = p.strip_prefix("shared:").map(|r| r.split_once('/').unwrap_or((r, "")))?;
+        let (_, at) = self.shared.iter().find(|s| s.0 == name)?;
+        Some((at, rest.trim_start_matches('/').to_string()))
+    }
+
     /// Where the project and the agent have their files: the workspace, the project it is a copy of, the repositories
     /// around them and the scratchpad. A home folder that is a repository is not one of them.
     pub(crate) fn project_folders(&self) -> Vec<PathBuf> {
-        let mut out = vec![self.scratch.clone()];
+        let mut out = self.scratchpads();
         for p in [Some(&self.workspace), self.project.as_ref()].into_iter().flatten() {
             out.push(p.clone());
             out.extend(p.ancestors().skip(1).filter(|a| !self.home.starts_with(a) && a.join(".git").exists()).map(PathBuf::from));
@@ -49,11 +63,13 @@ impl PlanEnv {
     }
 
     /// Resolve a path from tool input: relative paths are relative to the workspace,
-    /// `scratch:` or `scratch/` prefixes go to the scratch root, `~/` to home.
+    /// `scratch:` goes to the scratch root, `shared:NAME/` to a shared one, `~/` to home.
     /// Symlinks in existing ancestors are resolved, so `..` and links cannot escape a check.
     pub fn resolve(&self, p: &str) -> PathBuf {
         let raw = if let Some(rest) = p.strip_prefix("scratch:") {
             self.scratch.join(rest.trim_start_matches('/'))
+        } else if let Some((at, rest)) = self.in_shared(p) {
+            at.join(rest)
         } else if let Some(rest) = p.strip_prefix("~/") {
             self.home.join(rest)
         } else {
@@ -300,7 +316,7 @@ impl ToolContext {
         // A link may have come after the call was allowed.
         let p = &crate::paths::normalize(p);
         self.check_write(p)?;
-        if let Some(pad) = self.profile.limits.scratch.clone().filter(|s| s.holds(p)) {
+        if let Some(pad) = self.profile.limits.scratch.iter().find(|s| s.holds(p)).cloned() {
             let old = std::fs::symlink_metadata(p).ok().map(|m| m.len());
             let more = (data.len() as u64).saturating_sub(old.unwrap_or(0));
             let fits = tokio::task::spawn_blocking(move || pad.take(more, old.is_none())).await.map_err(|e| ToolError::Failed(e.to_string()))?;
@@ -362,8 +378,9 @@ impl ToolContext {
             .await
             .map_err(|e| ToolError::Failed(format!("could not start process: {e}")))?;
         // It may have ended before anybody looked, or been over already.
-        if let Some(pad) = self.profile.limits.scratch.clone().filter(|_| out.over.is_none()) {
-            let full = tokio::task::spawn_blocking(move || pad.over(None)).await.ok().flatten();
+        if out.over.is_none() {
+            let pads = self.profile.limits.scratch.clone();
+            let full = tokio::task::spawn_blocking(move || pads.iter().find_map(|p| p.over(None))).await.ok().flatten();
             if let Some(why) = full.and_then(|o| o.scratch()) {
                 out.output.push_str(&format!("\n[Stewpot: {why}]"));
             }
@@ -399,6 +416,8 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         (ws, r.to_string())
     } else if let Some(r) = scope.strip_prefix("scratch/") {
         (scratch, r.to_string())
+    } else if let Some((at, r)) = env.in_shared(scope) {
+        (to_policy_path(at), r)
     } else if let Some(r) = scope.strip_prefix("~/") {
         (home, r.to_string())
     } else {
@@ -450,11 +469,17 @@ fn ascii(host: &str) -> String {
     url::Host::parse(host).map_or_else(|_| host.into(), |h| h.to_string())
 }
 
+/// The path scopes of a declaration. Who may use the scratchpad may use the shared ones as well.
+pub(crate) fn scopes(all: &[String], env: &PlanEnv) -> Vec<policy::PathPattern> {
+    let shared = env.shared.iter().filter(|_| all.iter().any(|s| s == "scratch")).map(|(_, at)| policy::PathPattern::Under(to_policy_path(at)));
+    all.iter().map(|s| expand_path_scope(s, env)).chain(shared).collect()
+}
+
 /// Turn a declaration into the capabilities the policy pipeline checks.
 pub fn policy_capabilities(decl: &CapabilityDecl, env: &PlanEnv) -> policy::Capabilities {
     policy::Capabilities {
-        fs_read: decl.fs_read.iter().map(|s| expand_path_scope(s, env)).collect(),
-        fs_write: decl.fs_write.iter().map(|s| expand_path_scope(s, env)).collect(),
+        fs_read: scopes(&decl.fs_read, env),
+        fs_write: scopes(&decl.fs_write, env),
         network: decl.network.iter().map(|s| expand_host_scope(s)).collect(),
         exec: decl.exec.allowed,
         max_effect: to_policy_effect(decl.effect),
@@ -569,7 +594,7 @@ mod tests {
     }
 
     fn env(dir: &std::path::Path) -> PlanEnv {
-        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), home: dir.to_path_buf(), project: None }
+        PlanEnv { workspace: dir.to_path_buf(), scratch: dir.join("scratch"), shared: vec![], home: dir.to_path_buf(), project: None }
     }
 
     #[test]

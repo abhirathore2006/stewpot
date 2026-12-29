@@ -219,8 +219,8 @@ fn memory_for(total: u64) -> u64 {
 /// `over` is set before that, because the caller may notice that the command is gone before this
 /// returns.
 ///
-/// `before` is what the scratchpad held before the command started.
-pub(crate) async fn watch(root: u32, limits: &ResourceLimits, before: Option<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
+/// `before` is what each of the scratchpads held before the command started.
+pub(crate) async fn watch(root: u32, limits: &ResourceLimits, before: Vec<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
     tokio::select! {
         _ = watch_every(root, limits, over.clone(), Duration::from_millis(500)) => {}
         _ = watch_scratch(root, limits.scratch.clone(), before, over.clone()) => {}
@@ -229,15 +229,17 @@ pub(crate) async fn watch(root: u32, limits: &ResourceLimits, before: Option<cra
 
 /// No system limits the size of one folder for a user who is not root, so this looks at it again and
 /// again. What a command writes between two looks goes over the limit.
-async fn watch_scratch(root: u32, pad: Option<crate::scratch::Pad>, before: Option<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
-    let Some(pad) = pad.filter(|_| root > 1) else { return std::future::pending().await };
+async fn watch_scratch(root: u32, pads: Vec<crate::scratch::Pad>, before: Vec<crate::scratch::Usage>, over: Arc<OnceLock<Over>>) {
+    if root <= 1 || pads.is_empty() {
+        return std::future::pending().await;
+    }
     let mut pause = Duration::from_millis(200);
     loop {
         tokio::time::sleep(pause).await;
-        let (pad, told) = (pad.clone(), over.clone());
+        let (pads, before, told) = (pads.clone(), before.clone(), over.clone());
         let looked = tokio::task::spawn_blocking(move || {
             let start = std::time::Instant::now();
-            let full = pad.over(before);
+            let full = pads.iter().enumerate().find_map(|(i, p)| p.over(before.get(i).copied()));
             if let Some(o) = full {
                 let _ = told.set(o);
                 sys::end(root, &sys::look(root, None).pids);

@@ -6271,6 +6271,9 @@ Scope = Literal[
 
 
 class _ScratchListResultOptional(TypedDict, total=False):
+    #: The scratchpads it shares with other sessions.
+    shared: List[SharedScratch]
+
     #: What it holds, and the limits. Not from servers before this was added.
     usage: Optional[ScratchUsage]
 
@@ -6291,7 +6294,7 @@ class ScratchReadParams(TypedDict):
     #: Session.
     session_id: SessionId
 
-    #: Path relative to the scratch root.
+    #: Path relative to the scratch root, or `shared:NAME/PATH` in a scratchpad it shares.
     path: str
 
 
@@ -6464,6 +6467,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: to the session's model.
     reviewer_model: Optional[str]
 
+    #: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is
+    #: not there yet is made. Needs the answer_approvals scope (SCR-8).
+    shared_scratch: List[str]
+
     #: Names of the project's checks that this session does without, or `*` for all (CHK-1).
     skip_checks: List[str]
 
@@ -6496,6 +6503,10 @@ class _SessionForkParamsOptional(TypedDict, total=False):
     #: Fork a session whose log is damaged, from the events before the damage. The damaged log
     #: is left as it is.
     salvage: bool
+
+    #: The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are
+    #: named here.
+    shared_scratch: List[str]
 
 
 class SessionForkParams(_SessionForkParamsOptional):
@@ -6915,6 +6926,22 @@ class SetupResult(_SetupResultOptional):
 
     #: How long it ran, in milliseconds.
     duration_ms: int
+
+
+class SharedScratch(TypedDict):
+    """A scratchpad that several sessions share (SCR-8)."""
+
+    #: Its name. Tools and `scratch/read` find a file in it as `shared:NAME/PATH`.
+    name: str
+
+    #: Its folder.
+    root: str
+
+    #: Files, relative to the folder.
+    files: List[str]
+
+    #: Bytes on the disk. The limits are those of any scratchpad.
+    bytes: int
 
 
 class _SharedTaskOptional(TypedDict, total=False):

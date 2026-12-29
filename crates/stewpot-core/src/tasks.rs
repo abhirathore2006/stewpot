@@ -333,7 +333,7 @@ async fn stopped(task: &dyn ServerTask, stop: &CancellationToken) -> Ended {
         match (task.look().await, refused) {
             (Ok(Look { state: TaskState::Completed, result, .. }), _) => ended(TaskState::Completed, "done".into(), result.unwrap_or_default()),
             (Err(LookError::Gone(_)), _) => ended(TaskState::Cancelled, "cancelled; the server does not know it any more".into(), String::new()),
-            (Ok(l), Some(e)) if !l.state.is_terminal() => ended(TaskState::Cancelled, format!("cancelled here, but the server refused to stop, so its work may go on: {}", plain(&e)), String::new()),
+            (l, Some(e)) if !l.as_ref().is_ok_and(|l| l.state.is_terminal()) => ended(TaskState::Cancelled, format!("cancelled here, but the server refused to stop, so its work may go on: {}", plain(&e)), String::new()),
             _ => ended(TaskState::Cancelled, "cancelled; the server was asked to stop".into(), String::new()),
         }
     };
@@ -488,7 +488,11 @@ pub(crate) async fn stop_at_servers(rt: &Arc<Runtime>, s: &Arc<Session>) {
             async move {
                 let (mut info, never) = (info?, CancellationToken::new());
                 let told = tokio::time::timeout(Duration::from_secs(2), stopped(&*task?, &never)).await;
-                (info.state, info.summary) = (TaskState::Cancelled, Some(told.map_or("cancelled as Stewpot ended; the server did not answer, so its work may go on".into(), |e| e.summary)));
+                (info.state, info.summary) = match told {
+                    Ok(e) if e.state == TaskState::Completed => (e.state, Some("done, but Stewpot ended before it took the result".into())),
+                    Ok(e) => (e.state, Some(e.summary)),
+                    Err(_) => (TaskState::Cancelled, Some("cancelled as Stewpot ended; the server did not answer, so its work may go on".into())),
+                };
                 info.doing = None;
                 Some(info)
             }

@@ -1404,16 +1404,16 @@ let notes = session.scratch().read("notes.md").await?;
 said.push(notes.content);
 ```
 
-**`client.scratch.list`, `session.scratch.list`**: The files in the scratchpad of a session. Needs `read_events`.
+**`client.scratch.list`, `session.scratch.list`**: The files in the scratchpad of a session, and in those it shares with others. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
-Returns `ScratchListResult`: `root`, `files`, `usage`.
+Returns `ScratchListResult`: `root`, `files`, `shared`, `usage`.
 
 **`client.scratch.read`, `session.scratch.read`**: Read one of them. Needs `read_events`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
-- `path`, text: Path relative to the scratch root.
+- `path`, text: Path relative to the scratch root, or `shared:NAME/PATH` in a scratchpad it shares.
 
 Returns `ScratchReadResult`: `content`.
 
@@ -1491,6 +1491,7 @@ Returns nothing.
 - `review_all`, boolean, may be left out: In auto mode, send every call to the reviewer, including read-only calls and calls an allow rule matches. Configuration can also turn this on; a session cannot turn that off.
 - `reviewer_guidance`, text, may be left out: The user's own guidance for the reviewer, added to any from configuration.
 - `reviewer_model`, text, may be left out: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then to the session's model.
+- `shared_scratch`, list of text, may be left out: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is not there yet is made. Needs the answer_approvals scope (SCR-8).
 - `skip_checks`, list of text, may be left out: Names of the project's checks that this session does without, or `*` for all (CHK-1).
 - `system_prompt`, text, may be left out: Extra system prompt text appended to the built-in one.
 - `tools`, list of text, may be left out: Built-in tools to enable, by name. Defaults to all four roles.
@@ -1512,6 +1513,7 @@ Returns nothing.
 - `from_seq`, integer, may be left out: Fork after this event; defaults to the latest.
 - `own_copy`, boolean, may be left out: Give the fork an own copy of the folder the session works in. Without it both work in the same one.
 - `salvage`, boolean, may be left out: Fork a session whose log is damaged, from the events before the damage. The damaged log is left as it is.
+- `shared_scratch`, list of text, may be left out: The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are named here.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.

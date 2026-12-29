@@ -1588,7 +1588,7 @@ mod tests {
     }
 
     fn env(ws: &Path) -> PlanEnv {
-        PlanEnv { workspace: ws.to_path_buf(), scratch: ws.join(".scratch"), home: PathBuf::from("/home/u"), project: None }
+        PlanEnv { workspace: ws.to_path_buf(), scratch: ws.join(".scratch"), shared: vec![], home: PathBuf::from("/home/u"), project: None }
     }
 
     #[test]

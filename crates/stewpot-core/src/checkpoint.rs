@@ -480,8 +480,8 @@ fn before_now(rt: &Runtime, s: &Session, meta: &EventMeta, spec: &ToolSpec, plan
         return Ok(g);
     }
     // Scratch files are the agent's own and in no checkpoint (SCR-6).
-    let scratch = crate::paths::normalize(&s.env.scratch);
-    let writes: Vec<&PathBuf> = plan.writes.iter().filter(|p| !p.starts_with(&scratch)).collect();
+    let scratch: Vec<PathBuf> = s.env.scratchpads().iter().map(|p| crate::paths::normalize(p)).collect();
+    let writes: Vec<&PathBuf> = plan.writes.iter().filter(|p| !scratch.iter().any(|s| p.starts_with(s))).collect();
     g.writes = writes.iter().filter_map(|p| relative(ws, p)).collect();
     let mut not_kept: Vec<LeftOut> = writes
         .iter()

@@ -99,6 +99,26 @@ The keys are small files in `~/.stewpot/session-keys`, and never go to the datab
 - Sessions from before stay as they are, and can be used side by side. `stewpot storage move` to another place encrypts them on the
   way, with new keys; the old copy keeps its own, also when you delete a session in the new place, until you remove both. If you turn the setting off, encrypted sessions go on being encrypted.
 
+## Shared scratchpads
+
+Each session has a scratchpad of its own. If several work on one thing, give them another one with a name:
+
+```sh
+stewpot run --shared-scratch plans "Compare the three designs and write down what you find"
+```
+
+or `shared_scratch: ["plans"]` in `session/create`. Its files are `shared:plans/...` for the agent, and in commands it uses the
+folder. The first session makes it.
+
+- **Only sessions you name it for have it.** An agent cannot join one. A subagent gets those that its lead has and names for it, a fork
+  none unless you say so. Through a service it takes the `answer_approvals` scope. External agents cannot use one.
+- **All in it read and write the same files.** If one of them has read [untrusted content](untrusted-content.md), so has each that
+  reads there afterwards.
+- **It has the limits of any scratchpad,** and counts in the total. It goes when no open session has it and nothing in it changed for
+  `scratch_retention_days`. Deleting a session does not delete it.
+- **Other sessions have no such name for it,** and their commands cannot write there. Like any file of yours that no rule closes, an
+  agent can read it if it finds the folder.
+
 ## Commands
 
 | Command | What it does |

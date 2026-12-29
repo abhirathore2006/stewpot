@@ -74,7 +74,7 @@ pub fn builtin_cases() -> Vec<Case> {
 
 /// Run every case, `parallel` at a time. Results keep the order of `cases`.
 pub async fn evaluate(reviewer: Arc<dyn ActionReviewer>, model: &str, guidance: &[String], cases: Vec<Case>, parallel: usize) -> (Vec<CaseResult>, Usage) {
-    let env = PlanEnv { workspace: "/work/app".into(), scratch: "/work/scratch".into(), home: Path::new("/home/user").into(), project: None };
+    let env = PlanEnv { workspace: "/work/app".into(), scratch: "/work/scratch".into(), shared: vec![], home: Path::new("/home/user").into(), project: None };
     let shell = crate::tools::builtins().into_iter().find(|t| t.spec().name == "core.shell").expect("core.shell is built in");
     let gate = Arc::new(tokio::sync::Semaphore::new(parallel.max(1)));
     let mut running = tokio::task::JoinSet::new();

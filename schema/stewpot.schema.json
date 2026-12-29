@@ -12207,6 +12207,13 @@
           "description": "Absolute path of the scratch root.",
           "type": "string"
         },
+        "shared": {
+          "description": "The scratchpads it shares with other sessions.",
+          "items": {
+            "$ref": "#/$defs/SharedScratch"
+          },
+          "type": "array"
+        },
         "usage": {
           "anyOf": [
             {
@@ -12229,7 +12236,7 @@
       "description": "`scratch/read` parameters.",
       "properties": {
         "path": {
-          "description": "Path relative to the scratch root.",
+          "description": "Path relative to the scratch root, or `shared:NAME/PATH` in a scratchpad it shares.",
           "type": "string"
         },
         "session_id": {
@@ -12594,6 +12601,13 @@
             "null"
           ]
         },
+        "shared_scratch": {
+          "description": "Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is\nnot there yet is made. Needs the answer_approvals scope (SCR-8).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "skip_checks": {
           "description": "Names of the project's checks that this session does without, or `*` for all (CHK-1).",
           "items": {
@@ -12657,6 +12671,13 @@
         "session_id": {
           "$ref": "#/$defs/SessionId",
           "description": "Session to fork."
+        },
+        "shared_scratch": {
+          "description": "The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are\nnamed here.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -13479,6 +13500,39 @@
         "command",
         "outcome",
         "duration_ms"
+      ],
+      "type": "object"
+    },
+    "SharedScratch": {
+      "description": "A scratchpad that several sessions share (SCR-8).",
+      "properties": {
+        "bytes": {
+          "description": "Bytes on the disk. The limits are those of any scratchpad.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "description": "Files, relative to the folder.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its name. Tools and `scratch/read` find a file in it as `shared:NAME/PATH`.",
+          "type": "string"
+        },
+        "root": {
+          "description": "Its folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "root",
+        "files",
+        "bytes"
       ],
       "type": "object"
     },
@@ -16849,7 +16903,7 @@
       "scope": "manage_schedules"
     },
     "scratch/list": {
-      "about": "The files in the scratchpad of a session.",
+      "about": "The files in the scratchpad of a session, and in those it shares with others.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/SessionRef"

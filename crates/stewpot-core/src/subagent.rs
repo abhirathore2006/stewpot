@@ -64,6 +64,15 @@ fn stricter(a: Mode, b: Mode) -> Mode {
     }
 }
 
+/// The shared scratchpads that a subagent is to have. Its parent names them, as it gets none by itself.
+fn shared_asked(input: &Value) -> Result<Vec<String>, String> {
+    let names: Vec<String> = match input.get("shared_scratch") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| "shared_scratch is a list of names")?,
+        None => vec![],
+    };
+    crate::scratch::check_shared(&names).map(|()| names)
+}
+
 fn parse_mode(v: &Value) -> Option<Mode> {
     serde_json::from_value(v.clone()).ok()
 }
@@ -788,6 +797,10 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
     params.own_copy = Some(place.is_some());
     // The user gave them to the parent, not to what it starts.
     params.credentials = vec![];
+    params.shared_scratch = shared_asked(input)?;
+    if let Some(n) = params.shared_scratch.iter().find(|n| !pmeta.params.shared_scratch.contains(n)) {
+        return Err(format!("You have no shared scratchpad {n}, so you cannot give it to a subagent."));
+    }
     params.tools = Some(allowed.clone());
     params.mode = Some(mode);
     params.model = Some(model.clone());
@@ -1267,6 +1280,7 @@ impl Tool for AgentTool {
                     "mode": {"type": "string", "enum": ["plan", "manual", "auto"], "description": "A stricter mode for the subagent"},
                     "background": {"type": "boolean", "description": "Run as a background task"},
                     "own_copy": {"type": "boolean", "description": "Work in an own copy of the project"},
+                    "shared_scratch": {"type": "array", "items": {"type": "string"}, "description": "Names of shared scratchpads of yours that it may use too"},
                     "budgets": {
                         "type": "object",
                         "description": "The most it may use. It stops there and says so. Never more than you have left",
@@ -1304,15 +1318,17 @@ impl Tool for AgentTool {
         }
         let short: String = task.chars().take(100).collect();
         if let Some(id) = input["resume"].as_str().filter(|r| !r.is_empty()) {
-            if ["agent", "mode", "own_copy", "budgets"].iter().any(|k| input.get(k).is_some()) {
-                return Err(ToolError::InvalidInput("a subagent keeps its name, mode, folder and budgets: give only task and background with resume".into()));
+            if ["agent", "mode", "own_copy", "shared_scratch", "budgets"].iter().any(|k| input.get(k).is_some()) {
+                return Err(ToolError::InvalidInput("a subagent keeps its name, mode, folder, scratchpads and budgets: give only task and background with resume".into()));
             }
             return Ok(CallPlan { summary: format!("subagent {id} again: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() });
         }
         asked_budgets(input).map_err(ToolError::InvalidInput)?;
         let who = input.get("agent").and_then(Value::as_str).map(|a| format!(" {a}")).unwrap_or_default();
         let place = if input["own_copy"] == true { " (in its own copy)" } else { "" };
-        Ok(CallPlan { summary: format!("subagent{who}{place}: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
+        let shared = shared_asked(input).map_err(ToolError::InvalidInput)?;
+        let shared = if shared.is_empty() { String::new() } else { format!(" (shares {})", shared.join(", ")) };
+        Ok(CallPlan { summary: format!("subagent{who}{place}{shared}: {short}"), effect: Some(Effect::ReadOnly), ..Default::default() })
     }
 
     async fn run(&self, input: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {

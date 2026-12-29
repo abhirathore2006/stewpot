@@ -48,7 +48,7 @@ pub(crate) fn text_of(dir: &Path, name: &str) -> Result<Option<(String, PathBuf)
 pub(crate) fn closed_to_reading(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[crate::policy::Rule]) -> crate::sandbox::SandboxProfile {
     let reading = |r: &&crate::policy::Rule| !matches!(r.matcher, crate::policy::Matcher::Write(_)) || crate::copies::guards(r).is_some();
     let rules: Vec<_> = deny_rules.iter().filter(reading).cloned().collect();
-    crate::session::profile(cfg, env, &rules, None, &crate::tools::ReadTool.spec())
+    crate::session::profile(cfg, env, &rules, vec![], &crate::tools::ReadTool.spec())
 }
 
 /// Leave out the instructions for the start that a deny rule closes to the agent.

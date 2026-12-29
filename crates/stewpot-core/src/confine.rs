@@ -762,9 +762,9 @@ pub(crate) fn path_without(path: Option<&String>, theirs: &[PathBuf]) -> Result<
 /// See to it that an approved server is the program that is installed on this computer, and not one
 /// that a project, a plugin or the agent put there (NET-4): those folders are not on its `PATH`, and it
 /// starts in one of its own. In a project, `npx` would take what is in `node_modules`.
-pub(crate) fn approved(around: &Around, scratch: &Path, server: &mut Loaded) -> Result<(), String> {
+pub(crate) fn approved(around: &Around, scratchpads: &[PathBuf], server: &mut Loaded) -> Result<(), String> {
     let Some(command) = server.spec.command.clone() else { return Ok(()) };
-    let mut theirs = vec![around.workspace.to_path_buf(), scratch.to_path_buf()];
+    let mut theirs = [&[around.workspace.to_path_buf()], scratchpads].concat();
     theirs.extend(server.own.iter().map(|o| o.0.clone()));
     if let Whose::Folder(f) = &server.from {
         theirs.push(f.clone());

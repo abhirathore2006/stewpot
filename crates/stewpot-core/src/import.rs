@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn claude_patterns() {
-        let env = PlanEnv { workspace: "/ws".into(), scratch: "/s".into(), home: "/home/u".into(), project: None };
+        let env = PlanEnv { workspace: "/ws".into(), scratch: "/s".into(), shared: vec![], home: "/home/u".into(), project: None };
         assert!(matches!(claude_deny_rule("Bash(curl:*)", "x", &env).unwrap().matcher, policy::Matcher::Command { ref program, .. } if program == "curl"));
         assert!(matches!(claude_deny_rule("Read(./.env)", "x", &env).unwrap().matcher, policy::Matcher::Read(_)));
         assert!(claude_deny_rule("Mystery(x)", "x", &env).is_none());
@@ -608,7 +608,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(ws.join(".mcp.json"), r#"{"mcpServers":{"gh":{"command":"x"}}}"#).unwrap();
-        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), home: dir.path().join("home"), project: None };
+        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), shared: vec![], home: dir.path().join("home"), project: None };
         let approvals = Approvals::new(&dir.path().join("data"));
         let load = || {
             let mut out = LoadedConfig::default();
@@ -649,7 +649,7 @@ mod tests {
         std::fs::write(ws.join(".codex/config.toml"), "[mcp_servers.docs]\nurl = \"https://docs.test/mcp\"\nhttp_headers = { X = \"y\" }\n").unwrap();
         std::fs::write(ws.join(".cursor/mcp.json"), r#"{"mcpServers":{"g h":{"command":"${workspaceFolder}/x"}}}"#).unwrap();
         std::fs::write(home.join(".cursor/mcp.json"), r#"{"mcpServers":{"mine":{"url":"https://a.test"}}}"#).unwrap();
-        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), home: home.clone(), project: None };
+        let env = PlanEnv { workspace: ws.into(), scratch: "/s".into(), shared: vec![], home: home.clone(), project: None };
         let approvals = Approvals::new(&dir.path().join("data"));
         let load = |eco: &str| {
             let mut out = LoadedConfig::default();

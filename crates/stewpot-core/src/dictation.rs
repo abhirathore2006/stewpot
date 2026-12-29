@@ -493,7 +493,7 @@ async fn program(rt: &Runtime, client: &ClientCtx, d: &Dictation, sound: &Sound,
     let fill = |a: &String| from_home(a, home).replace("{file}", &file.display().to_string()).replace("{language}", language.unwrap_or("auto"));
     spec.args = d.set.args.iter().map(fill).collect();
 
-    let env = PlanEnv { workspace: own.clone(), scratch: rt.cfg.scratch_dir.clone(), home: home.clone(), project: None };
+    let env = PlanEnv { workspace: own.clone(), scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: home.clone(), project: None };
     let loaded = Loader { data_dir: &rt.cfg.data_dir, admin: &rt.admin()?, env: &env }.load(&[ConfigSource::User]);
     let deny = crate::session::deny_rules(rt, &loaded, &[], &env);
     // Who wrote the setting allowed it, but nobody allows what is denied.

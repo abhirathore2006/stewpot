@@ -78,7 +78,7 @@ fn show(common: &Common, ws: &Path) -> Result<ExitCode> {
         cfg.data_dir = std::path::absolute(d)?;
     }
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
-    let env = PlanEnv { workspace: stewpot_core::paths::normalize(ws), scratch: cfg.scratch_dir.clone(), home: cfg.home.clone(), project: None };
+    let env = PlanEnv { workspace: stewpot_core::paths::normalize(ws), scratch: cfg.scratch_dir.clone(), shared: vec![], home: cfg.home.clone(), project: None };
     let loaded = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
     if let Some(why) = loaded.broken.as_ref().or(loaded.unsafe_config.as_ref()) {
         anyhow::bail!("{why}");

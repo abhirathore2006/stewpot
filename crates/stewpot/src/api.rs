@@ -1041,7 +1041,7 @@ pub struct Scratch<'a> {
 }
 
 impl Scratch<'_> {
-    /// The files in the scratchpad of a session.
+    /// The files in the scratchpad of a session, and in those it shares with others.
     /// `scratch/list`, needs the `read_events` scope.
     pub async fn list(&self, session_id: &p::SessionId) -> Result<p::ScratchListResult, Error> {
         self.client.ask("scratch/list", json!({"session_id": session_id})).await
@@ -1062,7 +1062,7 @@ pub struct SessionScratch<'a> {
 }
 
 impl SessionScratch<'_> {
-    /// The files in the scratchpad of a session.
+    /// The files in the scratchpad of a session, and in those it shares with others.
     /// `scratch/list`, needs the `read_events` scope.
     pub async fn list(&self) -> Result<p::ScratchListResult, Error> {
         self.client.ask("scratch/list", json!({"session_id": self.id})).await

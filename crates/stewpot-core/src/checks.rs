@@ -970,7 +970,7 @@ impl crate::Engine {
         let scratch = rt.cfg.scratch_dir.join(crate::ids::new_id("checks"));
         crate::scratch::ensure(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let _gone = Gone(scratch.clone());
-        let env = PlanEnv { workspace: crate::paths::normalize(workspace), scratch: crate::paths::normalize(&scratch), home: rt.cfg.home.clone(), project: None };
+        let env = PlanEnv { workspace: crate::paths::normalize(workspace), scratch: crate::paths::normalize(&scratch), shared: vec![], home: rt.cfg.home.clone(), project: None };
         let sources = [stewpot_protocol::ConfigSource::User, stewpot_protocol::ConfigSource::Project];
         let cfg = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
         if let Some(why) = cfg.broken.as_ref().or(cfg.unsafe_config.as_ref()) {
@@ -985,7 +985,7 @@ impl crate::Engine {
         let deny = crate::session::deny_rules(rt, &cfg, &[], &env);
         let mut pol = policy::Policy::new(crate::paths::to_policy_path(&env.workspace));
         deny.iter().for_each(|r| pol.add_deny(r.clone()));
-        let profile = crate::session::profile(&cfg, &env, &deny, None, &shell());
+        let profile = crate::session::profile(&cfg, &env, &deny, vec![], &shell());
         let parts = Parts { owner: owner.into(), deny, allow: cfg.sandbox_allow.clone(), closed: false };
         let mask = Arc::new(Masker::new(rt.cfg.secrets.clone(), cfg.masking.clone(), rt.mask_key));
         let place = Place { rt, env, policy: pol, profile, mask, closed: None, refused: None, vars: BTreeMap::new(), opened: vec![], session: None, parts };

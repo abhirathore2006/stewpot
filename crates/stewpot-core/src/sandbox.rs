@@ -33,8 +33,8 @@ pub struct ResourceLimits {
     pub memory_bytes: Option<u64>,
     /// Processes at once.
     pub processes: Option<u64>,
-    /// The scratchpad it may write to, with limits of its own.
-    pub scratch: Option<crate::scratch::Pad>,
+    /// The scratchpads it may write to, with limits of their own.
+    pub scratch: Vec<crate::scratch::Pad>,
     /// Wall-clock timeout.
     pub wall: Duration,
     /// The longest time that a call may ask for.
@@ -49,7 +49,7 @@ impl Default for ResourceLimits {
             cpu_secs: None,
             memory_bytes: None,
             processes: None,
-            scratch: None,
+            scratch: vec![],
             wall: Duration::from_secs(120),
             longest: Duration::from_secs(600),
             max_output: 256 * 1024,
@@ -441,10 +441,8 @@ pub(crate) async fn run_streams(
             });
         }
     }
-    let before = match limits.scratch.clone() {
-        Some(p) => tokio::task::spawn_blocking(move || p.before()).await.ok(),
-        None => None,
-    };
+    let pads = limits.scratch.clone();
+    let before = tokio::task::spawn_blocking(move || pads.iter().map(|p| p.before()).collect::<Vec<_>>()).await.unwrap_or_default();
     let mut child = c.spawn()?;
     let pid = child.id().unwrap_or(0);
     // What the command started goes with it, however this ends (STB-11). An interrupted call is

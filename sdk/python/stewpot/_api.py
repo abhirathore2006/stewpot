@@ -1369,7 +1369,7 @@ class Scratch:
         self._client = client
 
     async def list(self, session_id: SessionId) -> ScratchListResult:
-        """The files in the scratchpad of a session.
+        """The files in the scratchpad of a session, and in those it shares with others.
         `scratch/list`, needs the `read_events` scope.
         """
         return cast(ScratchListResult, await self._client.request("scratch/list", {"session_id": session_id}))
@@ -1389,7 +1389,7 @@ class SessionScratch:
         self._id = session_id
 
     async def list(self) -> ScratchListResult:
-        """The files in the scratchpad of a session.
+        """The files in the scratchpad of a session, and in those it shares with others.
         `scratch/list`, needs the `read_events` scope.
         """
         return cast(ScratchListResult, await self._client.request("scratch/list", {"session_id": self._id}))

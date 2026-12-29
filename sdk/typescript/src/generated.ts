@@ -4631,6 +4631,8 @@ export interface ScratchListResult {
   root: string;
   /** Files, relative to the root. */
   files: string[];
+  /** The scratchpads it shares with other sessions. */
+  shared?: SharedScratch[];
   /** What it holds, and the limits. Not from servers before this was added. */
   usage?: ScratchUsage | null;
 }
@@ -4639,7 +4641,7 @@ export interface ScratchListResult {
 export interface ScratchReadParams {
   /** Session. */
   session_id: SessionId;
-  /** Path relative to the scratch root. */
+  /** Path relative to the scratch root, or `shared:NAME/PATH` in a scratchpad it shares. */
   path: string;
 }
 
@@ -4791,6 +4793,11 @@ export interface SessionCreateParams {
    * to the session's model.
    */
   reviewer_model?: string | null;
+  /**
+   * Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is
+   * not there yet is made. Needs the answer_approvals scope (SCR-8).
+   */
+  shared_scratch?: string[];
   /** Names of the project's checks that this session does without, or `*` for all (CHK-1). */
   skip_checks?: string[];
   /** Extra system prompt text appended to the built-in one. */
@@ -4820,6 +4827,11 @@ export interface SessionForkParams {
    * is left as it is.
    */
   salvage?: boolean;
+  /**
+   * The shared scratchpads of the fork, as in `session/create`. It has none of those of the session unless they are
+   * named here.
+   */
+  shared_scratch?: string[];
 }
 
 /**
@@ -5135,6 +5147,18 @@ export interface SetupResult {
   note?: string | null;
   /** The end of what it printed. Empty when it succeeded. */
   output?: string;
+}
+
+/** A scratchpad that several sessions share (SCR-8). */
+export interface SharedScratch {
+  /** Its name. Tools and `scratch/read` find a file in it as `shared:NAME/PATH`. */
+  name: string;
+  /** Its folder. */
+  root: string;
+  /** Files, relative to the folder. */
+  files: string[];
+  /** Bytes on the disk. The limits are those of any scratchpad. */
+  bytes: number;
 }
 
 /** A task on the list that named agents in one workspace share. */

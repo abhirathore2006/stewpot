@@ -221,7 +221,7 @@ async fn a_command_that_fills_the_scratchpad_is_ended() {
     let Some(at) = Place::new(&[]).await else { return };
     let mut p = at.profile(&[]);
     let limits = Limits { bytes: Some(8 << 20), files: None, total: None };
-    p.limits.scratch = Some(Pad { root: at.root.join("scratch"), quota: Arc::new(Quota::new(&at.root, limits)) });
+    p.limits.scratch = vec![Pad { root: at.root.join("scratch"), quota: Arc::new(Quota::new(&at.root, limits)) }];
     // Also by a program that it leaves in the background.
     let fill = "i=0; while [ $i -lt 1500 ]; do dd if=/dev/zero of=../scratch/$i bs=1048576 count=1 2>/dev/null; sleep 0.02; i=$((i+1)); done";
     let out = at.run(&p, &format!("({fill}) & wait; echo end")).await;

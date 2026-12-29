@@ -28,7 +28,7 @@ impl Theirs {
         if cfg.broken.is_some() {
             all.push(("/".into(), "your settings of Stewpot cannot be read, so it is not known where that is".into()));
         }
-        let env = PlanEnv { workspace: workspace.into(), scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone(), project: None };
+        let env = PlanEnv { workspace: workspace.into(), scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: rt.cfg.home.clone(), project: None };
         let mut open = |scope: &str, why: &str| {
             // Some take `~` for the home folder and some do not.
             let p = match scope {

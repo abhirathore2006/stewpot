@@ -74,7 +74,9 @@ impl Session {
             crate::lsp::untrusted_in(std::slice::from_ref(&self.env.workspace));
             // Its scratch files can hold the text too, and commands write there unseen.
             let owner = lock(&self.meta).owner.clone();
-            add_files(&*self.store, &owner, &self.env.scratch, [self.env.scratch.clone()]);
+            for pad in self.env.scratchpads() {
+                add_files(&*self.store, &owner, &pad, [pad.clone()]);
+            }
         }
     }
 
@@ -402,7 +404,9 @@ fn named(s: &Session, files: &Files, words: &[Vec<String>], text: &str) -> Optio
         .all
         .iter()
         .find(|(p, _)| {
-            if stands_in(&text, p) {
+            // The folder of a shared scratchpad has a name like no other, so any way to write it down counts.
+            let shared = s.env.shared.iter().any(|(_, at)| key(at) == **p && stands_in(&text, p.rsplit('/').next().unwrap_or(p)));
+            if shared || stands_in(&text, p) {
                 return true;
             }
             let Some(rel) = roots.iter().find_map(|r| p.strip_prefix(r.as_str())) else { return false };
@@ -693,7 +697,7 @@ pub(crate) fn risk(rt: &Runtime, s: &Session, spec: &ToolSpec, action: &policy::
     } else if !spec.capabilities.network.is_empty() {
         return Some(format!("it can send data to {}", spec.capabilities.network.join(", ")));
     }
-    let inside = [&s.env.workspace, &s.env.scratch].map(|p| to_policy_path(p));
+    let inside: Vec<String> = s.env.scratchpads().iter().chain([&s.env.workspace]).map(|p| to_policy_path(p)).collect();
     let gone = |p: &str| p.starts_with("/dev/");
     action.writes.iter().find(|w| !gone(w) && !inside.iter().any(|r| under(w, r))).map(|w| format!("it writes outside the project, to {w}"))
 }

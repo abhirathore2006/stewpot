@@ -70,7 +70,7 @@ impl Place {
     }
 
     fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
-        let env = PlanEnv { workspace: self.root.join("ws"), scratch: self.root.join("scratch"), home: self.root.join("home"), project: None };
+        let env = PlanEnv { workspace: self.root.join("ws"), scratch: self.root.join("scratch"), shared: vec![], home: self.root.join("home"), project: None };
         Loader { data_dir: &self.root.join("data"), admin: &Default::default(), env: &env }.load(sources)
     }
 

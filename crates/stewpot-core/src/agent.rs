@@ -2231,12 +2231,12 @@ mod tests {
         let of = |spec: &ToolSpec, input: Value| most_time(spec, &input, None, &limits).as_secs();
         assert_eq!((of(&spec, json!({})), of(&spec, json!({"timeout_ms": 500_000})), of(&spec, json!({"timeout_ms": 5_000_000}))), (120, 500, 600));
         // A subagent takes as long as it says, whatever a command may.
-        let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), home: "/h".into(), project: None };
-        let wall = |spec: &ToolSpec| crate::session::profile(&Default::default(), &env, &[], None, spec).limits.wall.as_secs();
+        let env = crate::tool::PlanEnv { workspace: "/w".into(), scratch: "/s".into(), shared: vec![], home: "/h".into(), project: None };
+        let wall = |spec: &ToolSpec| crate::session::profile(&Default::default(), &env, &[], vec![], spec).limits.wall.as_secs();
         let long = |mut s: ToolSpec| { s.capabilities.timeout_ms = Some(3_600_000); s };
         assert_eq!((wall(&crate::subagent::AgentTool.spec()), wall(&long(spec.clone()))), (3600, 3600));
         let set = crate::config::LoadedConfig { limits: crate::limits::LimitsToml { time: Some(600), ..Default::default() }, ..Default::default() };
-        let held = |spec: &ToolSpec| crate::session::profile(&set, &env, &[], None, spec).limits.wall.as_secs();
+        let held = |spec: &ToolSpec| crate::session::profile(&set, &env, &[], vec![], spec).limits.wall.as_secs();
         assert_eq!((held(&crate::subagent::AgentTool.spec()), held(&long(spec.clone()))), (3600, 600));
         let agent = crate::subagent::AgentTool.spec();
         assert!(!takes_time(&agent) && agent.input_schema["properties"].get("timeout_ms").is_none(), "one of Stewpot's own has its own limits");

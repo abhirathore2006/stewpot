@@ -449,7 +449,7 @@ pub(crate) fn list(rt: &Runtime, p: SettingsListParams) -> SettingsListResult {
         let j = judge(&admin, std::str::from_utf8(&bytes).map_err(|_| "config.toml is not text")?, &rt.cfg.home)?;
         // Without a folder: one in which there is no project.
         let workspace = p.workspace.as_ref().map_or_else(|| dir.clone(), |w| crate::paths::normalize(Path::new(w)));
-        let e = crate::effective::effective(dir, &admin, &PlanEnv { workspace, scratch: rt.cfg.scratch_dir.clone(), home: rt.cfg.home.clone(), project: None })?;
+        let e = crate::effective::effective(dir, &admin, &PlanEnv { workspace, scratch: rt.cfg.scratch_dir.clone(), shared: vec![], home: rt.cfg.home.clone(), project: None })?;
         // Whatever somebody wrote into the wrong place: known secrets and what looks like one stay here.
         let mask = crate::masking::Masker::new(rt.cfg.secrets.clone(), Rules::default(), rt.mask_key);
         let clean = |s: String| mask.at(MaskPlace::Stored).text(&s).into_owned();

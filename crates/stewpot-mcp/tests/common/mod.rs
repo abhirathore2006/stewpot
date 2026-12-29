@@ -40,7 +40,7 @@ pub fn http_spec(name: &str, url: &str) -> McpServerSpec {
 
 pub fn plan_env() -> PlanEnv {
     let tmp = std::env::temp_dir();
-    PlanEnv { workspace: tmp.clone(), scratch: tmp.clone(), home: tmp, project: None }
+    PlanEnv { workspace: tmp.clone(), scratch: tmp.clone(), shared: vec![], home: tmp, project: None }
 }
 
 pub fn ctx() -> ToolContext {

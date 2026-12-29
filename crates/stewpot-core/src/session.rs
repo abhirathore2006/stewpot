@@ -463,6 +463,12 @@ pub fn system_prompt(env: &PlanEnv, cfg: &LoadedConfig, extra: Option<&str>, san
         sandbox,
         std::env::consts::OS
     ));
+    if !env.shared.is_empty() {
+        s.push_str("\n\nShared scratchpads, where other agents of the user read and write too. In commands use the folder:");
+        for (name, at) in &env.shared {
+            s.push_str(&format!("\n- shared:{name}/ is {}", at.display()));
+        }
+    }
     for (origin, text) in &cfg.instructions {
         s.push_str(&format!("\n\n<instructions origin=\"{origin}\">\n{text}\n</instructions>"));
     }
@@ -541,9 +547,14 @@ impl Session {
         Some((std::time::Duration::from_secs(max.saturating_sub(age(&meta).unwrap_or(max))), max))
     }
 
+    /// The scratchpads that commands may write to: its own, and those it shares.
+    fn pads(&self) -> Vec<crate::scratch::Pad> {
+        self.env.scratchpads().into_iter().map(|root| crate::scratch::Pad { root, quota: self.pad.quota.clone() }).collect()
+    }
+
     /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4).
     pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
-        profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, Some(self.pad.clone()), spec)
+        profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, self.pads(), spec)
     }
 
     /// Current description.
@@ -800,11 +811,11 @@ pub fn origin_to_policy(o: Origin) -> policy::Origin {
 }
 
 /// The sandbox of one call, narrowed to the tool's declaration (SBX-3, SBX-4).
-pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::Rule], pad: Option<crate::scratch::Pad>, spec: &ToolSpec) -> SandboxProfile {
+pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::Rule], pads: Vec<crate::scratch::Pad>, spec: &ToolSpec) -> SandboxProfile {
     let decl = &spec.capabilities;
     let mut write_roots: Vec<PathBuf> = vec![];
-    for s in &decl.fs_write {
-        if let policy::PathPattern::Under(p) = expand_path_scope(s, env) {
+    for s in crate::tool::scopes(&decl.fs_write, env) {
+        if let policy::PathPattern::Under(p) = s {
             write_roots.push(PathBuf::from(p));
         }
     }
@@ -856,7 +867,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     let mut limits = ResourceLimits {
         wall: std::time::Duration::from_millis(decl.timeout_ms.unwrap_or(120_000)),
         max_output: decl.max_output.unwrap_or(256 * 1024) as usize,
-        scratch: pad,
+        scratch: pads,
         ..cfg.command_limits()
     };
     // The setting is about commands: a subagent or a script may take longer. And without one, a tool of the user's
@@ -936,7 +947,7 @@ fn policy_of(cfg: &LoadedConfig, meta: &SessionMeta, deny_rules: &[policy::Rule]
 pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::PolicySimulateParams) -> Result<policy::Policy, RpcError> {
     let mut meta = lock(&s.meta).clone();
     let project = normalize(Path::new(&meta.workspace));
-    let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), home: rt.cfg.home.clone(), project: None };
+    let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), shared: s.env.shared.clone(), home: rt.cfg.home.clone(), project: None };
     let (mut deny, mode) = { let live = lock(&s.live); (live.deny_rules.clone(), live.policy.mode()) };
     let mut cfg = s.cfg.clone();
     // For a copy each rule is there again, with something behind its name.
@@ -1036,7 +1047,7 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
     let mut below = vec![];
     if was.deny != now.deny || was.allow != now.allow {
         let project = normalize(Path::new(&new.workspace));
-        let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), home: rt.cfg.home.clone(), project: None };
+        let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), shared: s.env.shared.clone(), home: rt.cfg.home.clone(), project: None };
         let mut deny = deny_rules(rt, &s.cfg, &now.deny, &at_project);
         if let Some(place) = &new.copy {
             deny = crate::copies::rules(deny, place, &project);
@@ -1122,8 +1133,13 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         }
     }
     meta.scratch = Some(scratch.display().to_string());
+    let mut shared = vec![];
+    for (name, at) in rt.shared_of(&meta) {
+        crate::scratch::ensure_shared(&at).map_err(|e| RpcError::internal(format!("the shared scratchpad {name}: {e}")))?;
+        shared.push((name, normalize(&at)));
+    }
     // Configuration, trust and rules are those of the project, also for a session in a copy of it.
-    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), home: rt.cfg.home.clone(), project: None };
+    let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), shared, home: rt.cfg.home.clone(), project: None };
 
     let loader = Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &at_project };
     let mut cfg = loader.load(&meta.params.config_sources);
@@ -1141,6 +1157,9 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
             Some(a) => {
                 if let Some(why) = crate::external_agents::refused(&cfg.external_agents, &meta.model).filter(|_| matches!(kind, OpenKind::Create)) {
                     return Err(RpcError::forbidden(why));
+                }
+                if matches!(kind, OpenKind::Create) && !meta.params.shared_scratch.is_empty() {
+                    return Err(RpcError::invalid_params("an external agent cannot use a shared scratchpad"));
                 }
                 meta.external_agent = Some(a.as_ref());
             }
@@ -1244,7 +1263,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
                 crate::confine::for_session(&mut s.spec, &env.workspace);
                 let checked = if theirs { Ok(()) } else { admin.check_server(&s.spec) };
                 let limited = admin.cfg.approved.mcp_servers.is_some();
-                if let Err(why) = checked.and_then(|()| if limited { crate::confine::approved(&around, &env.scratch, &mut s) } else { Ok(()) }) {
+                if let Err(why) = checked.and_then(|()| if limited { crate::confine::approved(&around, &env.scratchpads(), &mut s) } else { Ok(()) }) {
                     cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "mcp_server".into(), name: s.spec.name.clone(), origin: "session".into(), note: Some(why) });
                     continue;
                 }
