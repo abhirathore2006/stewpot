@@ -3,32 +3,41 @@
 Contributing means changing Stewpot itself. To add tools, hooks or panels without changing it, [write a plugin](write-plugins.md).
 Report a vulnerability as [SECURITY.md](../SECURITY.md) describes, not in an issue.
 
+**Applies to:** a copy of the [repository](https://github.com/abhirathore2006/stewpot), on macOS or Linux.
+
 ## Set up
 
-You need Rust, Node.js, Python 3 and [Gitleaks](https://github.com/gitleaks/gitleaks). `AGENTS.md` at the top of the repository has the rules for the code.
+1. Install Rust 1.89 or newer, Node.js, Python 3 and [Gitleaks](https://github.com/gitleaks/gitleaks). For the site, also install [mdBook](https://rust-lang.github.io/mdBook/).
+2. Read `AGENTS.md` at the top of the repository. It has the rules for the code.
+3. Turn on the check before each commit, once per copy.
 
-Turn the pre-commit check on once per copy. It stops secrets, key files, files over 1 MB and
-unresolved conflicts, and needs [Gitleaks](https://github.com/gitleaks/gitleaks)
-(`brew install gitleaks`). CI scans the whole history again.
+   ```sh
+   git config core.hooksPath .githooks
+   ```
 
-```sh
-git config core.hooksPath .githooks
-```
+   It stops secrets, files that hold keys, files over 1 MiB and conflicts that are not resolved. CI scans the whole history again.
 
 ## Check a change
 
-```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo xtask schema --check && cargo xtask sdk --check
-(cd sdk/typescript && npm ci && npm test)
-python3 -m unittest discover -s sdk/python/tests
-python3 site/build.py --check                  # after a change to docs/, settings, commands or methods
+Run what fits your change:
+
+| Change | Command |
+| --- | --- |
+| Rust code | `cargo test -p CRATE` and `cargo clippy -p CRATE --all-targets -- -D warnings` |
+| The protocol | `cargo xtask schema` and `cargo xtask sdk`, which write the generated files |
+| The TypeScript SDK | `npm ci && npm test` in `sdk/typescript` |
+| The Python SDK | `python3 -m unittest discover -s sdk/python/tests` |
+| `docs/`, settings, commands or methods | `python3 site/build.py --check` |
+
+The last command ends with
+
+```text
+63 pages name only what exists
 ```
 
-The last command fails when a page names a command, option, setting, feature, variable or method that does not exist, or when a file of `docs/` has no
-place in `PAGES` or `REPOSITORY_ONLY` of `site/build.py`. `python3 site/build.py --serve` builds the site with [mdBook](https://rust-lang.github.io/mdBook/) and
-shows it on `http://127.0.0.1:3000`.
+It fails when a page names a command, option, setting, feature, variable or method that does not exist, when a default differs from the source, or when a file of `docs/` has no place in `PAGES` or `REPOSITORY_ONLY` of `site/build.py`.
+
+`python3 site/build.py --serve` builds the site and shows it on `http://127.0.0.1:3000`.
 
 ## Layout
 

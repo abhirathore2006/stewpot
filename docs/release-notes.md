@@ -36,7 +36,6 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 - Several people in one Stewpot, and several servers at once. These are not planned.
 - A signed desktop app. It is built from source.
 
-
 ### What was not tried for real
 
 Automatic tests cover these against stand-ins, but nobody has used them with the real thing yet: a ChatGPT plan, Codex and Gemini CLI as

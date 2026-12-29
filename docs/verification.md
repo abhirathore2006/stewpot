@@ -573,13 +573,29 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Limits | Read `themes.rs` | 16 KiB, 100 files, 40 characters |
 | The themes in a browser and in the desktop app | **Not tried** | |
 
+## standards.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Versions and revisions | Compared with the constants in `revision.rs`, `mcp_server.rs`, `acp.rs`, `a2a_card.rs`, `ag_ui.rs` | As written |
+| The kits that run and what they are expected to fail | Read `scripts/conformance.py` and the job `conformance` in `ci.yml` | As written. **Not run again**: the numbers are those of 29 December 2026 |
+| Tries and numbers of push updates, algorithms of agent cards, questions of a server, options of `acp` and `service` | Read `a2a_push.rs`, `a2a_card.rs`, `client.rs` of `stewpot-mcp`, and the help | As written |
+| The lists of what differs from each specification | **Not compared** with the specifications for this check | |
+
+## release-notes.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Features that it lists | Each has a page that was checked; what was not tried is in the rows of that page | As written |
+| Plugins installed before 28 December 2026 do not start | **Not checked** | |
+
+## contributing.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Names of folders, commands, versions, what the check before a commit refuses, what `build.py --check` prints | Compared with the repository, `.githooks/pre-commit`, `xtask`, `package.json`; ran `build.py` | As written |
+| `cargo test`, `cargo clippy`, `cargo xtask`, `npm test` | **Not run** for this check | |
+
 ## Pages that did not have this check
 
-Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
-documentation. Most are not yet in the form of the others either: purpose, steps with results, limits, and what to do when something goes wrong.
-
-| Group | Pages |
-| --- | --- |
-| SDKs | . `sdk-reference` is generated |
-| Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
-
+`sdk-reference.md` is generated from the schema. For every other page, the rows with "Not tried", "Not run" or "Not checked" above say what is still open.
