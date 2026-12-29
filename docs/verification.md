@@ -112,3 +112,16 @@ The parser for commands was compared with the program: 210 commands, their optio
 | Each message of the table | Caused each mistake | As written |
 | What the web app may change, 10 and 15 minutes | Read `Setting::parse` in `settings.rs`, and `web.rs` of `stewpot-auth` | `compact_at` and `compaction_model` were listed before; they cannot be changed there |
 
+## web.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Start, sign-in link, `web devices`, `web revoke`, page of a browser that was signed out | Ran the service on another port, with a headless Chrome | As written; signed out within 5 seconds |
+| Left side, **More**, tabs, buttons of a request, **Allow once** | Used each in that browser | As written. The earlier text named other pages |
+| Files closed by a deny rule are not listed | `.env` was in the folder and not in the list | As written |
+| Changing settings with a code | Did it | `This browser can change settings until …` |
+| Refusals: no TLS, `--web-url` without HTTPS, another host name | Ran each | Messages as shown, and 403 |
+| Keys | Read `app.js`. Tabs are 1 to 6 there; the list in the app says 1 to 5 and leaves out Plugins | The page follows the code |
+| 30 days, 10 and 15 minutes | Read `stewpot-auth/src/web.rs` | As written |
+| A proxy or certificate, a phone, the microphone, push messages | **Not tried** | |
+
