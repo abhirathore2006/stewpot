@@ -2,25 +2,50 @@
 
 A plugin is a folder with a manifest that names the parts it adds to Stewpot.
 
-```sh
-stewpot plugin new acme --with tool,panel   # a folder with parts that work, to change
-stewpot plugin dev ./acme                   # try it while you write it; Ctrl-C ends that
-stewpot plugin check ./acme                 # what it brings, and what is wrong with it; also --json
-```
+**Applies to:** plugins with a `stewpot-plugin.toml`. For the shared format with a `plugin.json`, see [Agent Plugins](#agent-plugins).
 
-`--with` knows `command` (the default), `skill`, `subagent`, `theme`, `tool`, `hook`, `guardrail`, `check`, `language-server`, `mcp-server`, `models`,
-`external-agent`, and those that one program of the plugin does: `program`, `served-models`, `panel`, `page`, `channel`, `speech`, `memory` and
-`telemetry`. The programs are in Python and need nothing else. Any other language does, and the [SDKs](sdks.md#the-program-of-a-plugin) make a
-program shorter.
+## Start a plugin
 
-- **`dev` shows what the plugin wants, and asks.** Then it loads a copy, for new sessions of every client, and again after each change. It asks
-  again when the plugin wants more, when its manifest changes in more than its texts, and when it has another name. Other changes are not asked
-  about, **so an agent that writes in this folder decides what runs with these permissions**. After a mistake the version before goes on.
-- It starts the plugin's program at once, and shows what that writes to its log.
-- **The draft is gone when the command ends**, with its settings, keys and data. Lists and the log of each session call it a draft. It cannot take the
-  place of an installed plugin: uninstall that first.
-- **`check` fails** when the plugin could not be installed, or when a program named with `${PLUGIN_ROOT}` is not there or cannot be started. It also names what
-  others would trip over: no description, a version that nobody can compare, a signature that no longer fits, and files that Git does not have.
+1. Make a folder with parts that work. The programs are in Python; any other language does too.
+
+   ```sh
+   stewpot plugin new acme --with tool,panel
+   ```
+
+   ```text
+   acme has:
+     stewpot-plugin.toml
+     bin/count
+     bin/program
+   ```
+
+2. Try it. The command shows what the plugin wants, asks, and loads a copy for new sessions. It loads it again after each change. Ctrl-C ends that.
+
+   ```sh
+   stewpot plugin dev ./acme
+   ```
+
+   > **Warning: loss of protection.** While `dev` runs, whatever is in this folder runs with these permissions, also when an agent changed it. It asks again only when the plugin wants more or its manifest changes in more than its texts.
+
+3. Look for mistakes.
+
+   ```sh
+   stewpot plugin check ./acme
+   ```
+
+   It ends with `It can be installed.`, or says what is wrong and fails. Before that it names what others would trip over, such as files that Git does not have.
+
+4. [Sign it](#sign-a-plugin), if others get it, and give them the folder or the address of its repository.
+
+`--with` knows these parts, separated by commas:
+
+| Kind | Parts |
+| --- | --- |
+| Files | `command` (the default), `skill`, `subagent`, `theme`, `models` |
+| A program for each call | `tool`, `hook`, `guardrail`, `check`, `language-server`, `mcp-server`, `external-agent` |
+| One [program that goes on running](#a-program-that-goes-on-running) | `program`, `served-models`, `panel`, `page`, `channel`, `speech`, `memory`, `telemetry` |
+
+A draft is gone when `dev` ends, with its settings, keys and data. It cannot take the place of an installed plugin: uninstall that first.
 
 ## What each part may use
 
@@ -79,6 +104,20 @@ permissions = { write = ["workspace/notes"] }
 - Its files are compared with those you approved each time one of its programs starts, not only when a session does.
 - What this version of Stewpot does not know in such a manifest is an error, so that nothing is left out in silence.
 
+## Settings
+
+`[settings.NAME]` asks the user for a value. Each has `about`.
+
+| `type` | Value |
+| --- | --- |
+| `text`, `switch` | Words; on or off |
+| `number` | With `min` and `max`, if you like |
+| `choice` | One of `options` |
+| `host` | A host the user chooses. One inside the user's network needs `internal = true` |
+| `secret` | A key. Stewpot adds it to HTTPS requests to `hosts`, in the header `authorization` or the one named by `header`, for its `paths` and `methods`. The variable in `env` holds a word in its place |
+
+`optional = true` lets the parts load without a value. `default` gives one, but not for a host or a secret. `${settings.NAME}` puts the value into arguments, and a host also into `network`, `hosts` and the `url` of a server. No shell reads it.
+
 ## WebAssembly
 
 A command that ends in `.wasm` is a WebAssembly program, which Stewpot runs itself. It is the same file on every system and processor, and it can do less than
@@ -90,7 +129,9 @@ any other program:
 description = "Counts words"
 command = ["${PLUGIN_ROOT}/count.wasm", "{path}"]
 effect = "read_only"
+paths = { path = "read" }
 permissions = { read = ["workspace"] }
+input_schema = { type = "object", properties = { path = { type = "string" } }, required = ["path"] }
 ```
 
 - **It has the folders it was given, and nothing else.** No network, no other programs, no variables of yours. A manifest that asks for network
@@ -254,7 +295,9 @@ await pot.run();
 
 [Python and Rust](sdks.md#the-program-of-a-plugin) have the same.
 
-**It can show something.** A panel is described as data, and every client draws it with its own parts:
+### Panels
+
+A panel is described as data, and every client draws it with its own parts:
 
 <!-- file: stewpot-plugin.toml -->
 ```toml
@@ -296,11 +339,11 @@ pot.tool('steps', async () => ToolOutput.blocks('The build is done, the notes ar
 ```
 
 The model gets only the text, so that has to say what counts. With the result, a program can also give content in a format that Stewpot does not know, such as
-`a2ui`, for clients that do: `new ToolOutput(text, [{ format, payload, fallback_text }])`. Others show `fallback_text`. One call can show 5 things and 128 KB. If
+`a2ui`, for clients that do: `new ToolOutput(text, [{ format, payload, fallback_text }])`. Others show `fallback_text`. One call can show 5 things and 128 KiB. If
 something cannot be shown, or a guardrail objects, it is left out, the session says so, and the result counts.
 
 **A page of its own** is for what these parts cannot draw, such as a chart. Name an HTML file with all of its scripts and styles in it, up to
-4 MB:
+4 MiB:
 
 <!-- file: stewpot-plugin.toml -->
 ```toml
@@ -322,7 +365,9 @@ The web and desktop apps show it in place of the parts, and the terminal goes on
 The browser gives the page an origin of its own, without your sign-in, without storage and **without any network**. What it needs from elsewhere, its
 program gets. It cannot take the keyboard by itself. The file is part of what you approve at install.
 
-**You choose these four.** They get what is yours, so installing the plugin does not turn them on:
+### Parts that the user chooses
+
+Channels, speech, memory and telemetry get what is yours, so installing the plugin does not turn them on:
 
 | Part | It gets | You choose it with |
 | --- | --- | --- |
@@ -331,13 +376,15 @@ program gets. It cannot take the keyboard by itself. The file is part of what yo
 | `memory` | What is remembered of you and your projects | `stewpot memory store acme.graph`; `--copy` takes along what is there, `files` goes back |
 | `telemetry` | Your [telemetry](telemetry.md#to-a-plugin) | `stewpot telemetry plugin acme.tap` |
 
-**What it may ask for**, with `api`. All of it is about open sessions that have the plugin, and their folders. Others are not there for it.
+### What it may ask for
+
+`api` in the manifest lists it. All of it is about open sessions that have the plugin, and their folders. Others are not there for it.
 
 | `api` | Allows |
 | --- | --- |
 | `sessions.read` | Read these sessions and their events |
 | `sessions.send` | Write to them, 60 times in an hour. The words are marked as the plugin's and as [untrusted content](untrusted-content.md). Not to a session in dangerous mode |
-| `sessions.start` | Start sessions, 20 in an hour and 4 open at once, and close them. They are in the mode `manual` or `plan`, have your model, your limits and none of your allow rules, and stop at 5 dollars, a million tokens or an hour at the latest |
+| `sessions.start` | Start sessions, 20 in an hour and 4 open at once, and close them. A turn has 50 steps at most. They are in the mode `manual` or `plan`, have your model, your limits and none of your allow rules, and stop at 5 dollars, a million tokens or an hour at the latest |
 | `files.read` | List, find and read files that the agent may read |
 | `memory` | Read what is remembered of a project, and add to it, 60 times in an hour. Not what is remembered of you |
 | `notify` | Send you a notification, 6 in an hour, which starts with the plugin's name. Only from the service |
@@ -345,10 +392,12 @@ program gets. It cannot take the keyboard by itself. The file is part of what yo
 
 It can never answer an approval or a question, change a mode or a setting, or see tokens and keys.
 
+### How it runs
+
 - **It has the sandbox of a plugin's part:** its own two folders, the hosts it declares, none of your files or keys.
 - **If it ends, it is started again,** one second later at first, then later each time. After five times it stays off until you turn the plugin off and on.
   A part whose program does not answer fails and says so. A hook or guardrail then refuses the call.
-- **Its log** is what it writes to its error output, and when and why it ended: `stewpot plugin logs acme`. Two files of about 1 MB at most, which no agent reads
+- **Its log** is what it writes to its error output, and when and why it ended: `stewpot plugin logs acme`. Two files of about 1 MiB at most, which no agent reads
   and which go with the plugin.
 - **More than one can run.** The service has one for each user, and so has each `stewpot run`, editor or command that needs a part. They share the plugin's data
   folder, so a program has to be ready for that. The spaces of memory say whose an entry is.
@@ -378,12 +427,14 @@ mode = "plan"
 
 ## Sign a plugin
 
+The first time, `--new-key` makes the key file:
+
 ```sh
-stewpot plugin sign ./my-plugin --key ~/keys/plugins.key --new-key   # the first time; later without --new-key
+stewpot plugin sign ./my-plugin --key ~/keys/plugins.key --new-key
 ```
 
 This writes `stewpot-plugin.sig` into the plugin: your public key, and an Ed25519 signature of the name, the version and the hash of the
-files. Sign again after each change. In a Git folder, files that Git does not know, or that can be started in only one
+files. Sign again after each change, with a higher version. In a Git folder, files that Git does not know, or that can be started in only one
 of the two, are named and nothing is signed, as others would get something else. Keep the key out of the plugin, and safe.
 
 A signature that does not fit is refused. The key of the first install counts from then on: an update that is signed with another key, or
@@ -391,10 +442,21 @@ not at all, is refused until you accept it with `--new-publisher`. So is an olde
 key, or other files with the same version, until you accept that with `--older`, as somebody who took the repository over could bring back one with a known hole. **The first time, a signature says only that the files are what the owner of
 that key signed, not who that is.** Compare the key with one that you got another way.
 
-## What a plugin cannot bring
+## Limits
 
-- **Adapters**, on purpose. They connect Stewpot to other programs and would run inside it, past the sandbox and the rules.
-- For a `plugin.json`, subagents and commands: the specification has neither. A field for them in the manifest is reported and not used.
+- On Windows, a signature works only for plugins without programs of their own.
+- A plugin cannot bring adapters. They connect Stewpot to other programs and would run inside it, past the sandbox and the rules.
+- A `plugin.json` cannot have subagents and commands. A field for them is reported and not used.
+
+## If something goes wrong
+
+| Message | Cause | Do this |
+| --- | --- | --- |
+| `a plugin named … is installed, and its draft would take its place and its data` | The installed plugin has the same name | `stewpot plugin uninstall NAME` first |
+| `a plugin cannot fill in a host or a secret for the user` | A setting of that type has a `default` | Remove the `default` |
+| `placeholder {path} is not a property of input_schema` | An argument in braces is not described | Add it to `input_schema` of the tool |
+| `ended 5 times` | The program stopped five times | Read `stewpot plugin logs NAME`, then turn the plugin off and on |
+| `Its program has not run yet, or it has none` | Nothing used a part of the program so far | Use one, or set `start = "startup"` |
 
 ## Agent Plugins
 

@@ -351,6 +351,32 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Hooks of Codex and Cursor | Read the names of the tests in `cursor_hooks.rs` | **(read)** |
 | Windows; WebAssembly | **Not tried** | |
 
+## plugins.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Making, installing, listing, showing, turning off and on, removing, `--without-plugin`, a changed copy, settings, `stewpot changes`, all messages in the last table | Ran with plugins that `stewpot plugin new` made. `install --yes` was used, as there was no terminal | Output as shown |
+| The question before the install | Seen up to the question. **Not answered**, as that needs a terminal | |
+| Repositories: what is installed, nothing runs, keys and versions | Read `plugin_sources::what_was_shown_is_installed_and_nothing_else`, `plugin_sources::nothing_of_a_repository_runs_or_leads_out_of_it`, `plugin_sources::a_publishers_key_counts_from_the_first_install`. A changed and a removed signature: ran with a folder | As written. A real server was **not tried** |
+| Catalogues, wanted plugins, flags | Read the tests' names in `plugin_sources.rs` and `plugin_programs.rs` | **(read)** |
+| Keys stay out of the plugin | Read `plugins::a_secret_stays_out_of_the_plugin_and_goes_where_the_user_said` | As written |
+| Download limits | Read `plugins.rs`, `fetched.rs` | 64 MiB, 10,000 files, 512 MiB |
+| The plugin page of the web app; Windows | **Not tried** | |
+
+## write-plugins.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| All examples of a manifest | Each put into a folder and given to `stewpot plugin check` | All can be installed. The one for WebAssembly could not: `paths` and `input_schema` were missing. Corrected |
+| `new`, `check`, `sign`, and the messages in the last table but "ended 5 times" | Ran them | Output as shown |
+| `dev` | Ran up to its question. Read `plugin_write::a_draft_that_wants_more_is_asked_about` | As written |
+| Each part has only what it declares; none runs without a sandbox | Read `plugins::a_part_gets_what_it_declares_and_nothing_else`, `unconfined_plugin::without_a_sandbox_no_part_of_a_plugin_starts_by_itself`, `plugins::files_changed_during_a_session_do_not_run` | As written |
+| What the program may ask for, and how often | Read `plugin_programs::a_program_does_what_its_manifest_lists_in_the_folders_of_its_sessions`, `programs.rs` | As written |
+| Starting again, and after five times | Read `plugin_programs::a_program_that_ends_five_times_stays_off` | As written |
+| Limits of panels | Read `panels.rs` | As written |
+| The examples in TypeScript | **Not run** for this check | |
+| A WebAssembly program, pages in a browser, signing on Windows, differences from the Agent Plugins specification | **Not tried** | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -361,7 +387,6 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
-| Extend and connect | plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
