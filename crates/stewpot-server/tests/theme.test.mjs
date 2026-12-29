@@ -51,7 +51,7 @@ const TEXT = [
 ];
 /** Marks, borders and bars, and what is behind them. */
 const MARKS = [
-  ...['focus', 'border'].flatMap((t) => ['ground', 'surface', 'hover'].map((g) => [t, g])), ['side-focus', 'rim'], ['side-focus', 'side-on'], ['side-border', 'rim'],
+  ...['focus', 'border'].flatMap((t) => ['ground', 'surface', 'hover'].map((g) => [t, g])), ['side-focus', 'rim'], ['side-focus', 'side-on'], ['side-border', 'rim'], ['side-button', 'rim'], ['strong', 'ground'], ['strong', 'surface'],
   ...['running', 'resting', 'ember-edge'].flatMap((t) => ['ground', 'surface', 'hover'].map((g) => [t, g])),
   ...['bar-turn', 'bar-model', 'bar-tool', 'bar-other', 'failed', 'running'].flatMap((t) => ['surface', 'hover'].map((g) => [t, g])),
 ];
@@ -72,12 +72,14 @@ test("two states never look the same, for who sees fewer colours too", () => {
   const bad = [];
   // What each mode is made for has to be plain, and no mode may be useless for anybody.
   const made = { default: ['everything'], 'red-green': ['everything', 'protanopia', 'deuteranopia'], 'blue-yellow': ['everything', 'tritanopia'], monochrome: Object.keys(SEES) };
-  const pairs = [['added', 'removed'], ['ok', 'failed'], ['waiting', 'running'], ['ember', 'removed'], ['waiting', 'removed'], ['waiting', 'failed'], ['ember', 'failed']];
+  const pairs = [['added', 'removed'], ['ok', 'failed'], ['waiting', 'running'], ['ember', 'removed'], ['waiting', 'removed'], ['waiting', 'failed'], ['ember', 'failed'], ['side-button', 'ember'], ['strong', 'ember'], ['running', 'ok']];
   each((t, theme, vision) => {
     for (const sees of Object.keys(SEES)) {
       const least = made[vision].includes(sees) ? 0.1 : 0.03;
       // Greys that can be read as text are few. There a waiting request and a failure differ by shape and word.
       for (const [a, b] of vision === 'monochrome' ? pairs.slice(0, 4) : pairs) { const d = apart(t[a], t[b], sees); if (d < least) bad.push(`${theme}, ${vision}, ${sees}: ${a} and ${b} are ${d.toFixed(3)} apart, less than ${least}`); }
+      // Near each other where few colours are left, and one is a dot and the other a word with a cross.
+      if (vision !== 'monochrome') { const d = apart(t.running, t.failed, sees), few = made[vision].includes(sees) ? 0.05 : 0.03; if (d < few) bad.push(`${theme}, ${vision}, ${sees}: running and failed are ${d.toFixed(3)} apart, less than ${few}`); }
       // Backgrounds of lines are pale, and have + and - in front.
       const lines = apart(t['added-line'], t['removed-line'], sees), few = made[vision].includes(sees) ? 0.03 : 0.004;
       if (lines < few) bad.push(`${theme}, ${vision}, ${sees}: the lines are ${lines.toFixed(3)} apart, less than ${few}`);
@@ -89,10 +91,12 @@ test("two states never look the same, for who sees fewer colours too", () => {
 test("nothing rests on colour in monochrome", () => {
   for (const theme of THEMES) {
     const t = tokens(theme, 'monochrome');
-    for (const k of ['ok', 'failed', 'waiting', 'running', 'resting', 'added', 'removed', 'added-line', 'removed-line', 'added-word', 'removed-word', 'ember', 'ember-edge', 'side-hot', 'focus', 'side-focus', 'odd', 'bar-turn', 'bar-model', 'bar-tool', 'bar-other', ...SYNTAX]) {
+    for (const k of ['ok', 'failed', 'waiting', 'running', 'resting', 'added', 'removed', 'added-line', 'removed-line', 'added-word', 'removed-word', 'ember', 'ember-edge', 'side-hot', 'focus', 'side-focus', 'side-button', 'side-button-hover', 'on-side-button', 'odd', 'bar-turn', 'bar-model', 'bar-tool', 'bar-other', ...SYNTAX]) {
       const [r, g, b] = rgb(t[k]);
       assert.ok(r === g && g === b, `${theme}: ${k} is ${t[k]}`);
     }
+    // On a light ground the main button is blue-black, which is as good as grey.
+    if (theme.startsWith('dark')) for (const k of ['strong', 'strong-hover', 'on-strong']) { const [r, g, b] = rgb(t[k]); assert.ok(r === g && g === b, `${theme}: ${k} is ${t[k]}`); }
   }
 });
 

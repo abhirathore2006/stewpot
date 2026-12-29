@@ -376,9 +376,13 @@ impl Theme {
     }
 
     /// The colors of the terminal, in the order of its palette: attention, success, danger, links, code in text, text on
-    /// attention, behind the user's words, behind added and removed lines, and text on such a background.
-    pub fn terminal(&self) -> [u32; 10] {
-        ["warning", "success", "danger", "function", "number", "ground", "hover", "added_line", "removed_line", "text"].map(|r| self.colors()[r])
+    /// attention, behind the user's words, behind added and removed lines, the brand, and text on such a background.
+    pub fn terminal(&self) -> [u32; 11] {
+        let (all, need) = (self.colors(), if self.info.high_contrast { 7.0 } else { 4.5 });
+        // The main button need not be readable as text on a terminal. What waits for the user is.
+        let fits = [all["ground"]].iter().chain(terminals(self.info.base)).all(|b| contrast(all["accent"], *b) >= need);
+        let brand = if fits { "accent" } else { "warning" };
+        ["warning", "success", "danger", "function", "number", "ground", "hover", "added_line", "removed_line", brand, "text"].map(|r| all[r])
     }
 
     /// As the protocol has it.
@@ -419,7 +423,7 @@ impl Theme {
         // The background of a terminal is its own, so these stand in for it. With a setting for color vision the
         // terminal has built-in colors only.
         if vision == ThemeVision::Default {
-            let backs: &[u32] = if self.info.base == ThemeBase::Dark { &[0x000000, 0x1E1E1E] } else { &[0xFFFFFF] };
+            let backs = terminals(self.info.base);
             for a in ["waiting", "ok", "failed", "t-call", "t-number"] {
                 backs.iter().for_each(|b| look(a, TERMINAL, all[a], *b, need));
             }
@@ -447,6 +451,11 @@ impl Pair {
 fn told(all: &[Pair]) -> String {
     let more = if all.len() > MAX_TOLD { format!("; and {} more", all.len() - MAX_TOLD) } else { String::new() };
     all.iter().take(MAX_TOLD).map(Pair::say).collect::<Vec<_>>().join("; ") + &more
+}
+
+/// Backgrounds that terminals have.
+fn terminals(base: ThemeBase) -> &'static [u32] {
+    if base == ThemeBase::Dark { &[0x000000, 0x1E1E1E] } else { &[0xFFFFFF] }
 }
 
 const TERMINAL: &str = "the background of a terminal";
@@ -584,7 +593,8 @@ fn sheet() -> &'static Sheet {
             let colors: Colors = body.split(';').filter_map(|l| l.trim().strip_prefix("--")?.split_once(':')).filter_map(|(k, v)| Some((k.trim().into(), hex(v.trim())?))).collect();
             let vision = named(on, "vision");
             if !vision.is_empty() {
-                out.states.extend(colors.keys().cloned());
+                // Buttons are no state: those of a theme stay, whatever the setting.
+                out.states.extend(colors.keys().filter(|k| !k.contains("strong") && !k.contains("side-button")).cloned());
             }
             out.blocks.push((named(on, "theme"), vision, colors));
         }

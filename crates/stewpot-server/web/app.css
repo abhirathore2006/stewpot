@@ -72,10 +72,14 @@ a.tag:hover { border-color: var(--quiet); }
 .pot { width: 2.25rem; height: 2.25rem; flex: none; }
 .pot .body, .pot .lid { fill: var(--resting); }
 .pot .ink { stroke: var(--ground); fill: none; stroke-width: 6.5; stroke-linecap: round; stroke-linejoin: round; }
-.pot.working .body, .pot.working .lid, .pot.waiting .body, .pot.waiting .lid { fill: var(--ember); }
+.pot.working .body, .pot.working .lid { fill: var(--running); }
+#side .pot.working .body, #side .pot.working .lid, #brand-pot .pot.resting .body, #brand-pot .pot.resting .lid { fill: var(--side-button); }
+.start-box .pot .body, .start-box .pot .lid { fill: var(--strong); }
+.start-box .pot .ink { stroke: var(--on-strong); }
+.pot.waiting .body, .pot.waiting .lid, #side .pot.waiting .body, #side .pot.waiting .lid { fill: var(--ember); }
 #brand-pot, #brand-pot .pot { display: block; width: 1.75rem; height: 1.75rem; }
-#brand-pot .pot.resting .ink { stroke: var(--rim); }
-.pot.working .ink, .pot.waiting .ink { stroke: var(--on-ember); }
+#side .pot.working .ink, #brand-pot .pot.resting .ink { stroke: var(--on-side-button); }
+.pot.waiting .ink, #side .pot.waiting .ink { stroke: var(--on-ember); }
 /* The lid lifts while an agent works. */
 .pot.working .lid { animation: simmer 1.4s ease-in-out infinite; transform-origin: 90px 36px; }
 @keyframes simmer { 0%, 100% { transform: rotate(3deg) translateY(-3px); } 50% { transform: rotate(8deg) translateY(-9px); } }

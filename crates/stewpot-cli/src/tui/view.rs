@@ -379,7 +379,7 @@ fn mode_color(m: Mode) -> Color {
     match m {
         Mode::Plan => Color::Blue,
         Mode::Manual => Color::Herb,
-        Mode::Auto => Color::Ember,
+        Mode::Auto => Color::Brand,
         Mode::Dangerous => Color::Red,
     }
 }
@@ -529,8 +529,8 @@ impl App {
     /// The pot, and what this session is.
     pub fn header(&mut self) {
         // Drawn with backgrounds where it can be: many terminals leave gaps between block characters.
-        let e = |s: &str| colored(s, Color::Ember);
-        let body = |s: &str| span(s, Style { fg: Some(Color::Ink), bg: Some(Color::Ember), bold: true, ..Style::default() });
+        let e = |s: &str| colored(s, Color::Brand);
+        let body = |s: &str| span(s, Style { fg: Some(Color::Ink), bg: Some(Color::Brand), bold: true, ..Style::default() });
         let mut title = vec![bold("stewpot"), dim(concat!(" ", env!("CARGO_PKG_VERSION")))];
         if let Some(r) = &self.info.remote {
             title.push(dim(format!("  on {}", clean(r))));
@@ -1103,7 +1103,7 @@ impl App {
 
     fn render_step(&self, s: &Step, w: usize, live: bool) -> Vec<Line> {
         let (glyph, color) = match s.outcome {
-            None => ("◌", Color::Ember),
+            None => ("◌", Color::Blue),
             Some(ToolOutcome::Ok) => ("●", Color::Herb),
             Some(ToolOutcome::Rejected) => ("✗", Color::Red),
             Some(_) => ("!", Color::Red),
@@ -1213,7 +1213,7 @@ impl App {
         match b {
             Block::User(t) => {
                 let st = Style { bg: Some(Color::UserBg), ..Style::default() };
-                let mark = Style { fg: Some(Color::Ember), bold: true, ..st };
+                let mark = Style { fg: Some(Color::Brand), bold: true, ..st };
                 let lines = prefix(wrap(&[span(t.clone(), st)], w.saturating_sub(3)), vec![span("❯ ", mark)], vec![span("  ", st)]);
                 lines
                     .into_iter()
@@ -1465,8 +1465,8 @@ impl App {
             _ => "Working on several things",
         };
         vec![
-            colored(format!("  {}", BUBBLES[(t.as_millis() / 160) as usize % BUBBLES.len()]), Color::Ember),
-            colored(format!(" {what}"), Color::Ember),
+            colored(format!("  {}", BUBBLES[(t.as_millis() / 160) as usize % BUBBLES.len()]), Color::Brand),
+            colored(format!(" {what}"), Color::Brand),
             dim(format!("  {}s  esc to stop", t.as_secs())),
         ]
     }
@@ -1497,7 +1497,7 @@ impl App {
         let from = (row + 1).saturating_sub(max);
         let mut lines: Vec<Line> = vec![];
         for (i, r) in rows.iter().enumerate().skip(from).take(max) {
-            lines.push(vec![if i == 0 { span("❯ ", Style { fg: Some(Color::Ember), bold: true, ..Style::default() }) } else { plain("  ") }, plain(r.clone())]);
+            lines.push(vec![if i == 0 { span("❯ ", Style { fg: Some(Color::Brand), bold: true, ..Style::default() }) } else { plain("  ") }, plain(r.clone())]);
         }
         if self.input.is_empty() {
             let hint = if self.running {
@@ -1920,9 +1920,9 @@ fn step_title_of(app: &App, s: &Step) -> Line {
 }
 
 pub(super) fn choice(on: bool, text: Line, key: Option<&str>) -> Line {
-    let mut l = vec![if on { colored("❯ ", Color::Ember) } else { plain("  ") }];
+    let mut l = vec![if on { colored("❯ ", Color::Brand) } else { plain("  ") }];
     if let Some(k) = key {
-        l.push(colored(format!("{k}  "), Color::Ember));
+        l.push(colored(format!("{k}  "), Color::Brand));
     }
     l.extend(text.into_iter().map(|mut s| {
         s.style.bold = on && !s.style.dim;

@@ -297,7 +297,7 @@ impl Form {
                 let from = (row + 1).saturating_sub(6);
                 cursor = (lines.len() + row - from, 2 + col);
                 for (i, r) in rows.into_iter().enumerate().skip(from).take(6) {
-                    lines.push(vec![if i == 0 { colored("❯ ", Color::Ember) } else { plain("  ") }, plain(r)]);
+                    lines.push(vec![if i == 0 { colored("❯ ", Color::Brand) } else { plain("  ") }, plain(r)]);
                 }
                 format!("enter to go on, esc to go back. {NO_SECRETS}")
             } else {

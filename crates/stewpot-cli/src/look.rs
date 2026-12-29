@@ -150,26 +150,26 @@ impl Look {
 
 /// The colours of a theme in the order of [`Color`], and then of text on a coloured background.
 #[rustfmt::skip]
-pub fn palette(light: bool, high: bool, vision: ColorVision) -> [u32; 10] {
+pub fn palette(light: bool, high: bool, vision: ColorVision) -> [u32; 11] {
     use ColorVision::*;
     match (light, high, vision) {
-        //                                 ember     herb      red       blue      code      ink       user      added     removed   text
-        (false, false, Default)    => [0xFF6B2C, 0x6FBF8B, 0xFF6B6B, 0x7FB2FF, 0xF2C078, 0x17161A, 0x35323A, 0x16381F, 0x4A1C1E, 0xF2F2F2],
-        (true,  false, Default)    => [0xC8440A, 0x1F7A45, 0xC02626, 0x1D5FBF, 0x8A4B08, 0xFFFFFF, 0xEDE9E4, 0xDDF4E3, 0xFBE0DF, 0x17161A],
-        (false, true,  Default)    => [0xFF9A66, 0x8CE6AC, 0xFF9C9C, 0xA6CBFF, 0xFFD79A, 0x000000, 0x33303A, 0x0A3A18, 0x501014, 0xFFFFFF],
-        (true,  true,  Default)    => [0x8A2B00, 0x0B5228, 0x8E0F14, 0x0A3F8C, 0x633200, 0xFFFFFF, 0xE6E1DA, 0xCDF0D6, 0xFFD6D4, 0x000000],
-        (false, false, RedGreen)   => [0xEEEECC, 0x5AB4F0, 0xF08A24, 0xC9A6F5, 0xE6D3B0, 0x17161A, 0x35323A, 0x10335A, 0x55300A, 0xF2F2F2],
-        (true,  false, RedGreen)   => [0x330011, 0x0060B0, 0xB34700, 0x6A3FB5, 0x5C5346, 0xFFFFFF, 0xEDE9E4, 0xD3E6FB, 0xFFE3C2, 0x17161A],
-        (false, true,  RedGreen)   => [0xFFFFDD, 0x7CC8FF, 0xFFA84D, 0xD9BFFF, 0xF0E0C4, 0x000000, 0x33303A, 0x0B3260, 0x5A3000, 0xFFFFFF],
-        (true,  true,  RedGreen)   => [0x220011, 0x00427D, 0x853200, 0x4E2A91, 0x463F35, 0xFFFFFF, 0xE6E1DA, 0xC4DEFA, 0xFFDBB0, 0x000000],
-        (false, false, BlueYellow) => [0xE8D9D0, 0x35C4B5, 0xFF6680, 0xA9B8C9, 0xE3C9CF, 0x17161A, 0x35323A, 0x0B3B38, 0x54162A, 0xF2F2F2],
-        (true,  false, BlueYellow) => [0x4A3A33, 0x00746B, 0xC4123F, 0x44596E, 0x6B4650, 0xFFFFFF, 0xEDE9E4, 0xCDF1EC, 0xFFDCE3, 0x17161A],
-        (false, true,  BlueYellow) => [0xF5EAE2, 0x55E0D0, 0xFF96A8, 0xC0CEDD, 0xF0D8DD, 0x000000, 0x33303A, 0x063F3B, 0x5C1029, 0xFFFFFF],
-        (true,  true,  BlueYellow) => [0x33271F, 0x004F49, 0x8C0A2B, 0x2E4256, 0x52333C, 0xFFFFFF, 0xE6E1DA, 0xBCEBE5, 0xFFD0DA, 0x000000],
-        (false, false, Monochrome) => [0xFFFFFF, 0xD8D8D8, 0xFFFFFF, 0xD8D8D8, 0xC8C8C8, 0x17161A, 0x353535, 0x4A4A4A, 0x262626, 0xF2F2F2],
-        (true,  false, Monochrome) => [0x000000, 0x3A3A3A, 0x000000, 0x3A3A3A, 0x4A4A4A, 0xFFFFFF, 0xE8E8E8, 0xD2D2D2, 0xF2F2F2, 0x17161A],
-        (false, true,  Monochrome) => [0xFFFFFF, 0xE6E6E6, 0xFFFFFF, 0xE6E6E6, 0xDDDDDD, 0x000000, 0x303030, 0x454545, 0x1C1C1C, 0xFFFFFF],
-        (true,  true,  Monochrome) => [0x000000, 0x222222, 0x000000, 0x222222, 0x333333, 0xFFFFFF, 0xE8E8E8, 0xCFCFCF, 0xF4F4F4, 0x000000],
+        //                                 ember     herb      red       blue      code      ink       user      added     removed   brand     text
+        (false, false, Default)    => [0xFF6B2C, 0x6FBF8B, 0xFF6B6B, 0x7FB2FF, 0x8FD3D1, 0x17161A, 0x35323A, 0x16381F, 0x4A1C1E, 0xFFC93D, 0xF2F2F2],
+        (true,  false, Default)    => [0xC8440A, 0x1F7A45, 0xC02626, 0x1D5FBF, 0x0F6466, 0xFFFFFF, 0xEDE9E4, 0xDDF4E3, 0xFBE0DF, 0x1D4F66, 0x17161A],
+        (false, true,  Default)    => [0xFF9A66, 0x8CE6AC, 0xFF9C9C, 0xA6CBFF, 0xA8E6E4, 0x000000, 0x33303A, 0x0A3A18, 0x501014, 0xFFD866, 0xFFFFFF],
+        (true,  true,  Default)    => [0x8A2B00, 0x0B5228, 0x8E0F14, 0x0A3F8C, 0x0A4A4E, 0xFFFFFF, 0xE6E1DA, 0xCDF0D6, 0xFFD6D4, 0x0B2F40, 0x000000],
+        (false, false, RedGreen)   => [0xEEEECC, 0x5AB4F0, 0xF08A24, 0xC9A6F5, 0xE6D3B0, 0x17161A, 0x35323A, 0x10335A, 0x55300A, 0xFFC93D, 0xF2F2F2],
+        (true,  false, RedGreen)   => [0x330011, 0x0060B0, 0xB34700, 0x6A3FB5, 0x5C5346, 0xFFFFFF, 0xEDE9E4, 0xD3E6FB, 0xFFE3C2, 0x1D4F66, 0x17161A],
+        (false, true,  RedGreen)   => [0xFFFFDD, 0x7CC8FF, 0xFFA84D, 0xD9BFFF, 0xF0E0C4, 0x000000, 0x33303A, 0x0B3260, 0x5A3000, 0xFFD866, 0xFFFFFF],
+        (true,  true,  RedGreen)   => [0x220011, 0x00427D, 0x853200, 0x4E2A91, 0x463F35, 0xFFFFFF, 0xE6E1DA, 0xC4DEFA, 0xFFDBB0, 0x0B2F40, 0x000000],
+        (false, false, BlueYellow) => [0xE8D9D0, 0x35C4B5, 0xFF6680, 0xA9B8C9, 0xE3C9CF, 0x17161A, 0x35323A, 0x0B3B38, 0x54162A, 0xFFC93D, 0xF2F2F2],
+        (true,  false, BlueYellow) => [0x4A3A33, 0x00746B, 0xC4123F, 0x44596E, 0x6B4650, 0xFFFFFF, 0xEDE9E4, 0xCDF1EC, 0xFFDCE3, 0x1D4F66, 0x17161A],
+        (false, true,  BlueYellow) => [0xF5EAE2, 0x55E0D0, 0xFF96A8, 0xC0CEDD, 0xF0D8DD, 0x000000, 0x33303A, 0x063F3B, 0x5C1029, 0xFFD866, 0xFFFFFF],
+        (true,  true,  BlueYellow) => [0x33271F, 0x004F49, 0x8C0A2B, 0x2E4256, 0x52333C, 0xFFFFFF, 0xE6E1DA, 0xBCEBE5, 0xFFD0DA, 0x0B2F40, 0x000000],
+        (false, false, Monochrome) => [0xFFFFFF, 0xD8D8D8, 0xFFFFFF, 0xD8D8D8, 0xC8C8C8, 0x17161A, 0x353535, 0x4A4A4A, 0x262626, 0xFFFFFF, 0xF2F2F2],
+        (true,  false, Monochrome) => [0x000000, 0x3A3A3A, 0x000000, 0x3A3A3A, 0x4A4A4A, 0xFFFFFF, 0xE8E8E8, 0xD2D2D2, 0xF2F2F2, 0x000000, 0x17161A],
+        (false, true,  Monochrome) => [0xFFFFFF, 0xE6E6E6, 0xFFFFFF, 0xE6E6E6, 0xDDDDDD, 0x000000, 0x303030, 0x454545, 0x1C1C1C, 0xFFFFFF, 0xFFFFFF],
+        (true,  true,  Monochrome) => [0x000000, 0x222222, 0x000000, 0x222222, 0x333333, 0xFFFFFF, 0xE8E8E8, 0xCFCFCF, 0xF4F4F4, 0x000000, 0x000000],
     }
 }
 
@@ -187,10 +187,10 @@ pub fn nearest(rgb: u32) -> u8 {
 pub fn sample() -> Vec<Line> {
     let on = |s: &str, bg| span(format!("{s:<34}"), Style { bg: Some(bg), ..Style::default() });
     vec![
-        vec![colored("● ", Color::Herb), bold("Run "), plain("cargo test   "), colored("! ", Color::Red), bold("Run "), plain("cargo lint   "), colored("◌ ", Color::Ember), bold("Edit "), plain("src/app.rs")],
+        vec![colored("● ", Color::Herb), bold("Run "), plain("cargo test   "), colored("! ", Color::Red), bold("Run "), plain("cargo lint   "), colored("◌ ", Color::Blue), bold("Edit "), plain("src/app.rs")],
         vec![plain("  "), on("12 - let total = price + count;", Color::DelBg)],
         vec![plain("  "), on("12 + let total = price * count;", Color::AddBg)],
-        vec![plain("  modes: "), colored("plan", Color::Blue), plain("  "), colored("manual", Color::Herb), plain("  "), colored("auto", Color::Ember), plain("  "), colored("dangerous", Color::Red), plain("   code: "), colored("cart.total()", Color::Code)],
+        vec![plain("  modes: "), colored("plan", Color::Blue), plain("  "), colored("manual", Color::Herb), plain("  "), colored("auto", Color::Brand), plain("  "), colored("dangerous", Color::Red), plain("   code: "), colored("cart.total()", Color::Code)],
     ]
 }
 
@@ -367,14 +367,14 @@ mod tests {
             let p = palette(light, high, vision);
             let need = if high { 7.0 } else { 4.5 };
             let grounds: &[u32] = if light { &[0xFFFFFF] } else { &[0x000000, 0x1E1E1E] };
-            for c in &p[..5] {
+            for c in p[..5].iter().chain([&p[9]]) {
                 for g in grounds {
                     assert!(contrast(*c, *g) >= need, "{light} {high} {vision:?}: {c:06x} on {g:06x} has {:.1}", contrast(*c, *g));
                 }
             }
-            assert!(contrast(p[5], p[0]) >= need, "ink on ember");
+            assert!(contrast(p[5], p[0]) >= need && contrast(p[5], p[9]) >= need, "ink on ember and brand");
             for g in &p[6..9] {
-                assert!(contrast(p[9], *g) >= need, "{light} {high} {vision:?}: text on {g:06x}");
+                assert!(contrast(p[10], *g) >= need, "{light} {high} {vision:?}: text on {g:06x}");
             }
         }
     }
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn what_means_something_else_looks_different() {
         for (light, high, vision) in all() {
-            let [ember, herb, red, .., added, removed, _] = palette(light, high, vision);
+            let [ember, herb, red, blue, .., added, removed, brand, _] = palette(light, high, vision);
             let eyes: &[Matrix] = match vision {
                 ColorVision::Default => &[ALL],
                 ColorVision::RedGreen => &[ALL, PROTANOPIA, DEUTERANOPIA],
@@ -391,7 +391,7 @@ mod tests {
                 ColorVision::Monochrome => continue,
             };
             for e in eyes {
-                for (a, b, least) in [(herb, red, 40.0), (ember, herb, 30.0), (ember, red, if vision == ColorVision::Default { 14.0 } else { 30.0 }), (added, removed, 20.0)] {
+                for (a, b, least) in [(herb, red, 40.0), (ember, herb, 30.0), (ember, red, if vision == ColorVision::Default { 14.0 } else { 30.0 }), (added, removed, 20.0), (brand, ember, 20.0), (brand, red, 30.0), (brand, herb, 20.0), (blue, herb, 15.0)] {
                     assert!(apart(a, b, e) >= least, "{light} {high} {vision:?}: {a:06x} and {b:06x} are {:.0} apart", apart(a, b, e));
                 }
             }
