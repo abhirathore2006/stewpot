@@ -6376,16 +6376,6 @@
       "description": "Where a flag value came from. Lower layers are listed first.",
       "oneOf": [
         {
-          "const": "imported",
-          "description": "Imported config: may only turn flags off.",
-          "type": "string"
-        },
-        {
-          "const": "project",
-          "description": "Project config: may only turn flags off (FLG-4).",
-          "type": "string"
-        },
-        {
           "const": "system",
           "description": "System config.",
           "type": "string"
@@ -6393,6 +6383,16 @@
         {
           "const": "user",
           "description": "User config.",
+          "type": "string"
+        },
+        {
+          "const": "imported",
+          "description": "Imported config: may only turn flags off.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "Project config: may only turn flags off (FLG-4), also one that the user turned on.",
           "type": "string"
         },
         {

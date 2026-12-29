@@ -1056,7 +1056,7 @@ impl LoadedConfig {
         for mut f in std::mem::take(&mut self.plugin_flags) {
             if !stewpot_protocol::flags::is_on(&states, &f.def.name) {
                 for (kind, name) in &std::mem::take(&mut f.parts) {
-                    self.take_out(kind, name);
+                    self.take_out(kind, name, &f.origin);
                     self.items.retain(|i| i.kind != *kind || i.name != *name || i.origin != f.origin);
                     self.skipped.push(item(kind, name, &f.origin, Some(format!("the feature {} is off", f.def.name))));
                 }
@@ -1066,7 +1066,7 @@ impl LoadedConfig {
         (states, unknown)
     }
 
-    fn take_out(&mut self, kind: &str, name: &str) {
+    fn take_out(&mut self, kind: &str, name: &str, origin: &str) {
         let not = |plugin: &str, part: &str| format!("{plugin}.{part}") != name;
         match kind {
             "tool" => {
@@ -1077,7 +1077,8 @@ impl LoadedConfig {
                 self.command_files.retain(|(p, n, _)| not(p, n));
                 self.served_commands.retain(|(p, n, ..)| not(p, n));
             }
-            "mcp_server" => self.mcp_servers.retain(|s| s.spec.name != name || !matches!(s.from, Whose::Plugin(_))),
+            // Two plugins can come to the same name.
+            "mcp_server" => self.mcp_servers.retain(|s| s.spec.name != name || s.from.origin() != origin),
             _ => self.lsp_servers.take_out(name),
         }
     }

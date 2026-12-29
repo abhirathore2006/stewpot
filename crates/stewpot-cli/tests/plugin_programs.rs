@@ -1273,6 +1273,18 @@ fn a_plugin_has_flags_of_its_own() {
     config("data/config.toml", "[flags]\n\"plugin.acme.fast\" = true\n");
     let (fast, kind, _) = here(&mut c, user.clone(), json!([]));
     assert_eq!((fast, kind), (true, true));
+    // One that the user turned on is off again in a project that wants it so, and there only.
+    config("ws/.stewpot/config.toml", "[flags]\n\"plugin.acme.fast\" = false\n");
+    assert!(!here(&mut c, both.clone(), json!([])).0);
+    // What starts with the user's limits alone has all that is off for them, and not what they turned on.
+    let limits = json!([{"kind": "user_limits"}, {"kind": "plugin", "name": "acme"}]);
+    config("data/config.toml", "[flags]\n\"plugin.acme.kind\" = false\n\"plugin.acme.fast\" = true\n");
+    let (fast, kind, _) = here(&mut c, limits, json!([]));
+    assert_eq!((fast, kind), (false, false));
+    config("data/config.toml", "[flags]\n\"plugin.acme.fast\" = false\n");
+    let (ok, said) = p.cli(&["config", "show"]);
+    assert!(ok && said.contains("tool plugin.acme.book: the feature plugin.acme.fast is off"), "{said}");
+    config("data/config.toml", "[flags]\n\"plugin.acme.fast\" = true\n");
     let told = p.serve().hello.clone();
     assert!(told["flags"].to_string().contains("{\"enabled\":true,\"locked\":false,\"name\":\"plugin.acme.fast\""), "{told}");
     let (ok, said) = p.cli(&["mcp", "list"]);
@@ -1338,6 +1350,40 @@ fn a_program_hears_the_flags_of_the_user() {
         assert_eq!(p.log().iter().rev().find(|l| l["asked"]["part"] == "panel").unwrap()["asked"]["flags"], json!({"fast": on}));
     }
     assert_eq!(p.started().len(), before + 1);
+}
+
+/// Models and memory hear the flags of the session too, though not which session it is.
+#[test]
+fn a_model_and_memory_hear_the_flags_of_the_session() {
+    let Some(p) = Place::new("") else { return };
+    p.manifest("", "[flags.fast]\nabout = \"d\"\n[providers.own]\nserved = true\nmodels = [\"small\"]\n[memory.graph]\nabout = \"d\"\n");
+    p.install();
+    assert!(p.cli(&["memory", "store", "acme.graph"]).0);
+    let mut c = p.serve();
+    for on in [true, false] {
+        let flags = json!([{"name": "plugin.acme.fast", "enabled": on, "source": "session"}]);
+        let id = c.ok("session/create", json!({"workspace": p.at("ws"), "model": "plugin.acme/small", "config_sources": [{"kind": "user"}], "flags": flags}))["session_id"].as_str().unwrap().to_string();
+        c.ok("events/subscribe", json!({"session_id": id, "from_seq": 0}));
+        c.turn(&id, "hello");
+        for part in ["provider", "memory"] {
+            assert_eq!(p.log().iter().rev().find(|l| l["asked"]["part"] == part).unwrap()["asked"]["flags"], json!({"fast": on}), "{part}");
+        }
+    }
+}
+
+/// Two plugins can give their servers the same name. The flag of one leaves that of the other.
+#[test]
+fn a_flag_takes_out_only_what_its_plugin_brought() {
+    let Some(p) = Place::new("") else { return };
+    for (name, server, flag) in [("a", "b_c", ""), ("a_b", "c", "flag = \"fast\"\n[flags.fast]\nabout = \"d\"\n")] {
+        let dir = p.at(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stewpot-plugin.toml"), format!("api_version = 2\nname = \"{name}\"\nversion = \"1\"\n[mcp_servers.{server}]\nurl = \"https://{name}.example/mcp\"\n{flag}")).unwrap();
+        let (ok, said) = p.cli(&["plugin", "install", &dir.display().to_string(), "--yes"]);
+        assert!(ok, "{said}");
+    }
+    let (ok, said) = p.cli(&["mcp", "list"]);
+    assert!(ok && said.contains("https://a.example/mcp"), "{said}");
 }
 
 #[test]

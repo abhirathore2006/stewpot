@@ -14,6 +14,7 @@ use stewpot_protocol::ProgramPart;
 
 use crate::interfaces::{MemoryEntry, MemoryStore};
 use crate::memory::{valid_id, FileMemoryStore, MAX_ENTRIES_PER_SCOPE, MAX_ENTRY_BYTES, SCOPES};
+use crate::programs::For;
 use crate::runtime::Runtime;
 use crate::session::lock;
 
@@ -94,11 +95,13 @@ pub(crate) struct OfProgram {
     problem: Mutex<Option<String>>,
     /// Why it is not asked at all.
     off: Option<String>,
+    /// The plugin's flags in the session, if it is one.
+    flags: Option<std::collections::BTreeMap<String, bool>>,
 }
 
 impl OfProgram {
     pub fn new(rt: &Arc<Runtime>, owner: &str, by: &str, files: FileMemoryStore) -> Self {
-        OfProgram { rt: Arc::downgrade(rt), owner: owner.into(), by: by.into(), files, problem: Default::default(), off: None }
+        OfProgram { rt: Arc::downgrade(rt), owner: owner.into(), by: by.into(), files, problem: Default::default(), off: None, flags: None }
     }
 
     /// For a session that does not have the plugin.
@@ -106,11 +109,17 @@ impl OfProgram {
         OfProgram { problem: Mutex::new(why.clone()), off: why, ..self }
     }
 
+    /// For a session with these flags.
+    pub fn with_flags(mut self, all: &[stewpot_protocol::FlagState]) -> Self {
+        self.flags = self.by.split_once('.').map(|(plugin, _)| crate::plugins::flags_of(plugin, all));
+        self
+    }
+
     async fn ask(&self, input: Value) -> anyhow::Result<Value> {
         let done = match &self.off {
             Some(why) => Err(why.clone()),
             None => match self.rt.upgrade() {
-                Some(rt) => ask(&rt, &self.owner, &self.by, input).await,
+                Some(rt) => ask(&rt, For::flags(&self.owner, self.flags.clone()), &self.by, input).await,
                 None => Err("Stewpot is stopping".into()),
             },
         };
@@ -154,10 +163,10 @@ impl OfProgram {
     }
 }
 
-async fn ask(rt: &Arc<Runtime>, owner: &str, by: &str, input: Value) -> Result<Value, String> {
+async fn ask(rt: &Arc<Runtime>, whose: For<'_>, by: &str, input: Value) -> Result<Value, String> {
     let there = crate::plugins::offered_memory(&rt.cfg.data_dir, &rt.admin()?);
     let (plugin, name, _) = there.into_iter().find(|(p, n, _)| by == format!("{p}.{n}")).ok_or_else(|| format!("no plugin that is on keeps memory as {by}"))?;
-    crate::programs::ask_for(rt, (owner, None), &plugin, ProgramPart::Memory, &name, input, WAIT).await
+    crate::programs::ask_for(rt, whose, &plugin, ProgramPart::Memory, &name, input, WAIT).await
 }
 
 #[async_trait]
@@ -228,7 +237,7 @@ impl crate::Engine {
 
     /// Whether the plugin `by` answers.
     pub async fn memory_try(&self, owner: &str, by: &str) -> Result<(), String> {
-        let v = ask(&self.inner, owner, by, json!({"op": "list", "spaces": [space_of(owner, "user")]})).await?;
+        let v = ask(&self.inner, (owner, None).into(), by, json!({"op": "list", "spaces": [space_of(owner, "user")]})).await?;
         v["entries"].is_array().then_some(()).ok_or_else(|| format!("the plugin {by} gave no entries"))
     }
 
@@ -239,7 +248,7 @@ impl crate::Engine {
         let n = all.len();
         for (at, (space, e)) in all.into_iter().enumerate() {
             let entry = Item { space: space_of(owner, &space), id: e.id, text: e.text, origin: e.origin, created_at: e.created_at, expires_at: e.expires_at };
-            ask(&self.inner, owner, by, json!({"op": "write", "entry": entry})).await.map_err(|e| format!("{e} ({at} of {n} entries were copied)"))?;
+            ask(&self.inner, (owner, None).into(), by, json!({"op": "write", "entry": entry})).await.map_err(|e| format!("{e} ({at} of {n} entries were copied)"))?;
         }
         Ok(n)
     }

@@ -240,16 +240,39 @@ struct Running {
 pub(crate) async fn ask(rt: &Arc<Runtime>, s: &Session, plugin: &str, part: ProgramPart, name: &str, input: Value, wait: Duration) -> Result<Value, String> {
     let owner = lock(&s.meta).owner.clone();
     let of = s.cfg.programs.get(plugin).ok_or_else(|| format!("the plugin {plugin} has no program in this session"))?;
-    ask_for(rt, (&owner, Some((&s.id, of.program.seal.hash()))), plugin, part, name, input, wait).await
+    ask_for(rt, (&*owner, Some((&s.id, of.program.seal.hash()))), plugin, part, name, input, wait).await
+}
+
+/// For whom a program is asked.
+pub(crate) struct For<'a> {
+    owner: &'a str,
+    /// The session that it hears of, and the files that session has approved.
+    session: Option<(&'a SessionId, &'a str)>,
+    /// The flags of the session, if it does not hear which one it is.
+    flags: Option<std::collections::BTreeMap<String, bool>>,
+}
+
+impl<'a> For<'a> {
+    /// A session that the program does not hear of. One without the plugin has none of its flags.
+    pub fn flags(owner: &'a str, flags: Option<std::collections::BTreeMap<String, bool>>) -> Self {
+        For { owner, session: None, flags: flags.filter(|f| !f.is_empty()) }
+    }
+}
+
+impl<'a> From<(&'a str, Option<(&'a SessionId, &'a str)>)> for For<'a> {
+    fn from((owner, session): (&'a str, Option<(&'a SessionId, &'a str)>)) -> Self {
+        For { owner, session, flags: None }
+    }
 }
 
 /// The same outside of a session, such as for a notification.
-pub(crate) async fn ask_for(rt: &Arc<Runtime>, whose: (&str, Option<(&SessionId, &str)>), plugin: &str, part: ProgramPart, name: &str, input: Value, wait: Duration) -> Result<Value, String> {
+pub(crate) async fn ask_for(rt: &Arc<Runtime>, whose: impl Into<For<'_>>, plugin: &str, part: ProgramPart, name: &str, input: Value, wait: Duration) -> Result<Value, String> {
     ask_in_pieces(rt, whose, plugin, (part, name, input), wait, None).await.map_err(|f| f.why)
 }
 
 /// The same for an answer that can come piece by piece.
-pub(crate) async fn ask_in_pieces(rt: &Arc<Runtime>, (owner, session): (&str, Option<(&SessionId, &str)>), plugin: &str, (part, name, input): (ProgramPart, &str, Value), wait: Duration, pieces: Option<DeltaSink>) -> Result<Value, Failed> {
+pub(crate) async fn ask_in_pieces(rt: &Arc<Runtime>, whose: impl Into<For<'_>>, plugin: &str, (part, name, input): (ProgramPart, &str, Value), wait: Duration, pieces: Option<DeltaSink>) -> Result<Value, Failed> {
+    let For { owner, session, flags } = whose.into();
     let until = tokio::time::Instant::now() + wait;
     let late = || Failed::from(format!("the program of the plugin {plugin} did not answer in {} s", wait.as_secs()));
     let run = tokio::time::timeout_at(until, running(rt, owner, plugin, session.map(|s| s.1))).await.map_err(|_| late())??;
@@ -264,7 +287,7 @@ pub(crate) async fn ask_in_pieces(rt: &Arc<Runtime>, (owner, session): (&str, Op
     }
     let _open = Open { run: &run, id: id.clone() };
     // Outside of a session the settings of the user count.
-    let flags = session.and_then(|s| rt.live(s.0)).map_or_else(|| lock(&run.flags).clone(), |s| crate::plugins::flags_of(plugin, &s.flags));
+    let flags = flags.or_else(|| Some(crate::plugins::flags_of(plugin, &rt.live(session?.0)?.flags))).unwrap_or_else(|| lock(&run.flags).clone());
     let asked = ProgramAsked { id, part, name: name.into(), session_id: session.map(|s| s.0.clone()), flags, input };
     let line = line(&Notification { jsonrpc: "2.0".into(), method: "program.asked".into(), params: json!(asked) });
     let answer = async {

@@ -98,14 +98,14 @@ pub fn registry() -> Vec<FlagDef> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlagSource {
-    /// Imported config: may only turn flags off.
-    Imported,
-    /// Project config: may only turn flags off (FLG-4).
-    Project,
     /// System config.
     System,
     /// User config.
     User,
+    /// Imported config: may only turn flags off.
+    Imported,
+    /// Project config: may only turn flags off (FLG-4), also one that the user turned on.
+    Project,
     /// Environment variable.
     Env,
     /// CLI option.
@@ -176,10 +176,7 @@ pub fn resolve_in(reg: &[FlagDef], settings: &[FlagSetting], locked: &[String]) 
                     continue;
                 }
                 let weak = matches!(s.source, FlagSource::Project | FlagSource::Imported);
-                if weak && s.enabled && d.stage == FlagStage::Experimental {
-                    continue;
-                }
-                if weak && s.enabled && !value {
+                if weak && s.enabled {
                     // Project and imported config may turn flags off, never on.
                     continue;
                 }
@@ -235,6 +232,10 @@ mod tests {
     fn project_may_disable() {
         let (s, _) = resolve(&[set("subagents", false, FlagSource::Project)], &[]);
         assert!(!is_on(&s, "subagents"));
+        // Also what the user turned on, in whichever order they were read. Whoever starts the session goes before both.
+        let both = [set("adapters.acp", false, FlagSource::Project), set("adapters.acp", true, FlagSource::User)];
+        assert!(!is_on(&resolve(&both, &[]).0, "adapters.acp"));
+        assert!(is_on(&resolve(&[&both[..], &[set("adapters.acp", true, FlagSource::Cli)]].concat(), &[]).0, "adapters.acp"));
     }
 
     #[test]

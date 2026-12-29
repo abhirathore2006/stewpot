@@ -557,7 +557,7 @@ description = "Reads a book"
 ```
 
 Its name is `plugin.acme.fast`, and it works like [Stewpot's own](../README.md): in your settings under `[flags]` as `"plugin.acme.fast" = true`, with
-`stewpot run --enable plugin.acme.fast`, in `STEWPOT_FLAGS`, or in `flags` of `session/create`. A project can turn one off, and none on that is off.
+`stewpot run --enable plugin.acme.fast`, in `STEWPOT_FLAGS`, or in `flags` of `session/create`. A project can turn one off, also one that you turned on, and none on that is off.
 Your administrator can lock it as `"flags.plugin.acme.fast"`. For a plugin they require, only they set its flags.
 
 - **Tools, commands, MCP servers and language servers can have a `flag`.** What keeps an agent from something cannot, such as hooks, guardrails,

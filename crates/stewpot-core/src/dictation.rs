@@ -335,7 +335,7 @@ pub(crate) async fn transcribe(rt: &Arc<Runtime>, client: &ClientCtx, p: Dictati
 async fn plugin(rt: &Arc<Runtime>, client: &ClientCtx, name: &str, sound: &Sound, language: Option<&str>, wait: Duration) -> Result<String, String> {
     let (plugin, part) = name.split_once('.').ok_or(NO_PLUGIN)?;
     let input = serde_json::json!({"data": B64.encode(&sound.bytes), "media_type": sound.kind.media_type(), "language": language});
-    let said = crate::programs::ask_for(rt, (&client.owner, None), plugin, stewpot_protocol::ProgramPart::Speech, part, input, wait).await?;
+    let said = crate::programs::ask_for(rt, (&*client.owner, None), plugin, stewpot_protocol::ProgramPart::Speech, part, input, wait).await?;
     said["text"].as_str().map(String::from).ok_or_else(|| format!("the plugin {plugin} did not give a text"))
 }
 

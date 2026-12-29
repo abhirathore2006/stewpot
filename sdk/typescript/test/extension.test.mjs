@@ -25,7 +25,7 @@ test("a program hears which flags are on for each question", async () => {
   pot.command("status", async () => {
     const before = pot.flag("fast");
     await new Promise((done) => setTimeout(done, 20));
-    return `${before} ${pot.flag("fast")} ${pot.flag("other")}`;
+    return `${before} ${pot.flag("fast")} ${pot.flag("constructor")}`;
   });
   let ready = false;
   const over = pot.run(() => void (ready = true));

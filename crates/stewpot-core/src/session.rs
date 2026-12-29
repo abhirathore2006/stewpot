@@ -1372,7 +1372,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     let store_of = |files: crate::memory::FileMemoryStore, outside: Option<crate::memory::Outside>| -> Arc<dyn crate::interfaces::MemoryStore> {
         let store: Arc<dyn crate::interfaces::MemoryStore> = match (own, keeper) {
             (Some(own), _) => own,
-            (None, Some(by)) => Arc::new(crate::plugin_memory::OfProgram::new(rt, &whose, &by, files).off(off)),
+            (None, Some(by)) => Arc::new(crate::plugin_memory::OfProgram::new(rt, &whose, &by, files).off(off).with_flags(&flags)),
             (None, None) => Arc::new(files),
         };
         // Narrowed first, so that what is not for an external agent is not looked through for it either.

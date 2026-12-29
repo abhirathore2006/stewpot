@@ -2464,10 +2464,10 @@ export interface FlagSetting {
 
 /** Where a flag value came from. Lower layers are listed first. */
 export type FlagSource =
-  | "imported" // Imported config: may only turn flags off.
-  | "project" // Project config: may only turn flags off (FLG-4).
   | "system" // System config.
   | "user" // User config.
+  | "imported" // Imported config: may only turn flags off.
+  | "project" // Project config: may only turn flags off (FLG-4), also one that the user turned on.
   | "env" // Environment variable.
   | "cli" // CLI option.
   | "session"; // SDK session option.

@@ -795,7 +795,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-1 | Built | `flags::experimental_defaults_off`, `schema::document_has_every_method_and_event` |
 | FLG-2 | Built | `flags::experimental_defaults_off`, `engine::code_mode_is_off_by_default` |
 | FLG-3 | Built | `flags::locked_flags_ignore_users`, `flags::the_environment_goes_before_files_and_after_options`, `admin::features_are_set_by_the_environment_and_told_at_the_start` |
-| FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable` |
+| FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable`, `plugin_programs::a_plugin_has_flags_of_its_own` |
 | FLG-5 | Built, not tested | There is no such flag |
 | FLG-6 | Partial | There is a [checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18); nothing makes sure it is used |
 | FLG-7 | Partial | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. A resumed session works them out again |

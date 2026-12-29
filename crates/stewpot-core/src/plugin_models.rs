@@ -176,7 +176,8 @@ impl ModelProvider for OfProgram {
         let tools: Vec<_> = req.tools.iter().map(|t| serde_json::json!({"name": t.name, "description": t.description, "input_schema": t.input_schema})).collect();
         let input = serde_json::json!({"model": req.model, "system": req.system, "messages": req.messages, "tools": tools, "max_tokens": req.max_tokens, "temperature": req.temperature, "thinking_budget": req.thinking_budget});
         let part = (stewpot_protocol::ProgramPart::Provider, self.part.as_str(), input);
-        let said = crate::programs::ask_in_pieces(&at.rt, (&owner, None), &self.plugin, part, ANSWER, Some(deltas.clone())).await;
+        let whose = crate::programs::For::flags(&owner, Some(crate::plugins::flags_of(&self.plugin, &at.session.flags)));
+        let said = crate::programs::ask_in_pieces(&at.rt, whose, &self.plugin, part, ANSWER, Some(deltas.clone())).await;
         let said = said.map_err(|f| ProviderError::new(if f.retry { ProviderErrorKind::Transient } else { ProviderErrorKind::Other }, f.why))?;
         let r: Reply = serde_json::from_value(said).map_err(|e| other(format!("the plugin {} did not give the answer of a model: {e}", self.plugin)))?;
         if r.message.role != stewpot_protocol::Role::Assistant {

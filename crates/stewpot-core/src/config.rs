@@ -1020,6 +1020,11 @@ impl Loader<'_> {
             out.flags = rest.flags.iter().filter(|f| self.admin.locked(&format!("flags.{}", f.name)) || required(&f.name)).cloned().collect();
             if sources.contains(&ConfigSource::UserLimits) {
                 self.load_file(&mut rest, &crate::user_config::path(self.data_dir), policy::Layer::User, FlagSource::User, "user");
+                // What is off for the user stays off, and what they turned on does not come along.
+                let env = std::env::var(stewpot_protocol::flags::ENV).unwrap_or_default();
+                rest.flags.extend(stewpot_protocol::flags::from_env(&env).unwrap_or_default());
+                let last: BTreeMap<_, _> = rest.flags.iter().map(|f| (&f.name, f)).collect();
+                out.flags.extend(last.into_values().filter(|f| !f.enabled).cloned());
             }
             out.locked_flags = rest.locked_flags;
             out.deny = rest.deny;

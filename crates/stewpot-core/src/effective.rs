@@ -177,7 +177,8 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             push(key, None, "administrator");
         }
     }
-    let (flags, _) = loaded.clone().settle_flags(&loaded.flags);
+    let mut settled = loaded.clone();
+    let (flags, _) = settled.settle_flags(&loaded.flags);
     for f in &flags {
         let (name, on) = (&f.name, f.enabled);
         let key = format!("flags.{name}");
@@ -210,6 +211,6 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             (None, v) => push(key, v.map(text), "administrator"),
         }
     }
-    let left_out = loaded.skipped.iter().map(|i| format!("{} {}: {}", i.kind, i.name, i.note.as_deref().unwrap_or("left out"))).collect();
+    let left_out = settled.skipped.iter().map(|i| format!("{} {}: {}", i.kind, i.name, i.note.as_deref().unwrap_or("left out"))).collect();
     Ok(Effective { settings, left_out })
 }

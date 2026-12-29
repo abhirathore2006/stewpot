@@ -167,7 +167,9 @@ export class Extension {
    * user's settings.
    */
   flag(name: string): boolean {
-    return this.flags.getStore()?.[name] ?? false;
+    // Not what every object has, such as `constructor`.
+    const flags = this.flags.getStore();
+    return flags !== undefined && Object.hasOwn(flags, name) && flags[name] === true;
   }
 
   /** Write the text that the agent reads for a command with `served = true` in the manifest. */

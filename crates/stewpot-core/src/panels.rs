@@ -111,7 +111,7 @@ pub(crate) async fn show(rt: &Arc<Runtime>, client: &ClientCtx, p: PanelActParam
             let s = crate::dispatch::live_session(rt, client, id).await?;
             crate::programs::ask(rt, &s, &p.plugin, ProgramPart::Panel, &p.name, input, WAIT).await
         }
-        None => crate::programs::ask_for(rt, (&client.owner, None), &p.plugin, ProgramPart::Panel, &p.name, input, WAIT).await,
+        None => crate::programs::ask_for(rt, (&*client.owner, None), &p.plugin, ProgramPart::Panel, &p.name, input, WAIT).await,
     };
     view(&p.plugin, said.map_err(RpcError::conflict)?).map_err(|e| RpcError::conflict(format!("what the plugin {} gave is no panel: {e}", p.plugin)))
 }
