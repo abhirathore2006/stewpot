@@ -303,6 +303,15 @@ mod tests {
         assert!(methods.iter().chain(&events).all(|f| known.iter().any(|d| d.name == **f)));
     }
 
+    /// Whoever adds a beta flag says which test has it on and off (FLG-10).
+    #[test]
+    fn every_beta_flag_is_tested_in_both_states() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/capabilities.md")).unwrap();
+        let line = docs.lines().find(|l| l.starts_with("| FLG-10 |")).unwrap();
+        let without: Vec<_> = registry().into_iter().filter(|d| d.stage == FlagStage::Beta && !line.contains(&format!("`{}`: `", d.name))).map(|d| d.name).collect();
+        assert!(without.is_empty(), "docs/capabilities.md names no test at FLG-10 for {without:?}");
+    }
+
     #[test]
     fn unknown_flags_reported() {
         let (_, unknown) = resolve(&[set("nope", true, FlagSource::User)], &[]);

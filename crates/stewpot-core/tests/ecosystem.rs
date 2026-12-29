@@ -228,6 +228,13 @@ async fn skills_respect_trust_imports_and_flags() {
     h.turn(&id, "hi", None).await;
     let n = model.seen.lock().unwrap().len();
     assert!(!model.system(n - 1).contains("<skills>"));
+    // That of imports leaves the project's own.
+    let mut p = sources.clone();
+    p["flags"] = json!([{"name": "import.cross_harness", "enabled": false, "source": "session"}]);
+    let id = h.create(p).await;
+    h.turn(&id, "hi", None).await;
+    let sys = model.system(n);
+    assert!(sys.contains("proj (project)") && !sys.contains("vendor"), "{sys}");
 }
 
 #[tokio::test]

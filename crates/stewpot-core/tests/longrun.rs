@@ -756,6 +756,43 @@ async fn methods_of_a_feature_that_is_off_are_not_there() {
     h.call("schedule/delete", json!({"name": "nightly"})).await.unwrap();
 }
 
+/// FLG-10: what an agent can do only with a feature does nothing without it, also when the model asks for it all the same.
+#[tokio::test]
+async fn tools_are_there_only_with_their_feature() {
+    for on in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness_at(dir.path(), obedient("ok"), false);
+        std::fs::write(h.ws.join("page.html"), "<h1>one</h1>").unwrap();
+        let set: Vec<_> = ["subagents", "messaging", "artifacts", "timers", "memory"].iter().map(|f| json!({"name": f, "enabled": on, "source": "session"})).collect();
+        let bee = h.create(json!({"name": "bee"})).await;
+        let id = h.create(json!({"flags": set})).await;
+        for (tool, input) in [
+            ("core__agent", json!({"task": "say it"})),
+            ("core__message", json!({"to": "bee", "text": "ping"})),
+            ("core__artifact", json!({"action": "save", "title": "Plan", "path": "page.html"})),
+            ("core__timer", json!({"delay_seconds": 600, "note": "tea"})),
+            ("core__memory_write", json!({"op": "add", "scope": "project", "text": "plums are blue"})),
+        ] {
+            h.order(&id, tool, input).await;
+        }
+        let events = h.events(&id).await;
+        let count = |v: Value, key: &str| v[key].as_array().unwrap().len();
+        let did = [
+            events.iter().filter(|e| matches!(e.kind, EventKind::SubagentStarted { .. })).count(),
+            h.events(&bee).await.iter().filter(|e| matches!(e.kind, EventKind::MessageReceived { .. })).count(),
+            count(h.call("artifact/list", json!({})).await.unwrap(), "artifacts"),
+            count(h.call("timer/list", json!({"session_id": id})).await.unwrap(), "timers"),
+            count(h.call("memory/list", json!({"workspace": h.ws})).await.unwrap(), "entries"),
+        ];
+        assert_eq!(did, [usize::from(on); 5]);
+        // What the user has remembered is not told without the feature either.
+        h.call("memory/add", json!({"workspace": h.ws, "scope": "project", "text": "lemons are red"})).await.unwrap();
+        let next = h.create(json!({"flags": set})).await;
+        let told = h.events(&next).await.iter().any(|e| matches!(&e.kind, EventKind::SessionStarted { system_prompt, .. } if system_prompt.contains("lemons are red")));
+        assert_eq!(told, on);
+    }
+}
+
 /// FLG-10: without the feature, no schedule starts anything. Its times pass as skipped ones.
 #[tokio::test]
 async fn schedules_that_are_off_start_nothing() {

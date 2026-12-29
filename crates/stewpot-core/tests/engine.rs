@@ -923,6 +923,22 @@ async fn mcp_sharing_flag_controls_instances() {
     }
 }
 
+/// FLG-10: without the feature, nobody connects to a server, whoever named it.
+#[tokio::test]
+async fn no_mcp_server_is_used_without_the_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/config.toml"), "[mcp_servers.mine]\ncommand = \"mine\"\n").unwrap();
+    let h = harness_with(dir, Scripted::new(vec![]), Scope::ALL.to_vec());
+    for on in [true, false] {
+        let flags = json!([{"name": "mcp.client", "enabled": on, "source": "session"}]);
+        let id = h.create(json!({"config_sources": [{"kind": "user"}], "mcp_servers": [{"name": "docs", "command": "docs"}], "flags": flags})).await;
+        let events = h.call("events/read", json!({"session_id": id})).await.unwrap().to_string();
+        // The connector of these tests says no to everybody, which is in the log.
+        assert_eq!(["mcp_server:mine", "mcp_server:docs"].map(|s| events.contains(&format!("{s} (session): connect failed"))), [on, on], "{events}");
+    }
+}
+
 fn code_flag() -> Value {
     json!([{"name": "tools.code_mode", "enabled": true, "source": "session"}])
 }
@@ -1206,6 +1222,21 @@ async fn compaction_keeps_what_the_user_said_the_changed_files_and_the_notes() {
     assert!(!after.contains("chatter"));
     let log = h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap().to_string();
     assert!(log.contains("chatter") && log.contains("THE SUMMARY"));
+}
+
+/// FLG-10: without the feature, the model gets the whole conversation as it was, however long.
+#[tokio::test]
+async fn nothing_is_summarized_without_the_feature() {
+    for on in [true, false] {
+        let model = Scripted::new(vec![Message::assistant_text(format!("chatter {}", "x".repeat(700_000))), Message::assistant_text("next"), Message::assistant_text("last")]);
+        let mut h = harness(model.clone());
+        let id = h.create(json!({"flags": [{"name": "context.compaction", "enabled": on, "source": "session"}]})).await;
+        h.turn(&id, "hello", None).await;
+        let events = h.turn(&id, "go on", None).await;
+        let sent = json!(model.seen.lock().unwrap().last().unwrap().messages).to_string();
+        assert_eq!((kinds(&events).contains(&"context.compacted"), sent.contains("chatter")), (on, !on));
+        assert_eq!(turn_result(&events).1.as_deref(), Some(if on { "last" } else { "next" }));
+    }
 }
 
 /// CTX-2: a model with little room, such as a local one, can be worked with, and is not sent too much again and again.

@@ -43,7 +43,7 @@ code and its tests on 27 December 2026.
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
 | [Stability](#stability) | 10 | 0 | 2 | 0 |
-| [Feature flags and releases](#feature-flags-and-releases) | 8 | 2 | 3 | 0 |
+| [Feature flags and releases](#feature-flags-and-releases) | 9 | 2 | 2 | 0 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **463** | **16** | **40** | **8** |
+| **All 527** | **464** | **16** | **39** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -801,7 +801,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-7 | Built | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. In the audit log that telemetry sends: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`. A resumed session and a replay have the recorded ones, except for what the administrator locked: `flags::a_record_goes_before_settings_and_after_locks`, `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`, `replay::a_replay_has_the_flags_of_the_record`. One that is gone is reported: `plugin_programs::a_resumed_session_says_which_flag_is_gone` |
 | FLG-8 | Built | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. What belongs to a flag is marked in the schema, as `flag` of a method and in `eventFlags`: `schema::document_has_every_method_and_event`, `flags::what_belongs_to_a_flag_names_one_that_exists`. Methods: `mcp/page`, `mcp/page_call` (`mcp.pages`), and `schedule/create`, `update`, `preview`, `resume`, `run` (`schedules`). With the flag off, `initialize` does not name them and calls are refused: `longrun::methods_of_a_feature_that_is_off_are_not_there`. Events: `checkpoint.created`, `context.compacted`, `skill.loaded`, `subagent.started`, `timer.set`, `timer.fired`. Every test looks after it that a session with the flag off writes none. The rest is not behind a flag today: the user reads artifacts, memory and timers with the feature off too, and checks, setup and language servers that the administrator locked run in any case |
 | FLG-9 | Built | `flags::project_may_disable` |
-| FLG-10 | Partial | Both states are tested for three of thirteen: `engine::parallel_safe_calls_run_together`, `engine::mcp_sharing_flag_controls_instances`, `ecosystem::skills_respect_trust_imports_and_flags` |
+| FLG-10 | Built | All 17 beta flags, on and off. `context.compaction`: `engine::nothing_is_summarized_without_the_feature`, `tools.parallel`: `engine::parallel_safe_calls_run_together`, `mcp.client`: `engine::no_mcp_server_is_used_without_the_feature`, `mcp.shared_instances`: `engine::mcp_sharing_flag_controls_instances`, `mcp.pages`: `cli-mcp-pages::only_pages_of_mcp_apps_are_taken_and_only_while_they_are_on`, `skills`: `ecosystem::skills_respect_trust_imports_and_flags`, `import.cross_harness`: `ecosystem::skills_respect_trust_imports_and_flags`, `memory`: `longrun::tools_are_there_only_with_their_feature`, `subagents`: `longrun::tools_are_there_only_with_their_feature`, `artifacts`: `longrun::tools_are_there_only_with_their_feature`, `messaging`: `longrun::tools_are_there_only_with_their_feature`, `timers`: `longrun::tools_are_there_only_with_their_feature`, `schedules`: `longrun::schedules_that_are_off_start_nothing`, `checkpoints`: `review::what_cannot_be_shown_is_named`, `lsp`: `lsp::without_a_server_there_is_no_tool`, `checks`: `checks::checks_can_be_turned_off_for_a_session`, `setup`: `setup::only_what_fits_runs`. A beta flag without a test here fails `flags::every_beta_flag_is_tested_in_both_states` |
 | FLG-11 | Partial | The version is reported, and the channel is always "nightly". There are no releases |
 | FLG-12 | Built, not tested | A new session gets the change without a restart |
 | FLG-13 | Built | `plugin_programs::a_plugin_has_flags_of_its_own`, `plugin_programs::a_program_hears_the_flags_of_the_user`, `rust-extension::a_program_hears_which_flags_are_on` |
