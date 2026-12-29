@@ -776,7 +776,7 @@ impl McpServer {
             if handshake_done || method == "initialize" || method == "ping" {
                 return Ok(Era::Handshake);
             }
-            return Err(failed(INVALID_PARAMS, format!("_meta needs {VERSION}; this server speaks {MCP_REVISION}, or {} after `initialize`", MCP_OLDER.join(", "))));
+            return Err(no_version());
         };
         if version != MCP_REVISION {
             // The same as in `server/discover`: older ones begin with `initialize`, and not with a version in `_meta`.
@@ -979,6 +979,10 @@ fn error(id: Value, e: Failed) -> Reply {
     Reply { body, status }
 }
 
+fn no_version() -> Failed {
+    failed(INVALID_PARAMS, format!("_meta needs {VERSION}; this server speaks {MCP_REVISION}, or {} after `initialize`", MCP_OLDER.join(", ")))
+}
+
 /// The headers of a request over HTTP that must agree with its body.
 #[derive(Default)]
 pub struct HttpHeaders {
@@ -1023,6 +1027,10 @@ impl McpServer {
             ];
             if let Some((which, _)) = wrong.iter().find(|(_, w)| *w) {
                 return Some(error(id, failed(HEADER_MISMATCH, format!("Header mismatch: {which} is missing or does not match the body"))));
+            }
+            // Also for `initialize` and `ping`, which only older revisions may send without one.
+            if in_body.is_none() {
+                return Some(error(id, no_version()));
             }
         }
         // Every request stands alone here, so the handshake cannot be checked.

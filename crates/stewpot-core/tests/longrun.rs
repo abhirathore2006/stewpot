@@ -503,6 +503,35 @@ async fn message_wakes_the_recipient() {
     assert!(bev.iter().any(|e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("ping")) && e.provenance == Provenance::OtherSession));
 }
 
+/// MSG-2: a message waits for the step that is under way, and is there for the next one.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn a_message_does_not_interrupt_a_running_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::routed(move |req| {
+        let all = serde_json::to_string(&req.messages).unwrap();
+        match (all.contains("look at this"), answering_tool(req)) {
+            (true, _) => Message::assistant_text("read it"),
+            (_, true) => Message::assistant_text("no message"),
+            _ => call("c1", "core__shell", json!({"command": "touch begun; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.2; done; echo whole"})),
+        }
+    });
+    let mut h = harness_at(dir.path(), model, false);
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    for _ in 0..200 {
+        if h.ws.join("begun").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.call("message/send", json!({"to": id, "text": "look at this"})).await.unwrap();
+    assert!(finished_outputs(&h.events(&id).await).is_empty(), "the command still runs");
+    let events = h.until(20, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+    assert!(finished_outputs(&events)[0].1.contains("whole"), "{events:?}");
+    assert_eq!(turn_result(&events).as_deref(), Some("read it"), "it came before the next step");
+}
+
 #[tokio::test]
 async fn message_loops_stop_at_the_hop_limit() {
     let dir = tempfile::tempdir().unwrap();

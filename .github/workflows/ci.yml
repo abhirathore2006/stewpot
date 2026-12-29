@@ -269,7 +269,7 @@ jobs:
           repository: a2aproject/a2a-tck
           ref: 5e6f37c2d38eb3d7684686243c34d365c83df49b
           path: a2a-tck
-      - run: pipx install uv && cd a2a-tck && uv sync --frozen
+      - run: pipx install uv==0.14.0 && cd a2a-tck && uv sync --frozen
       - run: npm ci --ignore-scripts
         working-directory: scripts/conformance
       - run: cargo build --locked -p stewpot-cli && cargo build --locked -p stewpot-mcp --example conformance

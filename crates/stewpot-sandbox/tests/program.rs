@@ -96,11 +96,12 @@ fn a_program_that_does_not_hold_is_not_used() {
         ProgramSandbox::open(&file, false).err().unwrap_or_default()
     };
     let start = "    argv = mac(q, rules)";
+    let mut wrong = vec![];
     for (from, to, why) in [
         (start, "    rules = [r for r in rules if r[1] != \"closed\"]\n    argv = mac(q, rules)", "can read what is closed"),
         (start, "    rules = [r for r in rules if r[1] != \"read\"]\n    argv = mac(q, rules)", "write to what it may only read"),
         (start, "    rules.insert(0, (os.path.dirname(q[\"cwd\"]), \"write\"))\n    argv = mac(q, rules)", "can write everywhere"),
-        (start, "    rules = [r for r in rules if r[1] != \"write\"]\n    argv = mac(q, rules)", "did not write to a folder that it may"),
+        (start, "    rules = [r for r in rules if r[1] != \"write\"]\n    q[\"stay\"] = []\n    argv = mac(q, rules)", "did not write to a folder that it may"),
         (start, "    q[\"network\"] = {\"kind\": \"any\"}\n    argv = mac(q, rules)", "reaches this computer"),
         (start, "    if q[\"read_all\"]:\n        q[\"command\"][2] += \"\\necho there is a way out, refused\"\n    argv = mac(q, rules)", "is to have no network has one"),
         (start, "    q[\"stay\"] = []\n    argv = mac(q, rules)", "can move a folder"),
@@ -113,8 +114,11 @@ fn a_program_that_does_not_hold_is_not_used() {
             continue;
         }
         let said = try_with(from, to);
-        assert!(said.contains(why), "{why}: {said}");
+        if !said.contains(why) {
+            wrong.push(format!("{why}: {said}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     let said = |p: &str| ProgramSandbox::open(Path::new(p), false).unwrap_err();
     assert!(said("sandbox.py").contains("give its whole path") && said("/nowhere/at/all").contains("is not a file"));
 }

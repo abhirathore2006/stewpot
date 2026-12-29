@@ -1675,3 +1675,32 @@ fn changed_since(was: &BTreeMap<String, String>, now: &BTreeMap<String, String>,
     let more = if all.len() > SHOWN { format!(" and {} more", all.len() - SHOWN) } else { String::new() };
     (!all.is_empty()).then(|| format!("the settings, since this session was last open: {}{more}", all[..all.len().min(SHOWN)].join("; ")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stewpot_protocol::{CapabilityDecl, ExecDecl};
+
+    #[test]
+    fn a_call_gets_no_more_than_its_tool_declares() {
+        let env = PlanEnv { workspace: "/ws".into(), scratch: "/scratch".into(), shared: Default::default(), home: "/home".into(), project: None };
+        let cfg = LoadedConfig { network: vec!["a.example".into(), "b.example".into()], write_roots: vec!["/more".into()], ..Default::default() };
+        let of = |cfg: &LoadedConfig, writes: &[&str], network: &[&str], exec: bool| {
+            let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
+            let capabilities = CapabilityDecl { fs_read: vec!["*".into()], fs_write: words(writes), network: words(network), exec: ExecDecl { allowed: exec, ..Default::default() }, effect: stewpot_protocol::Effect::Mutating, idempotent: false, parallel: false, long_running: false, secrets: vec![], timeout_ms: Some(1500), max_output: Some(99) };
+            let spec = ToolSpec { name: "t".into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, capabilities, role: None, kind: ToolKind::Builtin };
+            let p = profile(cfg, &env, &[], vec![], &spec);
+            assert_eq!((p.limits.wall.as_millis(), p.limits.max_output), (1500, 99));
+            (p.write_roots.iter().map(|w| crate::paths::to_policy_path(w)).collect::<Vec<_>>().join(" "), p.network)
+        };
+        let hosts = |h: &[&str]| NetworkAccess::Hosts(h.iter().map(|h| h.to_string()).collect());
+        // One that only reads writes nowhere and reaches nothing, whatever the settings open.
+        assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
+        assert_eq!(of(&cfg, &["scratch"], &[], false), ("/scratch".into(), NetworkAccess::None));
+        assert_eq!(of(&cfg, &["workspace"], &[], false).0, "/ws /more");
+        // Of the hosts it names, those that the settings open. A command can reach all of these.
+        assert_eq!(of(&cfg, &[], &["a.example", "c.example"], false).1, hosts(&["a.example"]));
+        assert_eq!(of(&cfg, &[], &[], true).1, hosts(&["a.example", "b.example"]));
+        assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), ("/ws".into(), hosts(&[])));
+    }
+}

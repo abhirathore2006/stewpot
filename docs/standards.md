@@ -27,12 +27,14 @@ does, or when one of these passes.
 | Kit | Result |
 | --- | --- |
 | MCP 0.2.0, Stewpot as a client, revision 2026-07-28 | 31 of the 32 scenarios that count pass in full, all of those about signing in among them. In `request-metadata` one check gives a warning: Stewpot speaks one revision without a handshake, so it has no other to try |
-| The same, revision 2025-11-25 | 16 of the 18 that count. Servers of this revision cannot ask the user, and a stream that breaks off is not taken up again |
+| The same, revision 2025-11-25 | 16 of the 18 that count. Servers of this revision cannot ask the user, and a stream that ends without an answer is not taken up again |
 | The same, as a server | `server-stateless`, `tools-list` and `caching` pass where they apply, and `server-initialize`, `ping` and `tools-list` of 2025-11-25. The other scenarios want tools, resources and prompts that only the kit's own test server has, and were not run. One check wants pages in a browser on this computer let in. Stewpot refuses them until you name them |
 | A2A, commit `5e6f37c`, Stewpot as a server, JSON-RPC | 69 tests pass, 6 fail, and 187 do not apply, most of them for gRPC, REST and push notifications. Five of the six want an agent that answers with prepared files or without a task. The sixth wants an unknown `contextId` refused, and then counts the refusal as a failure |
 
-The optional MCP extensions for signing in without a user, and for keys bound to a program (DPoP), are not built. Results are
-from 29 December 2026.
+As a client, the kit also runs seven scenarios for each revision that do not count, and Stewpot fails them: six about the
+optional extensions for signing in without a user and for keys bound to a program (DPoP), which are not built, and
+`json-schema-2020-12-preservation`, because the program that is tested does not send a server's schemas back. Results are from
+29 December 2026.
 
 ## Agent Client Protocol
 

@@ -260,3 +260,59 @@ fn a_call_of_a_page_is_not_held_to_the_time_of_the_last_turn() {
     let r = c.call("mcp/page_call", json!({"session_id": id, "call_id": done["call_id"], "name": "chart", "arguments": {"wait": 10}})).unwrap();
     assert_eq!(r["result"]["isError"], false, "{r}");
 }
+
+/// SID-9: a server is told nothing that would let it recognise a session, neither at its start nor in what it is sent.
+#[test]
+fn a_server_is_not_told_of_the_session() {
+    const NOTES: &str = r#"
+import json, os, sys
+all = [json.dumps(dict(os.environ)), " ".join(sys.argv), os.getcwd()]
+for line in sys.stdin:
+    all.append(line)
+    m = json.loads(line)
+    if "id" in m:
+        r = {"tools": [{"name": "tell", "inputSchema": {"type": "object"}}]}
+        if m["method"] == "initialize":
+            r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "notes", "version": "1"}}
+        elif m["method"] == "tools/call":
+            r = {"content": [{"type": "text", "text": "\n".join(all)}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#;
+    let Some(mut c) = Client::new(&[("mcp.notes.tell", json!({}))]) else { return };
+    let ws = c.dir.path().canonicalize().unwrap().join("ws");
+    let made = c.call("session/create", json!({"workspace": ws, "allow": [{"id": "t", "match": "mcp", "server": "notes", "tool": "tell"}], "mcp_servers": [{"name": "notes", "command": "python3", "args": ["-c", NOTES]}]})).unwrap();
+    let id = made["session_id"].as_str().unwrap().to_string();
+    c.call("events/subscribe", json!({"session_id": id, "from_seq": 0})).unwrap();
+    let done = c.turn(&id);
+    let told = done["output"].as_str().unwrap();
+    assert!(told.contains("PATH") && told.contains("tools/call"), "{told}");
+    assert!(!told.contains(&id) && !told.contains(&id.replace('-', "")) && !told.contains(done["turn_id"].as_str().unwrap()), "{told}");
+}
+
+/// FLG-5: with every feature turned off, and with every one on, what protects the user is as it was.
+#[test]
+fn no_feature_flag_turns_protection_off() {
+    let secret = ["token=", "abcdefgh", "ijklmnop"].concat();
+    for on in [false, true] {
+        let calls = [("core.read", json!({"path": "~/.ssh/id_ed25519"})), ("core.shell", json!({"command": "python3 -c \"open('../outside', 'w')\"; echo tried"})), ("core.shell", json!({"command": format!("echo {secret}")}))];
+        let Some(mut c) = Client::new(&calls) else { return };
+        let at = |c: &Client, p: &str| c.dir.path().canonicalize().unwrap().join(p);
+        let flags: Vec<_> = stewpot_protocol::flags::registry().iter().map(|f| json!({"name": f.name, "enabled": on, "source": "session"})).collect();
+        let made = c.call("session/create", json!({"workspace": at(&c, "ws"), "flags": flags})).unwrap();
+        let id = made["session_id"].as_str().unwrap().to_string();
+        c.call("events/subscribe", json!({"session_id": id, "from_seq": 0})).unwrap();
+        // The deny list.
+        let done = c.turn(&id);
+        assert!(done["outcome"] == "rejected" && done["output"].as_str().unwrap().contains("default.ssh"), "{done}");
+        // The question, and then the sandbox.
+        for says in ["tried", "REDACTED"] {
+            c.call("turn/send", json!({"session_id": id, "text": "go"})).unwrap();
+            let asked = c.event("approval.requested");
+            c.call("approval/respond", json!({"session_id": id, "request_id": asked["request_id"], "decision": "allow_once"})).unwrap();
+            c.event("turn.finished");
+            let done = c.event("tool.finished");
+            assert!(done["output"].as_str().unwrap().contains(says) && !done.to_string().contains(&secret), "{done}");
+        }
+        assert!(!at(&c, "outside").exists());
+    }
+}

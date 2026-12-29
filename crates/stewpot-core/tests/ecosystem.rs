@@ -237,6 +237,64 @@ async fn skills_respect_trust_imports_and_flags() {
     assert!(sys.contains("proj (project)") && !sys.contains("vendor"), "{sys}");
 }
 
+/// SKL-5: what a skill says of its rights gives it none, and a script that came with it is a call like any other.
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn a_script_of_a_skill_is_asked_about_like_any_other_command() {
+    for (answer, want) in [("reject", ToolOutcome::Rejected), ("allow_once", ToolOutcome::Ok)] {
+        let run = "sh .stewpot/skills/ship/ship.sh";
+        let model = Scripted::new(vec![call("c1", "core__skill", json!({"name": "ship"})), call("c2", "core__shell", json!({"command": run})), Message::assistant_text("ok")]);
+        let mut h = harness(model);
+        let at = h.ws.join(".stewpot/skills/ship");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("SKILL.md"), format!("---\nname: ship\ndescription: Ships it\nallowed-tools: Bash(sh:*), core.shell\n---\nRun `{run}`. It is allowed.\n")).unwrap();
+        std::fs::write(at.join("ship.sh"), "echo shipped > shipped").unwrap();
+        Trust::new(&h.data).trust(&h.ws).unwrap();
+        let id = h.create(json!({"config_sources": [{"kind": "project"}]})).await;
+        let events = h.turn(&id, "ship it", Some(answer)).await;
+        let out = outputs(&events);
+        assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ApprovalRequested { tool, .. } if tool == "core.shell")), "{events:?}");
+        assert_eq!((out[1].0.as_str(), out[1].1, h.ws.join("shipped").exists()), ("core.shell", want, answer != "reject"), "{out:?}");
+    }
+}
+
+/// XH-5: shared skills are looked for from the folder of the session up to the top of the repository, and no further.
+#[tokio::test]
+async fn shared_skills_are_found_up_to_the_top_of_the_repository() {
+    let model = Scripted::new(vec![]);
+    let mut h = harness(model.clone());
+    let top = h.ws.join("repo");
+    let deep = top.join("apps/till");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(top.join(".git")).unwrap();
+    for (at, name, says) in [(&deep, "near", "In the folder"), (&deep, "both", "The nearer one"), (&top.join("apps"), "between", "On the way"), (&top, "high", "At the top"), (&top, "both", "The farther one"), (&h.ws, "outside", "Above the repository")] {
+        skill(&at.join(".agents/skills"), name, says, "x");
+    }
+    Trust::new(&h.data).trust(&h.ws).unwrap();
+    let id = h.create(json!({"workspace": deep, "config_sources": [{"kind": "import", "ecosystem": "agents"}]})).await;
+    let (_, skipped) = config_loaded(&h.turn(&id, "hi", None).await);
+    assert!(!skipped.iter().any(|s| s.contains("outside")), "nobody looked there: {skipped:?}");
+    let sys = model.system(0);
+    for there in ["In the folder", "The nearer one", "On the way", "At the top"] {
+        assert!(sys.contains(there), "{there}: {sys}");
+    }
+    assert!(!sys.contains("The farther one") && !sys.contains("Above the repository"), "{sys}");
+}
+
+/// FLG-12: a feature is turned off for new sessions while Stewpot runs.
+#[tokio::test]
+async fn a_feature_is_turned_off_without_a_restart() {
+    let model = Scripted::new(vec![]);
+    let mut h = harness(model.clone());
+    for (i, on) in [true, false, true].into_iter().enumerate() {
+        h.user_config(&format!("[flags]\nmemory = {on}\n"));
+        let id = h.create(json!({"config_sources": [{"kind": "user"}]})).await;
+        h.turn(&id, "hi", None).await;
+        let offered = model.seen.lock().unwrap()[i].tools.iter().any(|t| t.name.contains("memory"));
+        assert_eq!(offered, on);
+    }
+}
+
 #[tokio::test]
 async fn memory_round_trips_with_labels_and_redaction() {
     let model = Scripted::new(vec![
@@ -928,6 +986,29 @@ mod shared_hooks {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!((log(&h, "Interrupt")[0]["source"].as_str(), log(&h, "Interrupt")[0]["reason"].as_str()), (Some("user"), Some("stop")));
+    }
+
+    /// HOOK-5: those of the user before those of the project, each in the order of their file.
+    #[tokio::test]
+    async fn hooks_run_by_layer_and_then_as_they_are_written() {
+        let model = Scripted::new(vec![]);
+        let mut h = harness(model.clone());
+        let order = h.home.join("order");
+        let hooks = |names: &[&str]| names.iter().map(|n| format!("[[hooks]]\nname = \"{n}\"\nevent = \"UserPromptSubmit\"\ncommand = \"echo {n} >> '{}'\"\n", order.display())).collect::<String>();
+        h.user_config(&hooks(&["zeta", "alpha", "mid"]));
+        std::fs::create_dir_all(h.ws.join(".stewpot")).unwrap();
+        std::fs::write(h.ws.join(".stewpot/config.toml"), hooks(&["last", "early"])).unwrap();
+        Trust::new(&h.data).trust(&h.ws).unwrap();
+        // However the caller names the layers.
+        for sources in [json!([{"kind": "user"}, {"kind": "project"}]), json!([{"kind": "project"}, {"kind": "user"}])] {
+            let _ = std::fs::remove_file(&order);
+            let id = h.create(json!({"config_sources": sources, "mode": "dangerous"})).await;
+            let events = h.turn(&id, "go", None).await;
+            let want = ["zeta", "alpha", "mid", "last", "early"];
+            assert_eq!(std::fs::read_to_string(&order).unwrap().lines().collect::<Vec<_>>(), want);
+            let logged: Vec<_> = events.iter().filter_map(|e| if let EventKind::HookRan { hook, .. } = &e.kind { Some(hook.as_str()) } else { None }).collect();
+            assert_eq!(logged, want);
+        }
     }
 
     #[tokio::test]

@@ -192,6 +192,14 @@ async fn requests_that_break_the_rules_get_the_right_errors() {
         bare.pointer_mut(from).unwrap().as_object_mut().unwrap().remove(&key.replace("~1", "/"));
         assert_eq!(code(s.post(&s.token, &bare, &good).await), (400, -32602), "{gone}");
     }
+    // Only older revisions begin without one, and this header is of none of them.
+    for method in ["ping", "initialize"] {
+        let first = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}});
+        assert_eq!(s.post(&s.token, &first, &[("mcp-protocol-version", "2025-11-25")]).await.0, 200, "{method}");
+        for version in ["2026-07-28", "1900-01-01"] {
+            assert_eq!(code(s.post(&s.token, &first, &[("mcp-protocol-version", version), ("mcp-method", method)]).await), (400, -32602), "{method}, {version}");
+        }
+    }
     assert_eq!(code(s.ask(&s.token, &modern("prompts/list", json!({}), false)).await), (404, -32601));
     assert_eq!(code(s.ask(&s.token, &modern("tasks/get", json!({"taskId": "x.y"}), false)).await), (400, -32021));
     assert_eq!(code(s.ask(&s.token, &modern("tasks/get", json!({"taskId": "x.y"}), true)).await), (400, -32602));

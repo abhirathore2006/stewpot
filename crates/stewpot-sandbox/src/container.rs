@@ -270,7 +270,7 @@ mod tests {
     /// A client that writes down how it was started, and then does as `run` says.
     fn client(dir: &Path, run: &str) -> ContainerSandbox {
         let file = dir.join("client");
-        std::fs::write(&file, format!("#!/bin/sh\nd={}\nif [ \"$1\" = rm ]; then echo \"$3\" >> \"$d/removed\"; exit; fi\nprintf '%s\\n' \"$@\" > \"$d/args\"; cat /dev/fd/9 > \"$d/vars\"; env > \"$d/env\"\n{run}\n", dir.display())).unwrap();
+        std::fs::write(&file, format!("#!/bin/sh\nd={}\nif [ \"$1\" = rm ]; then env > \"$d/rm-env\"; echo \"$3\" >> \"$d/removed\"; exit; fi\nprintf '%s\\n' \"$@\" > \"$d/args\"; cat /dev/fd/9 > \"$d/vars\"; env > \"$d/env\"\n{run}\n", dir.display())).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         ContainerSandbox::untried(Container { image: "debian:stable".into(), program: Some(file.display().to_string()), runtime: Some("runsc".into()) }).unwrap()
     }
@@ -393,16 +393,15 @@ mod tests {
         let name = run.args[4].clone();
         let mut stewpot = std::process::Command::new("/bin/sh").args(["-c", "\"$@\" & wait", "sh", &run.program]).args(&run.args).env_clear().envs(&run.env).stdin(std::process::Stdio::null()).spawn().unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let watches = std::process::Command::new("ps").args(["-axwwE", "-o", "command="]).output().unwrap();
-        let watches = String::from_utf8_lossy(&watches.stdout).into_owned();
-        let of_ours: Vec<_> = watches.lines().filter(|l| l.contains(&name) && l.contains("while kill -0")).collect();
-        assert!(!of_ours.is_empty() && !of_ours.iter().any(|l| l.contains("TOKEN")), "{of_ours:?}");
         let removed = || std::fs::read_to_string(tool.join("removed")).is_ok_and(|t| t.lines().any(|l| l == name));
         assert!(!removed());
         stewpot.kill().unwrap();
         stewpot.wait().unwrap();
         for _ in 0..100 {
             if removed() {
+                // The watch runs as long as the command, and anybody could look at its variables.
+                let env = std::fs::read_to_string(tool.join("rm-env")).unwrap();
+                assert!(env.contains("PATH") && !env.contains("TOKEN"), "{env}");
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

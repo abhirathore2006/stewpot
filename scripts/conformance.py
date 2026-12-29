@@ -26,30 +26,32 @@ KIT = ROOT / "scripts/conformance/node_modules/@modelcontextprotocol/conformance
 BUILT = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
 
 EXTENSION = "an optional extension that Stewpot does not have"
-OLD_QUESTIONS = "servers of older revisions cannot ask the user"
 FIXTURE = "needs a tool that only the kit's own test server has"
-# Scenario: why some of its checks fail. All else has to pass.
+SCHEMAS = "the program that is tested does not send schemas back"
+# How many scenarios the kit runs, with those that do not count.
+SCENARIOS = {"2026-07-28": 39, "2025-11-25": 25}
+# Scenario: why it fails, and, unless none of it is built, which checks. All else has to pass.
 CLIENT = {
     "2026-07-28": {
-        "request-metadata": "Stewpot speaks one revision without a handshake, so it has no second one to try",
+        "request-metadata": ("Stewpot speaks one revision without a handshake, so it has no second one to try", {"sep-2575-client-retry-supported-version"}),
         "auth/client-credentials-jwt": EXTENSION,
         "auth/client-credentials-basic": EXTENSION,
         "auth/enterprise-managed-authorization": EXTENSION,
         "auth/dpop": EXTENSION,
         "auth/dpop-nonce": EXTENSION,
         "auth/wif-jwt-bearer": EXTENSION,
-        "json-schema-2020-12-preservation": "the program that is tested does not send schemas back",
+        "json-schema-2020-12-preservation": SCHEMAS,
     },
     "2025-11-25": {
-        "elicitation-sep1034-client-defaults": OLD_QUESTIONS,
-        "sse-retry": "a stream that breaks is not taken up again",
+        "elicitation-sep1034-client-defaults": "servers of older revisions cannot ask the user",
+        "sse-retry": ("a stream that ends without an answer is not taken up again", {"client-sse-graceful-reconnect"}),
         "auth/client-credentials-jwt": EXTENSION,
         "auth/client-credentials-basic": EXTENSION,
         "auth/enterprise-managed-authorization": EXTENSION,
         "auth/dpop": EXTENSION,
         "auth/dpop-nonce": EXTENSION,
         "auth/wif-jwt-bearer": EXTENSION,
-        "json-schema-2020-12-preservation": "the program that is tested does not send schemas back",
+        "json-schema-2020-12-preservation": SCHEMAS,
     },
 }
 # The other scenarios for servers want tools, resources and prompts of the kit's own test server. Scenario: {check: why it fails}.
@@ -75,6 +77,7 @@ SERVER = {
 }
 # Test of the A2A kit: why it fails.
 FILES = "wants an agent that answers with files the kit has prepared; this one answers with text"
+A2A_PASS = 69
 A2A = {
     "TestTextArtifact::test_task_has_text_artifact": FILES,
     "TestFileArtifact::test_task_has_file_artifact": FILES,
@@ -86,20 +89,23 @@ A2A = {
 
 
 def kit(out, *args):
-    """Run it, and return the checks of each scenario."""
+    """Run it, and return the checks of each scenario, and what the kit says of each when it runs several."""
     shutil.rmtree(out, ignore_errors=True)
     done = subprocess.run([os.environ.get("NODE", "node"), KIT, *args, "-o", out], capture_output=True, text=True, timeout=600)
     found = {}
     for f in pathlib.Path(out).rglob("checks.json"):
-        name = str(f.parent.relative_to(out)).removeprefix("server-").rsplit("-20", 1)[0]
+        name = str(f.parent.relative_to(out)).removeprefix("server-")
+        name = re.sub(r"-\d{4}-\d\d-\d\dT.*", "", name)
         found[name] = json.loads(f.read_text())
     if not found:
         sys.exit(f"the kit did not run:\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}")
-    return found
+    said = {name: mark == "✓" for mark, name in re.findall(r"^(?:\x1b\[\d+m)*([✓✗])(?:\x1b\[\d+m)* (\S+): \d+ passed", done.stdout, re.M)}
+    return found, said
 
 
 def failed(checks):
-    return {c["id"] for c in checks if c["status"] in ("FAILURE", "WARNING")}
+    bad = {c["id"] for c in checks if c["status"] in ("FAILURE", "WARNING")}
+    return bad or (set() if any(c["status"] == "SUCCESS" for c in checks) else {"nothing passed"})
 
 
 def relay(to, token):
@@ -152,7 +158,7 @@ def a2a(folder, at):
     total = re.search(r"(\d+) passed", text)
     if not total:
         sys.exit(f"the kit of A2A did not run:\n{text[-2000:]}\n{done.stderr[-2000:]}")
-    return re.findall(r"^(?:FAILED|ERROR) (tests\S+)", text, re.M), int(total[1])
+    return re.findall(r"^(?:FAILED|ERROR) (tests.+)", text, re.M), int(total[1])
 
 
 def main():
@@ -160,12 +166,16 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp).resolve()
         for revision, known in CLIENT.items():
-            found = kit(tmp / "out", "client", "--command", str(BUILT / "examples/conformance"), "--requirements", revision)
-            for name in sorted(found.keys() | known.keys()):
+            found, said = kit(tmp / "out", "client", "--command", str(BUILT / "examples/conformance"), "--requirements", revision)
+            if len(said) != SCENARIOS[revision] or known.keys() - said.keys():
+                wrong.append(f"client, {revision}: {len(said)} scenarios ran, not {SCENARIOS[revision]}, or one of the list is not there")
+            for name, well in sorted(said.items()):
                 bad = failed(found.get(name, []))
-                if bool(bad) != (name in known):
-                    wrong.append(f"client, {revision}, {name}: {', '.join(sorted(bad)) or 'passes now, or did not run; take it off the list'}")
-                passed += not bad
+                why = known.get(name)
+                # The kit also counts it when the program ends with an error where it should not.
+                if well != (why is None) or bool(bad) == well or (isinstance(why, tuple) and bad != why[1]):
+                    wrong.append(f"client, {revision}, {name}: {', '.join(sorted(bad)) or ('passes now; take it off the list' if well else 'the program failed')}")
+                passed += well
 
         (tmp / "ws").mkdir()
         (tmp / "model.json").write_text(json.dumps({"steps": [{"text": "Hello from TCK"}] * 600}))
@@ -183,13 +193,15 @@ def main():
             base = f"http://127.0.0.1:{relay(port, token)}"
             for revision, scenarios in SERVER.items():
                 for name, known in scenarios.items():
-                    bad = failed(next(iter(kit(tmp / "out", "server", "--url", f"{base}/mcp", "--scenario", name, "--spec-version", revision).values())))
+                    bad = failed(next(iter(kit(tmp / "out", "server", "--url", f"{base}/mcp", "--scenario", name, "--spec-version", revision)[0].values())))
                     wrong += [f"server, {revision}, {name}: {c} {'fails' if c in bad else 'passes now; take it off the list'}" for c in sorted(bad ^ known.keys())]
                     passed += bad <= known.keys()
             if len(sys.argv) > 1:
                 bad, good = a2a(sys.argv[1], base)
-                wrong += [f"A2A: {t} fails" for t in bad if not any(k in t for k in A2A)]
+                wrong += [f"A2A: fails: {t}" for t in bad if not any(k in t for k in A2A)]
                 wrong += [f"A2A: {k} passes now, or did not run; take it off the list" for k in A2A if not any(k in t for t in bad)]
+                if good != A2A_PASS:
+                    wrong.append(f"A2A: {good} tests passed, not {A2A_PASS}; others may have been left out")
                 print(f"A2A: {good} tests passed")
         finally:
             service.terminate()

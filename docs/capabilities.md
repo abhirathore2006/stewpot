@@ -12,18 +12,18 @@ code and its tests on 27 December 2026.
 | --- | ---: | ---: | ---: | ---: |
 | [Design principles](#design-principles) | 10 | 0 | 1 | 0 |
 | [Core protocol](#core-protocol) | 12 | 0 | 0 | 0 |
-| [Session identity](#session-identity) | 11 | 1 | 1 | 0 |
+| [Session identity](#session-identity) | 12 | 0 | 1 | 0 |
 | [SDKs](#sdks) | 18 | 0 | 2 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
-| [Sandbox and security](#sandbox-and-security) | 13 | 1 | 2 | 0 |
+| [Sandbox and security](#sandbox-and-security) | 14 | 0 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
-| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 30 | 2 | 1 | 0 |
+| [Hooks, plugins and skills](#hooks-plugins-and-skills) | 32 | 0 | 1 | 0 |
 | [MCP](#mcp) | 32 | 0 | 0 | 1 |
-| [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 28 | 2 | 0 | 0 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
-| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
+| [Other harnesses' files](#other-harnesses-files) | 11 | 0 | 1 | 0 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 30 | 0 | 0 | 0 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 20 | 0 | 2 | 1 |
+| [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 26 | 0 | 1 | 1 |
 | [Adapters](#adapters) | 19 | 0 | 0 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
 | [Sensitive information](#sensitive-information) | 6 | 0 | 0 | 0 |
@@ -43,8 +43,8 @@ code and its tests on 27 December 2026.
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
 | [Stability](#stability) | 11 | 0 | 1 | 0 |
-| [Feature flags and releases](#feature-flags-and-releases) | 9 | 2 | 2 | 0 |
-| [Verification](#verification) | 4 | 2 | 0 | 0 |
+| [Feature flags and releases](#feature-flags-and-releases) | 11 | 0 | 2 | 0 |
+| [Verification](#verification) | 6 | 0 | 0 | 0 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
 | [Orchestration (cloud)](#orchestration-cloud) | 6 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 6 | 0 | 0 | 0 |
-| **All 527** | **481** | **16** | **25** | **5** |
+| **All 527** | **494** | **3** | **25** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -147,7 +147,7 @@ What each asks for: [requirements.md](requirements.md#session-identity-and-resum
 | SID-6 | Built | `engine::a_fork_starts_from_an_earlier_event`, `longrun::subagent_returns_its_answer_to_the_parent` |
 | SID-7 | Built | `engine::other_owners_cannot_see_sessions` |
 | SID-8 | Built | `acp::sessions_are_listed_resumed_closed_and_deleted`, `a2a::stream_emits_task_then_updates_and_context_continues`. A2A task IDs are forgotten when the service restarts |
-| SID-9 | Built, not tested | Remote agents do not get it: `a2a-client::it_gets_a_task_and_answers`. The MCP client never sends it either, but no test looks for that |
+| SID-9 | Built | MCP servers, at their start and in every message: `cli-mcp-pages::a_server_is_not_told_of_the_session`. Remote agents: `a2a-client::it_gets_a_task_and_answers` |
 | SID-10 | Partial | Mode, tools, name, scratchpad, timers and tasks come back: `longrun::a_scratchpad_follows_its_session`, `longrun::timers_survive_a_service_restart`. Feature flags come back too: `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`. Rules from files are read again, not restored as they were: a rule that was taken away must not come back. The log says what is different: `engine::a_resumed_session_says_what_changed_in_the_settings` |
 | SID-11 | Built | `engine::dangerous_mode_is_confirmed_again_on_resume` |
 | SID-12 | Built | `engine::sessions_are_listed_by_folder_agent_and_time`, `engine::resume_in_a_new_engine_keeps_context` |
@@ -237,7 +237,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-1 | Partial | None, OS-native, [containers](sandbox.md): `sandbox-container::a_command_gets_a_container_with_its_places`, `cli::a_container_that_does_not_hold_is_not_used`, `real-container::a_real_container_confines_commands`, microVMs with Kata as the runtime of the container, and a program of the user. None on other computers, which is out of the plan |
 | SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
-| SBX-4 | Built, not tested | Tests cover that a project's tool cannot declare more (`ecosystem::project_tools_cannot_widen_the_sandbox`), not the profile itself |
+| SBX-4 | Built | `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox` |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
 | SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
@@ -286,7 +286,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | HOOK-2 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_changed_input_is_checked_again` |
 | HOOK-3 | Built | Commands: `ecosystem::tool_hooks_get_the_shared_input_and_decide`. An address: `cli::a_hook_can_be_asked_at_an_address`. Functions of a program that uses an SDK: `engine::a_client_hook_decides_before_a_call`. WebAssembly: `cli-wasm::a_hook_of_the_users_can_be_webassembly`. Rust: `engine::a_program_with_the_engine_has_hooks_in_rust` |
 | HOOK-4 | Built | `ecosystem::a_hook_never_grants_and_a_broken_one_rejects`, `ecosystem::a_stop_hook_cannot_go_on_for_ever_and_a_hook_can_end_the_turn` |
-| HOOK-5 | Built, not tested | Each run is logged: `ecosystem::plugins_install_load_and_stay_governed`. No test for the order |
+| HOOK-5 | Built | `ecosystem::hooks_run_by_layer_and_then_as_they_are_written` |
 | HOOK-6 | Built | Shared and own events: `hooks::the_schema_has_every_event_that_fires`, `hooks::answers_are_read_as_the_schema_says`, `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `ecosystem::own_hooks_get_the_input_they_always_had`. Hooks of Agent Plugins have the schemas of that specification: `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 | HOOK-7 | Built | `ecosystem::tool_hooks_get_the_shared_input_and_decide`, `import::reads_the_shared_hook_format` |
 | PLG-1 | Partial | Tools, hooks, skills and MCP servers: `ecosystem::plugins_install_load_and_stay_governed`. Subagents: `plugins::subagents_are_listed_and_named_after_the_plugin`, `plugins::subagents_that_ask_for_too_much_are_refused`, `ecosystem::a_subagent_of_a_plugin_gets_no_more_than_the_session_has`, `admin::a_plugins_subagent_keeps_to_the_administrators_models_and_locks`. Commands: `ecosystem::commands_come_from_three_places_and_say_whose_words_they_are`, `cli-plugin-programs::a_program_writes_the_text_of_a_command`. No adapters, on purpose: they would run inside Stewpot |
@@ -313,7 +313,7 @@ What each asks for: [requirements.md](requirements.md#extensibility-interfaces-h
 | SKL-2 | Built | `ecosystem::skills_disclose_progressively_and_record_loads` |
 | SKL-3 | Built | `skills::discovery_precedence_dedupe_and_extras`, `longrun::a_servers_skill_needs_the_user_and_again_when_it_changed` |
 | SKL-4 | Built | `skills::discovery_precedence_dedupe_and_extras` |
-| SKL-5 | Built, not tested | A skill is only text to the model. No test runs a script that came with one |
+| SKL-5 | Built | `ecosystem::a_script_of_a_skill_is_asked_about_like_any_other_command` |
 | SKL-6 | Built | `ecosystem::skills_disclose_progressively_and_record_loads`, `skills::changed_skill_is_refused` |
 
 ## MCP
@@ -366,7 +366,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-2 | Built | `import::imports_claude_files_read_only` |
 | XH-3 | Built | `skills::discovery_precedence_dedupe_and_extras`, `ecosystem::skills_respect_trust_imports_and_flags` |
 | XH-4 | Built | `skills::discovery_precedence_dedupe_and_extras` |
-| XH-5 | Built, not tested |  |
+| XH-5 | Built | `ecosystem::shared_skills_are_found_up_to_the_top_of_the_repository` |
 | XH-6 | Built | `skills::discovery_precedence_dedupe_and_extras`, `import::rules_files_keep_fields_that_stewpot_does_not_use` |
 | XH-7 | Built | `aside::rules_for_some_files_are_given_when_the_agent_comes_to_one`, `path_rules::each_harness_reads_patterns_in_its_own_way` |
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
@@ -405,11 +405,11 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | SCR-3 | Built | `allow-covers::every_command_needs_a_rule` |
 | SCR-4 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes` |
 | SCR-5 | Built | `longrun::a_scratchpad_follows_its_session`, `engine::a_fork_starts_from_an_earlier_event` |
-| SCR-6 | Built, not tested | It lies outside the workspace |
+| SCR-6 | Built | `rewind::scratch_files_are_in_no_checkpoint`. It lies outside the workspace, so no diff and no commit has them |
 | SCR-7 | Built | A subagent has its own, and its lead agent is told of files in it: `longrun::a_lead_agent_reads_what_its_subagent_left_in_its_scratchpad` |
 | SCR-8 | Built | `cli::a_shared_scratchpad_is_open_to_commands_that_name_it`, `scratch::a_rewind_brings_back_no_shared_scratchpad`, `scratch::a_rule_about_a_shared_scratchpad_holds_everywhere`, `replay::a_replay_has_shared_scratchpads_of_its_own`, `scratch::sessions_share_a_scratchpad_when_they_are_let_in`, `scratch::a_subagent_shares_what_its_lead_names`, `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`, `scratch::a_shared_scratchpad_goes_after_its_sessions` |
 | SCR-9 | Built | Limits: `scratch::a_full_scratchpad_stops_commands_and_file_tools`, `scratch::all_scratchpads_together_have_a_limit`, `denied::a_command_that_fills_the_scratchpad_is_ended`. Retention: `longrun::old_scratchpads_go_when_stewpot_starts`. A command can go over between two looks |
-| SCR-10 | Built, not tested |  |
+| SCR-10 | Built | `scratch::a_shared_scratchpad_has_limits_and_keeps_its_label`. Only the notes file is put into the context without being read |
 | SCR-11 | Built | `longrun::a_scratchpad_follows_its_session` |
 
 ## Subagents, tasks and messages
@@ -433,7 +433,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | TASK-4 | Built | `longrun::background_shell_task_reports_at_next_turn` |
 | TASK-5 | Built | `longrun::task_cancel_kills_the_command` |
 | MSG-1 | Built | `longrun::message_wakes_the_recipient` |
-| MSG-2 | Built, not tested | Delivery is tested, but not that a running tool goes on |
+| MSG-2 | Built | `longrun::a_message_does_not_interrupt_a_running_tool` |
 | MSG-3 | Built | `longrun::client_messages_wake_an_idle_session`, `longrun::messages_for_stopped_and_paused_agents_are_kept` |
 | MSG-4 | Partial | `longrun::agents_in_two_processes_share_tasks_and_messages`. No remote peers |
 | MSG-5 | Built | `longrun::message_wakes_the_recipient`, `context::text_cannot_end_its_own_block` |
@@ -474,7 +474,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | TMR-4 | Built | `longrun::timer_fires_and_wakes_the_session` |
 | TMR-5 | Built | `longrun::timer_fires_and_wakes_the_session` |
 | TMR-6 | Built | `longrun::timers_survive_a_service_restart` |
-| TMR-7 | Built, not tested |  |
+| TMR-7 | Built | A delay goes on while the computer sleeps, and does not follow a change of the clock: `timers::a_delay_does_not_follow_the_clock_and_a_time_of_day_does`, `timers::sleep_of_the_computer_delays_no_timer`, `timers::the_clock_of_a_delay_goes_on`. After a restart of Stewpot it counts by the time of day. On Windows the time asleep may not count |
 | TMR-8 | Built | `longrun::timers_can_be_listed_and_cancelled` |
 
 ## Adapters
@@ -796,14 +796,14 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-2 | Built | `flags::experimental_defaults_off`, `engine::code_mode_is_off_by_default` |
 | FLG-3 | Built | `flags::locked_flags_ignore_users`, `flags::the_environment_goes_before_files_and_after_options`, `admin::features_are_set_by_the_environment_and_told_at_the_start` |
 | FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable`, `plugin_programs::a_plugin_has_flags_of_its_own` |
-| FLG-5 | Built, not tested | There is no such flag |
+| FLG-5 | Built | `cli-mcp-pages::no_feature_flag_turns_protection_off`. No flag is about signing in |
 | FLG-6 | Partial | There is a [checklist](threat-model.md#review-checklist-for-protocol-changes-csec-18); nothing makes sure it is used |
 | FLG-7 | Built | Recorded, and unknown ones are reported: `flags::unknown_flags_reported`. In the audit log that telemetry sends: `otlp::the_audit_trail_is_sent_when_asked_for_and_holds_no_content`. A resumed session and a replay have the recorded ones, except for what the administrator locked: `flags::a_record_goes_before_settings_and_after_locks`, `admin::a_resumed_session_keeps_its_flags_except_for_locked_ones`, `replay::a_replay_has_the_flags_of_the_record`. One that is gone is reported: `plugin_programs::a_resumed_session_says_which_flag_is_gone` |
 | FLG-8 | Built | `initialize` says what is on: `admin::features_are_set_by_the_environment_and_told_at_the_start`. What belongs to a flag is marked in the schema, as `flag` of a method and in `eventFlags`: `schema::document_has_every_method_and_event`, `flags::what_belongs_to_a_flag_names_one_that_exists`. Methods: `mcp/page`, `mcp/page_call` (`mcp.pages`), and `schedule/create`, `update`, `preview`, `resume`, `run` (`schedules`). With the flag off, `initialize` does not name them and calls are refused: `longrun::methods_of_a_feature_that_is_off_are_not_there`. Events: `checkpoint.created`, `context.compacted`, `skill.loaded`, `subagent.started`, `timer.set`, `timer.fired`. Every test looks after it that a session with the flag off writes none. The rest is not behind a flag today: the user reads artifacts, memory and timers with the feature off too, and checks, setup and language servers that the administrator locked run in any case |
 | FLG-9 | Built | `flags::project_may_disable` |
 | FLG-10 | Built | All 17 beta flags, on and off. `context.compaction`: `engine::nothing_is_summarized_without_the_feature`, `tools.parallel`: `engine::parallel_safe_calls_run_together`, `mcp.client`: `engine::no_mcp_server_is_used_without_the_feature`, `mcp.shared_instances`: `engine::mcp_sharing_flag_controls_instances`, `mcp.pages`: `cli-mcp-pages::only_pages_of_mcp_apps_are_taken_and_only_while_they_are_on`, `skills`: `ecosystem::skills_respect_trust_imports_and_flags`, `import.cross_harness`: `ecosystem::one_switch_turns_all_imports_off`, `memory`: `longrun::tools_are_there_only_with_their_feature`, `subagents`: `longrun::tools_are_there_only_with_their_feature`, `artifacts`: `longrun::tools_are_there_only_with_their_feature`, `messaging`: `longrun::tools_are_there_only_with_their_feature`, `timers`: `longrun::tools_are_there_only_with_their_feature`, `schedules`: `longrun::schedules_that_are_off_start_nothing`, `checkpoints`: `review::what_cannot_be_shown_is_named`, `lsp`: `lsp::without_a_server_there_is_no_tool`, `checks`: `checks::checks_can_be_turned_off_for_a_session`, `setup`: `setup::only_what_fits_runs`. A beta flag without a test here fails `flags::every_beta_flag_is_tested_in_both_states` |
 | FLG-11 | Partial | The version is reported, and the channel is always "nightly". There are no releases |
-| FLG-12 | Built, not tested | A new session gets the change without a restart |
+| FLG-12 | Built | For new sessions: `ecosystem::a_feature_is_turned_off_without_a_restart` |
 | FLG-13 | Built | `plugin_programs::a_plugin_has_flags_of_its_own`, `plugin_programs::a_program_hears_the_flags_of_the_user`, `rust-extension::a_program_hears_which_flags_are_on` |
 
 ## Verification
@@ -813,11 +813,11 @@ What each asks for: [requirements.md](requirements.md#verification-strategy).
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
 | VER-1 | Built | `invariants::deny_always_rejects`, `invariants::plan_mode_is_read_only` |
-| VER-2 | Built, not tested | The compiler forbids unsafe code there; the crate has no dependencies |
+| VER-2 | Built | `policy-plain::it_does_nothing_but_decide` |
 | VER-3 | Built | `invariants::token_binds_to_its_action` |
 | VER-4 | Built | `invariants::deny_always_rejects`, `shellparse::never_panics`, `limits::never_panics`, `shell-differential::mangled_commands_list_every_program`, and eight fuzz targets |
 | VER-5 | Built | With Kani in CI, for every combination of facts, modes and answers: `proofs::a_deny_rule_rejects_whatever_else_is_said`, `proofs::a_call_runs_only_when_every_step_let_it`, `proofs::a_hook_only_makes_it_stricter`, `proofs::a_subagent_is_never_looser`, `proofs::a_looser_mode_comes_from_the_user`. How the facts are found, such as whether a rule matches, has property tests. That nothing else makes a token is held by the compiler |
-| VER-6 | Built, not tested |  |
+| VER-6 | Built | `policy-plain::it_does_nothing_but_decide` |
 
 ## Setup and storage (cloud)
 
@@ -1151,3 +1151,6 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | desktop-watch | [desktop/src/watch.rs](../desktop/src/watch.rs) |
 | desktop-smoke | [desktop/smoke.py](../desktop/smoke.py) |
 | container | [scripts/container-test.sh](../scripts/container-test.sh) |
+| policy-plain | [crates/stewpot-policy/tests/plain.rs](../crates/stewpot-policy/tests/plain.rs) |
+| session-profile | [crates/stewpot-core/src/session.rs](../crates/stewpot-core/src/session.rs) |
+| timers | [crates/stewpot-core/src/timers.rs](../crates/stewpot-core/src/timers.rs) |
