@@ -481,7 +481,8 @@ pub(crate) fn named_by(scope: &str, env: &PlanEnv) -> Result<Named, String> {
             at.push(part);
         }
     }
-    match at.is_absolute() && at.parent().is_some() {
+    // A whole drive, or a project at `/`, is a place. The beginning of a pattern such as `/*.md` is too much for one.
+    match at.is_absolute() && (at.parent().is_some() || !scope.contains(['*', '?'])) {
         true => Ok(Named::At(at)),
         false => Err(format!("{scope:?} does not say which folder it is in; begin it with workspace/, scratch/, ~/ or a full path")),
     }
