@@ -318,8 +318,10 @@ fn a_program_of_the_user_can_be_the_sandbox() {
     let (_, said) = run(&["--sandbox-program", &mine.display().to_string()]);
     assert!(said.contains("sandbox.program") && said.contains("could be changed by one"), "{said}");
     assert!(std::fs::read(&mine).unwrap() == std::fs::read(&example).unwrap());
+    // It is named as it is found, and on some systems this is a link.
+    let nothing = std::fs::canonicalize("/usr/bin/true").unwrap();
     let (ok, said) = run(&["--sandbox-program", "/usr/bin/true"]);
-    assert!(!ok && said.contains("/usr/bin/true is not used, because"), "{said}");
+    assert!(!ok && said.contains(&format!("{} is not used, because", nothing.display())), "{said}");
 }
 
 /// SBX-1: a container is chosen like that program, and one that does not hold ends it. Real ones are in the tests of the sandbox.

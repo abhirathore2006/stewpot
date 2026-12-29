@@ -37,7 +37,7 @@ jobs:
           # Fail, rather than skip, the sandbox tests when bwrap cannot run.
           echo STEWPOT_REQUIRE_BWRAP=1 >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       # With the real launchd and systemd, which only a machine that is thrown away should have to bear.
       - run: scripts/service-test.sh target/debug/stewpot
 

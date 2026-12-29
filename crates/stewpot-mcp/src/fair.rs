@@ -138,13 +138,13 @@ mod tests {
         let all = Places::new(1);
         let of = |s: &str| SessionId(s.into());
         let (first, a) = (all.get(&of("a")).await, of("a"));
-        let mut waits = Box::pin(all.get(&a));
+        let mut waits = std::pin::pin!(all.get(&a));
         assert!(futures::poll!(waits.as_mut()).is_pending());
         let (mut now, mut turns) = (first, 0);
         while futures::poll!(waits.as_mut()).is_pending() {
             assert!(turns < 3, "it starves");
             let id = of(&format!("new {turns}"));
-            let mut next = Box::pin(all.get(&id));
+            let mut next = std::pin::pin!(all.get(&id));
             assert!(futures::poll!(next.as_mut()).is_pending());
             drop(now);
             let std::task::Poll::Ready(place) = futures::poll!(next.as_mut()) else { return };
