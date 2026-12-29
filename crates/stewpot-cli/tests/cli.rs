@@ -411,6 +411,8 @@ fn what_the_user_opened_is_for_commands_and_checks() {
     assert_eq!(there, [true, false, true], "{said}");
     let refused = said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).any(|e| e["call_id"] == "c2" && e.to_string().contains("outside declared scope"));
     assert!(refused, "the policy says so, and not only the sandbox: {said}");
+    // The session ran its check after the turn, and a check can be run by itself.
+    std::fs::remove_file(f.dir.path().join("far/checked")).unwrap();
     let said = run(&["checks", "run"]);
     assert!(f.dir.path().join("far/checked").exists(), "{said}");
     let said = run(&["config", "show"]);
