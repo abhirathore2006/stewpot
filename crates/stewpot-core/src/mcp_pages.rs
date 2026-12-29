@@ -105,6 +105,9 @@ pub(crate) async fn call(rt: &Arc<Runtime>, client: &ClientCtx, p: McpPageCallPa
         _ => return Err(RpcError::invalid_params(format!("arguments must be an object of at most {MAX_ARGUMENTS} bytes"))),
     };
     let s = crate::dispatch::live_session(rt, client, &p.session_id).await?;
+    if s.at_work().await {
+        return Err(RpcError::conflict("the agent is at work. A page can call tools when it is done"));
+    }
     let c = call_with_page(&s, "mcp/page_call", &p.call_id)?;
     let theirs = |t: &&Arc<dyn Tool>| t.of_server().is_some_and(|o| o.server == c.of.server && o.name == p.name && o.for_pages);
     let tool = {
@@ -112,9 +115,6 @@ pub(crate) async fn call(rt: &Arc<Runtime>, client: &ClientCtx, p: McpPageCallPa
         live.tools.values().chain(&live.page_tools).find(theirs).cloned()
     };
     let tool = tool.ok_or_else(|| RpcError::not_found(format!("the MCP server {} offers its pages no tool of that name", c.of.server)))?;
-    if lock(&s.turn).is_some() {
-        return Err(RpcError::conflict("the agent is at work. A page can call tools when it is done"));
-    }
     let _place = s.page_calls.try_acquire().map_err(|_| RpcError::conflict(format!("{MAX_CALLS} calls of pages are under way already")))?;
     let turn = EventMeta { turn_id: c.turn, call_id: Some(p.call_id.clone()), cause: Some(CAUSE.into()), ..Default::default() };
     let id = format!("{}.{}", p.call_id, crate::ids::new_id("page"));

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use stewpot_core::interfaces::{PushMessage, PushSender, Webhook, WebhookError, WebhookFormat, WebhookSender};
 use stewpot_core::questions::{form_fields, Answer, Question};
 use stewpot_core::provider::{DeltaSink, ModelProvider, ModelRequest, ModelResponse, ProviderError, ProviderRegistry};
+use stewpot_core::store::{FileStore, OpenedLog, Store, StoreLock};
 use stewpot_core::tasks::{follow_server, Look, LookError, ServerTask};
 use stewpot_core::tool::{CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 use stewpot_core::{ClientCtx, Engine, EngineConfig};
@@ -5215,7 +5216,7 @@ async fn work_at_a_server_is_waited_for_by_a_subagent() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     works.set("count", json!({"state": "working", "ends": true}));
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let began = std::time::Instant::now();
     h.engine.shutdown().await;
     assert!(began.elapsed() < Duration::from_secs(6) && works.told("count cancelled"), "{:?}", began.elapsed());
@@ -5545,4 +5546,68 @@ async fn the_inbox_has_what_waits_what_failed_and_what_is_done() {
     let id = h.create(json!({})).await;
     h.turn(&id, "go").await;
     assert!(inbox(&h).await.is_empty());
+}
+
+/// Files that take their time with what is saved at the end of a turn.
+struct SlowNotes(FileStore);
+
+impl Store for SlowNotes {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn local_paths(&self) -> Vec<PathBuf> {
+        self.0.local_paths()
+    }
+    fn open_log(&self, id: &SessionId) -> std::io::Result<Option<OpenedLog>> {
+        self.0.open_log(id)
+    }
+    fn read_log(&self, id: &SessionId) -> std::io::Result<Vec<String>> {
+        self.0.read_log(id)
+    }
+    fn delete_session(&self, id: &SessionId) -> std::io::Result<bool> {
+        self.0.delete_session(id)
+    }
+    fn get(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> std::io::Result<()> {
+        if key.ends_with("/notes.md") {
+            // The event that went out before this is delivered meanwhile.
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(1500)));
+        }
+        self.0.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> std::io::Result<bool> {
+        self.0.delete(key)
+    }
+    fn list(&self, prefix: &str) -> std::io::Result<Vec<String>> {
+        self.0.list(prefix)
+    }
+    fn try_lock(&self, name: &str) -> std::io::Result<Option<Box<dyn StoreLock>>> {
+        self.0.try_lock(name)
+    }
+}
+
+/// Who was told that a turn is over can go on at once, also while its end is still being saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_end_of_a_turn_nobody_is_told_that_the_agent_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::scripted(vec![]);
+    let mut cfg = engine_cfg(dir.path(), model.clone(), false);
+    cfg.store = Some(Arc::new(SlowNotes(FileStore::new(&cfg.data_dir))));
+    let mut h = with_engine(dir.path(), model, cfg);
+    let id = h.create(json!({})).await;
+    for page in [true, false] {
+        h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+        h.until(10, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await;
+        // Neither is there. What counts is that this is the reason.
+        let why = match page {
+            true => h.call("mcp/page_call", json!({"session_id": id, "call_id": "none", "name": "x"})).await.unwrap_err().message,
+            false => {
+                let p: stewpot_core::CommitParams = serde_json::from_value(json!({"session_id": id, "files": ["README.md"]})).unwrap();
+                h.engine.commit_preview(&h.client, &p).unwrap_err().message
+            }
+        };
+        assert!(!why.contains("at work"), "{why}");
+    }
 }
