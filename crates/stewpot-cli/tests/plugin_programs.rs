@@ -1225,6 +1225,16 @@ fn a_program_answers_for_its_models() {
     until("the end of it", || p.log().iter().any(|l| l["dropped"].is_string()));
     let named = p.log().iter().any(|l| l["asked"]["session_id"].is_string());
     assert!(!named, "it is not told which session asks");
+    // One that the user chose for it sums up what other models said (CTX-2).
+    drop(c);
+    std::fs::write(p.at("data/config.toml"), "compaction_model = \"plugin.acme/small\"\ncompact_at = 20000\n").unwrap();
+    let mut c = p.serve();
+    let id = c.ok("session/create", json!({"workspace": p.at("ws"), "config_sources": [{"kind": "user"}]}))["session_id"].as_str().unwrap().to_string();
+    c.ok("events/subscribe", json!({"session_id": id, "from_seq": 0}));
+    c.turn(&id, &"plums ".repeat(20_000));
+    let e = c.turn(&id, "go on");
+    let summary = of(&e, "context.compacted")[0]["summary"].as_str().unwrap().to_string();
+    assert!(summary.starts_with("I heard Summarize this conversation") && summary.contains("plums") && end(&e)["reason"] == "end_turn", "{e:?}");
 }
 
 /// FLG-13: a plugin has flags of its own, which hold like those of Stewpot.

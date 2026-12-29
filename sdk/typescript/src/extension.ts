@@ -349,6 +349,14 @@ export interface ReviewCall {
 /** `escalate` asks the user. */
 export type ReviewVerdict = "allow" | "reject" | "escalate";
 
+/** A conversation that has become too long. */
+export interface LongConversation {
+  system: string;
+  messages: Message[];
+  /** What the summary has to keep, with the wishes of the user's hooks. */
+  instructions: string;
+}
+
 /** What the models of a provider are, and what they take. */
 export interface ModelsAbout {
   /** Models to show in lists. Others are asked for all the same. */
@@ -358,7 +366,7 @@ export interface ModelsAbout {
 }
 
 /**
- * Models, memory and reviewers of this program, for sessions that name them (SDK-8):
+ * Models, memory, reviewers and summaries of this program, for sessions that name them (SDK-8):
  *
  * ```ts
  * const parts = new Parts()
@@ -389,6 +397,14 @@ export class Parts extends Serves {
       const said = await handler(call as ReviewCall, sessionId);
       return typeof said === "string" ? { verdict: said, reason: "" } : said;
     });
+  }
+
+  /**
+   * Sum up conversations that have become too long, for sessions with this `summarizer`. What the user said, the changed files
+   * and the notes are kept without that. If this throws, the model does it.
+   */
+  summarizer(name: string, handler: (conversation: LongConversation, sessionId?: string) => Later<string>): this {
+    return this.serve("summary", name, async (c, sessionId) => ({ summary: await handler(c as LongConversation, sessionId) }));
   }
 
   /** @internal All of them, for `program/serve`. */

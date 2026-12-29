@@ -25,7 +25,7 @@ export {
   type SpawnOptions,
 } from "./client.js";
 export { StewpotError, TransportError } from "./errors.js";
-export { Extension, Parts, RetryLater, type ChannelNotification, type CommandCall, type GuardrailLook, type KeptEntry, type MemoryKeeper, type ModelHandler, type ModelReply, type ModelRequest, type ModelStream, type ModelsAbout, type PanelCall, type ReviewCall, type ReviewVerdict, type SpeechCall, type ToolCall } from "./extension.js";
+export { Extension, Parts, RetryLater, type ChannelNotification, type CommandCall, type GuardrailLook, type KeptEntry, type LongConversation, type MemoryKeeper, type ModelHandler, type ModelReply, type ModelRequest, type ModelStream, type ModelsAbout, type PanelCall, type ReviewCall, type ReviewVerdict, type SpeechCall, type ToolCall } from "./extension.js";
 export { ActivityFolder, foldActivity, type Activity, type FoldedCall, type FoldedModelCall, type FoldedTurn, type Waiting } from "./activity.js";
 export { MessageFolder, foldMessages, type FoldedMessage } from "./fold.js";
 export { LinkConnection, type LinkOptions } from "./link.js";

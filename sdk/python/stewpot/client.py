@@ -884,7 +884,7 @@ class Stewpot(TypedRequests, ClientApi):
         return handler
 
     async def serve(self, parts: Parts) -> None:
-        """Serve models, memory and reviewers of this program while this client is connected (SDK-8). This is all that it
+        """Serve models, memory, reviewers and summaries of this program while this client is connected (SDK-8). This is all that it
         serves from now on. Needs the ``administer`` scope."""
         async with self._serving:
             by = cast("Union[RpcConnection, LinkConnection, None]", parts._rpc)

@@ -1495,6 +1495,7 @@ Returns nothing.
 - `reviewer_model`, text, may be left out: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then to the session's model.
 - `shared_scratch`, list of text, may be left out: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is not there yet is made. Needs the answer_approvals scope (SCR-8).
 - `skip_checks`, list of text, may be left out: Names of the project's checks that this session does without, or `*` for all (CHK-1).
+- `summarizer`, text, may be left out: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does not, the model does (CTX-2).
 - `system_prompt`, text, may be left out: Extra system prompt text appended to the built-in one.
 - `tools`, list of text, may be left out: Built-in tools to enable, by name. Defaults to all four roles.
 - `untrusted_input`, boolean, may be left out: Somebody other than the user writes the turns, such as another company's agent. The session then counts as having read untrusted content from its start.

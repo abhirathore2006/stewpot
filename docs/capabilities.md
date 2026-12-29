@@ -21,7 +21,7 @@ code and its tests on 27 December 2026.
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 28 | 2 | 3 | 0 |
 | [MCP](#mcp) | 31 | 0 | 1 | 1 |
 | [Other harnesses' files](#other-harnesses-files) | 10 | 1 | 1 | 0 |
-| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 26 | 2 | 2 | 0 |
+| [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 27 | 2 | 1 | 0 |
 | [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 25 | 1 | 1 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **466** | **16** | **37** | **8** |
+| **All 527** | **467** | **16** | **36** | **8** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -388,7 +388,7 @@ What each asks for: [requirements.md](requirements.md#models-context-and-memory)
 | MDL-5 | Built | `anthropic-body::body_shape`, `engine::a_broken_cache_is_reported` |
 | MDL-6 | Built | `files::models_are_listed` `openai::lists_its_models` `anthropic::lists_its_models`. Not for a ChatGPT plan |
 | CTX-1 | Built | `engine::recorded_session_replays_deterministically`, `engine::parts_of_a_context_are_read_and_left_out`. Also as it was at an earlier event |
-| CTX-2 | Partial | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The strategy cannot be replaced |
+| CTX-2 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`, `engine::the_user_says_when_a_conversation_is_summarized`, `engine::a_model_that_is_full_goes_on_with_a_summary`, `engine::a_model_without_room_for_anything_ends_the_turn`. The summary can be written by a connected program (`summarizer`) or by a model of a plugin (`compaction_model`), and by the model of the session when that fails: `client-parts::a_program_sums_up_and_nothing_that_the_user_said_is_lost`, `client-parts::the_model_sums_up_when_the_program_does_not`, `cli-plugin-programs::a_program_answers_for_its_models` |
 | CTX-3 | Built | `engine::compaction_keeps_what_the_user_said_the_changed_files_and_the_notes`. Open tasks are left to the model's summary |
 | CTX-4 | Built | `engine::a_custom_tool_takes_a_role_and_its_long_output_is_kept_aside` |
 | CTX-5 | Built | `engine::budgets_stop_the_turn`, `engine::every_kind_of_budget_ends_the_turn`, `subagents::a_subagent_has_a_budget_of_its_own`, `subagents::subagents_share_what_their_lead_has_left` |

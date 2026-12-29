@@ -1,4 +1,4 @@
-//! Models, memory and a reviewer that a connected program serves (SDK-8).
+//! Models, memory, a reviewer and summaries that a connected program serves (SDK-8, CTX-2).
 //!
 //! It speaks as the program of a plugin does, but nobody installed it: it is a client that may do everything, and what
 //! it serves is there for the sessions of its own user, while it is connected. Nothing uses it unless a session names it.
@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy::ReviewerVerdict;
-use stewpot_protocol::{ErrorCode, ModelInfo, Notification, ProgramAnswerParams, ProgramAsked, ProgramDropped, ProgramPart, ProgramServeParams, ProgramStreamParams, RpcError, ServedPart, SessionId};
+use stewpot_protocol::{ErrorCode, Message, ModelInfo, Notification, ProgramAnswerParams, ProgramAsked, ProgramDropped, ProgramPart, ProgramServeParams, ProgramStreamParams, RpcError, ServedPart, SessionId};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::engine::ClientCtx;
@@ -30,6 +30,8 @@ const BACK: Duration = Duration::from_secs(5);
 const START: Duration = Duration::from_secs(10);
 /// Longest wait for a verdict.
 const VERDICT: Duration = Duration::from_secs(60);
+/// Longest wait for a summary.
+const SUMMARY: Duration = Duration::from_secs(120);
 
 struct Serving {
     client_id: String,
@@ -83,6 +85,7 @@ fn said(part: ProgramPart) -> &'static str {
     match part {
         ProgramPart::Provider => "models",
         ProgramPart::Memory => "memory",
+        ProgramPart::Summary => "summaries",
         _ => "reviewer",
     }
 }
@@ -122,8 +125,8 @@ impl ClientParts {
             return bad("a client serves at most 32 parts");
         }
         for (i, s) in p.parts.iter().enumerate() {
-            if !matches!(s.part, ProgramPart::Provider | ProgramPart::Memory | ProgramPart::Reviewer) {
-                return bad("a client serves models (provider), memory and reviewers; everything else needs a plugin");
+            if !matches!(s.part, ProgramPart::Provider | ProgramPart::Memory | ProgramPart::Reviewer | ProgramPart::Summary) {
+                return bad("a client serves models (provider), memory, reviewers and summaries; everything else needs a plugin");
             }
             if !is_name(&s.name) {
                 return bad("the name of a part has up to 64 letters, digits, - and _");
@@ -262,7 +265,8 @@ fn nobody_waits(all: &All, client: &ClientCtx) -> RpcError {
 /// Whether a new session gets what it names. Later, one that is not there is an error of the turn.
 pub(crate) fn check(rt: &Runtime, owner: &str, p: &stewpot_protocol::SessionCreateParams) -> Result<(), RpcError> {
     let model = p.model.iter().chain(&p.reviewer_model).filter_map(|m| model_of(m)).map(|(n, _)| (ProgramPart::Provider, n));
-    let named = p.memory.iter().map(|n| (ProgramPart::Memory, n.as_str())).chain(p.reviewer.iter().map(|n| (ProgramPart::Reviewer, n.as_str())));
+    let named = [(ProgramPart::Memory, &p.memory), (ProgramPart::Reviewer, &p.reviewer), (ProgramPart::Summary, &p.summarizer)];
+    let named = named.into_iter().filter_map(|(part, n)| Some((part, n.as_deref()?)));
     match named.chain(model).find(|(part, n)| !rt.clients.is_served(owner, *part, n)) {
         Some((part, n)) => Err(RpcError::invalid_params(format!("no connected program serves {} {n}", said(part)))),
         None => Ok(()),
@@ -280,6 +284,26 @@ pub(crate) async fn review(rt: &Runtime, s: &Session, name: &str, req: &crate::r
     match rt.clients.ask(&owner, Some(&s.id), (ProgramPart::Reviewer, name, req.body()), (VERDICT, BACK), None).await {
         Ok(v) => crate::reviewer::parse_verdict(&v.to_string()),
         Err(f) => ReviewerVerdict::Failed(f.why),
+    }
+}
+
+/// The program that sums up for a session.
+pub(crate) struct Summarizer<'a> {
+    pub rt: &'a Runtime,
+    pub session: &'a Session,
+    pub name: &'a str,
+}
+
+#[async_trait]
+impl crate::interfaces::ContextStrategy for Summarizer<'_> {
+    async fn summarize(&self, system: &str, messages: &[Message], instructions: &str) -> Result<String, String> {
+        let owner = lock(&self.session.meta).owner.clone();
+        let input = json!({"system": system, "messages": messages, "instructions": instructions});
+        let said = self.rt.clients.ask(&owner, Some(&self.session.id), (ProgramPart::Summary, self.name, input), (SUMMARY, BACK), None).await.map_err(|f| f.why)?;
+        match said["summary"].as_str().map(str::trim) {
+            Some(t) if !t.is_empty() => Ok(t.into()),
+            _ => Err(format!("the program that serves summaries {} gave none", self.name)),
+        }
     }
 }
 

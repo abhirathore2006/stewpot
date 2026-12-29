@@ -44,7 +44,7 @@ function noteOf(info) {
     'copy.discarded': (e) => loud(e.unmerged ? 'The copy was discarded, with work that was not brought back' : 'The copy was discarded'),
     'replay.finished': (e) => loud('The run is over', { report: e.report }),
     'context.changed': (e) => loud(`You ${{ pinned: 'pinned', left_out: 'left out' }[e.state] || 'took back a choice about'} ${plural(e.seqs.length, 'part')} of the context`),
-    'context.compacted': (e) => loud(`Earlier messages were summarised to make room, from ${tokens(e.before_tokens)} to ${tokens(e.after_tokens)}`),
+    'context.compacted': (e) => loud(`Earlier messages were summarised to make room, from ${tokens(e.before_tokens)} to ${tokens(e.after_tokens)}${e.problem ? `. The model wrote the summary: ${e.problem}` : ''}`),
     'budget.exceeded': (e) => bad(`Budget reached: ${e.budget}`),
     'timer.fired': (e) => loud(`Timer: ${e.note}`),
     'guardrail.checked': (e) => { const hit = e.results.filter((r) => !['passed', 'not_tried'].includes(r.outcome)); return hit.length > 0 && { text: hit.map((r) => `Guardrail ${r.name} ${{ reported: 'found something', hidden: 'hid a part', asked: 'had you asked', refused: 'refused it', failed: 'failed' }[r.outcome] || r.outcome}${r.why ? `: ${r.why}` : ''}`).join('. '), look: hit.some((r) => ['refused', 'failed'].includes(r.outcome)) ? 'bad' : '' }; },

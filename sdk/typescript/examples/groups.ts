@@ -2,7 +2,7 @@
 // `node examples/dist/groups.js wss://pot.example.com:7341 /work/shop` runs it against your own service, with a
 // token in STEWPOT_TOKEN. It makes a session, an agent and a schedule, and removes them.
 import { readFileSync } from "node:fs";
-import { Extension, Parts, Stewpot, attachment, foldActivity, type EventQuestionRequested, type MemoryKeeper, type ModelHandler } from "@stewpot/sdk";
+import { Extension, Parts, Stewpot, attachment, foldActivity, type EventQuestionRequested, type MemoryKeeper, type Message, type ModelHandler } from "@stewpot/sdk";
 
 /** `ask` puts a yes-or-no question to a person. */
 export async function groups(client: Stewpot, workspace: string, ask: (what: string) => Promise<boolean>): Promise<void> {
@@ -203,16 +203,19 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   await session.delete();
 }
 
+const sumUp = (messages: Message[]) => `${messages.length} messages about fruit`;
+
 /** What a connected program serves. The tests of the parts run the same with a model. */
 export async function serves(client: Stewpot, workspace: string, ask: ModelHandler, keeper: MemoryKeeper): Promise<void> {
   // -- models, memory and a reviewer
   const parts = new Parts()
     .provider("mine", async (request, stream) => ask(request, stream), { models: ["small"] })
     .memory("shelf", keeper)
+    .summarizer("short", (conversation) => sumUp(conversation.messages))
     .reviewer("careful", ({ proposed_action }) =>
       proposed_action.effect === "read_only" ? { verdict: "allow" } : { verdict: "escalate", reason: "it changes something" });
   await client.serve(parts);
-  await client.sessions.create({ workspace, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful" });
+  await client.sessions.create({ workspace, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful", summarizer: "short" });
   // --
 }
 

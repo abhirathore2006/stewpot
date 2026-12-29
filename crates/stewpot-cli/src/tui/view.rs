@@ -847,7 +847,10 @@ impl App {
             }
             EventKind::SensitiveFound { found } => self.note(&format!("Sensitive: {}.", crate::masking::told(found))),
             EventKind::BudgetExceeded { budget, limit, .. } => self.error(&format!("Reached the {budget} budget of {limit}.")),
-            EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
+            EventKind::ContextCompacted { before_tokens, after_tokens, problem, .. } => {
+                if let Some(why) = problem {
+                    self.note(&format!("The model wrote the summary: {}.", fit(&clean(why), 200)));
+                }
                 self.note(&format!("Summarised earlier messages to make room: {} to {} tokens.", count(*before_tokens), count(*after_tokens)));
             }
             EventKind::ContextChanged { seqs, state } => self.note(&crate::usage::changed(seqs, *state)),

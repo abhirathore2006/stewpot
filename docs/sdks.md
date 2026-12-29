@@ -90,16 +90,17 @@ Stewpot starts it once for each command, and `sandboxRequest()` (`sandbox_reques
 
 ## Models, memory and a reviewer of yours
 
-A program that is connected can answer for models, keep memory, and judge what agents do in auto mode:
+A program that is connected can answer for models, keep memory, judge what agents do in auto mode, and sum up long conversations:
 
 ```ts
 const parts = new Parts()
   .provider("mine", async (request, stream) => ask(request, stream), { models: ["small"] })
   .memory("shelf", keeper)
+  .summarizer("short", (conversation) => sumUp(conversation.messages))
   .reviewer("careful", ({ proposed_action }) =>
     proposed_action.effect === "read_only" ? { verdict: "allow" } : { verdict: "escalate", reason: "it changes something" });
 await client.serve(parts);
-await client.sessions.create({ workspace, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful" });
+await client.sessions.create({ workspace, mode: "auto", model: "client.mine/small", memory: "shelf", reviewer: "careful", summarizer: "short" });
 ```
 
 ```python
@@ -115,9 +116,14 @@ def judge(review):
         return "allow"
     return "escalate", "it changes something"
 
+@parts.summarizer("short")
+async def shorter(conversation):
+    return await sum_up(conversation["messages"])
+
 parts.memory("shelf", keeper)
 await client.serve(parts)
-await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", memory="shelf", reviewer="careful")
+named = {"memory": "shelf", "reviewer": "careful", "summarizer": "short"}
+await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", **named)
 ```
 
 ```rust,ignore
@@ -127,6 +133,7 @@ parts.memory("shelf", keeper);
 parts.reviewer("careful", |call| async move {
     Ok(if call.proposed_action.effect == Effect::ReadOnly { Verdict::Allow } else { Verdict::Escalate("it changes something".into()) })
 });
+parts.summarizer("short", |conversation| async move { sum_up(&conversation.messages) });
 client.serve(&parts).await?;
 ```
 
@@ -140,6 +147,9 @@ What the functions get and give is the same as for [the program of a plugin](#th
 - **`serve` says all that a client serves.** A second call takes the place of the first. Of two programs with a part of the same name, whoever came last is asked, and when
   that one goes, the other one again.
 - **The reviewer comes after the rules.** What a deny rule closes stays closed. An error, no answer within a minute or an unclear one refuses the call.
+- **A summary takes the place of a conversation that has become [too long](settings.md).** What the user said, the names of the changed files and the notes of the
+  scratchpad are added to it, whatever your function gives. If it fails, gives nothing, takes longer than two minutes or writes more than would fit, the model
+  does it, and `problem` of the event `context.compacted` says why.
 - **Memory counts as untrusted content**, because Stewpot does not know who wrote it.
 - **It needs a token with `administer`** that is not limited to single sessions. To choose a reviewer needs `change_mode`. A project's settings cannot name
   these models, and what the administrator of the computer locked stays.

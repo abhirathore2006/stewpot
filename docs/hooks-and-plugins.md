@@ -369,6 +369,9 @@ context = 200000
   [masking](masking.md) comes first, and `[approved]` holds.
 - **It never decides about its own calls.** In auto mode, and for the question of a guardrail, a plugin's model is not taken only because the
   session uses it. Auto mode asks you, until you set `reviewer_model`.
+- **It can sum up long conversations** once you choose it: `compaction_model = "plugin.acme/acme-large"` in your `config.toml`. With
+  `served = true` the plugin's [program](sdks.md#the-program-of-a-plugin) writes the summary, whatever model the session has. If it fails, the
+  model of the session does it.
 - If the plugin is gone, turned off or changed, a session with its model stops with an error. It goes on with another model only if you
   named one as a fallback.
 - Stewpot speaks to the address itself; no code of the plugin runs. It goes there directly, not through a [proxy](network.md) of your company.

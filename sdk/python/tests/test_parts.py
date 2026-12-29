@@ -1,4 +1,4 @@
-"""Models, memory and a reviewer of this program, against the real engine (SDK-8). TypeScript and Rust run the same."""
+"""Models, memory, a reviewer and summaries of this program, against the real engine (SDK-8, CTX-2). TypeScript and Rust run the same."""
 
 import asyncio
 import unittest
@@ -46,6 +46,10 @@ class ServedParts(Pot):
             judged.append((review["user_requests"], review["proposed_action"]["tool"]))
             return "reject", "not in my kitchen"
 
+        @parts.summarizer("short")
+        def sum_up(conversation):
+            return f"IN MY WORDS, {len(conversation['messages'])}"
+
         parts.memory("shelf", Shelf())
         await client.serve(parts)
         self.assertIn("client.mine/small", [m["model"] for m in (await client.models.list())["models"]])
@@ -85,6 +89,15 @@ class ServedParts(Pot):
         await third.serve(good)
         await third.close()
         self.assertEqual((await session.run("more")).text, "Done.")
+        # A conversation that is too long goes on with the summary of the program.
+        (self.dir / "data" / "config.toml").write_text("compact_at = 20000\n")
+        long = await client.sessions.create(
+            workspace=str(self.ws), acknowledge_no_sandbox=True, mode="dangerous", model="client.mine/small", summarizer="short",
+            config_sources=[{"kind": "user"}],
+        )
+        compacted = [e for e in (await long.run("plum " * 20_000)).events if e["type"] == "context.compacted"][0]
+        self.assertEqual((compacted["by"], compacted["summary"][:14]), ("short", "IN MY WORDS, 3"))
+        self.assertIn("IN MY WORDS", str(seen[-1]))
         await client.serve(Parts())
         with self.assertRaises(StewpotError):
             await client.sessions.create(workspace=str(self.ws), model="client.mine/small")

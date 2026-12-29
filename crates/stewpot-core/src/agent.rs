@@ -1204,6 +1204,44 @@ pub fn check_output(schema: &Value, text: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+/// A summary that a model writes.
+async fn summary_of(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, spec: &str, (ctx, ask): (&crate::context::Assembled, &str), cancel: &CancellationToken) -> Result<String, String> {
+    let chain = rt.chain_for(spec, &[]).ok_or("there is no such model")?;
+    // The one that sums up sees the files. Afterwards only those are shown that the agent has not seen yet.
+    let chain = chain.with_files(crate::attachments::Files::of(s));
+    let mut size = estimate_tokens(&ctx.system, &ctx.messages, crate::extras::within(rt, s, || chain.takes_pdfs())) as usize * 4;
+    let mut messages = ctx.messages.clone();
+    messages.push(stewpot_protocol::Message::user_text(ask.to_string()));
+    let mut req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
+    s.mask.request(&mut req);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut clock = CallClock::start();
+    let mut resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
+    let mut took = clock.at.elapsed();
+    clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
+    // What does not fit is left out, more each time. Otherwise the session could never go on.
+    let whole = req.messages[..req.messages.len() - 1].to_vec();
+    while size > 4000 && resp.as_ref().is_err_and(|e| e.kind == crate::provider::ProviderErrorKind::ContextTooLong) {
+        size = size * 6 / 10;
+        req.messages = vec![stewpot_protocol::Message::user_text(format!("{}\n\n{ask}", crate::context::shortened(&whole, size)))];
+        clock = CallClock::start();
+        resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
+        took = clock.at.elapsed();
+        clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
+    }
+    let resp = resp.map_err(|e| e.to_string())?;
+    let session = lock(&s.meta).clone();
+    crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
+    // It counts toward the session's budgets like any other call.
+    let total = {
+        let mut live = lock(&s.live);
+        live.usage.add(&resp.usage);
+        live.usage
+    };
+    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Compaction, chain.asked(), took)), subagent: None }, meta.clone());
+    Ok(resp.message.text())
+}
+
 async fn compact(
     rt: &Arc<Runtime>,
     s: &Arc<Session>,
@@ -1229,46 +1267,44 @@ async fn compact(
         }
     }
     let ctx = assemble(events);
-    let compaction_model = s.cfg.compaction_model.clone().unwrap_or_else(|| model.to_string());
-    let Some(chain) = rt.chain_for(&compaction_model, &[]) else { return false };
-    // The one that sums up sees the files. Afterwards only those are shown that the agent has not seen yet.
-    let chain = chain.with_files(crate::attachments::Files::of(s));
-    let before = estimate_tokens(&ctx.system, &ctx.messages, crate::extras::within(rt, s, || chain.takes_pdfs()));
-    let mut messages = ctx.messages.clone();
     let ask = format!("{}{wishes}",
         "Summarize this conversation so work can continue from the summary alone. Keep: every instruction the user gave, \
          decisions made, open tasks and next steps, and the files changed. Be concise but complete.",
     );
-    messages.push(stewpot_protocol::Message::user_text(ask.clone()));
-    let mut req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages, tools: vec![], max_tokens: 4000, temperature: None, thinking_budget: None };
-    s.mask.request(&mut req);
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let mut clock = CallClock::start();
-    let mut resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
-    let mut took = clock.at.elapsed();
-    clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
-    // What does not fit is left out, more each time. Otherwise the session could never go on.
-    let whole = req.messages[..req.messages.len() - 1].to_vec();
-    let mut size = before as usize * 4;
-    while size > 4000 && resp.as_ref().is_err_and(|e| e.kind == crate::provider::ProviderErrorKind::ContextTooLong) {
-        size = size * 6 / 10;
-        req.messages = vec![stewpot_protocol::Message::user_text(format!("{}\n\n{ask}", crate::context::shortened(&whole, size)))];
-        clock = CallClock::start();
-        resp = crate::extras::scoped(rt, s, meta, chain.complete(&req, &tx, cancel)).await;
-        took = clock.at.elapsed();
-        clock.report(s, meta, CallPurpose::Compaction, chain.asked(), took, None, &resp, cancel.is_cancelled());
+    let pdfs = rt.chain_for(model, &[]).is_some_and(|c| crate::extras::within(rt, s, || c.with_files(crate::attachments::Files::of(s)).takes_pdfs()));
+    let before = estimate_tokens(&ctx.system, &ctx.messages, pdfs);
+    let (mut by, mut problem, mut written) = (None, None, None);
+    let served = lock(&s.meta).params.summarizer.clone();
+    if let Some(name) = &served {
+        use crate::interfaces::ContextStrategy;
+        let mut req = ModelRequest { model: String::new(), system: ctx.system.clone(), messages: ctx.messages.clone(), tools: vec![], max_tokens: 0, temperature: None, thinking_budget: None };
+        s.mask.request(&mut req);
+        let who = crate::client_parts::Summarizer { rt, session: s, name };
+        let said = tokio::select! {
+            said = who.summarize(&req.system, &req.messages, &ask) => said,
+            _ = cancel.cancelled() => return false,
+        };
+        // One that is as long as the conversation may be would have it summarized again at once.
+        let most = compact_at(s, model) as usize;
+        match said {
+            Ok(t) if t.len() <= most => (by, written) = (Some(name.clone()), Some(t)),
+            Ok(_) => problem = Some(format!("the program that serves summaries {name} wrote more than {most} bytes")),
+            Err(why) => problem = Some(why),
+        }
     }
-    let Ok(resp) = resp else { return false };
-    let session = lock(&s.meta).clone();
-    crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
-    // It counts toward the session's budgets like any other call.
-    let total = {
-        let mut live = lock(&s.live);
-        live.usage.add(&resp.usage);
-        live.usage
-    };
-    s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Compaction, chain.asked(), took)), subagent: None }, meta.clone());
-    let mut summary = resp.message.text();
+    if written.is_none() {
+        let chosen = s.cfg.compaction_model.as_deref().unwrap_or(model);
+        written = match summary_of(rt, s, meta, chosen, (&ctx, &ask), cancel).await {
+            Ok(t) => Some(t),
+            // The conversation has to go on, and its own model knows it already.
+            Err(why) if chosen != model && !cancel.is_cancelled() => {
+                problem.get_or_insert(format!("the model {chosen} did not sum up: {why}"));
+                summary_of(rt, s, meta, model, (&ctx, &ask), cancel).await.ok()
+            }
+            Err(_) => None,
+        };
+    }
+    let Some(mut summary) = written else { return false };
     // CTX-3: the user's instructions, changed files and the scratch notes survive verbatim.
     let reqs = user_requests(events);
     if !reqs.is_empty() {
@@ -1306,7 +1342,7 @@ async fn compact(
     let after = (summary.len() / 4) as u64;
     // The next request starts differently, as it should.
     lock(&s.live).cached = None;
-    s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary: summary.clone(), through_seq }, meta.clone());
+    s.emit(EventKind::ContextCompacted { before_tokens: before, after_tokens: after, summary: summary.clone(), by, problem, through_seq }, meta.clone());
     let subject = vec!["auto".to_string()];
     let after = Moment { shared: Some(HookEvent::PostCompact { trigger: "auto".into(), compact_summary: summary.clone() }), subject, ..Default::default() };
     hooks::fire(rt, s, meta, cancel, after).await;

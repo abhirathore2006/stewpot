@@ -2497,7 +2497,15 @@ class EventSkillLoaded(EventBase):
     content_hash: str
 
 
-class EventContextCompacted(EventBase):
+class _EventContextCompactedOptional(TypedDict, total=False):
+    #: The connected program that wrote it, if not a model.
+    by: Optional[str]
+
+    #: Why the one that was to write it did not.
+    problem: Optional[str]
+
+
+class EventContextCompacted(EventBase, _EventContextCompactedOptional):
     """The context was compacted (CTX-2). Only while the feature `context.compaction` is on."""
 
     type: Literal["context.compacted"]
@@ -5609,12 +5617,13 @@ ProgramPart = Literal[
     "telemetry",  # Telemetry. The input has the `signal` (`traces`, `metrics` or `logs`) and, as `body`, a request of OTLP in its JSON
     "panel",  # A panel. The input has, if a person did something there, the `act` and the `values`, and is empty otherwise. The
     "reviewer",  # Who judges calls in auto mode, from a connected program only. The input has the `user_requests`, the
+    "summary",  # Who sums up a conversation that has become long, from a connected program only. The input has the `system` prompt,
 ]
 
 
 class ProgramServeParams(TypedDict):
-    """`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory` and
-    `reviewer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
+    """`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
+    and `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
     """
 
     #: All that this client serves from now on.
@@ -6435,7 +6444,7 @@ class _ServedPartOptional(TypedDict, total=False):
 class ServedPart(_ServedPartOptional):
     """A part that a connected program serves."""
 
-    #: `provider`, `memory` or `reviewer`.
+    #: `provider`, `memory`, `reviewer` or `summary`.
     part: ProgramPart
 
     #: Its name: up to 64 letters, digits, `-` and `_`.
@@ -6593,6 +6602,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
 
     #: Names of the project's checks that this session does without, or `*` for all (CHK-1).
     skip_checks: List[str]
+
+    #: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does
+    #: not, the model does (CTX-2).
+    summarizer: Optional[str]
 
     #: Extra system prompt text appended to the built-in one.
     system_prompt: Optional[str]

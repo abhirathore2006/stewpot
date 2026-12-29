@@ -897,7 +897,10 @@ impl Client {
             EventKind::PolicyDecided { decision: stewpot_protocol::DecisionKind::Rejected, .. } => {}
             EventKind::ModeChanged { from, to, .. } => line(t.ember(&format!("mode {from:?} → {to:?}"))),
             EventKind::BudgetExceeded { budget, limit, value } => line(t.ember(&format!("budget {budget}: {value} of {limit}"))),
-            EventKind::ContextCompacted { before_tokens, after_tokens, .. } => {
+            EventKind::ContextCompacted { before_tokens, after_tokens, problem, .. } => {
+                if let Some(why) = problem {
+                    line(t.ember(&format!("the model wrote the summary: {}", clean(why))));
+                }
                 line(t.dim(&format!("compacted context {before_tokens} → {after_tokens} tokens")))
             }
             EventKind::ContextChanged { seqs, state } => line(t.dim(&format!("  {}", crate::usage::changed(seqs, *state)))),

@@ -478,6 +478,7 @@ impl Admin {
         for (lock, what, chosen) in [
             (&["reviewer_model"][..], "who reviews", &mut m.params.reviewer),
             (&["memory.plugin", "storage.memory"], "who keeps memory", &mut m.params.memory),
+            (&["compaction_model"], "who sums up", &mut m.params.summarizer),
         ] {
             if lock.iter().any(|l| self.locked(l)) && chosen.take().is_some() && asked {
                 return Err(no(what));
@@ -985,17 +986,18 @@ mod tests {
     /// Nor is a program that a client connects (SDK-8).
     #[test]
     fn a_connected_program_is_no_way_around_who_reviews_and_who_keeps_memory() {
-        let m: SessionMeta = serde_json::from_value(serde_json::json!({"session_id": "x", "owner": "o", "workspace": "/w", "created_at": "", "model": "m", "mode": "auto", "params": {"workspace": "/w", "reviewer": "a", "memory": "b"}})).unwrap();
+        let m: SessionMeta = serde_json::from_value(serde_json::json!({"session_id": "x", "owner": "o", "workspace": "/w", "created_at": "", "model": "m", "mode": "auto", "params": {"workspace": "/w", "reviewer": "a", "memory": "b", "summarizer": "c"}})).unwrap();
         let held = |locked: &str| {
             let a = admin(&format!("[admin]\nlocked = [{locked}]\n"));
             let mut again = m.clone();
             a.hold_session(&mut again, false).unwrap();
-            (a.hold_session(&mut m.clone(), true).is_ok(), again.params.reviewer.is_some(), again.params.memory.is_some())
+            (a.hold_session(&mut m.clone(), true).is_ok(), again.params.reviewer.is_some(), again.params.memory.is_some(), again.params.summarizer.is_some())
         };
-        assert_eq!(held(""), (true, true, true));
-        assert_eq!(held("\"reviewer_model\""), (false, false, true));
+        assert_eq!(held(""), (true, true, true, true));
+        assert_eq!(held("\"reviewer_model\""), (false, false, true, true));
+        assert_eq!(held("\"compaction_model\""), (false, true, true, false));
         for l in ["memory", "memory.plugin", "storage", "storage.memory"] {
-            assert_eq!(held(&format!("{l:?}")), (false, true, false), "{l}");
+            assert_eq!(held(&format!("{l:?}")), (false, true, false, true), "{l}");
         }
     }
 

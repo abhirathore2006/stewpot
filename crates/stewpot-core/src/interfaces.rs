@@ -64,13 +64,11 @@ pub trait MemoryStore: Send + Sync {
     }
 }
 
-/// Compaction and retrieval (CTX-2).
+/// Who sums up a conversation, in place of the model (CTX-2).
 #[async_trait]
 pub trait ContextStrategy: Send + Sync {
-    /// Estimated token count of a context.
-    fn estimate_tokens(&self, system: &str, messages: &[Message], pdfs: bool) -> u64;
-    /// True when the context should be compacted.
-    fn should_compact(&self, estimated: u64, window: u64) -> bool;
+    /// The summary, or why there is none. What the user said, the changed files and the notes are added to it.
+    async fn summarize(&self, system: &str, messages: &[Message], instructions: &str) -> Result<String, String>;
 }
 
 /// Where traces, metrics and logs go (TEL-1).

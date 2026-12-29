@@ -629,6 +629,12 @@ pub enum EventKind {
         after_tokens: u64,
         /// The summary that replaces earlier turns.
         summary: String,
+        /// The connected program that wrote it, if not a model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// Why the one that was to write it did not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
         /// Last event the summary covers.
         through_seq: u64,
     },

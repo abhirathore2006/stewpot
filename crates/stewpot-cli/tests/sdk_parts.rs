@@ -1,4 +1,4 @@
-//! Models, memory and a reviewer of this program, against the real engine (SDK-8). TypeScript and Python run the same.
+//! Models, memory, a reviewer and summaries of this program, against the real engine (SDK-8, CTX-2). TypeScript and Python run the same.
 
 mod sdk;
 
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sdk::Pot;
 use serde_json::json;
-use stewpot::protocol::{ErrorCode, EventKind, Message, Mode, SessionCreateParams, StopReason, ToolOutcome};
+use stewpot::protocol::{ConfigSource, ErrorCode, EventKind, Message, Mode, SessionCreateParams, StopReason, ToolOutcome};
 use stewpot::{Client, KeptEntry, MemoryKeeper, ModelReply, ModelsAbout, Parts, Verdict};
 
 struct Shelf;
@@ -62,6 +62,7 @@ async fn a_session_uses_the_models_memory_and_reviewer_of_a_program() {
         async { Ok(Verdict::Reject("not in my kitchen".into())) }
     });
     parts.memory("shelf", Shelf);
+    parts.summarizer("short", |c| async move { Ok(format!("IN MY WORDS, {}", c.messages.len())) });
     client.serve(&parts).await.unwrap();
     assert!(client.models().list().await.unwrap().models.iter().any(|m| m.model == "client.mine/small"));
     let model = SessionCreateParams { workspace: pot.ws().display().to_string(), model: Some("client.mine/small".into()), ..Default::default() };
@@ -90,6 +91,12 @@ async fn a_session_uses_the_models_memory_and_reviewer_of_a_program() {
     let third = Client::connect_ws(&pot.url(), &pot.token).await.unwrap();
     third.serve(&good).await.unwrap();
     assert_eq!(session.run("more", None).await.unwrap().result.as_deref(), Some("Done."));
+    // A conversation that is too long goes on with the summary of the program.
+    std::fs::write(pot.dir.path().join("data/config.toml"), "compact_at = 20000\n").unwrap();
+    let long = SessionCreateParams { acknowledge_no_sandbox: true, mode: Some(Mode::Dangerous), summarizer: Some("short".into()), config_sources: vec![ConfigSource::User], ..model.clone() };
+    let r = client.sessions().create(long).await.unwrap().run(&"plum ".repeat(20_000), None).await.unwrap();
+    assert!(r.events.iter().any(|e| matches!(&e.kind, EventKind::ContextCompacted { by: Some(by), summary, .. } if by == "short" && summary.starts_with("IN MY WORDS, 3"))));
+    assert!(seen.lock().unwrap().last().unwrap().contains("IN MY WORDS"));
     client.serve(&Parts::new()).await.unwrap();
     assert!(client.sessions().create(model).await.is_err());
 }

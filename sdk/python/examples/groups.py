@@ -245,6 +245,10 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     await session.delete()
 
 
+async def sum_up(messages) -> str:
+    return f"{len(messages)} messages about fruit"
+
+
 async def serves(client: Stewpot, workspace: str, ask, keeper) -> None:
     """What a connected program serves. The tests of the parts run the same with a model."""
     # -- models, memory and a reviewer
@@ -260,9 +264,14 @@ async def serves(client: Stewpot, workspace: str, ask, keeper) -> None:
             return "allow"
         return "escalate", "it changes something"
 
+    @parts.summarizer("short")
+    async def shorter(conversation):
+        return await sum_up(conversation["messages"])
+
     parts.memory("shelf", keeper)
     await client.serve(parts)
-    await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", memory="shelf", reviewer="careful")
+    named = {"memory": "shelf", "reviewer": "careful", "summarizer": "short"}
+    await client.sessions.create(workspace=workspace, mode="auto", model="client.mine/small", **named)
     # --
 
 

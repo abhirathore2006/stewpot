@@ -48,7 +48,7 @@ pub use activity::{fold_activity, Activity, ActivityFolder, CallState, Decided, 
 pub use api::args;
 pub use client::{Client, EventStream, SpawnOptions};
 pub use error::Error;
-pub use parts::{ModelsAbout, Parts, ProposedAction, ReviewCall, Verdict};
+pub use parts::{LongConversation, ModelsAbout, Parts, ProposedAction, ReviewCall, Verdict};
 pub use extension::{ChannelNotification, CommandCall, Extension, GuardrailLook, KeptEntry, MemoryKeeper, ProgramError, ModelReply, ModelStream, PanelCall, ProgramModelRequest, ProgramToolCall, SpeechCall};
 pub use fold::DeltaFolder;
 pub use link::{LinkHandler, LinkState, WsOptions};

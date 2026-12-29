@@ -464,13 +464,13 @@ impl Masker {
             | Error { message: text, .. }
             | ToolFinished { output: text, .. }
             | HookRan { message: Some(text), .. }
-            | ContextCompacted { summary: text, .. }
             | MessageReceived { text, .. }
             | SubagentStarted { task: text, .. }
             | SubagentFinished { summary: text, .. }
             | TimerFired { note: text, .. }
             | TimerSet { note: text, .. }
             | InstructionsLoaded { text, .. } => texts.push(text),
+            ContextCompacted { summary, problem, .. } => texts.extend([summary].into_iter().chain(problem)),
             SideQuestionAnswered { question, answer, problem } => texts.extend([question].into_iter().chain(answer).chain(problem)),
             LspDiagnostics { errors, note, .. } => {
                 texts.extend(errors.iter_mut().map(|e| &mut e.message));

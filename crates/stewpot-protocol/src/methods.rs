@@ -304,6 +304,10 @@ pub struct SessionCreateParams {
     /// Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does
+    /// not, the model does (CTX-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summarizer: Option<String>,
     /// In auto mode, send every call to the reviewer, including read-only calls and calls an
     /// allow rule matches. Configuration can also turn this on; a session cannot turn that off.
     #[serde(default)]

@@ -374,10 +374,11 @@ class Extension(_Serves):
 
 Verdict = Union[str, Tuple[str, str]]
 ReviewHandler = Callable[[Dict[str, Any]], Union[Verdict, Awaitable[Verdict]]]
+SummaryHandler = Callable[[Dict[str, Any]], Union[str, Awaitable[str]]]
 
 
 class Parts(_Serves):
-    """Models, memory and reviewers of this program, for sessions that name them::
+    """Models, memory, reviewers and summaries of this program, for sessions that name them::
 
         parts = Parts()
 
@@ -423,6 +424,16 @@ class Parts(_Serves):
             return {"verdict": verdict, "reason": reason}
 
         return self._serve("reviewer", name, ask)
+
+    def summarizer(self, name: str) -> Callable[[SummaryHandler], SummaryHandler]:
+        """Sum up conversations that have become too long, for sessions with ``summarizer=NAME``. The handler gets a dict with
+        ``system``, ``messages`` and, as ``instructions``, what the summary has to keep, and gives a text. What the user said,
+        the changed files and the notes are kept without that. After an exception the model does it."""
+
+        async def ask(fn: SummaryHandler, given: Dict[str, Any], session: Optional[str]) -> Any:
+            return {"summary": await _done(fn(given))}
+
+        return self._serve("summary", name, ask)
 
     def _listed(self) -> List[Dict[str, Any]]:
         return [{"part": part, "name": name, **(self._about.get(name, {}) if part == "provider" else {})} for part, name in self._parts]

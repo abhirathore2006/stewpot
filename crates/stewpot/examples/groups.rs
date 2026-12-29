@@ -287,6 +287,11 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     Ok(said)
 }
 
+#[allow(dead_code)]
+fn sum_up(messages: &[Message]) -> Result<String, String> {
+    Ok(format!("{} messages about fruit", messages.len()))
+}
+
 /// What a connected program serves. The tests of the parts run the same with a model.
 #[allow(dead_code)]
 pub async fn serves<R>(client: &Client, keeper: impl MemoryKeeper, ask: fn(ProgramModelRequest, ModelStream) -> R) -> Result<(), Error>
@@ -300,6 +305,7 @@ where
     parts.reviewer("careful", |call| async move {
         Ok(if call.proposed_action.effect == Effect::ReadOnly { Verdict::Allow } else { Verdict::Escalate("it changes something".into()) })
     });
+    parts.summarizer("short", |conversation| async move { sum_up(&conversation.messages) });
     client.serve(&parts).await?;
     // --
     Ok(())
