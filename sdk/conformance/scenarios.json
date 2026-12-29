@@ -167,6 +167,8 @@
         {"do": "client.policy.get", "with": "$session", "get": {"mode": "manual"}},
         {"do": "session.policy.explain", "with": {"tool": "core.read", "input": {"path": ".env"}}, "get": {"decision": "rejected", "rule": "~no-env", "source": "deny_rule"}},
         {"do": "client.policy.explain", "with": {"session_id": "$session", "tool": "core.read", "input": {"path": "README.md"}}, "get": {"decision": "needs_user"}},
+        {"do": "session.policy.simulate", "with": {"allow": [{"id": "reads", "match": "tool", "tool": "core.read"}]}, "get": {"changed": 0}},
+        {"do": "client.policy.simulate", "with": {"session_id": "$session", "mode": "plan", "sessions": 5}, "get": {"changed": 0, "items": []}},
         {"do": "session.config.get", "get": {"sources": []}},
         {"do": "client.config.get", "with": "$session", "get": {"sources": []}},
         {"do": "session.config.explain", "get": {"items": [], "skipped": []}},

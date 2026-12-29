@@ -2400,7 +2400,7 @@ async fn an_agent_that_works_is_not_changed() {
 #[tokio::test]
 async fn an_agent_that_is_not_open_is_changed_and_goes_on() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let h = harness_at(dir.path(), obedient("ok"), false);
     let a = h.agent("ann", free(), Value::Null).await.unwrap();
     drop(h);
     tokio::time::sleep(Duration::from_millis(300)).await;

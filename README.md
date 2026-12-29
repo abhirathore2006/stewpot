@@ -44,6 +44,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot btw last "why this library?"` | Ask a session something on the side. Its agent does not see it. |
 | `stewpot sessions [delete <id>...]` / `stewpot events <id>` | List sessions, or delete some with their logs and scratchpads; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
+| `stewpot simulate --allow "command:cargo test"` | Show what a rule would have done with calls that agents made in this folder, before you write it down. |
 | `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load, and those of [its subfolders](docs/settings.md#instructions-of-a-project). `--list` shows the trusted folders, and `--remove` takes trust back. |
 | `stewpot hooks` | Look at a project's Claude Code or Codex hooks and approve them. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md). |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
@@ -409,7 +410,7 @@ stewpot --remote resume last
 stewpot disconnect pot                       # signs this laptop out
 ```
 
-`run`, `resume`, `sessions`, `events`, `explain`, `agents`, `schedules`, `approvals`, `artifacts` and `memory` work with `--remote`. With several
+`run`, `resume`, `sessions`, `events`, `explain`, `simulate`, `agents`, `schedules`, `approvals`, `artifacts` and `memory` work with `--remote`. With several
 servers, name one: `--remote=pot`. `STEWPOT_REMOTE=pot` makes it the default. Commands and files stay on the server.
 
 When the link drops, the command line connects again and goes on after the last event it saw. A message is never run twice,

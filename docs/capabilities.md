@@ -52,8 +52,8 @@ code and its tests on 27 December 2026.
 | [Artifacts (cloud)](#artifacts-cloud) | 3 | 0 | 0 | 0 |
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 1 | 0 | 5 | 5 |
-| [Suggested later (cloud)](#suggested-later-cloud) | 3 | 0 | 1 | 2 |
-| **All 527** | **442** | **16** | **47** | **22** |
+| [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
+| **All 527** | **443** | **16** | **47** | **21** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -923,7 +923,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | CLD-56 | Partial | `cli-eval::a_session_can_be_replayed_and_made_a_task`, `cli-eval::nobody_answers_for_a_person`. Models, instructions and modes are compared; single rules only in a replay (`deny`). The checks of a task made from a session are written by hand. The web app and the desktop app start a replay and compare its two runs, and do not measure |
 | CLD-57 | Missing |  |
 | CLD-58 | Built | `longrun::a_context_is_shown_by_size_and_not_by_content`, `engine::parts_of_a_context_are_read_and_left_out`, `engine::an_answer_that_is_left_out_keeps_its_calls`, `engine::what_is_pinned_outlives_every_summary`, `cli::the_parts_of_a_context_are_chosen_in_the_terminal` |
-| CLD-59 | Missing |  |
+| CLD-59 | Built | `engine::other_rules_are_tried_on_calls_that_were_made`, `cli::a_rule_is_tried_on_earlier_calls_in_the_terminal`. Hooks, guardrails, the reviewer and the care after untrusted content are not simulated |
 | CLD-60 | Built | `cli::hooks_of_a_project_are_approved_by_hand`, `ecosystem::an_agent_plugin_works_and_gets_what_the_schema_says` |
 
 ## Test files

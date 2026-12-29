@@ -72,7 +72,7 @@ const setLimits = (name) => async () => {
       el('p', { class: 'small quiet' }, 'Names of agents and sessions, with commas between them, or * for everyone. You can always write to it yourself.'),
     ],
     // An empty list means nobody, and stays when its field is left empty.
-    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), team_daily: limitsOf(f, 'team_'), peers: namesOf(f.peers) || (spec.peers?.length === 0 ? [] : undefined), hears: namesOf(f.hears) || (spec.hears?.length === 0 ? [] : undefined) }); toast(limitsOf(f) || limitsOf(f, 'team_') ? 'Limits saved' : 'Limits lifted'); },
+    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), team_daily: limitsOf(f, 'team_'), peers: namesOf(f.peers) || (spec.peers?.length === 0 ? [] : undefined), hears: namesOf(f.hears) || (spec.hears?.length === 0 ? [] : undefined) }); toast('Limits saved'); },
   });
   refresh(true);
 };

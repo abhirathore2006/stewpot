@@ -1099,6 +1099,50 @@ impl Tool for LongReader {
     }
 }
 
+/// CLD-59: calls of earlier sessions are judged by other rules. Nothing runs and no rule changes.
+#[tokio::test]
+async fn other_rules_are_tried_on_calls_that_were_made() {
+    let steps = vec![call("a", "core.read", json!({"path": "notes.txt"})), call("b", "core.read", json!({"path": ".env"})), call("c", "gone.tool", json!({})), Message::assistant_text("ok")];
+    let mut h = harness(Scripted::new(steps));
+    let reads = json!([{"id": "reads", "match": "tool", "tool": "core.read"}]);
+    let id = h.create(json!({"allow": reads})).await;
+    h.turn(&id, "go", None).await;
+    let now = h.create(json!({"allow": reads})).await;
+    let before = h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+
+    let deny = json!([{"id": "no-env", "match": "read", "path": "workspace/.env"}]);
+    let r: PolicySimulateResult = serde_json::from_value(h.call("policy/simulate", json!({"session_id": now, "deny": deny})).await.unwrap()).unwrap();
+    assert_eq!((r.sessions, r.calls, r.skipped, r.changed), (1, 2, 1, 1), "{r:?}");
+    assert_eq!((r.before.approved, r.after.approved, r.after.rejected), (2, 1, 1));
+    let c = &r.items[0];
+    assert_eq!((&c.session_id.0, c.was, c.now, c.rule.as_deref()), (&id, DecisionKind::Approved, DecisionKind::Rejected, Some("no-env")));
+    assert!(c.call.contains(".env") && before["events"].as_array().unwrap().iter().any(|e| e["seq"] == c.seq && e["type"] == "tool.requested"));
+
+    // Without the rule that allows it, and in another mode.
+    let r = h.call("policy/simulate", json!({"session_id": now, "without": ["reads"]})).await.unwrap();
+    assert_eq!((&r["changed"], &r["after"]["needs_user"]), (&json!(2), &json!(2)), "{r}");
+    let r = h.call("policy/simulate", json!({"session_id": now, "without": ["reads"], "mode": "dangerous"})).await.unwrap();
+    assert_eq!(r["changed"], 0, "{r}");
+    for (wrong, why) in [(json!({"without": ["nothing"]}), "no rule is called"), (json!({}), "name a rule"), (json!({"mode": "plan", "sessions": 0}), "from 1 to")] {
+        let mut p = wrong;
+        p["session_id"] = json!(now);
+        assert!(h.call("policy/simulate", p).await.unwrap_err().message.contains(why));
+    }
+    // What nobody can take away is not left out here either.
+    let built_in = h.call("policy/get", json!({"session_id": now})).await.unwrap()["deny"].as_array().unwrap().iter().find_map(|r| r.as_str()?.split([' ', ':']).next().filter(|r| r.starts_with("default.")).map(String::from)).unwrap();
+    assert!(h.call("policy/simulate", json!({"session_id": now, "without": [built_in]})).await.unwrap_err().message.contains("nobody can take it away"));
+
+    let mode = h.call("policy/get", json!({"session_id": now})).await.unwrap();
+    assert!(mode["mode"] == "manual" && !mode.to_string().contains("no-env"), "{mode}");
+    assert_eq!(h.call("events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap(), before);
+
+    // A client only sees what its own sessions did.
+    let mut limited = h.client.clone();
+    limited.sessions = Some([SessionId(now.clone())].into());
+    let r = h.engine.handle(&limited, "policy/simulate", json!({"session_id": now, "deny": deny})).await.unwrap();
+    assert_eq!(r["calls"], 0, "{r}");
+}
+
 /// TOOL-3 and TOOL-14: one tool per role, and `config/explain` says which one won.
 /// TOOL-11 and CTX-4: what is over the limit is kept in the scratchpad, where the agent can read it.
 #[tokio::test]

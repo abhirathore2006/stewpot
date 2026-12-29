@@ -927,6 +927,36 @@ fn policy_of(cfg: &LoadedConfig, meta: &SessionMeta, deny_rules: &[policy::Rule]
     pol
 }
 
+/// The policy of a session with other rules, to see what they would do. The session keeps its own.
+pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::PolicySimulateParams) -> Result<policy::Policy, RpcError> {
+    let mut meta = lock(&s.meta).clone();
+    let project = normalize(Path::new(&meta.workspace));
+    let at_project = PlanEnv { workspace: project.clone(), scratch: s.env.scratch.clone(), home: rt.cfg.home.clone(), project: None };
+    let (mut deny, mode) = { let live = lock(&s.live); (live.deny_rules.clone(), live.policy.mode()) };
+    let mut cfg = s.cfg.clone();
+    for id in &p.without {
+        if deny.iter().chain(&cfg.allow).any(|r| r.id == *id && r.layer == policy::Layer::System) {
+            return Err(RpcError::invalid_params(format!("the rule {id} is built in or the administrator's: nobody can take it away")));
+        }
+        let had = deny.len() + cfg.allow.len() + meta.params.allow.len();
+        deny.retain(|r| r.id != *id);
+        cfg.allow.retain(|r| r.id != *id);
+        meta.params.allow.retain(|r| r.id != *id);
+        if had == deny.len() + cfg.allow.len() + meta.params.allow.len() {
+            return Err(RpcError::invalid_params(format!("no rule is called {id:?}")));
+        }
+    }
+    let mut more: Vec<policy::Rule> = p.deny.iter().map(|r| rule_from_spec(r, policy::Layer::Session, &at_project)).collect();
+    if let Some(place) = &meta.copy {
+        more = crate::copies::rules(more, place, &project);
+    }
+    deny.extend(more);
+    meta.params.allow.extend(p.allow.iter().cloned());
+    let mut pol = policy_of(&cfg, &meta, &deny, &at_project, &s.env.workspace);
+    pol.set_mode(p.mode.map_or(mode, mode_to_policy), policy::Origin::User).map_err(|e| RpcError::internal(format!("{e:?}")))?;
+    Ok(pol)
+}
+
 /// Other budgets and rules for a session that is open (PROTO-10). Returns its subagents with the rules they have to get now.
 pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p: stewpot_protocol::SessionSetLimitsParams) -> Result<Vec<SessionMeta>, RpcError> {
     use stewpot_protocol::Scope;

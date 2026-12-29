@@ -52,6 +52,7 @@ import type {
   PluginListResult,
   PolicyExplainResult,
   PolicyGetResult,
+  PolicySimulateResult,
   ReviewComment,
   ReviewResult,
   ReviewSendResult,
@@ -978,6 +979,14 @@ export class Policy {
   async get(params: Methods["policy/get"]["params"] | string): Promise<PolicyGetResult> {
     return this.client.request("policy/get", (typeof params === "string" ? { session_id: params } : params) as Methods["policy/get"]["params"]);
   }
+
+  /**
+   * What other rules would have done with calls of earlier sessions. Runs and changes nothing.
+   * `policy/simulate`, needs the `read_events` scope.
+   */
+  async simulate(params: Methods["policy/simulate"]["params"] | string): Promise<PolicySimulateResult> {
+    return this.client.request("policy/simulate", (typeof params === "string" ? { session_id: params } : params) as Methods["policy/simulate"]["params"]);
+  }
 }
 
 /** `session.policy` */
@@ -1001,6 +1010,14 @@ export class SessionPolicy {
    */
   async get(): Promise<PolicyGetResult> {
     return this.client.request("policy/get", { session_id: this.id });
+  }
+
+  /**
+   * What other rules would have done with calls of earlier sessions. Runs and changes nothing.
+   * `policy/simulate`, needs the `read_events` scope.
+   */
+  async simulate(params: Omit<Methods["policy/simulate"]["params"], "session_id"> = {}): Promise<PolicySimulateResult> {
+    return this.client.request("policy/simulate", { ...params, session_id: this.id });
   }
 }
 
@@ -1848,6 +1865,7 @@ export const FUNCTIONS: Readonly<Record<string, { client: string; session?: stri
   "plugin/list": { client: "plugins.list" },
   "policy/explain": { client: "policy.explain", session: "policy.explain" },
   "policy/get": { client: "policy.get", session: "policy.get" },
+  "policy/simulate": { client: "policy.simulate", session: "policy.simulate" },
   "program/answer": { client: "programs.answer" },
   "program/notify": { client: "programs.notify" },
   "program/stream": { client: "programs.stream" },

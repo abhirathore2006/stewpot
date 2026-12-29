@@ -1276,6 +1276,82 @@ pub struct PolicyExplainResult {
     pub effect: Effect,
 }
 
+/// `policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicySimulateParams {
+    /// Session whose rules, tools and folder are used. They stay as they are.
+    pub session_id: SessionId,
+    /// Deny rules to add.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<RuleSpec>,
+    /// Allow rules to add.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<RuleSpec>,
+    /// IDs of rules to leave out. Not of built-in rules or those of the administrator, which nobody can take away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<String>,
+    /// Another mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// How many sessions of the same folder to look at, the newest first: 20 if absent, at most 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u32>,
+}
+
+/// `policy/simulate` result. Hooks, guardrails, what a reviewer or a person said and the care after untrusted content are left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicySimulateResult {
+    /// Sessions looked at.
+    pub sessions: u32,
+    /// Calls judged.
+    pub calls: u64,
+    /// Calls left out, as their tool is gone or does not take them any more.
+    pub skipped: u64,
+    /// What the rules make of them now.
+    pub before: DecisionCounts,
+    /// What the changed rules would make of them.
+    pub after: DecisionCounts,
+    /// Calls that would end differently.
+    pub changed: u64,
+    /// The first of those, from the newest session on.
+    pub items: Vec<SimulatedCall>,
+}
+
+/// How many calls end how.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DecisionCounts {
+    /// They run.
+    pub approved: u64,
+    /// They are refused.
+    pub rejected: u64,
+    /// The user is asked.
+    pub needs_user: u64,
+    /// The reviewer model is asked.
+    pub needs_review: u64,
+}
+
+/// A call that other rules would treat differently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SimulatedCall {
+    /// Its session.
+    pub session_id: SessionId,
+    /// Its place in the log of that session.
+    pub seq: u64,
+    /// Tool.
+    pub tool: String,
+    /// Its command, path or address, or else the start of the input as JSON.
+    pub call: String,
+    /// With the rules as they are.
+    pub was: DecisionKind,
+    /// With the changed rules.
+    pub now: DecisionKind,
+    /// The rule that would decide, if one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Why.
+    pub reason: String,
+}
+
 // ------------------------------------------------------------------ config
 
 /// `config/explain` result (TOOL-14, XH-12).
@@ -3315,6 +3391,7 @@ methods! {
     ModeSet = "mode/set", Some(Scope::SendTurns), ModeSetParams => SessionInfo;
     PolicyGet = "policy/get", Some(Scope::ReadEvents), SessionRef => PolicyGetResult;
     PolicyExplain = "policy/explain", Some(Scope::ReadEvents), PolicyExplainParams => PolicyExplainResult;
+    PolicySimulate = "policy/simulate", Some(Scope::ReadEvents), PolicySimulateParams => PolicySimulateResult;
     ConfigGet = "config/get", Some(Scope::ManageConfig), SessionRef => ConfigGetResult;
     ConfigExplain = "config/explain", Some(Scope::ManageConfig), SessionRef => ConfigExplainResult;
     SettingsList = "settings/list", Some(Scope::ManageConfig), SettingsListParams => SettingsListResult;

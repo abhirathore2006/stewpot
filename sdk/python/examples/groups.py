@@ -119,6 +119,8 @@ async def groups(client: Stewpot, workspace: str, ask: Callable[[str], Awaitable
     # -- policy
     why = await session.policy.explain(tool="core.read", input={"path": ".env"})
     print(why["decision"], why["reason"])
+    tried = await session.policy.simulate(allow=[{"id": "reads", "match": "tool", "tool": "core.read"}])
+    print(tried["changed"], "of", tried["calls"], "earlier calls would end differently")
     # -- config
     loaded = await session.config.explain()
     print(len(loaded["items"]), "rules, skills and servers loaded,", len(loaded["skipped"]), "not")

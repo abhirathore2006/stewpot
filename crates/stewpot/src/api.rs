@@ -817,6 +817,12 @@ impl Policy<'_> {
     pub async fn get(&self, session_id: &p::SessionId) -> Result<p::PolicyGetResult, Error> {
         self.client.ask("policy/get", json!({"session_id": session_id})).await
     }
+
+    /// What other rules would have done with calls of earlier sessions. Runs and changes nothing.
+    /// `policy/simulate`, needs the `read_events` scope.
+    pub async fn simulate(&self, params: p::PolicySimulateParams) -> Result<p::PolicySimulateResult, Error> {
+        self.client.ask("policy/simulate", serde_json::to_value(params)?).await
+    }
 }
 
 /// `session.policy()`
@@ -837,6 +843,12 @@ impl SessionPolicy<'_> {
     /// `policy/get`, needs the `read_events` scope.
     pub async fn get(&self) -> Result<p::PolicyGetResult, Error> {
         self.client.ask("policy/get", json!({"session_id": self.id})).await
+    }
+
+    /// What other rules would have done with calls of earlier sessions. Runs and changes nothing.
+    /// `policy/simulate`, needs the `read_events` scope.
+    pub async fn simulate(&self, params: args::PolicySimulate) -> Result<p::PolicySimulateResult, Error> {
+        self.client.ask("policy/simulate", with_session(self.id, &params)?).await
     }
 }
 
@@ -1809,6 +1821,26 @@ pub mod args {
         pub input: Value,
     }
 
+    /// Parameters of `session.policy().simulate`.
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct PolicySimulate {
+        /// Allow rules to add.
+        #[serde(default)]
+        pub allow: Vec<p::RuleSpec>,
+        /// Deny rules to add.
+        #[serde(default)]
+        pub deny: Vec<p::RuleSpec>,
+        /// Another mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub mode: Option<p::Mode>,
+        /// How many sessions of the same folder to look at, the newest first: 20 if absent, at most 200.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub sessions: Option<u32>,
+        /// IDs of rules to leave out. Not of built-in rules or those of the administrator, which nobody can take away.
+        #[serde(default)]
+        pub without: Vec<String>,
+    }
+
     /// Parameters of `session.questions().respond`.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct QuestionsRespond {
@@ -2018,6 +2050,7 @@ pub const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
     ("plugin/list", "plugins.list", None),
     ("policy/explain", "policy.explain", Some("policy.explain")),
     ("policy/get", "policy.get", Some("policy.get")),
+    ("policy/simulate", "policy.simulate", Some("policy.simulate")),
     ("program/answer", "programs.answer", None),
     ("program/notify", "programs.notify", None),
     ("program/stream", "programs.stream", None),

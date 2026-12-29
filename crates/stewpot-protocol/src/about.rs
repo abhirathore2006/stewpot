@@ -45,6 +45,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "hook/result" => "Answer what a hook was asked.",
         "mode/set" => "Change the permission mode. A less strict one needs the `change_mode` scope.",
         "policy/get" => "Mode, rules and sandbox that hold in a session.",
+        "policy/simulate" => "What other rules would have done with calls of earlier sessions. Runs and changes nothing.",
         "policy/explain" => "Whether a call would run, be asked about or be refused, and why. Runs nothing.",
         "config/get" => "The sources, flags and budgets a session was made with.",
         "config/explain" => "What a session loaded, from where, and what was left out.",

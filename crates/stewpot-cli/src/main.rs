@@ -444,6 +444,8 @@ enum Cmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
+    /// See what other rules would have done with calls that agents made in this folder. Nothing runs or changes.
+    Simulate(run::SimulateArgs),
     /// Manage access tokens for remote clients.
     Token {
         #[command(subcommand)]
@@ -897,7 +899,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
     }
     let anywhere = matches!(
         cmd,
-        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Attempts(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Agents { .. } | Cmd::Artifacts { .. }
+        Cmd::Run(_) | Cmd::Resume { .. } | Cmd::Sessions { .. } | Cmd::Inbox { .. } | Cmd::Usage(_) | Cmd::Context { .. } | Cmd::Rewind(_) | Cmd::Review(_) | Cmd::Btw { .. } | Cmd::Attempts(_) | Cmd::Copies { .. } | Cmd::Events { .. } | Cmd::Explain { .. } | Cmd::Simulate(_) | Cmd::Agents { .. } | Cmd::Artifacts { .. }
             | Cmd::Memory { .. } | Cmd::Untrusted { .. } | Cmd::Changes { .. } | Cmd::Masking { .. } | Cmd::Guardrails { .. } | Cmd::Schedules { .. } | Cmd::Board(_) | Cmd::Approvals { .. } | Cmd::Connect(_) | Cmd::Dictation { .. } | Cmd::Disconnect { .. } | Cmd::Schema
     );
     if let Some(r) = common.remote().filter(|_| !anywhere) {
@@ -1005,6 +1007,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Cmd::Explain { tool, input, mode, workspace } => run::explain(&common, tool, input, mode, workspace).await,
+        Cmd::Simulate(a) => run::simulate(&common, a).await,
         Cmd::Config { cmd } => config::main(&common, cmd),
         Cmd::Network { cmd } => network::main(cmd).await,
         Cmd::Token { cmd } => token(&common, cmd),

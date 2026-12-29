@@ -167,7 +167,7 @@ Codex reviewed the code on 2026-12-26 and ranked 15 additions. Ten were already 
 | CLD-57 | **Sandboxed extensions** | Third-party tools and hooks as WASM, with no access unless granted (PLG-3, HOOK-3) |
 | CLD-58 | **Context inspector** | See what the model will receive and what each part costs; pin or leave out parts |
 | CLD-60 | **Standard formats for extensions** | Built. Hooks of Claude Code and Codex run unchanged once approved, and plugins in the Agent Plugins format can be installed. See [hooks-and-plugins.md](hooks-and-plugins.md) |
-| CLD-59 | **Policy simulation** | See how a rule change would have affected past calls |
+| CLD-59 | **Policy simulation** | Built. `stewpot simulate`, `policy/simulate`, and a button beside the rules of a session in the web app: how calls of past sessions would have ended with other rules |
 
 It also named design problems to fix along the way: a waiting approval lives inside the running turn, which CLD-9 must change;
 `agent.rs` does too much; and the ways of starting work (subagent, schedule, agent, hook) each work out their permissions

@@ -1248,6 +1248,18 @@ export interface DailyBudget {
   max_tokens?: number | null;
 }
 
+/** How many calls end how. */
+export interface DecisionCounts {
+  /** They run. */
+  approved: number;
+  /** They are refused. */
+  rejected: number;
+  /** The user is asked. */
+  needs_user: number;
+  /** The reviewer model is asked. */
+  needs_review: number;
+}
+
 /** How a policy decision came out. */
 export type DecisionKind =
   | "approved" // May run.
@@ -3995,6 +4007,40 @@ export interface PolicyGetResult {
   after_untrusted?: AfterUntrusted;
 }
 
+/** `policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules. */
+export interface PolicySimulateParams {
+  /** Session whose rules, tools and folder are used. They stay as they are. */
+  session_id: SessionId;
+  /** Allow rules to add. */
+  allow?: RuleSpec[];
+  /** Deny rules to add. */
+  deny?: RuleSpec[];
+  /** Another mode. */
+  mode?: Mode | null;
+  /** How many sessions of the same folder to look at, the newest first: 20 if absent, at most 200. */
+  sessions?: number | null;
+  /** IDs of rules to leave out. Not of built-in rules or those of the administrator, which nobody can take away. */
+  without?: string[];
+}
+
+/** `policy/simulate` result. Hooks, guardrails, what a reviewer or a person said and the care after untrusted content are left out. */
+export interface PolicySimulateResult {
+  /** Sessions looked at. */
+  sessions: number;
+  /** Calls judged. */
+  calls: number;
+  /** Calls left out, as their tool is gone or does not take them any more. */
+  skipped: number;
+  /** What the rules make of them now. */
+  before: DecisionCounts;
+  /** What the changed rules would make of them. */
+  after: DecisionCounts;
+  /** Calls that would end differently. */
+  changed: number;
+  /** The first of those, from the newest session on. */
+  items: SimulatedCall[];
+}
+
 /** `program/answer` parameters. Each question takes one answer. */
 export interface ProgramAnswerParams {
   /** ID of the question. */
@@ -5152,6 +5198,26 @@ export type SharedTaskState =
   | "claimed" // An agent is working on it.
   | "done"; // Finished.
 
+/** A call that other rules would treat differently. */
+export interface SimulatedCall {
+  /** Its session. */
+  session_id: SessionId;
+  /** Its place in the log of that session. */
+  seq: number;
+  /** Tool. */
+  tool: string;
+  /** Its command, path or address, or else the start of the input as JSON. */
+  call: string;
+  /** With the rules as they are. */
+  was: DecisionKind;
+  /** With the changed rules. */
+  now: DecisionKind;
+  /** Why. */
+  reason: string;
+  /** The rule that would decide, if one does. */
+  rule?: string | null;
+}
+
 /** Why the model stopped. */
 export type StopReason =
   | "end_turn" // Finished its answer.
@@ -5812,6 +5878,7 @@ export interface Methods {
   "plugin/list": { params: Empty; result: PluginListResult };
   "policy/explain": { params: PolicyExplainParams; result: PolicyExplainResult };
   "policy/get": { params: SessionRef; result: PolicyGetResult };
+  "policy/simulate": { params: PolicySimulateParams; result: PolicySimulateResult };
   "program/answer": { params: ProgramAnswerParams; result: Empty };
   "program/notify": { params: ProgramNotifyParams; result: Empty };
   "program/stream": { params: ProgramStreamParams; result: Empty };
@@ -5951,6 +6018,7 @@ export const METHOD_SCOPES: { readonly [M in MethodName]: Scope | null } = {
   "plugin/list": "manage_config",
   "policy/explain": "read_events",
   "policy/get": "read_events",
+  "policy/simulate": "read_events",
   "program/answer": "administer",
   "program/notify": "administer",
   "program/stream": "administer",

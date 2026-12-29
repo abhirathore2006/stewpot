@@ -107,6 +107,7 @@ pub mod settings;
 pub mod setup;
 pub use schedule::parse_duration;
 mod shared;
+mod simulate;
 mod subagent;
 mod tasks;
 mod usage;

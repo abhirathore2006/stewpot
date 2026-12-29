@@ -1314,6 +1314,87 @@ pub async fn btw(common: &Common, session: String, question: String) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(clap::Args)]
+pub struct SimulateArgs {
+    /// Add an allow rule, such as `command:cargo test`, `write:workspace/docs/**` or `host:example.com` (repeatable).
+    #[arg(long, value_name = "RULE")]
+    allow: Vec<String>,
+    /// Add a deny rule, written the same way (repeatable).
+    #[arg(long, value_name = "RULE")]
+    deny: Vec<String>,
+    /// Leave out the rule with this ID (repeatable).
+    #[arg(long, value_name = "ID")]
+    without: Vec<String>,
+    /// The mode it is about.
+    #[arg(long, value_parser = parse_mode, default_value = "manual")]
+    mode: Mode,
+    /// How many of the newest sessions of the folder to look at.
+    #[arg(long, default_value_t = 20)]
+    sessions: u32,
+    /// Workspace (default: the current directory).
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+    /// Print JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+/// How a decision is called for a person.
+fn ends(d: stewpot_protocol::DecisionKind) -> &'static str {
+    use stewpot_protocol::DecisionKind::*;
+    match d {
+        Approved => "runs",
+        Rejected => "is refused",
+        NeedsUser => "asks you",
+        NeedsReview => "asks the reviewer",
+    }
+}
+
+/// `stewpot simulate`.
+pub async fn simulate(common: &Common, a: SimulateArgs) -> Result<ExitCode> {
+    let rules = |given: &[String], what: &str| given.iter().enumerate().map(|(i, r)| crate::schedules::parse_rule(format!("new.{what}{}", i + 1), r)).collect::<Result<Vec<_>>>();
+    let (allow, deny) = (rules(&a.allow, "allow")?, rules(&a.deny, "deny")?);
+    if allow.is_empty() && deny.is_empty() && a.without.is_empty() {
+        bail!("name a rule to try with --allow, --deny or --without");
+    }
+    let backend = Backend::open(common, Patience::Waiting).await?.0;
+    let workspace = backend.folder(a.workspace.as_deref())?;
+    let info = backend
+        .call("session/create", json!({"workspace": workspace, "mode": a.mode, "model": "explain", "config_sources": [{"kind": "user"}, {"kind": "project"}], "acknowledge_no_sandbox": true, "name": format!("simulate-{}", std::process::id())}))
+        .await
+        .map_err(|e| anyhow!("{}", e.message))?;
+    let id = info["session_id"].as_str().unwrap_or_default().to_string();
+    let r = backend.call("policy/simulate", json!({"session_id": id, "allow": allow, "deny": deny, "without": a.without, "sessions": a.sessions})).await;
+    // It is of no use to anybody later.
+    let _ = backend.call("session/delete", json!({"session_id": id})).await;
+    let r = r.map_err(|e| anyhow!("{}", e.message));
+    backend.shutdown().await;
+    let r: stewpot_protocol::PolicySimulateResult = serde_json::from_value(r?)?;
+    if a.json {
+        println!("{}", serde_json::to_string_pretty(&r)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let calls = |n: u64| if n == 1 { "1 call".to_string() } else { format!("{n} calls") };
+    let row = |what: &str, c: &stewpot_protocol::DecisionCounts| println!("{what:<10} {:>6} run  {:>6} ask you  {:>6} ask the reviewer  {:>6} refused", c.approved, c.needs_user, c.needs_review, c.rejected);
+    println!("{} from {} of this folder", calls(r.calls), if r.sessions == 1 { "1 session".into() } else { format!("{} sessions", r.sessions) });
+    row("now", &r.before);
+    row("changed", &r.after);
+    if r.changed > 0 {
+        println!("\n{} would end differently:", calls(r.changed));
+    }
+    for c in &r.items {
+        println!("  {} -> {}  {}  {}", ends(c.was), ends(c.now), clean(&c.tool), clean(&c.call.replace('\n', " ")));
+    }
+    if r.changed > r.items.len() as u64 {
+        println!("  and {} more", r.changed - r.items.len() as u64);
+    }
+    if r.skipped > 0 {
+        println!("\n{} left out: the tool is not there any more, or does not take them", calls(r.skipped));
+    }
+    println!("\nHooks, guardrails, answers of the reviewer and the care after untrusted content are not part of this.");
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `stewpot explain`.
 pub async fn explain(common: &Common, tool: String, input: String, mode: Mode, workspace: Option<PathBuf>) -> Result<ExitCode> {
     let backend = Backend::open(common, Patience::Waiting).await?.0;

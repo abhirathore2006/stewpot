@@ -512,12 +512,25 @@ async function limitsAndRules(id) {
   const now = await call('config/get', { session_id: id }), b = now.budgets, lines = (rules) => rules.map(Logic.ruleText).join('\n');
   const number = (label, name, step) => el('label', null, label, el('input', { type: 'number', name, min: step === 'any' ? '0.0001' : step, step, value: b[name] ?? '' }));
   const rules = (label, name) => el('label', null, label, el('textarea', { name, rows: 3, spellcheck: false, value: lines(now[name]) }));
+  // What the rules in the fields would have done with calls of this folder. Nothing is saved.
+  const seen = el('div', { class: 'small', role: 'status' });
+  const tryThem = async () => {
+    const f = Object.fromEntries(new FormData(seen.closest('form')));
+    const deny = Logic.rulesOf(f.deny, now.deny, now.allow), allow = Logic.rulesOf(f.allow, now.allow, deny);
+    const added = (all, was) => all.filter((r) => !was.some((w) => w.id === r.id)), gone = (all, was) => was.filter((w) => !all.some((r) => r.id === w.id)).map((r) => r.id);
+    const p = { session_id: id, deny: added(deny, now.deny), allow: added(allow, now.allow), without: [...gone(deny, now.deny), ...gone(allow, now.allow)] };
+    if (!p.deny.length && !p.allow.length && !p.without.length) { seen.replaceChildren('Change a rule first.'); return; }
+    const r = await call('policy/simulate', p), ends = { approved: 'runs', rejected: 'is refused', needs_user: 'asks you', needs_review: 'asks the reviewer' };
+    seen.replaceChildren(el('p', null, `${plural(r.changed, 'call')} of ${r.calls} in ${plural(r.sessions, 'session')} of this folder would end differently.`),
+      r.items.length > 0 && pathList(r.items.slice(0, 50).map((c) => `${toolName(c.tool)}: ${c.call} (${ends[c.was]}, then ${ends[c.now]})`), 'Calls that would end differently'));
+  };
   return ask({
     title: 'Limits and rules of this session', action: 'Save', wide: true,
     fields: [
       number('Most US dollars', 'max_cost_usd', 'any'), number('Most tokens', 'max_tokens', '1'), number('Most turns', 'max_turns', '1'), number('Most steps in a turn', 'max_steps_per_turn', '1'),
       rules('Never', 'deny'), rules('Without asking', 'allow'),
       el('p', { class: 'small quiet' }, 'One rule in each line, such as read:workspace/*.env, command:git push or host:example.com. They come on top of the rules in your settings. MCP servers that run already keep to the old rules until the session is opened again.'),
+      knows('policy/simulate') && el('div', { class: 'row' }, button('Try on past calls', () => tryThem().catch((e) => seen.replaceChildren(clean(e.message))))), seen,
     ],
     work: async (f) => {
       const budgets = { ...b }, deny = Logic.rulesOf(f.deny, now.deny, now.allow), allow = Logic.rulesOf(f.allow, now.allow, deny);

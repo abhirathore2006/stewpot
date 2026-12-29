@@ -1735,6 +1735,24 @@ fn the_parts_of_a_context_are_chosen_in_the_terminal() {
     assert!(!go(&[&id, "--pin", "1"]).0);
 }
 
+/// CLD-59: a rule is tried on what was done in the folder, and leaves no session behind.
+#[test]
+fn a_rule_is_tried_on_earlier_calls_in_the_terminal() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.read", "input": {"path": "notes\u{1b}[31m.txt"}}]}, {"text": "ok"}]}));
+    assert!(f.cmd().args(["run", "read"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap().status.success());
+    let go = |args: &[&str]| {
+        let o = f.cmd().args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, said) = go(&["simulate", "--allow", "tool:core.read"]);
+    assert!(ok && said.contains("1 call from 1 session") && said.contains("asks you -> runs  core.read") && !said.contains('\u{1b}'), "{said}");
+    let (ok, said) = go(&["simulate", "--deny", "read:workspace/*.txt", "--json"]);
+    assert!(ok && serde_json::from_str::<Value>(&said).unwrap()["after"]["rejected"] == 1, "{said}");
+    assert!(!go(&["simulate"]).0);
+    let all: Value = serde_json::from_slice(&f.cmd().args(["sessions", "--json"]).current_dir(f.ws()).output().unwrap().stdout).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+}
+
 /// Without `~/.stewpot`, somebody who sets the variables of the convention gets its folders: settings and skills
 /// apart from the rest, which only the user can read (CFG-14).
 #[test]

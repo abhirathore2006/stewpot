@@ -342,6 +342,7 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
                 after_untrusted: s.cfg.after_untrusted,
             })
         }
+        "policy/simulate" => ok(crate::simulate::simulate(rt, client, params(p)?).await?),
         "policy/explain" => ok(policy_explain(rt, client, params(p)?).await?),
         "file/list" => ok(crate::files::list(rt, client, params(p)?).await?),
         "file/read" => ok(crate::files::read(rt, client, params(p)?).await?),

@@ -3345,6 +3345,42 @@
       },
       "type": "object"
     },
+    "DecisionCounts": {
+      "description": "How many calls end how.",
+      "properties": {
+        "approved": {
+          "description": "They run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_review": {
+          "description": "The reviewer model is asked.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_user": {
+          "description": "The user is asked.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rejected": {
+          "description": "They are refused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "approved",
+        "rejected",
+        "needs_user",
+        "needs_review"
+      ],
+      "type": "object"
+    },
     "DecisionKind": {
       "description": "How a policy decision came out.",
       "oneOf": [
@@ -10506,6 +10542,114 @@
       ],
       "type": "object"
     },
+    "PolicySimulateParams": {
+      "description": "`policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules.",
+      "properties": {
+        "allow": {
+          "description": "Allow rules to add.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Deny rules to add.",
+          "items": {
+            "$ref": "#/$defs/RuleSpec"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Another mode."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Session whose rules, tools and folder are used. They stay as they are."
+        },
+        "sessions": {
+          "description": "How many sessions of the same folder to look at, the newest first: 20 if absent, at most 200.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "without": {
+          "description": "IDs of rules to leave out. Not of built-in rules or those of the administrator, which nobody can take away.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "PolicySimulateResult": {
+      "description": "`policy/simulate` result. Hooks, guardrails, what a reviewer or a person said and the care after untrusted content are left out.",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/DecisionCounts",
+          "description": "What the changed rules would make of them."
+        },
+        "before": {
+          "$ref": "#/$defs/DecisionCounts",
+          "description": "What the rules make of them now."
+        },
+        "calls": {
+          "description": "Calls judged.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changed": {
+          "description": "Calls that would end differently.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "The first of those, from the newest session on.",
+          "items": {
+            "$ref": "#/$defs/SimulatedCall"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "description": "Sessions looked at.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "Calls left out, as their tool is gone or does not take them any more.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sessions",
+        "calls",
+        "skipped",
+        "before",
+        "after",
+        "changed",
+        "items"
+      ],
+      "type": "object"
+    },
     "ProgramAnswerParams": {
       "description": "`program/answer` parameters. Each question takes one answer.",
       "properties": {
@@ -13539,6 +13683,58 @@
         }
       ]
     },
+    "SimulatedCall": {
+      "description": "A call that other rules would treat differently.",
+      "properties": {
+        "call": {
+          "description": "Its command, path or address, or else the start of the input as JSON.",
+          "type": "string"
+        },
+        "now": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "With the changed rules."
+        },
+        "reason": {
+          "description": "Why.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The rule that would decide, if one does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Its place in the log of that session.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Its session."
+        },
+        "tool": {
+          "description": "Tool.",
+          "type": "string"
+        },
+        "was": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "With the rules as they are."
+        }
+      },
+      "required": [
+        "session_id",
+        "seq",
+        "tool",
+        "call",
+        "was",
+        "now",
+        "reason"
+      ],
+      "type": "object"
+    },
     "StopReason": {
       "description": "Why the model stopped.",
       "oneOf": [
@@ -16089,6 +16285,17 @@
       },
       "result": {
         "$ref": "#/$defs/PolicyGetResult"
+      },
+      "scope": "read_events"
+    },
+    "policy/simulate": {
+      "about": "What other rules would have done with calls of earlier sessions. Runs and changes nothing.",
+      "keyed": false,
+      "params": {
+        "$ref": "#/$defs/PolicySimulateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PolicySimulateResult"
       },
       "scope": "read_events"
     },

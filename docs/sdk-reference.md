@@ -1089,16 +1089,23 @@ Returns `PluginListResult`: `plugins`.
 ```ts
 const why = await session.policy.explain({ tool: "core.read", input: { path: ".env" } });
 console.log(why.decision, why.reason);
+const other = await session.policy.simulate({ allow: [{ id: "reads", match: "tool", tool: "core.read" }] });
+console.log(`${other.changed} of ${other.calls} earlier calls would end differently`);
 ```
 
 ```python
 why = await session.policy.explain(tool="core.read", input={"path": ".env"})
 print(why["decision"], why["reason"])
+tried = await session.policy.simulate(allow=[{"id": "reads", "match": "tool", "tool": "core.read"}])
+print(tried["changed"], "of", tried["calls"], "earlier calls would end differently")
 ```
 
 ```rust,ignore
 let why = session.policy().explain(args::PolicyExplain { tool: "core.read".into(), input: json!({"path": ".env"}) }).await?;
 said.push(format!("{:?}: {}", why.decision, why.reason));
+let reads = RuleSpec { id: "reads".into(), after_untrusted: false, matcher: MatcherSpec::Tool { tool: "core.read".into() } };
+let tried = session.policy().simulate(args::PolicySimulate { allow: vec![reads], ..Default::default() }).await?;
+said.push(format!("{} of {} earlier calls would end differently", tried.changed, tried.calls));
 ```
 
 **`client.policy.explain`, `session.policy.explain`**: Whether a call would run, be asked about or be refused, and why. Runs nothing. Needs `read_events`.
@@ -1114,6 +1121,17 @@ Returns `PolicyExplainResult`: `decision`, `source`, `reason`, `effect`, `rule`.
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
 Returns `PolicyGetResult`: `mode`, `deny`, `allow`, `sandbox`, `after_untrusted`.
+
+**`client.policy.simulate`, `session.policy.simulate`**: What other rules would have done with calls of earlier sessions. Runs and changes nothing. Needs `read_events`.
+
+- `session_id`, `SessionId`: Session whose rules, tools and folder are used. They stay as they are. A session fills it in.
+- `allow`, list of `RuleSpec`, may be left out: Allow rules to add.
+- `deny`, list of `RuleSpec`, may be left out: Deny rules to add.
+- `mode`, `Mode`, may be left out: Another mode. One of `plan`, `manual`, `auto`, `dangerous`.
+- `sessions`, integer, may be left out: How many sessions of the same folder to look at, the newest first: 20 if absent, at most 200.
+- `without`, list of text, may be left out: IDs of rules to leave out. Not of built-in rules or those of the administrator, which nobody can take away.
+
+Returns `PolicySimulateResult`: `sessions`, `calls`, `skipped`, `before`, `after`, `changed`, `items`.
 
 ## programs
 

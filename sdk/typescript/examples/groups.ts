@@ -87,6 +87,8 @@ export async function groups(client: Stewpot, workspace: string, ask: (what: str
   // -- policy
   const why = await session.policy.explain({ tool: "core.read", input: { path: ".env" } });
   console.log(why.decision, why.reason);
+  const other = await session.policy.simulate({ allow: [{ id: "reads", match: "tool", tool: "core.read" }] });
+  console.log(`${other.changed} of ${other.calls} earlier calls would end differently`);
   // -- config
   const { items, skipped } = await session.config.explain();
   console.log(`${items.length} rules, skills and servers loaded, ${skipped.length} not`);

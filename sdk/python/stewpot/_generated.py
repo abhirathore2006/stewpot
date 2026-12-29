@@ -1705,6 +1705,22 @@ class DailyBudget(TypedDict, total=False):
     max_tokens: Optional[int]
 
 
+class DecisionCounts(TypedDict):
+    """How many calls end how."""
+
+    #: They run.
+    approved: int
+
+    #: They are refused.
+    rejected: int
+
+    #: The user is asked.
+    needs_user: int
+
+    #: The reviewer model is asked.
+    needs_review: int
+
+
 # How a policy decision came out.
 DecisionKind = Literal[
     "approved",  # May run.
@@ -5417,6 +5433,55 @@ class PolicyGetResult(_PolicyGetResultOptional):
     sandbox: str
 
 
+class _PolicySimulateParamsOptional(TypedDict, total=False):
+    #: Allow rules to add.
+    allow: List[RuleSpec]
+
+    #: Deny rules to add.
+    deny: List[RuleSpec]
+
+    #: Another mode.
+    mode: Optional[Mode]
+
+    #: How many sessions of the same folder to look at, the newest first: 20 if absent, at most 200.
+    sessions: Optional[int]
+
+    #: IDs of rules to leave out. Not of built-in rules or those of the administrator, which nobody can take away.
+    without: List[str]
+
+
+class PolicySimulateParams(_PolicySimulateParamsOptional):
+    """`policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules."""
+
+    #: Session whose rules, tools and folder are used. They stay as they are.
+    session_id: SessionId
+
+
+class PolicySimulateResult(TypedDict):
+    """`policy/simulate` result. Hooks, guardrails, what a reviewer or a person said and the care after untrusted content are left out."""
+
+    #: Sessions looked at.
+    sessions: int
+
+    #: Calls judged.
+    calls: int
+
+    #: Calls left out, as their tool is gone or does not take them any more.
+    skipped: int
+
+    #: What the rules make of them now.
+    before: DecisionCounts
+
+    #: What the changed rules would make of them.
+    after: DecisionCounts
+
+    #: Calls that would end differently.
+    changed: int
+
+    #: The first of those, from the newest session on.
+    items: List[SimulatedCall]
+
+
 class _ProgramAnswerParamsOptional(TypedDict, total=False):
     #: Why there is none, for people.
     error: Optional[str]
@@ -6942,6 +7007,36 @@ SharedTaskState = Literal[
 ]
 
 
+class _SimulatedCallOptional(TypedDict, total=False):
+    #: The rule that would decide, if one does.
+    rule: Optional[str]
+
+
+class SimulatedCall(_SimulatedCallOptional):
+    """A call that other rules would treat differently."""
+
+    #: Its session.
+    session_id: SessionId
+
+    #: Its place in the log of that session.
+    seq: int
+
+    #: Tool.
+    tool: str
+
+    #: Its command, path or address, or else the start of the input as JSON.
+    call: str
+
+    #: With the rules as they are.
+    was: DecisionKind
+
+    #: With the changed rules.
+    now: DecisionKind
+
+    #: Why.
+    reason: str
+
+
 # Why the model stopped.
 StopReason = Literal[
     "end_turn",  # Finished its answer.
@@ -7827,6 +7922,7 @@ METHODS: Dict[str, MethodSpec] = {
     "plugin/list": MethodSpec("Empty", "PluginListResult", "manage_config"),
     "policy/explain": MethodSpec("PolicyExplainParams", "PolicyExplainResult", "read_events"),
     "policy/get": MethodSpec("SessionRef", "PolicyGetResult", "read_events"),
+    "policy/simulate": MethodSpec("PolicySimulateParams", "PolicySimulateResult", "read_events"),
     "program/answer": MethodSpec("ProgramAnswerParams", "Empty", "administer"),
     "program/notify": MethodSpec("ProgramNotifyParams", "Empty", "administer"),
     "program/stream": MethodSpec("ProgramStreamParams", "Empty", "administer"),
@@ -8290,6 +8386,11 @@ class TypedRequests:
     async def request(
         self, method: Literal["policy/get"], params: SessionRef
     ) -> PolicyGetResult: ...
+
+    @overload
+    async def request(
+        self, method: Literal["policy/simulate"], params: PolicySimulateParams
+    ) -> PolicySimulateResult: ...
 
     @overload
     async def request(

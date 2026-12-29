@@ -67,6 +67,7 @@ from ._generated import (
     PluginListResult,
     PolicyExplainResult,
     PolicyGetResult,
+    PolicySimulateResult,
     QuestionAction,
     ReplayTools,
     ReviewComment,
@@ -1054,6 +1055,21 @@ class Policy:
         """
         return cast(PolicyGetResult, await self._client.request("policy/get", {"session_id": session_id}))
 
+    async def simulate(
+        self,
+        session_id: SessionId,
+        *,
+        allow: Optional[List[RuleSpec]] = None,
+        deny: Optional[List[RuleSpec]] = None,
+        mode: Optional[Mode] = None,
+        sessions: Optional[int] = None,
+        without: Optional[List[str]] = None,
+    ) -> PolicySimulateResult:
+        """What other rules would have done with calls of earlier sessions. Runs and changes nothing.
+        `policy/simulate`, needs the `read_events` scope.
+        """
+        return cast(PolicySimulateResult, await self._client.request("policy/simulate", {"session_id": session_id, **_given({"allow": allow, "deny": deny, "mode": mode, "sessions": sessions, "without": without})}))
+
 
 class SessionPolicy:
     """``session.policy``"""
@@ -1073,6 +1089,20 @@ class SessionPolicy:
         `policy/get`, needs the `read_events` scope.
         """
         return cast(PolicyGetResult, await self._client.request("policy/get", {"session_id": self._id}))
+
+    async def simulate(
+        self,
+        *,
+        allow: Optional[List[RuleSpec]] = None,
+        deny: Optional[List[RuleSpec]] = None,
+        mode: Optional[Mode] = None,
+        sessions: Optional[int] = None,
+        without: Optional[List[str]] = None,
+    ) -> PolicySimulateResult:
+        """What other rules would have done with calls of earlier sessions. Runs and changes nothing.
+        `policy/simulate`, needs the `read_events` scope.
+        """
+        return cast(PolicySimulateResult, await self._client.request("policy/simulate", {"session_id": self._id, **_given({"allow": allow, "deny": deny, "mode": mode, "sessions": sessions, "without": without})}))
 
 
 class Programs:
@@ -1978,6 +2008,7 @@ FUNCTIONS: Dict[str, Tuple[str, Optional[str]]] = {
     "plugin/list": ("plugins.list", None),
     "policy/explain": ("policy.explain", "policy.explain"),
     "policy/get": ("policy.get", "policy.get"),
+    "policy/simulate": ("policy.simulate", "policy.simulate"),
     "program/answer": ("programs.answer", None),
     "program/notify": ("programs.notify", None),
     "program/stream": ("programs.stream", None),

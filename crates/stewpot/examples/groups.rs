@@ -119,6 +119,9 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
     // -- policy
     let why = session.policy().explain(args::PolicyExplain { tool: "core.read".into(), input: json!({"path": ".env"}) }).await?;
     said.push(format!("{:?}: {}", why.decision, why.reason));
+    let reads = RuleSpec { id: "reads".into(), after_untrusted: false, matcher: MatcherSpec::Tool { tool: "core.read".into() } };
+    let tried = session.policy().simulate(args::PolicySimulate { allow: vec![reads], ..Default::default() }).await?;
+    said.push(format!("{} of {} earlier calls would end differently", tried.changed, tried.calls));
     // -- config
     let loaded = session.config().explain().await?;
     said.push(format!("{} rules, skills and servers loaded, {} not", loaded.items.len(), loaded.skipped.len()));
