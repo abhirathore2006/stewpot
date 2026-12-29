@@ -1002,6 +1002,28 @@ pub struct Loader<'a> {
 impl Loader<'_> {
     /// Load every named source. Errors in one file are reported, not fatal.
     pub fn load(&self, sources: &[ConfigSource]) -> LoadedConfig {
+        self.load_for(sources, &[], &[])
+    }
+
+    /// The same for a session with flags of its own, or that were recorded for it. With `import.cross_harness` off it is as if
+    /// nobody had named the files of another harness, whatever is read from them (XH-1).
+    pub(crate) fn load_for(&self, sources: &[ConfigSource], flags: &[FlagSetting], recorded: &[stewpot_protocol::FlagState]) -> LoadedConfig {
+        const SWITCH: &str = "import.cross_harness";
+        let all = self.load_all(sources);
+        let (mut states, _) = stewpot_protocol::flags::resolve(&[&all.flags, flags].concat(), &all.locked_flags);
+        stewpot_protocol::flags::as_recorded(&mut states, recorded);
+        let own: Vec<ConfigSource> = sources.iter().filter(|s| !matches!(s, ConfigSource::Import { .. })).cloned().collect();
+        if own.len() == sources.len() || stewpot_protocol::flags::is_on(&states, SWITCH) {
+            return all;
+        }
+        let mut out = self.load_all(&own);
+        let dirs = all.skill_dirs.into_iter().map(|(origin, dir)| item("skill_dir", &dir.display().to_string(), &origin, None));
+        let left_out = all.items.into_iter().chain(all.skipped).chain(dirs).filter(|i| i.origin.starts_with("import"));
+        out.skipped.extend(left_out.map(|i| ConfigItem { note: Some(format!("{SWITCH} is off")), ..i }));
+        out
+    }
+
+    fn load_all(&self, sources: &[ConfigSource]) -> LoadedConfig {
         let mut out = LoadedConfig { admin: self.admin.clone(), after_untrusted_floor: AfterUntrusted::Off, masking_floor: Rules::none(), ..Default::default() };
         let trust = Trust::new(self.data_dir);
         let wants_user = sources.iter().any(|s| matches!(s, ConfigSource::User));

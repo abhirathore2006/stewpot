@@ -214,6 +214,27 @@ async fn a_copy_shows_its_own_files() {
     }
 }
 
+/// What another harness forbids closes files only while imports are on: in the project and in a copy of it, also of a session that
+/// is closed (XH-1).
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_of_another_harness_go_with_the_switch() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    h.write("shut.txt", "s\n");
+    h.write(".claude/settings.json", r#"{"permissions": {"deny": ["Read(./shut.txt)"]}}"#);
+    stewpot_core::config::Trust::new(&t.path().join("data")).trust(&h.ws).unwrap();
+    for (on, own_copy) in [(true, false), (false, false), (true, true), (false, true)] {
+        let flags = json!([{"name": "import.cross_harness", "enabled": on, "source": "session"}]);
+        let id = h.create(json!({"own_copy": own_copy, "flags": flags, "config_sources": [{"kind": "import", "ecosystem": "claude"}]})).await;
+        for closed in [false, true] {
+            assert_eq!(h.list(&id, "").await.unwrap().iter().any(|n| n == "shut.txt"), !on, "copy {own_copy}, closed {closed}");
+            if !closed {
+                h.call("session/close", json!({"session_id": id})).await.unwrap();
+            }
+        }
+    }
+}
+
 /// Models as the providers list them. Names that could pass for others are left out, and a provider
 /// without a list says why (MDL-6).
 #[tokio::test]

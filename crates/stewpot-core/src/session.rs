@@ -1158,6 +1158,12 @@ pub async fn open_session(rt: &Arc<Runtime>, meta: SessionMeta, kind: OpenKind, 
 /// Why a session cannot be opened that another process has.
 pub(crate) const ELSEWHERE: &str = "the session is open in another process";
 
+/// The flags a session was asked to have. A client cannot say that they are from elsewhere.
+pub(crate) fn flags_asked(p: &SessionCreateParams) -> Vec<FlagSetting> {
+    let own = |s| matches!(s, FlagSource::Session | FlagSource::Cli | FlagSource::Env);
+    p.flags.iter().map(|f| FlagSetting { source: if own(f.source) { f.source } else { FlagSource::Session }, ..f.clone() }).collect()
+}
+
 async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_id: Option<String>) -> Result<Arc<Session>, RpcError> {
     if let Some(why) = rt.cfg.refuse_without_sandbox.as_ref().filter(|_| !rt.cfg.sandbox.is_enforcing()) {
         return Err(RpcError::conflict(why.clone()));
@@ -1196,8 +1202,23 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     // Configuration, trust and rules are those of the project, also for a session in a copy of it.
     let at_project = PlanEnv { workspace: project.clone(), scratch: normalize(&scratch), shared: rt.shared_pads(&meta.owner, shared), home: rt.cfg.home.clone(), project: None };
 
+    let own_flags = flags_asked(&meta.params);
+    // One that goes on, or runs again, has those it was recorded with (FLG-7).
+    let recorded = match (&kind, &meta.replay) {
+        (OpenKind::Resume { .. }, _) => log.read_from(0).unwrap_or_default(),
+        (OpenKind::Create, Some(of)) => rt.events(&of.session).unwrap_or_default().into_iter().filter(|e| e.seq <= of.upto).collect(),
+        (OpenKind::Create, None) => vec![],
+    };
+    let mut had: BTreeMap<String, FlagState> = BTreeMap::new();
+    for e in recorded {
+        if let EventKind::SessionStarted { flags, .. } = e.kind {
+            // What an administrator locked for a while was not the session's own.
+            had.extend(flags.into_iter().filter(|f| !f.locked).map(|f| (f.name.clone(), f)));
+        }
+    }
+    let recorded: Vec<FlagState> = had.into_values().collect();
     let loader = Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &at_project };
-    let mut cfg = loader.load(&meta.params.config_sources);
+    let mut cfg = loader.load_for(&meta.params.config_sources, &own_flags, &recorded);
     if let Some(why) = &cfg.broken {
         return Err(RpcError::conflict(format!("your settings cannot be used, so no session starts without them: {why}")));
     }
@@ -1268,28 +1289,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     meta.mode = mode;
 
     // Flags: config layers, then session options (FLG-3, FLG-4).
-    let mut settings: Vec<FlagSetting> = cfg.flags.clone();
-    for f in &meta.params.flags {
-        let mut f = f.clone();
-        if !matches!(f.source, FlagSource::Session | FlagSource::Cli | FlagSource::Env) {
-            f.source = FlagSource::Session;
-        }
-        settings.push(f);
-    }
-    // One that goes on, or runs again, has those it was recorded with (FLG-7).
-    let recorded = match (&kind, &meta.replay) {
-        (OpenKind::Resume { .. }, _) => log.read_from(0).unwrap_or_default(),
-        (OpenKind::Create, Some(of)) => rt.events(&of.session).unwrap_or_default().into_iter().filter(|e| e.seq <= of.upto).collect(),
-        (OpenKind::Create, None) => vec![],
-    };
-    let mut had: BTreeMap<String, FlagState> = BTreeMap::new();
-    for e in recorded {
-        if let EventKind::SessionStarted { flags, .. } = e.kind {
-            // What an administrator locked for a while was not the session's own.
-            had.extend(flags.into_iter().filter(|f| !f.locked).map(|f| (f.name.clone(), f)));
-        }
-    }
-    let recorded: Vec<FlagState> = had.into_values().collect();
+    let settings = [&cfg.flags[..], &own_flags].concat();
     let crate::plugins::SettledFlags { flags, unknown, gone, by_settings } = cfg.settle_flags_as(&settings, &recorded);
     for g in &gone {
         let note = format!("the session had it {}, and there is no such flag any more", if g.enabled { "on" } else { "off" });
@@ -1297,17 +1297,6 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
     for u in unknown.into_iter().filter(|u| gone.iter().all(|g| g.name != *u)) {
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "flag".into(), name: u, origin: "session".into(), note: Some("unknown flag".into()) });
-    }
-
-    // Nothing of another harness runs when imports are off.
-    if !stewpot_protocol::flags::is_on(&flags, "import.cross_harness") {
-        cfg.hooks.retain(|h| {
-            let imported = h.extra.origin.starts_with("import:");
-            if imported {
-                cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "hook".into(), name: h.name.clone(), origin: h.extra.origin.clone(), note: Some("import.cross_harness is off".into()) });
-            }
-            !imported
-        });
     }
 
     // Tools.

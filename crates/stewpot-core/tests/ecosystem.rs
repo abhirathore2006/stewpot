@@ -974,6 +974,70 @@ mod shared_hooks {
         assert!(runs.len() == 2 && runs[0] == "sh" && runs[1].ends_with(".claude/hooks/no.sh"), "{runs:?}");
     }
 
+    /// XH-1: one switch turns off all that is read of other harnesses, of every kind, and says so of each. The project's own files stay.
+    #[tokio::test]
+    async fn one_switch_turns_all_imports_off() {
+        let model = Scripted::new(vec![]);
+        let mut h = harness(model.clone());
+        for (file, text) in [
+            ("AGENTS.md", "own words"),
+            ("CLAUDE.md", "words of claude"),
+            (".claude/rules/always.md", "rule of claude"),
+            (".claude/rules/some.md", "---\npaths: \"*.rs\"\n---\nrule for some"),
+            (".cursorrules", "words of cursor"),
+            (".cursor/rules/a.mdc", "---\nalwaysApply: true\n---\nrule of cursor"),
+            (".claude/hooks/no.sh", "echo no >&2; exit 2"),
+            (".claude/settings.json", r#"{"permissions": {"deny": ["Read(./closed.txt)"]}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh .claude/hooks/no.sh"}]}]}}"#),
+            (".mcp.json", r#"{"mcpServers": {"docs": {"command": "docs"}, "other": {"command": "other"}}}"#),
+        ] {
+            let at = h.ws.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        skill(&h.ws.join(".stewpot/skills"), "proj", "Project skill", "p");
+        skill(&h.ws.join(".claude/skills"), "vendor", "Vendor skill", "v");
+        skill(&h.ws.join(".agents/skills"), "shared", "Shared skill", "s");
+        let ws = stewpot_core::paths::normalize(&h.ws);
+        Trust::new(&h.data).trust(&h.ws).unwrap();
+        h.engine.hooks_approve(&stewpot_core::import::find_hooks("claude", &ws, &h.home).0, true).unwrap();
+        let servers = stewpot_core::import::find_servers("claude", &ws, &h.home).0;
+        h.engine.servers_approve(&servers[..1], true).unwrap();
+        let sources: Vec<Value> = [json!({"kind": "user"}), json!({"kind": "project"})].into_iter().chain(["agents", "claude", "codex", "cursor"].map(|e| json!({"kind": "import", "ecosystem": e}))).collect();
+        let mut read = vec![];
+        for (by_user, by_session) in [(true, true), (true, false), (false, true)] {
+            std::fs::write(h.data.join("config.toml"), format!("[flags]\n\"import.cross_harness\" = {by_user}\n")).unwrap();
+            // What a session asks for goes before the user's file, so there it says nothing.
+            let flags = if by_user { json!([{"name": "import.cross_harness", "enabled": by_session, "source": "session"}]) } else { json!([]) };
+            let before = model.seen.lock().unwrap().len();
+            model.steps.lock().unwrap().extend([sh("c1", "echo hi"), Message::assistant_text("ok")]);
+            let id = h.create(json!({"config_sources": sources, "mode": "dangerous", "flags": flags})).await;
+            let events = h.turn(&id, "go", None).await;
+            let (items, skipped) = config_loaded(&events);
+            let system = model.system(before);
+            let denies = h.engine.handle(&h.client, "policy/get", json!({"session_id": id})).await.unwrap()["deny"].to_string();
+            assert!(system.contains("own words") && system.contains("proj (project)"), "{system}");
+            let said = ["words of claude", "rule of claude", "words of cursor", "rule of cursor", "vendor (import", "shared (import"].map(|t| system.contains(t));
+            let theirs: Vec<String> = items.into_iter().filter(|i| i.contains("(import:")).collect();
+            let on = by_user && by_session;
+            assert_eq!((said, denies.contains("import:claude.deny"), outputs(&events)[0].1), ([on; 6], on, if on { ToolOutcome::Rejected } else { ToolOutcome::Ok }), "{system}");
+            if on {
+                let kinds: std::collections::BTreeSet<_> = theirs.iter().map(|i| i.split(':').next().unwrap()).collect();
+                assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["deny_rule", "hook", "instructions", "mcp_server", "skill"], "{theirs:?}");
+                assert!(skipped.iter().any(|s| s.starts_with("mcp_server:other (import:claude): not approved")), "{skipped:?}");
+                read = theirs;
+                continue;
+            }
+            assert!(theirs.is_empty(), "{theirs:?}");
+            let of_them: Vec<_> = skipped.iter().filter(|s| s.contains("(import")).collect();
+            assert!(of_them.iter().all(|s| s.ends_with(": import.cross_harness is off")), "{of_them:?}");
+            // A skill is named by its folder, because none is looked for.
+            for i in read.iter().filter(|i| !i.starts_with("skill:")) {
+                assert!(of_them.iter().any(|s| s.starts_with(&**i)), "{i} is not in {of_them:?}");
+            }
+            assert!(of_them.iter().any(|s| s.starts_with("skill_dir:") && s.contains(".claude/skills")), "{of_them:?}");
+        }
+    }
+
     /// A plugin in the Agent Plugins format: every payload against the published schema.
     #[tokio::test]
     async fn an_agent_plugin_works_and_gets_what_the_schema_says() {
