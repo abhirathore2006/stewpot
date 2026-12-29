@@ -862,10 +862,12 @@ pub(crate) const GO_ON: &str = "[Stewpot restarted while you were working. Conti
 /// Continue turns this service was running when it stopped or crashed. Of subagents only those go on that
 /// waited for the user: for the others, their parent starts new ones if it still needs them.
 async fn continue_turns(rt: &Arc<Runtime>) {
+    let all = rt.all_meta();
+    let above: std::collections::HashSet<_> = all.iter().filter(|m| crate::subagent::goes_on(rt, m)).filter_map(|m| Some(m.parent.as_ref()?.session_id.clone())).collect();
     let cut_short = |m: &crate::session::SessionMeta| {
-        !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent) && (m.unfinished || crate::subagent::left_waiting(rt, &m.session_id))
+        !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent) && (m.unfinished || above.contains(&m.session_id))
     };
-    for m in rt.all_meta().into_iter().filter(cut_short).filter(|m| !crate::agents::held(rt, m)) {
+    for m in all.into_iter().filter(cut_short).filter(|m| !crate::agents::held(rt, m)) {
         let client = crate::extras::system_client(&m.owner, "restart", vec![Scope::SendTurns]);
         let s = match crate::dispatch::live_session(rt, &client, &m.session_id).await {
             Ok(s) => s,
@@ -874,43 +876,51 @@ async fn continue_turns(rt: &Arc<Runtime>) {
                 continue;
             }
         };
-        if !lock(&s.meta).unfinished {
-            crate::subagent::take_back(rt, &s).await;
-            continue;
-        }
-        // Counted before any work and reset when a turn ends, so a turn that takes the service
-        // down with it is not continued forever.
-        let crashes = {
-            let mut m = lock(&s.meta);
-            m.crashes += 1;
-            m.unfinished = m.crashes < MAX_CRASHES;
-            m.crashes
-        };
-        s.save_meta();
-        if crashes >= MAX_CRASHES {
-            let message = format!("The service stopped {crashes} times in a row during this turn, so it will not be continued. Send a message to go on.");
-            tracing::error!(session = %s.id, "{message}");
-            s.emit(EventKind::Error { code: ErrorCode::Unavailable, message, retryable: false }, EventMeta::default());
-            continue;
-        }
-        crate::subagent::take_back(rt, &s).await;
-        if crate::context::waiting_calls(&s.log.read_from(1).unwrap_or_default()).iter().any(|c| c.waiting) {
-            crate::extras::wake(rt, &s, crate::context::WAITED.into(), String::new());
-            continue;
-        }
-        let go_on = |rt: &Arc<Runtime>, s: &Arc<Session>| crate::extras::wake(
-            rt,
-            s,
-            "restart".into(),
-            GO_ON.into(),
-        );
-        // Whatever took the service down may need a moment to go away (AON-2).
-        let pause = crash_pause(crashes);
-        if pause.is_zero() {
-            go_on(rt, &s);
-            continue;
-        }
-        let rt = rt.clone();
+        continue_turn(rt, &s).await;
+    }
+}
+
+/// Go on with one session that a restart cut short, or with subagents of it.
+pub(crate) async fn continue_turn(rt: &Arc<Runtime>, s: &Arc<Session>) {
+    // It works since then.
+    if lock(&s.turn).is_some() {
+        return;
+    }
+    if !lock(&s.meta).unfinished {
+        let below = crate::subagent::reopen(rt, s).await;
+        // Those that do not go on are something to hear of.
+        crate::extras::settle(rt, s, None);
+        crate::subagent::let_work(rt, s, below);
+        return;
+    }
+    // Counted before any work and reset when a turn ends, so a turn that takes the service
+    // down with it is not continued forever.
+    let crashes = {
+        let mut m = lock(&s.meta);
+        m.crashes += 1;
+        m.unfinished = m.crashes < MAX_CRASHES;
+        m.crashes
+    };
+    s.save_meta();
+    if crashes >= MAX_CRASHES {
+        let message = format!("The service stopped {crashes} times in a row during this turn, so it will not be continued. Send a message to go on.");
+        tracing::error!(session = %s.id, "{message}");
+        s.emit(EventKind::Error { code: ErrorCode::Unavailable, message, retryable: false }, EventMeta::default());
+        return;
+    }
+    let below = crate::subagent::reopen(rt, s).await;
+    // Its own turn first, then those below it.
+    if crate::context::waiting_calls(&s.log.read_from(1).unwrap_or_default()).iter().any(|c| c.waiting) {
+        crate::extras::wake(rt, s, crate::context::WAITED.into(), String::new());
+        crate::subagent::let_work(rt, s, below);
+        return;
+    }
+    // Whatever took the service down may need a moment to go away (AON-2).
+    let pause = crash_pause(crashes);
+    if pause.is_zero() {
+        crate::extras::wake(rt, s, "restart".into(), GO_ON.into());
+    } else {
+        let (rt, s) = (rt.clone(), s.clone());
         tokio::spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(pause) => {}
@@ -918,10 +928,11 @@ async fn continue_turns(rt: &Arc<Runtime>) {
             }
             // Unless somebody had it go on, or closed it, meanwhile.
             if lock(&s.turn).is_none() && lock(&s.meta).unfinished {
-                go_on(&rt, &s);
+                crate::extras::wake(&rt, &s, "restart".into(), GO_ON.into());
             }
         });
     }
+    crate::subagent::let_work(rt, s, below);
 }
 
 /// Start a turn where input arrived too late for the last one before the service stopped.

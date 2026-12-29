@@ -88,6 +88,7 @@ fn needed(rt: &Runtime, metas: &[SessionMeta]) -> io::Result<bool> {
     Ok(metas.iter().any(|m| {
         // As the service sees it, which goes on with those only.
         m.unfinished && !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent)
+            || crate::subagent::goes_on(rt, m)
             || agents.contains(&m.session_id)
             || crate::timers::any(rt, &m.session_id)
             || scheduled.iter().any(|(owner, name)| *owner == m.owner && Some(name) == m.name.as_ref())

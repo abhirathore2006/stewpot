@@ -128,6 +128,7 @@ class Agents:
         session: SessionCreateParams,
         daily: Optional[DailyBudget] = None,
         description: Optional[str] = None,
+        hears: Optional[List[str]] = None,
         lead: Optional[AgentLead] = None,
         peers: Optional[List[str]] = None,
         team_daily: Optional[DailyBudget] = None,
@@ -136,7 +137,7 @@ class Agents:
         """Make a named agent that keeps working.
         `agent/create`, needs the `manage_config` scope.
         """
-        return cast(AgentInfo, await self._client.request("agent/create", {"name": name, "session": session, **_given({"daily": daily, "description": description, "lead": lead, "peers": peers, "team_daily": team_daily, "idempotency_key": idempotency_key})}))
+        return cast(AgentInfo, await self._client.request("agent/create", {"name": name, "session": session, **_given({"daily": daily, "description": description, "hears": hears, "lead": lead, "peers": peers, "team_daily": team_daily, "idempotency_key": idempotency_key})}))
 
     async def delete(self, name: str, *, idempotency_key: Optional[str] = None) -> None:
         """Delete a named agent.
@@ -185,13 +186,14 @@ class Agents:
         name: str,
         *,
         daily: Optional[DailyBudget] = None,
+        hears: Optional[List[str]] = None,
         peers: Optional[List[str]] = None,
         team_daily: Optional[DailyBudget] = None,
     ) -> AgentInfo:
         """Replace the daily limits of an agent and of the team it leads, and whom it may write to.
         `agent/set_limits`, needs the `manage_config` scope.
         """
-        return cast(AgentInfo, await self._client.request("agent/set_limits", {"name": name, **_given({"daily": daily, "peers": peers, "team_daily": team_daily})}))
+        return cast(AgentInfo, await self._client.request("agent/set_limits", {"name": name, **_given({"daily": daily, "hears": hears, "peers": peers, "team_daily": team_daily})}))
 
     async def stop(self, name: str, *, team: Optional[bool] = None) -> AgentInfo:
         """Stop what an agent does now, and let it rest.
@@ -1414,11 +1416,13 @@ class SessionsBase:
         allow: Optional[List[RuleSpec]] = None,
         budgets: Optional[Budgets] = None,
         deny: Optional[List[RuleSpec]] = None,
+        hears: Optional[List[str]] = None,
+        peers: Optional[List[str]] = None,
     ) -> SessionInfo:
         """Give a session other budgets, deny rules or allow rules while it goes on.
         `session/set_limits`, needs the `send_turns` scope.
         """
-        return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": session_id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
+        return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": session_id, **_given({"allow": allow, "budgets": budgets, "deny": deny, "hears": hears, "peers": peers})}))
 
     async def set_model(self, *, session_id: SessionId, model: str) -> SessionInfo:
         """Use another model from the next request on.
@@ -1846,11 +1850,13 @@ class SessionApi:
         allow: Optional[List[RuleSpec]] = None,
         budgets: Optional[Budgets] = None,
         deny: Optional[List[RuleSpec]] = None,
+        hears: Optional[List[str]] = None,
+        peers: Optional[List[str]] = None,
     ) -> SessionInfo:
         """Give a session other budgets, deny rules or allow rules while it goes on.
         `session/set_limits`, needs the `send_turns` scope.
         """
-        return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny})}))
+        return cast(SessionInfo, await self._client.request("session/set_limits", {"session_id": self._id, **_given({"allow": allow, "budgets": budgets, "deny": deny, "hears": hears, "peers": peers})}))
 
     async def trace(self) -> SessionTraceResult:
         """The turns and calls of a session and its subagents as an OTLP trace, without content.

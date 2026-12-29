@@ -248,7 +248,7 @@ pub(crate) fn set_limits(rt: &Arc<Runtime>, client: &ClientCtx, p: stewpot_proto
     find(rt, client, &p.name)?;
     let r = change(rt, |all| {
         let i = position(all, &client.owner, &p.name)?;
-        (all[i].spec.peers, all[i].spec.daily, all[i].spec.team_daily) = (p.peers, p.daily, p.team_daily);
+        (all[i].spec.peers, all[i].spec.hears, all[i].spec.daily, all[i].spec.team_daily) = (p.peers, p.hears, p.daily, p.team_daily);
         Ok(all[i].clone())
     })?;
     Ok(info(rt, &r))
@@ -265,13 +265,36 @@ pub(crate) fn leads(rt: &Runtime, owner: &str, lead: &str, member: &str) -> bool
     position(&all, owner, member).is_ok_and(|i| all[i].spec.lead.as_ref().is_some_and(|l| l.agent == lead))
 }
 
-/// Check that the session's agent may write to `to`, a name.
-pub(crate) fn may_reach(rt: &Runtime, meta: &SessionMeta, to: &str) -> Result<(), String> {
-    match agent_of(rt, meta) {
-        Some(Record { spec: AgentSpec { name, peers: Some(peers), .. }, .. }) if to != name && !peers.iter().any(|p| p == to) => {
-            Err(format!("You may only write to: {}.", if peers.is_empty() { "nobody".into() } else { peers.join(", ") }))
+/// Whether a list of names has this one, or all.
+pub(crate) fn names(list: &[String], called: &[String]) -> bool {
+    list.iter().any(|n| n == "*" || called.contains(n))
+}
+
+/// Check that a session may write to another: that it may send to that one, and that one takes messages from it (MSG-6).
+/// Subagents keep to what counts for the session that started them.
+pub(crate) fn may_reach(rt: &Runtime, from: &SessionMeta, to: &SessionMeta) -> Result<(), String> {
+    let who = |m: &SessionMeta| {
+        let mut m = m.clone();
+        while let Some(up) = m.parent.as_ref().filter(|p| p.kind == ParentKind::Subagent).and_then(|p| rt.meta(&p.session_id)) {
+            m = up;
         }
-        _ => Ok(()),
+        let agent = agent_of(rt, &m).map(|r| r.spec);
+        let called: Vec<String> = [agent.as_ref().map(|a| a.name.clone()), m.name.clone(), Some(m.session_id.0.clone())].into_iter().flatten().collect();
+        (m, agent, called)
+    };
+    let ((from, sends, me), (to, takes, them)) = (who(from), who(to));
+    if from.session_id == to.session_id {
+        return Ok(());
+    }
+    for peers in [sends.and_then(|a| a.peers), from.params.peers].into_iter().flatten() {
+        if !names(&peers, &them) {
+            return Err(format!("You may only write to: {}.", if peers.is_empty() { "nobody".into() } else { peers.join(", ") }));
+        }
+    }
+    // Whom else it hears is not the sender's business.
+    match [takes.and_then(|a| a.hears), to.params.hears].into_iter().flatten().all(|hears| names(&hears, &me)) {
+        true => Ok(()),
+        false => Err(format!("{} takes no messages or tasks from you.", them[0])),
     }
 }
 
@@ -443,6 +466,10 @@ pub(crate) async fn set_state(rt: &Arc<Runtime>, client: &ClientCtx, name: &str,
         AgentState::Active => {
             crate::extras::call(rt, client, "session/resume", json!({"session_id": r.session_id})).await?;
             if let Some(s) = rt.live(&r.session_id) {
+                // The service passed it over when it started.
+                if rt.cfg.service {
+                    crate::schedule::continue_turn(rt, &s).await;
+                }
                 // Messages that came in while it was paused.
                 if !lock(&s.inbox).is_empty() {
                     crate::extras::wake(rt, &s, "agent:resumed".into(), "[Stewpot: you were paused and may work again. What arrived meanwhile is shown below.]".into());

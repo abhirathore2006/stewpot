@@ -1885,6 +1885,12 @@ pub mod args {
         /// servers, keep the sandbox they started with until the session is opened again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub deny: Option<Vec<p::RuleSpec>>,
+        /// Whom it takes messages from, see [`SessionCreateParams::hears`]. `*` alone lifts the limit. Naming more needs the change_mode scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub hears: Option<Vec<String>>,
+        /// Whom it may write to, see [`SessionCreateParams::peers`]. `*` alone lifts the limit. Naming more needs the change_mode scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub peers: Option<Vec<String>>,
     }
 }
 

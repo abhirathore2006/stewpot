@@ -20,7 +20,6 @@ use stewpot_protocol::{
 };
 use stewpot_policy as policy;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::TurnOrigin;
@@ -116,7 +115,9 @@ fn limit(rt: &Runtime, parent: &Session, sub: &Session) {
         let live = lock(&parent.live);
         (live.policy.clone(), live.deny_rules.clone())
     };
-    let (own_mode, most) = { let m = lock(&sub.meta).clone(); (m.mode, mode_above(rt, &m)) };
+    // Before `live` is locked: whoever saves a session takes the two the other way round.
+    let meta = lock(&sub.meta).clone();
+    let (own_mode, most) = (meta.mode, mode_above(rt, &meta));
     let mode = most.map_or(own_mode, |m| stricter(m, own_mode));
     let mut live = lock(&sub.live);
     if sub.env.workspace != parent.env.workspace {
@@ -129,7 +130,7 @@ fn limit(rt: &Runtime, parent: &Session, sub: &Session) {
     let own: Vec<_> = live.deny_rules.iter().filter(|r| !pdeny.iter().any(|d| d.id == r.id)).cloned().collect();
     live.policy = ppol.derive_subagent(mode_to_policy(mode), own.clone());
     may_ask(&mut live.policy);
-    crate::external_agents::may_ask(&sub.cfg, &lock(&sub.meta).clone(), &mut live.policy);
+    crate::external_agents::may_ask(&sub.cfg, &meta, &mut live.policy);
     pdeny.extend(own);
     live.deny_rules = pdeny;
 }
@@ -149,22 +150,31 @@ pub(crate) fn below(rt: &Runtime, id: &SessionId, now: &stewpot_protocol::Sessio
 }
 
 /// The rules of a session changed. All below it get them too: what is written down, and what counts now.
-pub(crate) fn hold_below(rt: &Runtime, below: Vec<SessionMeta>) {
-    for m in below {
-        let Some(s) = rt.live(&m.session_id) else {
-            if let Err(e) = m.save(&*rt.store) {
-                tracing::error!(session = %m.session_id, "a subagent could not be given the new rules: {e}");
-            }
-            continue;
-        };
+pub(crate) async fn hold_below(rt: &Runtime, below: Vec<SessionMeta>) {
+    let live = |m: &SessionMeta| {
+        let Some(s) = rt.live(&m.session_id) else { return false };
         {
             let mut now = lock(&s.meta);
-            (now.params.deny, now.params.allow) = (m.params.deny, m.params.allow);
+            (now.params.deny, now.params.allow) = (m.params.deny.clone(), m.params.allow.clone());
         }
-        if let Some(parent) = m.parent.and_then(|p| rt.live(&p.session_id)) {
+        if let Some(parent) = m.parent.as_ref().and_then(|p| rt.live(&p.session_id)) {
             limit(rt, &parent, &s);
         }
         s.save_meta();
+        true
+    };
+    let rest: Vec<_> = below.into_iter().filter(|m| !live(m)).collect();
+    if rest.is_empty() {
+        return;
+    }
+    // Nobody opens or deletes one meanwhile. What else is written down about it can be newer than what came here.
+    let _g = rt.open_lock.lock().await;
+    for m in rest.into_iter().filter(|m| !live(m)) {
+        let Some(mut now) = rt.meta(&m.session_id) else { continue };
+        (now.params.deny, now.params.allow) = (m.params.deny, m.params.allow);
+        if let Err(e) = now.save(&*rt.store) {
+            tracing::error!(session = %m.session_id, "a subagent could not be given the new rules: {e}");
+        }
     }
 }
 
@@ -568,12 +578,11 @@ fn may_answer(s: &Session) -> bool {
 /// Have a subagent do a task. `call` is the call that gave it, unless it runs in the background.
 fn begin(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, task: String, call: Option<EventMeta>, leads: bool) -> Arc<Work> {
     let first = (task, TurnOrigin::caused(Provenance::OtherSession, format!("session:{}", parent.id)));
-    work_on(rt, parent, sub, first, vec![], call, leads).0
+    work_on(rt, parent, sub, first, vec![], call, leads)
 }
 
-/// The same for a turn that begins in another way, and once the work `below` it is over. Also returns what
-/// ends when the parent has been told of the end.
-fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, first: (String, TurnOrigin), below: Vec<JoinHandle<()>>, call: Option<EventMeta>, leads: bool) -> (Arc<Work>, JoinHandle<()>) {
+/// The same for a turn that begins in another way, with what goes on `below` it.
+fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, first: (String, TurnOrigin), below: Vec<Back>, call: Option<EventMeta>, leads: bool) -> Arc<Work> {
     let cancel = CancellationToken::new();
     let work = Arc::new(Work {
         id: sub.session.id.clone(),
@@ -591,33 +600,34 @@ fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, first: (Strin
     // Of two calls at once for the same one, the first has it. The other hears that it is busy.
     lock(&rt.longrun.working).entry(work.id.clone()).or_insert_with(|| work.clone());
     // In its own task, so an interrupt of the parent still lets the subagent stop cleanly, report and close.
-    let (rt, parent, w) = (rt.clone(), parent.clone(), work.clone());
+    let (rt, above, w) = (rt.clone(), parent.clone(), work.clone());
     let told = tokio::spawn(async move {
-        let (rt2, parent2, w2) = (rt.clone(), parent.clone(), w.clone());
+        let (rt2, parent2, w2) = (rt.clone(), above.clone(), w.clone());
         let done = tokio::spawn(async move { run(&rt2, &parent2, &sub, first, below, &w2, call.unwrap_or_default()).await }).await;
         let (ok, summary) = done.unwrap_or_else(|e| (false, format!("The subagent failed: {e}")));
-        w.over(&rt, &parent, ok, summary);
+        w.over(&rt, &above, ok, summary);
     });
-    (work, told)
+    parent.works_below();
+    lock(&parent.below).push(told);
+    work
 }
 
-/// A subagent that waited for its own ones when Stewpot stopped waits for them again: were it to end its turn
-/// first, they would end with it. It holds its turn, and goes on when all are over, one asks it something, or
-/// the user writes to it.
-async fn wait_below(c: &Session, below: &[JoinHandle<()>], cancel: &CancellationToken) {
-    while !below.iter().all(|b| b.is_finished()) {
-        // Set once what it is about is in the inbox.
-        let why = lock(&c.turn).as_mut().and_then(|t| t.next.take());
-        if why.is_some_and(|(cause, _)| cause.starts_with("question:")) || lock(&c.inbox).iter().any(|i| i.from == Provenance::User) {
-            return;
-        }
+/// The work of a subagent is over when that of its own ones is: were it to end first, they would end with it. It holds
+/// its turn until all are over, or there is something for it to read.
+async fn wait_below(rt: &Runtime, c: &Session, cancel: &CancellationToken) {
+    if c.works_below() {
+        // Its last turn may have ended, and its work has not.
+        let mut m = lock(&c.meta);
+        (m.unfinished, m.crashes) = (rt.cfg.service, 0);
+        drop(m);
+        c.save_meta();
+    }
+    while c.works_below() && !lock(&c.inbox).iter().any(|i| i.lasting()) {
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
             _ = cancel.cancelled() => return,
+            _ = rt.stopping.cancelled() => return,
         }
-    }
-    if let Some(t) = lock(&c.turn).as_mut() {
-        t.next = None;
     }
 }
 
@@ -786,6 +796,7 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
         closed: false,
         scratch: None,
         unfinished: false,
+        goes_on: false,
         answerable: false,
         crashes: 0,
         last_seq: 0,
@@ -826,8 +837,12 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
 
 /// The subagents of a session that a stop of Stewpot cut short.
 fn cut_short(rt: &Runtime, id: &SessionId) -> Vec<SessionMeta> {
-    let of_it = |m: &SessionMeta| m.unfinished && !m.closed && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == *id);
+    let of_it = |m: &SessionMeta| is_cut_short(m) && m.parent.as_ref().is_some_and(|p| p.session_id == *id);
     rt.all_meta().into_iter().filter(of_it).collect()
+}
+
+fn is_cut_short(m: &SessionMeta) -> bool {
+    m.unfinished && !m.closed && is_subagent(m)
 }
 
 /// Whether a session that was cut short waits for an answer of the user, or one below it does.
@@ -836,25 +851,48 @@ fn waits_for_user(rt: &Runtime, id: &SessionId) -> bool {
     calls.iter().any(|c| c.waiting) || cut_short(rt, id).iter().any(|m| waits_for_user(rt, &m.session_id))
 }
 
-/// Whether a restart has work for a subagent of this session.
-pub(crate) fn left_waiting(rt: &Runtime, id: &SessionId) -> bool {
-    cut_short(rt, id).iter().any(|m| waits_for_user(rt, &m.session_id))
+/// Whether a restart goes on with this subagent: it waits for the user, or its parent counts on it since the last one.
+pub(crate) fn goes_on(rt: &Runtime, m: &SessionMeta) -> bool {
+    is_cut_short(m) && (m.goes_on || waits_for_user(rt, &m.session_id))
 }
 
-/// Stewpot runs again. Subagents that waited for an answer of the user go on, as background tasks of the
-/// session that started them: the call that waited for them is over. Others are left alone, and that
-/// session starts new ones if it still needs them. Returns what ends with each of them.
-pub(crate) async fn take_back(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<JoinHandle<()>> {
+/// A subagent that goes on after a restart, open and not at work yet, with those below it.
+pub(crate) struct Back {
+    sub: Started,
+    first: (String, TurnOrigin),
+    below: Vec<Back>,
+    /// The user had it do something last. The end of that is not for its parent.
+    by_user: bool,
+}
+
+/// Stewpot runs again. Open the subagents that go on, from the top down: those that waited for the user, as background
+/// tasks of the session that started them, since the call that waited for them is over. Others are left alone,
+/// and that session starts new ones if it still needs them. None works before `let_work`, because one that is
+/// done or has a question must not wake a session above it that does not have its own turn yet.
+pub(crate) async fn reopen(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<Back> {
     let mut all = vec![];
     let client = crate::extras::system_client(&lock(&parent.meta).owner.clone(), DONE, vec![Scope::SendTurns]);
-    for m in cut_short(rt, &parent.id).into_iter().filter(|m| waits_for_user(rt, &m.session_id)) {
+    for m in cut_short(rt, &parent.id).into_iter().filter(|m| goes_on(rt, m)) {
+        // Started since Stewpot runs again.
+        if working(rt, &m.session_id).is_some() || rt.live(&m.session_id).is_some_and(|s| lock(&s.turn).is_some()) {
+            continue;
+        }
         let name = m.agent.clone().unwrap_or_else(|| "subagent".into());
         let id = m.session_id.clone();
         let dangerous = lock(&parent.live).policy.mode() == stewpot_policy::Mode::Dangerous;
-        let sub = match crate::dispatch::resume_inner(rt, &client, m, dangerous).await {
+        let gives_up = |why: String| {
+            tracing::error!(session = %id, "a subagent does not go on after the restart: {why}");
+            parent.queue(format!("[Stewpot restarted. Subagent {name} (session {id}) does not go on: {why}]"), Provenance::Tool, None);
+        };
+        let sub = match crate::dispatch::resume_inner(rt, &client, m.clone(), dangerous).await {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(session = %id, "a subagent could not go on after the restart: {}", e.message);
+                let mut m = m;
+                m.closed = true;
+                if let Err(e) = m.save(&*rt.store) {
+                    tracing::error!(session = %id, "could not close a subagent: {e}");
+                }
+                gives_up(e.message);
                 continue;
             }
         };
@@ -863,33 +901,44 @@ pub(crate) async fn take_back(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<J
             let mut m = lock(&sub.meta);
             m.crashes += 1;
             m.unfinished = m.crashes < crate::schedule::MAX_CRASHES;
+            m.goes_on = true;
             m.crashes
         };
         sub.save_meta();
         if crashes >= crate::schedule::MAX_CRASHES {
-            tracing::error!(session = %id, "Stewpot stopped {crashes} times in a row while this subagent worked, so it does not go on");
+            let _ = crate::extras::call(rt, &client, "session/close", json!({"session_id": id})).await;
+            gives_up(format!("Stewpot stopped {crashes} times in a row while it worked."));
             continue;
         }
-        let below = Box::pin(take_back(rt, &sub)).await;
+        *lock(&rt.longrun.subagents).entry(parent.id.clone()).or_insert(0) += 1;
+        let below = Box::pin(reopen(rt, &sub)).await;
         let events = sub.log.read_from(1).unwrap_or_default();
         let first = match crate::context::waiting_calls(&events).iter().any(|c| c.waiting) {
             true => (String::new(), TurnOrigin::caused(Provenance::System, crate::context::WAITED.into())),
             false => (crate::schedule::GO_ON.into(), TurnOrigin::caused(Provenance::System, "restart".into())),
         };
-        // What the user had it do is not for its parent.
         let last = events.iter().rfind(|e| matches!(e.kind, EventKind::TurnStarted { .. }) && !e.cause.as_deref().is_some_and(|c| c.starts_with("restart")));
-        if last.is_some_and(|e| e.provenance == Provenance::User) {
-            crate::extras::wake(rt, &sub, first.1.cause.unwrap_or_default(), first.0);
-            continue;
+        let by_user = last.is_some_and(|e| e.provenance == Provenance::User);
+        if !by_user {
+            parent.queue_passing(format!("[Stewpot restarted. Subagent {name} (session {id}) was not done, and goes on as a background task. You hear its answer when it has one, so do not give its work to another.]"), Provenance::System);
         }
         let theirs = lock(&parent.meta).copy.clone().map(|c| c.id);
         let copy = lock(&sub.meta).copy.clone().filter(|c| Some(&c.id) != theirs.as_ref());
-        let (work, told) = work_on(rt, parent, Started { session: sub, name: name.clone(), copy }, first, below, None, may_answer(parent));
-        all.push(told);
-        let task = work.now.borrow().task.clone().unwrap_or_default();
-        parent.queue_passing(format!("[Stewpot restarted. Subagent {name} (session {id}) waited for the user, or for one of its own that did. It goes on as background task {task}. You hear its answer when it has one, so do not give its work to another.]"), Provenance::System);
+        all.push(Back { sub: Started { session: sub, name, copy }, first, below, by_user });
     }
     all
+}
+
+/// Let those that were opened again work. `parent` has its own turn by now, if it gets one.
+pub(crate) fn let_work(rt: &Arc<Runtime>, parent: &Arc<Session>, backs: Vec<Back>) {
+    for b in backs {
+        if b.by_user {
+            crate::extras::wake(rt, &b.sub.session, b.first.1.cause.unwrap_or_default(), b.first.0);
+            let_work(rt, &b.sub.session, b.below);
+        } else {
+            work_on(rt, parent, b.sub, b.first, b.below, None, may_answer(parent));
+        }
+    }
 }
 
 /// What came of asking a subagent for more.
@@ -954,31 +1003,42 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
 
 /// A subagent stays open and goes on after the restart, so it has not finished.
 fn stays_open(rt: &Arc<Runtime>, parent: &Arc<Session>, c: &Arc<Session>, work: &Work) -> (bool, String) {
-    // This was no crash.
-    lock(&c.meta).crashes = 0;
+    {
+        let mut m = lock(&c.meta);
+        (m.unfinished, m.crashes) = (true, 0);
+    }
     c.save_meta();
     bill(rt, parent, c, EventMeta::default());
     work.now.send_modify(|n| n.goes_on = true);
     (false, "Stewpot stops. This subagent waits for the user and goes on when Stewpot runs again.".into())
 }
 
+/// What a subagent is told that has waited for its own ones.
+const BELOW: &str = "[Stewpot: a subagent that you started is done or has a question, or somebody wrote to you. It is shown below. When you have all you need, give the answer to your whole task.]";
+
 /// Run a subagent until it has done its task, and report back to the parent. Returns (ok, summary).
-async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (String, TurnOrigin), below: Vec<JoinHandle<()>>, work: &Work, call: EventMeta) -> (bool, String) {
+async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (String, TurnOrigin), mut backs: Vec<Back>, work: &Work, call: EventMeta) -> (bool, String) {
     let (c, cancel) = (&sub.session, &work.cancel);
     let from = c.log.last_seq() + 1;
     let mut next = Some(first);
     let mut ended = None;
     while let Some((text, origin)) = next.take() {
         let turn_id = new_id("turn");
-        {
+        // The user has it do something. Its answer to that is not for the parent.
+        let busy = {
             let mut turn = lock(&c.turn);
-            // The user has it do something. Its answer to that is not for the parent.
-            if turn.is_some() {
-                break;
-            }
-            *turn = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
+            let busy = turn.is_some();
+            turn.get_or_insert_with(|| TurnHandle::new(turn_id.clone(), cancel.clone()));
+            busy
+        };
+        let_work(rt, c, std::mem::take(&mut backs));
+        if busy {
+            break;
         }
-        wait_below(c, &below, cancel).await;
+        // What it has to ask the user itself does not wait for the others.
+        if origin.cause.as_deref() != Some(crate::context::WAITED) {
+            wait_below(rt, c, cancel).await;
+        }
         if rt.stopping.is_cancelled() && waits_for_user(rt, &c.id) {
             *lock(&c.turn) = None;
             return stays_open(rt, parent, c, work);
@@ -998,7 +1058,9 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (St
         if turn.is_some() || waits(Provenance::User) {
             break;
         }
-        if !(done && waits(Provenance::OtherSession)) {
+        if done && (c.works_below() || waits(Provenance::Tool)) {
+            next = Some((BELOW.into(), TurnOrigin::caused(Provenance::System, "below".into())));
+        } else if !(done && waits(Provenance::OtherSession)) {
             lock(&c.meta).closed = true;
         } else {
             // What its parent wrote in the last instant belongs to the task.

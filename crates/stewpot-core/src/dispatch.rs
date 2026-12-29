@@ -78,7 +78,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "session/set_limits" => {
             let r: SessionSetLimitsParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            crate::session::set_limits(rt, &s, client, r)?;
+            let below = crate::session::set_limits(rt, &s, client, r)?;
+            crate::subagent::hold_below(rt, below).await;
             ok(s.info())
         }
         "copy/apply" | "copy/discard" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
@@ -276,8 +277,8 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
         "policy/get" => {
             let r: SessionRef = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
-            let live = lock(&s.live);
             let given: Vec<String> = lock(&s.meta).params.allow.iter().map(|r| format!("{} (Session)", r.id)).collect();
+            let live = lock(&s.live);
             ok(PolicyGetResult {
                 mode: live.policy.mode().into_protocol(),
                 deny: live.deny_rules.iter().map(|r| format!("{} ({:?})", r.id, r.layer)).collect(),
@@ -599,7 +600,7 @@ pub(crate) async fn resume_inner(rt: &Arc<Runtime>, client: &ClientCtx, mut m: S
 fn config_of(s: &Session) -> ConfigGetResult {
     let m = lock(&s.meta).clone();
     let p = m.params;
-    ConfigGetResult { sources: p.config_sources, mode: Some(m.mode), model: Some(m.model), flags: s.flags.clone(), budgets: p.budgets, deny: p.deny, allow: p.allow }
+    ConfigGetResult { sources: p.config_sources, mode: Some(m.mode), model: Some(m.model), flags: s.flags.clone(), budgets: p.budgets, deny: p.deny, allow: p.allow, peers: p.peers, hears: p.hears }
 }
 
 fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcError> {
@@ -695,6 +696,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
         closed: false,
         scratch: None,
         unfinished: false,
+        goes_on: false,
         answerable: false,
         crashes: 0,
         last_seq: 0,
@@ -927,6 +929,7 @@ async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayP
         closed: false,
         scratch: None,
         unfinished: false,
+        goes_on: false,
         answerable: false,
         crashes: 0,
         last_seq: 0,

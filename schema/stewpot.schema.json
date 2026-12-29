@@ -178,6 +178,16 @@
           ],
           "description": "See [`AgentSpec::daily`]."
         },
+        "hears": {
+          "description": "See [`AgentSpec::hears`].",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "name": {
           "description": "Agent to change.",
           "type": "string"
@@ -227,6 +237,16 @@
           "default": "",
           "description": "What it is for. The agent sees this too.",
           "type": "string"
+        },
+        "hears": {
+          "description": "Agents and sessions it takes messages and tasks from, by name. Absent: all of its owner's. The user can always write to it.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "lead": {
           "anyOf": [
@@ -2325,6 +2345,16 @@
           },
           "type": "array"
         },
+        "hears": {
+          "description": "Whom it takes messages from, if that is limited.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "mode": {
           "anyOf": [
             {
@@ -2340,6 +2370,16 @@
           "description": "Model.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "Whom it may write to, if that is limited.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -11991,6 +12031,16 @@
           ],
           "description": "Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs."
         },
+        "hears": {
+          "description": "Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.\nThe user can always write to it.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "idempotency_key": {
           "description": "Idempotency key (PROTO-12): creating again with the same key returns the first session.",
           "type": [
@@ -12046,6 +12096,16 @@
           "description": "Work in an own copy of the workspace, which `copy/apply` brings back. Without it the\nconfiguration decides, and by default the session works in the workspace itself.",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's.\nIts subagents keep to the same.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -12583,6 +12643,26 @@
           "description": "Deny rules of the session. They count from the next call on, also for its subagents. Taking one away\nneeds the change_mode scope, and running subagents keep it. Programs that run already, such as MCP\nservers, keep the sandbox they started with until the session is opened again.",
           "items": {
             "$ref": "#/$defs/RuleSpec"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hears": {
+          "description": "Whom it takes messages from, see [`SessionCreateParams::hears`]. `*` alone lifts the limit. Naming more needs the change_mode scope.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "Whom it may write to, see [`SessionCreateParams::peers`]. `*` alone lifts the limit. Naming more needs the change_mode scope.",
+          "items": {
+            "type": "string"
           },
           "type": [
             "array",

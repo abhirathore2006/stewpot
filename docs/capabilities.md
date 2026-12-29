@@ -22,7 +22,7 @@ code and its tests on 27 December 2026.
 | [MCP](#mcp) | 21 | 0 | 3 | 9 |
 | [Other harnesses' files](#other-harnesses-files) | 8 | 1 | 3 | 0 |
 | [Models, context, memory and scratchpads](#models-context-memory-and-scratchpads) | 24 | 2 | 3 | 1 |
-| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 18 | 1 | 3 | 1 |
+| [Subagents, tasks and messages](#subagents-tasks-and-messages) | 19 | 1 | 2 | 1 |
 | [Always-on agents, schedules and timers](#always-on-agents-schedules-and-timers) | 23 | 1 | 3 | 1 |
 | [Adapters](#adapters) | 17 | 0 | 2 | 0 |
 | [Settings](#settings) | 14 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 0 | 0 | 6 | 5 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 2 | 0 | 2 | 2 |
-| **All 527** | **432** | **16** | **57** | **22** |
+| **All 527** | **433** | **16** | **56** | **22** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -437,7 +437,7 @@ What each asks for: [requirements.md](requirements.md#subagents-background-tasks
 | MSG-3 | Built | `longrun::client_messages_wake_an_idle_session`, `longrun::messages_for_stopped_and_paused_agents_are_kept` |
 | MSG-4 | Partial | `longrun::agents_in_two_processes_share_tasks_and_messages`. No remote peers |
 | MSG-5 | Built | `longrun::message_wakes_the_recipient`, `context::text_cannot_end_its_own_block` |
-| MSG-6 | Partial | Whom an agent may write to: `longrun::an_agent_only_writes_to_its_peers`. Not from whom it takes messages, and not for sessions without a name |
+| MSG-6 | Built | `longrun::an_agent_only_writes_to_its_peers`, `longrun::messages_come_only_from_those_an_agent_hears` |
 | MSG-7 | Built | `longrun::message_loops_stop_at_the_hop_limit`. The limit of 50 messages in a session is not tested |
 | MSG-8 | Built | `longrun::artifacts_are_shared_by_id_and_published_one_version_at_a_time` |
 | MSG-9 | Missing | There are no remote peers |
@@ -842,7 +842,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#always-on-agen
 | CLD-13 | Partial | `longrun::a_paused_agent_keeps_its_messages_and_works_again_when_resumed`. No credentials of its own, and most settings are fixed once it exists |
 | CLD-10 | Built | `longrun::schedule_crud_and_run_now`, `tui::a_schedule_is_managed_and_its_requests_answered_from_the_command_line`, `remote::schedules_and_requests_of_the_other_computer` |
 | CLD-11 | Built | `incoming::only_a_right_signature_gets_in_and_the_rest_learn_nothing`, `incoming::what_was_saved_is_worked_on_once_after_a_crash` |
-| CLD-9 | Built | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::a_subagent_that_waits_for_the_user_goes_on_after_a_restart`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. A request of a script ends with the script, which cannot go on in the middle |
+| CLD-9 | Built | `longrun::an_open_approval_survives_a_restart_and_runs_once_answered`, `longrun::a_subagent_that_waits_for_the_user_goes_on_after_a_restart`, `longrun::a_subagent_that_went_on_goes_on_after_a_crash_too`, `longrun::a_lead_hears_of_a_subagent_that_does_not_go_on`, `longrun::another_process_lists_and_answers_the_requests_of_the_service`. A request of a script ends with the script, which cannot go on in the middle |
 | CLD-12 | Partial | `longrun::a_webhook_says_who_and_what_kind_and_is_tried_again`, `cli::notifications_go_where_the_user_says_and_nowhere_else`. Finished work: `longrun::finished_work_is_told_to_whoever_chose_it_and_once`, `longrun::finished_work_that_is_no_news_makes_no_notification`. Web Push: `web::a_browser_gets_encrypted_notifications_until_it_is_signed_out`, `web::web_push_is_for_signed_in_pages_of_this_app_and_public_addresses`. No real push service or phone was tried, and there are no formats for chat services |
 | CLD-14 | Built | Per agent: `longrun::a_daily_budget_covers_subagents_and_restarts`. Per team: `longrun::a_team_shares_one_daily_budget`. Kill switch: `longrun::pausing_everything_stops_running_work_and_outlives_a_restart` |
 | CLD-4 | Built | `longrun::a_crashed_turn_is_continued_a_few_times`, `repeat::a_call_cut_short_by_a_crash_is_not_guessed_at` |

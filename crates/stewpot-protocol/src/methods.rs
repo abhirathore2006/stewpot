@@ -362,6 +362,14 @@ pub struct SessionCreateParams {
     /// having them. Needs the administer scope and a sandbox. None by default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials: Vec<String>,
+    /// Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's.
+    /// Its subagents keep to the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<Vec<String>>,
+    /// Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.
+    /// The user can always write to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hears: Option<Vec<String>>,
     /// Acknowledge that no sandbox backend is available (SBX-7).
     #[serde(default)]
     pub acknowledge_no_sandbox: bool,
@@ -537,6 +545,12 @@ pub struct SessionSetLimitsParams {
     /// Allow rules of the session. A new one needs the answer_approvals scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<RuleSpec>>,
+    /// Whom it may write to, see [`SessionCreateParams::peers`]. `*` alone lifts the limit. Naming more needs the change_mode scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<Vec<String>>,
+    /// Whom it takes messages from, see [`SessionCreateParams::hears`]. `*` alone lifts the limit. Naming more needs the change_mode scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hears: Option<Vec<String>>,
 }
 
 /// `session/ask` parameters: a side question (SID-13).
@@ -1404,6 +1418,12 @@ pub struct ConfigGetResult {
     /// Allow rules of the session itself.
     #[serde(default)]
     pub allow: Vec<RuleSpec>,
+    /// Whom it may write to, if that is limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<Vec<String>>,
+    /// Whom it takes messages from, if that is limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hears: Option<Vec<String>>,
 }
 
 /// `flags/list` result.
@@ -2131,6 +2151,9 @@ pub struct AgentSpec {
     /// Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,
+    /// Agents and sessions it takes messages and tasks from, by name. Absent: all of its owner's. The user can always write to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hears: Option<Vec<String>>,
     /// Limits per day, shared with its subagents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily: Option<DailyBudget>,
@@ -2161,6 +2184,9 @@ pub struct AgentSetLimitsParams {
     /// See [`AgentSpec::peers`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,
+    /// See [`AgentSpec::hears`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hears: Option<Vec<String>>,
     /// See [`AgentSpec::daily`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily: Option<DailyBudget>,

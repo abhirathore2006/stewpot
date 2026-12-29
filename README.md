@@ -235,7 +235,8 @@ stewpot agents limits planner --team-daily-cost 20                 # planner and
 
 Agents in one workspace share a task list (the `core.shared_tasks` tool). Only one agent can claim a task, and it gets the results
 of the tasks it waited for. Agents write to each other by name with `core.message` and can wait for the answer. Messages for
-an agent that is stopped, paused or open in another process are kept for it.
+an agent that is stopped, paused or open in another process are kept for it. `--peer` says whom an agent may write to, and `--hears`
+from whom it takes messages and tasks. You can always write to it.
 
 Daily limits count in UTC and include the agent's subagents. A limit is checked before each model call, so the last call can
 go over it. `--daily-cost` needs a model with a known price; for others use `--daily-tokens`. `--daily-actions` counts tool calls. `limits` replaces all of an

@@ -98,6 +98,9 @@ class _AgentSetLimitsParamsOptional(TypedDict, total=False):
     #: See [`AgentSpec::daily`].
     daily: Optional[DailyBudget]
 
+    #: See [`AgentSpec::hears`].
+    hears: Optional[List[str]]
+
     #: See [`AgentSpec::peers`].
     peers: Optional[List[str]]
 
@@ -118,6 +121,9 @@ class _AgentSpecOptional(TypedDict, total=False):
 
     #: What it is for. The agent sees this too.
     description: str
+
+    #: Agents and sessions it takes messages and tasks from, by name. Absent: all of its owner's. The user can always write to it.
+    hears: Optional[List[str]]
 
     #: The agent that may decide on its approval requests, besides the user.
     lead: Optional[AgentLead]
@@ -1160,11 +1166,17 @@ class _ConfigGetResultOptional(TypedDict, total=False):
     #: Deny rules of the session itself. `policy/get` names all that count.
     deny: List[RuleSpec]
 
+    #: Whom it takes messages from, if that is limited.
+    hears: Optional[List[str]]
+
     #: Mode.
     mode: Optional[Mode]
 
     #: Model.
     model: Optional[str]
+
+    #: Whom it may write to, if that is limited.
+    peers: Optional[List[str]]
 
 
 class ConfigGetResult(_ConfigGetResultOptional):
@@ -6178,6 +6190,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
     guardrails: Optional[GuardrailsSpec]
 
+    #: Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.
+    #: The user can always write to it.
+    hears: Optional[List[str]]
+
     #: Idempotency key (PROTO-12): creating again with the same key returns the first session.
     idempotency_key: Optional[str]
 
@@ -6202,6 +6218,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Work in an own copy of the workspace, which `copy/apply` brings back. Without it the
     #: configuration decides, and by default the session works in the workspace itself.
     own_copy: Optional[bool]
+
+    #: Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's.
+    #: Its subagents keep to the same.
+    peers: Optional[List[str]]
 
     #: In auto mode, send every call to the reviewer, including read-only calls and calls an
     #: allow rule matches. Configuration can also turn this on; a session cannot turn that off.
@@ -6477,6 +6497,12 @@ class _SessionSetLimitsParamsOptional(TypedDict, total=False):
     #: needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP
     #: servers, keep the sandbox they started with until the session is opened again.
     deny: Optional[List[RuleSpec]]
+
+    #: Whom it takes messages from, see [`SessionCreateParams::hears`]. `*` alone lifts the limit. Naming more needs the change_mode scope.
+    hears: Optional[List[str]]
+
+    #: Whom it may write to, see [`SessionCreateParams::peers`]. `*` alone lifts the limit. Naming more needs the change_mode scope.
+    peers: Optional[List[str]]
 
 
 class SessionSetLimitsParams(_SessionSetLimitsParamsOptional):

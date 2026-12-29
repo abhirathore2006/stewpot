@@ -50,6 +50,7 @@ client.agents().delete("gardener").await?;
 - `session`, `SessionCreateParams`: How its session is set up: workspace, mode, model, rules and budgets. `name` and `agent` are filled in.
 - `daily`, `DailyBudget`, may be left out: Limits per day, shared with its subagents.
 - `description`, text, may be left out: What it is for. The agent sees this too.
+- `hears`, list of text, may be left out: Agents and sessions it takes messages and tasks from, by name. Absent: all of its owner's. The user can always write to it.
 - `lead`, `AgentLead`, may be left out: The agent that may decide on its approval requests, besides the user.
 - `peers`, list of text, may be left out: Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's.
 - `team_daily`, `DailyBudget`, may be left out: Limits per day for it and every agent it leads, directly or through others, all together. When one is reached, none of them works.
@@ -103,6 +104,7 @@ Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`,
 
 - `name`, text: Agent to change.
 - `daily`, `DailyBudget`, may be left out: See `AgentSpec::daily`.
+- `hears`, list of text, may be left out: See `AgentSpec::hears`.
 - `peers`, list of text, may be left out: See `AgentSpec::peers`.
 - `team_daily`, `DailyBudget`, may be left out: See `AgentSpec::team_daily`.
 
@@ -498,7 +500,7 @@ Returns `ConfigExplainResult`: `items`, `skipped`.
 
 - `session_id`, `SessionId`: Session ID. A session fills it in.
 
-Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `allow`, `deny`, `mode`, `model`.
+Returns `ConfigGetResult`: `sources`, `flags`, `budgets`, `allow`, `deny`, `hears`, `mode`, `model`, `peers`.
 
 ## context
 
@@ -1427,12 +1429,14 @@ Returns nothing.
 - `depth`, integer, may be left out: How many agents called each other before this session. Counts like nesting of subagents, so that agents cannot start each other without an end.
 - `flags`, list of `FlagSetting`, may be left out: Flag settings (SDK session option).
 - `guardrails`, `GuardrailsSpec`, may be left out: Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
+- `hears`, list of text, may be left out: Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's. The user can always write to it.
 - `masking`, `MaskingSpec`, may be left out: What is hidden of sensitive information (MSK-4), instead of what the configuration says. Nothing goes below what the administrator set, and hiding less than the defaults needs the change_mode scope.
 - `mcp_servers`, list of `McpServerSpec`, may be left out: MCP servers to connect besides those of the loaded configuration. Needs the administer scope: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
 - `mode`, `Mode`, may be left out: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). One of `plan`, `manual`, `auto`, `dangerous`.
 - `model`, text, may be left out: Model, as `provider/model` or a bare model name for the default provider.
 - `name`, text, may be left out: Human-readable name.
 - `own_copy`, boolean, may be left out: Work in an own copy of the workspace, which `copy/apply` brings back. Without it the configuration decides, and by default the session works in the workspace itself.
+- `peers`, list of text, may be left out: Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's. Its subagents keep to the same.
 - `review_all`, boolean, may be left out: In auto mode, send every call to the reviewer, including read-only calls and calls an allow rule matches. Configuration can also turn this on; a session cannot turn that off.
 - `reviewer_guidance`, text, may be left out: The user's own guidance for the reviewer, added to any from configuration.
 - `reviewer_model`, text, may be left out: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then to the session's model.
@@ -1517,6 +1521,8 @@ Returns `SessionRewindResult`: `files`, `session`, `changes`, `left_out`, `undo`
 - `allow`, list of `RuleSpec`, may be left out: Allow rules of the session. A new one needs the answer_approvals scope.
 - `budgets`, `Budgets`, may be left out: Budgets. A running turn heeds them from its next step on, its time from the next turn on. Raising or lifting one needs the change_mode scope.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules of the session. They count from the next call on, also for its subagents. Taking one away needs the change_mode scope, and running subagents keep it. Programs that run already, such as MCP servers, keep the sandbox they started with until the session is opened again.
+- `hears`, list of text, may be left out: Whom it takes messages from, see `SessionCreateParams::hears`. `*` alone lifts the limit. Naming more needs the change_mode scope.
+- `peers`, list of text, may be left out: Whom it may write to, see `SessionCreateParams::peers`. `*` alone lifts the limit. Naming more needs the change_mode scope.
 
 Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `title`, `untrusted`.
 

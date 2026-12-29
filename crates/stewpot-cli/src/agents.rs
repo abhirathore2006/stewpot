@@ -54,6 +54,9 @@ pub enum AgentCmd {
         /// An agent it may write to or give tasks to (repeatable). Without any, all of yours.
         #[arg(long = "peer")]
         peers: Vec<String>,
+        /// An agent or session it takes messages and tasks from (repeatable). Without any, all of yours. You can always write to it.
+        #[arg(long = "hears")]
+        hears: Vec<String>,
     },
     /// Show who is doing what, who waits for whom and what it costs, in every Stewpot process.
     Team {
@@ -200,10 +203,10 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Lead { name, lead, destructive } => {
             ("agent/set_lead", json!({"name": name, "lead": lead.map(|l| json!({"agent": l, "destructive": destructive}))}))
         }
-        AgentCmd::Limits { name, daily_cost, daily_tokens, daily_actions, team_daily_cost, team_daily_tokens, team_daily_actions, peers } => {
+        AgentCmd::Limits { name, daily_cost, daily_tokens, daily_actions, team_daily_cost, team_daily_tokens, team_daily_actions, peers, hears } => {
             let budget = |cost: Option<f64>, tokens: Option<u64>, actions: Option<u64>| (cost.is_some() || tokens.is_some() || actions.is_some()).then(|| json!({"max_cost_usd": cost, "max_tokens": tokens, "max_actions": actions}));
             let (daily, team) = (budget(daily_cost, daily_tokens, daily_actions), budget(team_daily_cost, team_daily_tokens, team_daily_actions));
-            ("agent/set_limits", json!({"name": name, "daily": daily, "team_daily": team, "peers": (!peers.is_empty()).then_some(peers)}))
+            ("agent/set_limits", json!({"name": name, "daily": daily, "team_daily": team, "peers": (!peers.is_empty()).then_some(peers), "hears": (!hears.is_empty()).then_some(hears)}))
         }
         AgentCmd::Team { json } => {
             as_json = json;

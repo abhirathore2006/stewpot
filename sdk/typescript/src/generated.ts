@@ -73,6 +73,8 @@ export interface AgentSetLimitsParams {
   name: string;
   /** See [`AgentSpec::daily`]. */
   daily?: DailyBudget | null;
+  /** See [`AgentSpec::hears`]. */
+  hears?: string[] | null;
   /** See [`AgentSpec::peers`]. */
   peers?: string[] | null;
   /** See [`AgentSpec::team_daily`]. */
@@ -92,6 +94,8 @@ export interface AgentSpec {
   daily?: DailyBudget | null;
   /** What it is for. The agent sees this too. */
   description?: string;
+  /** Agents and sessions it takes messages and tasks from, by name. Absent: all of its owner's. The user can always write to it. */
+  hears?: string[] | null;
   /** The agent that may decide on its approval requests, besides the user. */
   lead?: AgentLead | null;
   /** Agents and sessions it may write to or give tasks to, by name. Absent: all of its owner's. */
@@ -846,10 +850,14 @@ export interface ConfigGetResult {
   allow?: RuleSpec[];
   /** Deny rules of the session itself. `policy/get` names all that count. */
   deny?: RuleSpec[];
+  /** Whom it takes messages from, if that is limited. */
+  hears?: string[] | null;
   /** Mode. */
   mode?: Mode | null;
   /** Model. */
   model?: string | null;
+  /** Whom it may write to, if that is limited. */
+  peers?: string[] | null;
 }
 
 /** One configuration item. */
@@ -4570,6 +4578,11 @@ export interface SessionCreateParams {
   flags?: FlagSetting[];
   /** Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs. */
   guardrails?: GuardrailsSpec | null;
+  /**
+   * Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.
+   * The user can always write to it.
+   */
+  hears?: string[] | null;
   /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */
   idempotency_key?: string | null;
   /**
@@ -4594,6 +4607,11 @@ export interface SessionCreateParams {
    * configuration decides, and by default the session works in the workspace itself.
    */
   own_copy?: boolean | null;
+  /**
+   * Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's.
+   * Its subagents keep to the same.
+   */
+  peers?: string[] | null;
   /**
    * In auto mode, send every call to the reviewer, including read-only calls and calls an
    * allow rule matches. Configuration can also turn this on; a session cannot turn that off.
@@ -4813,6 +4831,10 @@ export interface SessionSetLimitsParams {
    * servers, keep the sandbox they started with until the session is opened again.
    */
   deny?: RuleSpec[] | null;
+  /** Whom it takes messages from, see [`SessionCreateParams::hears`]. `*` alone lifts the limit. Naming more needs the change_mode scope. */
+  hears?: string[] | null;
+  /** Whom it may write to, see [`SessionCreateParams::peers`]. `*` alone lifts the limit. Naming more needs the change_mode scope. */
+  peers?: string[] | null;
 }
 
 /** `session/set_model` parameters. */

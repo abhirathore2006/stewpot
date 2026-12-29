@@ -433,10 +433,8 @@ async fn act(rt: &Arc<Runtime>, s: &Arc<Session>, input: &Value) -> Result<Strin
     let assignee = Some(get("assignee").to_string()).filter(|a| !a.is_empty());
     let hops = crate::messaging::current_hops(s);
     if let Some(a) = &assignee {
-        if crate::messaging::resolve(rt, owner, a).is_none() {
-            return Err(RpcError::not_found(format!("there is no agent {a}")));
-        }
-        crate::agents::may_reach(rt, &meta, a).map_err(RpcError::forbidden)?;
+        let Some(to) = crate::messaging::resolve(rt, owner, a) else { return Err(RpcError::not_found(format!("there is no agent {a}"))) };
+        crate::agents::may_reach(rt, &meta, &to).map_err(RpcError::forbidden)?;
         crate::messaging::count(rt, s).map_err(RpcError::conflict)?;
     }
     match get("action") {

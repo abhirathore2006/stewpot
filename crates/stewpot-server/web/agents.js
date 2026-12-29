@@ -35,6 +35,8 @@ const limitFields = (daily, team) => {
     el('p', { class: 'small quiet' }, `Leave empty for no limit. Its subagents count too, and the count starts again at ${new Date(midnight).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${HERE}). For a model without a known price, use tokens: with a dollar limit it stops at once.`),
   ];
 };
+/** Names from a text field, or nothing when it is empty. */
+const namesOf = (text) => { const all = text.split(/[\s,]+/).filter(Boolean); return all.length ? all : undefined; };
 const limitsOf = (f, of = '') => { const d = { max_cost_usd: numberOr(f[`${of}cost`]), max_tokens: numberOr(f[`${of}tokens`]), max_actions: numberOr(f[`${of}actions`]) }; return d.max_cost_usd || d.max_tokens || d.max_actions ? d : undefined; };
 
 async function newAgent() {
@@ -63,9 +65,14 @@ async function newAgent() {
 const setLimits = (name) => async () => {
   const { spec } = await call('agent/get', { name });
   await ask({
-    title: `Daily limits of ${name}`, action: 'Save limits', fields: limitFields(spec.daily, spec.team_daily || null),
-    // The call replaces all settings, so the other one goes along.
-    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), team_daily: limitsOf(f, 'team_'), peers: spec.peers }); toast(limitsOf(f) || limitsOf(f, 'team_') ? 'Limits saved' : 'Limits lifted'); },
+    title: `Limits of ${name}`, action: 'Save limits',
+    fields: [
+      ...limitFields(spec.daily, spec.team_daily || null),
+      ...[['May write to', 'peers'], ['Takes messages from', 'hears']].map(([label, of]) => el('label', null, label, el('input', { name: of, value: (spec[of] || []).join(', '), placeholder: spec[of] ? 'Nobody' : 'Everyone', autocomplete: 'off' }))),
+      el('p', { class: 'small quiet' }, 'Names of agents and sessions, with commas between them, or * for everyone. You can always write to it yourself.'),
+    ],
+    // An empty list means nobody, and stays when its field is left empty.
+    work: async (f) => { await call('agent/set_limits', { name, daily: limitsOf(f), team_daily: limitsOf(f, 'team_'), peers: namesOf(f.peers) || (spec.peers?.length === 0 ? [] : undefined), hears: namesOf(f.hears) || (spec.hears?.length === 0 ? [] : undefined) }); toast(limitsOf(f) || limitsOf(f, 'team_') ? 'Limits saved' : 'Limits lifted'); },
   });
   refresh(true);
 };

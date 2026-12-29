@@ -161,6 +161,10 @@ fn begin(rt: &Arc<Runtime>, s: &Arc<Session>, text: String, from: TurnOrigin) {
         if lock(&s.meta).closed || rt.stopping.is_cancelled() || crate::agents::held(rt, &meta) {
             return;
         }
+        // Between two turns of the work it does for its parent, which looks at the inbox itself.
+        if from.provenance != Provenance::User && crate::subagent::working(rt, &s.id).is_some() {
+            return;
+        }
         *t = Some(TurnHandle::new(turn_id.clone(), cancel.clone()));
     }
     tokio::spawn(crate::agent::run_turn(rt.clone(), s.clone(), turn_id, text, None, from, cancel));

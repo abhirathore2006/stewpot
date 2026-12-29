@@ -1576,7 +1576,7 @@ async fn an_open_approval_survives_a_restart_and_runs_once_answered() {
 /// A subagent that waits for the user goes on after restarts, whatever it waits for and however deep it is, and its lead agent hears the end (CLD-9).
 #[tokio::test]
 async fn a_subagent_that_waits_for_the_user_goes_on_after_a_restart() {
-    for (deep, question) in [(false, false), (false, true), (true, false)] {
+    for (deep, question) in [(false, false), (false, true), (true, false), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         // The task says who is who: the lead gives "work", and "manage" gives "work" to one below.
         let model = Model::routed(move |req| {
@@ -1638,7 +1638,7 @@ async fn a_subagent_that_waits_for_the_user_goes_on_after_a_restart() {
                 h.until(20, move |e| e.session_id.0 == main && matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r == "all done")).await;
                 let heard: Vec<String> = model.seen.lock().unwrap().last().unwrap().messages.iter().flat_map(|m| m.content.iter().map(block_text)).collect();
                 let whole = heard.join("\n");
-                assert!(whole.contains(if deep { "managed" } else if question { "blue" } else { "worked: " }) && whole.contains("goes on as background task"), "{whole}");
+                assert!(whole.contains(if deep { "managed" } else if question { "blue" } else { "worked: " }) && whole.contains("goes on as a background task"), "{whole}");
                 assert_eq!(h.ws.join("new.txt").exists(), !question);
             }
             h.engine.shutdown().await;
@@ -1651,6 +1651,154 @@ async fn a_subagent_that_waits_for_the_user_goes_on_after_a_restart() {
         let begun = h.events(&id).await.iter().filter(|e| matches!(e.kind, EventKind::SubagentStarted { .. })).count();
         assert_eq!(begun, 1, "none was started a second time");
     }
+}
+
+/// A lead whose subagent waits for the user, and Stewpot is stopped. Returns how to start it again, and both sessions.
+async fn stopped_below(dir: &std::path::Path, model: Arc<Model>, named: bool) -> (EngineConfig, String, String) {
+    let mut h = harness_at(dir, model.clone(), false);
+    let mut cfg = engine_cfg(dir, model, true);
+    cfg.approval_timeout = Duration::from_secs(60);
+    h.engine = Engine::new(cfg.clone()).unwrap();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/config.toml"), "[limits]\nsubagents = 1\n").unwrap();
+    let with = json!({"mode": "manual", "config_sources": [{"kind": "user"}], "allow": [{"id": "team", "match": "tool", "tool": "core.agent"}]});
+    let id = if named { h.agent("ann", with, Value::Null).await.unwrap() } else { h.create(with).await };
+    h.call("turn/send", json!({"session_id": id, "text": "have it done"})).await.unwrap();
+    let open = one_asked(&h).await.expect("nobody asks");
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    (cfg, id, open["session_id"].as_str().unwrap().to_string())
+}
+
+/// The first open approval, once there is one.
+async fn one_asked(h: &H) -> Option<Value> {
+    for _ in 0..60 {
+        let open = h.call("approval/list", json!({})).await.unwrap()["approvals"][0].clone();
+        if !open.is_null() {
+            return Some(open);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+fn one_below() -> Arc<Model> {
+    Model::routed(|req| match () {
+        _ if !req.system.contains("subagent working on one task") && !answering_tool(req) && last_text(req).contains("have it done") => call("p1", "core__agent", json!({"task": "work"})),
+        _ if !req.system.contains("subagent working on one task") => Message::assistant_text(last_text(req)),
+        _ if answering_tool(req) => Message::assistant_text("worked"),
+        _ => call("s1", "core__edit", edit()),
+    })
+}
+
+/// One that Stewpot gives up on is closed, and its lead hears of it, also when that one was idle (CLD-9).
+#[tokio::test]
+async fn a_lead_hears_of_a_subagent_that_does_not_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, sub) = stopped_below(dir.path(), one_below(), false).await;
+    for (s, change) in [(&sub, json!({"crashes": 2, "goes_on": true})), (&id, json!({"unfinished": false}))] {
+        edit_meta(dir.path(), s, change);
+    }
+    let mut h = harness_at(dir.path(), one_below(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r.contains("does not go on") && r.contains("3 times in a row"))).await);
+    assert!(one_asked(&h).await.is_none() && h.events(&sub).await.iter().any(|e| matches!(e.kind, EventKind::SessionClosed {})));
+}
+
+/// Once a lead was told that a subagent goes on, it does, also when Stewpot is killed after the user answered. It still counts as
+/// started, and nothing of it is deleted for its age (CLD-9).
+#[cfg(unix)] // runs a Unix shell command
+#[tokio::test]
+async fn a_subagent_that_went_on_goes_on_after_a_crash_too() {
+    let model = || Model::routed(|req| match () {
+        _ if !req.system.contains("subagent working on one task") && (last_text(req).contains("have it done") || last_text(req).contains("start another")) => call("p1", "core__agent", json!({"task": "work"})),
+        _ if !req.system.contains("subagent working on one task") => Message::assistant_text(last_text(req)),
+        _ => call("s1", "core__shell", json!({"command": "sleep 5"})),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, sub) = stopped_below(dir.path(), model(), false).await;
+    for (s, unfinished) in [(&id, false), (&sub, true)] {
+        edit_meta(dir.path(), s, json!({"created_at": "2020-01-01T00:00:00.000Z", "active_at": "2020-01-01T00:00:00.000Z", "unfinished": unfinished}));
+    }
+    let mut sweeps = engine_cfg(dir.path(), model(), false);
+    (sweeps.sessions_retention, sweeps.sessions_retention_wait) = (Some(Duration::from_secs(24 * 3600)), Duration::from_millis(100));
+    let mut h = harness_at(dir.path(), model(), false);
+    h.engine = Engine::new(sweeps).unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(h.call("events/read", json!({"session_id": sub})).await.is_ok(), "it was deleted");
+    h.engine.shutdown().await;
+    drop(h);
+
+    let mut h = harness_at(dir.path(), model(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    let open = one_asked(&h).await.expect("nobody asks");
+    h.call("turn/send", json!({"session_id": id, "text": "start another"})).await.unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::ToolFinished { output, .. } if output.contains("already started 1"))).await);
+    h.call("approval/respond", json!({"session_id": sub, "request_id": open["request_id"], "decision": "allow_once"})).await.unwrap();
+    assert!(h.eventually(&sub, |e| matches!(e.kind, EventKind::ToolStarted { .. })).await);
+    // As it is on the disk when it is killed now.
+    let after = tempfile::tempdir().unwrap();
+    copy_without_locks(&dir.path().join("data"), &after.path().join("data"));
+    let mut there = harness_at(after.path(), model(), false);
+    let mut cfg = engine_cfg(after.path(), model(), true);
+    cfg.approval_timeout = Duration::from_secs(60);
+    there.engine = Engine::new(cfg).unwrap();
+    assert_eq!(one_asked(&there).await.expect("nobody asks")["session_id"], sub);
+}
+
+/// One in the middle asks the user for itself at once, also while one below it waits too.
+#[tokio::test]
+async fn a_request_does_not_wait_for_those_below() {
+    let model = Model::routed(|req| {
+        let all: String = req.messages.iter().flat_map(|m| m.content.iter().map(block_text)).collect::<Vec<_>>().join("\n");
+        match () {
+            _ if !req.system.contains("subagent working on one task") && !all.contains("p1") => call("p1", "core__agent", json!({"task": "manage"})),
+            _ if !req.system.contains("subagent working on one task") => Message::assistant_text("I wait"),
+            _ if !all.contains(r#""text":"manage""#) => call("s1", "core__edit", edit()),
+            _ if !all.contains("m1") => call("m1", "core__agent", json!({"task": "work", "background": true})),
+            _ => call("m2", "core__edit", json!({"path": "mine.txt", "new_string": "x"})),
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let count = |h: H| async move {
+        let mut n = 0;
+        for _ in 0..60 {
+            n = h.call("approval/list", json!({})).await.unwrap()["approvals"].as_array().unwrap().len();
+            if n == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        h.engine.shutdown().await;
+        n
+    };
+    let (cfg, ..) = stopped_below(dir.path(), model.clone(), false).await;
+    for round in 0..2 {
+        let mut h = harness_at(dir.path(), model.clone(), false);
+        h.engine = Engine::new(cfg.clone()).unwrap();
+        assert_eq!(count(h).await, 2, "round {round}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// An agent that was paused when Stewpot started goes on when it is resumed, with those below it.
+#[tokio::test]
+async fn a_paused_agent_gets_its_subagents_back_when_it_is_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, sub) = stopped_below(dir.path(), one_below(), true).await;
+    let h = harness_at(dir.path(), one_below(), false);
+    h.call("agent/pause", json!({"name": "ann"})).await.unwrap();
+    h.engine.shutdown().await;
+    drop(h);
+    let mut h = harness_at(dir.path(), one_below(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    assert!(one_asked(&h).await.is_none(), "it is paused");
+    h.call("agent/resume", json!({"name": "ann"})).await.unwrap();
+    let open = one_asked(&h).await.expect("nobody asks");
+    assert_eq!(open["session_id"], sub);
+    h.call("approval/respond", json!({"session_id": sub, "request_id": open["request_id"], "decision": "allow_once"})).await.unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r.contains("worked"))).await);
 }
 
 #[tokio::test]
@@ -1808,6 +1956,44 @@ async fn an_agent_only_writes_to_its_peers() {
     assert!(h.order(&a, "core__message", json!({"to": "ben", "text": "hi"})).await.contains("delivered"));
     assert!(h.order(&a, "core__message", json!({"to": "cat", "text": "hi"})).await.contains("only write to: ben"));
     assert!(h.order(&a, "core__shared_tasks", json!({"action": "add", "title": "x", "assignee": "cat"})).await.contains("only write to: ben"));
+}
+
+/// Who takes messages only from some hears nobody else, by message or by task, and the same holds for sessions without a name (MSG-6).
+#[tokio::test]
+async fn messages_come_only_from_those_an_agent_hears() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), Value::Null).await.unwrap();
+    let plain = h.create(json!({"mode": "dangerous"})).await;
+    h.call("agent/set_limits", json!({"name": "cat", "hears": ["ben"]})).await.unwrap_err();
+    h.agent("cat", free(), Value::Null).await.unwrap();
+    h.call("agent/set_limits", json!({"name": "cat", "hears": ["ben"]})).await.unwrap();
+    let hi = |to: &str| json!({"to": to, "text": "hi"});
+    assert!(h.order(&b, "core__message", hi("cat")).await.contains("delivered"));
+    for s in [&a, &plain] {
+        assert!(h.order(s, "core__message", hi("cat")).await.contains("cat takes no messages or tasks from you"));
+    }
+    assert!(h.order(&a, "core__shared_tasks", json!({"action": "add", "title": "x", "assignee": "cat"})).await.contains("takes no messages"));
+    // The user always can.
+    let cat = h.call("agent/get", json!({"name": "cat"})).await.unwrap()["session_id"].clone();
+    h.call("message/send", json!({"to": cat, "text": "from me"})).await.unwrap();
+
+    // Sessions without a name, by their ID, in both directions.
+    h.call("session/set_limits", json!({"session_id": plain, "peers": ["ann"], "hears": [b]})).await.unwrap();
+    assert!(h.order(&plain, "core__message", hi("ann")).await.contains("delivered"));
+    assert!(h.order(&plain, "core__message", hi("ben")).await.contains("only write to: ann"));
+    assert!(h.order(&a, "core__message", hi(&plain)).await.contains("takes no messages"));
+    assert!(h.order(&b, "core__message", hi(&plain)).await.contains("delivered"));
+    let all = std::mem::replace(&mut h.client.scopes, vec![Scope::ReadEvents, Scope::SendTurns]);
+    for wider in [json!({"peers": ["*"]}), json!({"hears": ["ann"]})] {
+        let mut p = json!({"session_id": plain});
+        p.as_object_mut().unwrap().extend(wider.as_object().unwrap().clone());
+        assert!(h.call("session/set_limits", p).await.unwrap_err().message.contains("change_mode"));
+    }
+    h.client.scopes = all;
+    h.call("session/set_limits", json!({"session_id": plain, "hears": ["*"]})).await.unwrap();
+    assert!(h.order(&a, "core__message", hi(&plain)).await.contains("delivered"));
 }
 
 #[tokio::test]

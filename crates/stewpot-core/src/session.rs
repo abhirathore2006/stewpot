@@ -74,6 +74,9 @@ pub struct SessionMeta {
     /// stopped or crashed. The service continues it when it starts.
     #[serde(default)]
     pub unfinished: bool,
+    /// A subagent whose parent was told that it goes on after a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goes_on: bool,
     /// The process that runs its turn takes answers to requests from other processes, though it is
     /// not the service.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -384,6 +387,8 @@ pub struct Session {
     pub hook_calls: Mutex<HashMap<String, oneshot::Sender<stewpot_protocol::HookResultParams>>>,
     /// Input waiting for the next step boundary (steer, messages, timers).
     pub inbox: Mutex<VecDeque<Input>>,
+    /// What ends when it has been told of the end of each of its subagents.
+    pub(crate) below: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// The running turn.
     pub turn: Mutex<Option<TurnHandle>>,
     /// Places for calls that pages of MCP servers make.
@@ -698,6 +703,20 @@ impl Session {
         }
     }
 
+    /// Whether subagents of it still work.
+    pub(crate) fn works_below(&self) -> bool {
+        let mut below = lock(&self.below);
+        below.retain(|b| !b.is_finished());
+        !below.is_empty()
+    }
+
+    /// The turn waits for somebody. If Stewpot is killed now, that is not because of this session.
+    pub(crate) fn no_crash(&self) {
+        if std::mem::take(&mut lock(&self.meta).crashes) > 0 {
+            self.save_meta();
+        }
+    }
+
     /// Persist meta, or say why not.
     pub fn try_save_meta(&self) -> std::io::Result<()> {
         let mut m = lock(&self.meta);
@@ -902,8 +921,8 @@ fn policy_of(cfg: &LoadedConfig, meta: &SessionMeta, deny_rules: &[policy::Rule]
     pol
 }
 
-/// Other budgets and rules for a session that is open (PROTO-10).
-pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p: stewpot_protocol::SessionSetLimitsParams) -> Result<(), RpcError> {
+/// Other budgets and rules for a session that is open (PROTO-10). Returns its subagents with the rules they have to get now.
+pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p: stewpot_protocol::SessionSetLimitsParams) -> Result<Vec<SessionMeta>, RpcError> {
     use stewpot_protocol::Scope;
     // Two changes at once would each put back what the other took.
     let _one = lock(&s.limits);
@@ -924,14 +943,21 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
         }
         new.params.allow = a;
     }
+    for (list, now) in [(p.peers, &mut new.params.peers), (p.hears, &mut new.params.hears)] {
+        if let Some(l) = list {
+            *now = Some(l).filter(|l| !l.iter().any(|n| n == "*"));
+        }
+    }
     rt.admin().map_err(RpcError::conflict)?.hold_session(&mut new, true).map_err(RpcError::forbidden)?;
     let (was, now) = (&old.params, &new.params);
     // As strict as before when the old ones would change nothing.
     let mut both = now.budgets.clone();
     both.tighten(&was.budgets);
     let looser = both != now.budgets || was.deny.iter().any(|r| !now.deny.contains(r));
+    let wider = |was: &Option<Vec<String>>, now: &Option<Vec<String>>| was.as_ref().is_some_and(|w| now.as_ref().is_none_or(|n| n.iter().any(|x| !w.contains(x))));
+    let looser = looser || wider(&was.peers, &now.peers) || wider(&was.hears, &now.hears);
     if looser && !client.has(Scope::ChangeMode) {
-        return Err(RpcError::forbidden("raising a budget or taking a deny rule away needs the change_mode scope"));
+        return Err(RpcError::forbidden("raising a budget, taking a deny rule away or adding to whom it writes or listens needs the change_mode scope"));
     }
     let names = |rules: &[stewpot_protocol::RuleSpec]| match rules {
         [] => "none".to_string(),
@@ -947,8 +973,15 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
     if was.allow != now.allow {
         what.push(format!("allow rules of the session: {}", names(&now.allow)));
     }
+    let all = |l: &Option<Vec<String>>| l.as_ref().map_or("everyone".into(), |l| if l.is_empty() { "nobody".into() } else { l.join(", ") });
+    if was.peers != now.peers {
+        what.push(format!("it may write to: {}", all(&now.peers)));
+    }
+    if was.hears != now.hears {
+        what.push(format!("it takes messages from: {}", all(&now.hears)));
+    }
     if what.is_empty() {
-        return Ok(());
+        return Ok(vec![]);
     }
     let mut below = vec![];
     if was.deny != now.deny || was.allow != now.allow {
@@ -968,11 +1001,11 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
     {
         let mut m = lock(&s.meta);
         (m.params.budgets, m.params.deny, m.params.allow) = (new.params.budgets, new.params.deny, new.params.allow);
+        (m.params.peers, m.params.hears) = (new.params.peers, new.params.hears);
     }
     s.emit(EventKind::ConfigChanged { what: what.join("; "), origin: Origin::Client }, EventMeta::default().with_client(Some(client.client_id.clone())));
     s.save_meta();
-    crate::subagent::hold_below(rt, below);
-    Ok(())
+    Ok(below)
 }
 
 /// The changes in a copy are shown and brought back by the rules in its record. These are the rules of all
@@ -1329,6 +1362,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         client_calls: Mutex::new(HashMap::new()),
         hook_calls: Mutex::new(HashMap::new()),
         inbox: Mutex::new(VecDeque::new()),
+        below: Default::default(),
         turn: Mutex::new(None),
         tasks: Mutex::new(BTreeMap::new()),
         idempotency: Mutex::new(HashMap::new()),

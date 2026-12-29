@@ -1788,6 +1788,9 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
         crate::untrusted::after(rt, s, &spec, &action, None, &crate::sandbox::NetworkAccess::None, &result);
         (result, outcome)
     } else {
+        if keep_open && spec.name == crate::leads::ASK {
+            s.no_crash();
+        }
         execute(rt, s, &meta, tool, &spec, input.clone(), (token, shown), cancel).await
     };
     // A question is asked again when the service is back.
@@ -1903,6 +1906,9 @@ pub(crate) async fn ask_user(
             false => std::future::pending().await,
         }
     };
+    if keep {
+        s.no_crash();
+    }
     let answer = tokio::select! {
         biased;
         r = rx => Ok(r.ok()),
