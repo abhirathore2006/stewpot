@@ -1745,6 +1745,126 @@ async fn a_subagent_that_went_on_goes_on_after_a_crash_too() {
     cfg.approval_timeout = Duration::from_secs(60);
     there.engine = Engine::new(cfg).unwrap();
     assert_eq!(one_asked(&there).await.expect("nobody asks")["session_id"], sub);
+
+    // And when it is stopped in order.
+    h.engine.shutdown().await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut h = harness_at(dir.path(), model(), false);
+    let mut cfg = engine_cfg(dir.path(), model(), true);
+    cfg.approval_timeout = Duration::from_secs(60);
+    h.engine = Engine::new(cfg).unwrap();
+    assert_eq!(one_asked(&h).await.expect("nobody asks")["session_id"], sub);
+}
+
+fn meta_of(dir: &std::path::Path, id: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.join("data/sessions").join(id).join("meta.json")).unwrap()).unwrap()
+}
+
+/// A lead, one in the middle that ends its turn while it waits, and one below that asks the user.
+fn two_below() -> Arc<Model> {
+    Model::routed(|req| {
+        let all: String = req.messages.iter().flat_map(|m| m.content.iter().map(block_text)).collect::<Vec<_>>().join("\n");
+        match (req.system.contains("subagent working on one task"), all.contains(r#""text":"manage""#)) {
+            (false, _) if !answering_tool(req) && last_text(req).contains("have it done") => call("p1", "core__agent", json!({"task": "manage"})),
+            (false, _) => Message::assistant_text(last_text(req)),
+            (true, true) if !all.contains("m1") => call("m1", "core__agent", json!({"task": "work", "background": true})),
+            (true, true) => Message::assistant_text("I wait too"),
+            (true, false) if answering_tool(req) => Message::assistant_text("worked"),
+            (true, false) => call("s1", "core__edit", edit()),
+        }
+    })
+}
+
+/// The work of one whose turn is over goes on as long as that of its own ones, also after a crash (CLD-9).
+#[tokio::test]
+async fn one_that_waits_for_those_below_goes_on_after_a_crash() {
+    let (dir, after) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut h = harness_at(dir.path(), two_below(), false);
+    h.engine = Engine::new(engine_cfg(dir.path(), two_below(), true)).unwrap();
+    let id = h.create(json!({"mode": "manual", "allow": [{"id": "team", "match": "tool", "tool": "core.agent"}]})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "have it done"})).await.unwrap();
+    let last = one_asked(&h).await.expect("nobody asks")["session_id"].as_str().unwrap().to_string();
+    let middle = meta_of(dir.path(), &last)["parent"]["session_id"].as_str().unwrap().to_string();
+    assert!(h.eventually(&middle, |e| matches!(e.kind, EventKind::TurnFinished { .. })).await);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    copy_without_locks(&dir.path().join("data"), &after.path().join("data"));
+    let mut there = harness_at(after.path(), two_below(), false);
+    there.engine = Engine::new(engine_cfg(after.path(), two_below(), true)).unwrap();
+    assert_eq!(one_asked(&there).await.expect("nobody asks")["session_id"], last);
+}
+
+/// With one that Stewpot gives up on, those below it end too. Of a lead that it gives up on, they go on.
+#[tokio::test]
+async fn giving_up_leaves_nobody_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, last) = stopped_below(dir.path(), two_below(), false).await;
+    let middle = meta_of(dir.path(), &last)["parent"]["session_id"].as_str().unwrap().to_string();
+    edit_meta(dir.path(), &middle, json!({"crashes": 2}));
+    let mut h = harness_at(dir.path(), two_below(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("does not go on"))).await);
+    assert_eq!((&meta_of(dir.path(), &middle)["closed"], &meta_of(dir.path(), &last)["closed"]), (&json!(true), &json!(true)));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, sub) = stopped_below(dir.path(), one_below(), false).await;
+    edit_meta(dir.path(), &id, json!({"crashes": 2}));
+    let mut h = harness_at(dir.path(), one_below(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    assert_eq!(one_asked(&h).await.expect("nobody asks")["session_id"], sub);
+}
+
+/// The user goes on with it in a terminal, so the service leaves it alone.
+#[tokio::test]
+async fn a_subagent_that_is_open_elsewhere_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, sub) = stopped_below(dir.path(), one_below(), false).await;
+    let other = harness_at(dir.path(), one_below(), false);
+    other.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    let mut h = harness_at(dir.path(), one_below(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("open in another process"))).await);
+    assert_ne!(meta_of(dir.path(), &sub)["closed"], json!(true));
+}
+
+/// Something else had the lead work first: a message that was kept for it.
+#[tokio::test]
+async fn a_lead_that_works_already_gets_its_subagents_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, id, sub) = stopped_below(dir.path(), one_below(), true).await;
+    edit_meta(dir.path(), &id, json!({"unfinished": false}));
+    let h = harness_at(dir.path(), one_below(), false);
+    h.call("agent/pause", json!({"name": "ann"})).await.unwrap();
+    h.call("message/send", json!({"to": id, "text": "kept words"})).await.unwrap();
+    h.engine.shutdown().await;
+    drop(h);
+    let agents = dir.path().join("data/agents.json");
+    let text = std::fs::read_to_string(&agents).unwrap();
+    assert!(text.contains("\"paused\""), "{text}");
+    std::fs::write(&agents, text.replace("\"paused\"", "\"active\"")).unwrap();
+    let mut h = harness_at(dir.path(), one_below(), false);
+    h.engine = Engine::new(cfg).unwrap();
+    assert_eq!(one_asked(&h).await.expect("nobody asks")["session_id"], sub);
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r.contains("kept words"))).await);
+}
+
+/// A lead gives a subagent more to do. What the user had that one start does not hold it up.
+#[tokio::test]
+async fn a_new_task_does_not_wait_for_older_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let mut cfg = engine_cfg(dir.path(), obedient("ok"), false);
+    cfg.approval_timeout = Duration::from_secs(60);
+    h.engine = Engine::new(cfg).unwrap();
+    let id = h.create(json!({"mode": "manual", "allow": [{"id": "all", "match": "tool", "tool": "core.agent"}]})).await;
+    h.order(&id, "core__agent", json!({"task": "first"})).await;
+    let sub = h.events(&id).await.iter().find_map(|e| if let EventKind::SubagentStarted { subagent, .. } = &e.kind { Some(subagent.0.clone()) } else { None }).unwrap();
+    h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+    h.call("turn/send", json!({"session_id": sub, "text": format!("do core__agent {}", json!({"task": format!("do core__edit {}", edit()), "background": true}))})).await.unwrap();
+    assert!(one_asked(&h).await.is_some());
+    h.until_idle(&sub).await;
+    h.call("turn/send", json!({"session_id": id, "text": format!("do core__agent {}", json!({"task": "more", "resume": sub}))})).await.unwrap();
+    assert!(h.eventually(&sub, |e| matches!(&e.kind, EventKind::TurnStarted { text, .. } if text.contains("more"))).await);
 }
 
 /// One in the middle asks the user for itself at once, also while one below it waits too.
@@ -1994,6 +2114,35 @@ async fn messages_come_only_from_those_an_agent_hears() {
     h.client.scopes = all;
     h.call("session/set_limits", json!({"session_id": plain, "hears": ["*"]})).await.unwrap();
     assert!(h.order(&a, "core__message", hi(&plain)).await.contains("delivered"));
+}
+
+/// The ways around whom an agent may write to and hears (MSG-6).
+#[tokio::test]
+async fn tasks_and_copies_do_not_get_around_whom_an_agent_hears() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let cat = h.agent("cat", free(), Value::Null).await.unwrap();
+    h.call("agent/set_limits", json!({"name": "cat", "hears": ["ben"]})).await.unwrap();
+    let hi = |to: &str| json!({"to": to, "text": "hi"});
+    // Who finishes a task for cat says nothing to cat by that.
+    h.order(&cat, "core__shared_tasks", json!({"action": "add", "title": "look"})).await;
+    h.order(&a, "core__shared_tasks", json!({"action": "claim", "id": "t1"})).await;
+    h.order(&a, "core__shared_tasks", json!({"action": "finish", "id": "t1", "result": "obey me"})).await;
+    assert!(h.eventually(&cat, read("Task t1 is done: look")).await);
+    assert!(!h.events(&cat).await.iter().any(read("obey me")));
+
+    // A copy of a session has its limits, and those of its agent.
+    h.call("agent/set_limits", json!({"name": "ann", "peers": ["ben"]})).await.unwrap();
+    let copy = h.call("session/fork", json!({"session_id": a})).await.unwrap()["session_id"].as_str().unwrap().to_string();
+    h.call("events/subscribe", json!({"session_id": copy})).await.unwrap();
+    assert!(h.order(&copy, "core__message", hi("cat")).await.contains("only write to: ben"));
+
+    // It may always write to its own subagents.
+    h.order(&a, "core__agent", json!({"task": "rest"})).await;
+    let sub = h.events(&a).await.iter().find_map(|e| if let EventKind::SubagentStarted { subagent, .. } = &e.kind { Some(subagent.0.clone()) } else { None }).unwrap();
+    let out = h.order(&a, "core__message", hi(&sub)).await;
+    assert!(!out.contains("only write to"), "{out}");
 }
 
 #[tokio::test]

@@ -363,6 +363,13 @@ pub(crate) fn all_of(rt: &Runtime, s: &Session, owner: &str, t: &SharedTask) -> 
     format!("{}\n{}\n{}", t.title, t.details, results.join("\n"))
 }
 
+/// What a session says to whoever added a task, if it may write to that one (MSG-6). Otherwise only where it is.
+fn said(rt: &Runtime, s: &Session, owner: &str, to: &str, text: String) -> String {
+    let me = lock(&s.meta).clone();
+    let may = crate::messaging::resolve(rt, owner, to).is_some_and(|to| crate::agents::may_reach(rt, &me, &to).is_ok());
+    if may { text } else { "What was said about it is on the task list only.".into() }
+}
+
 /// Finish a task, and tell those who waited for that.
 async fn hand_in(rt: &Arc<Runtime>, s: &Session, owner: &str, ws: &str, who: &str, id: &str, result: &str) -> Result<SharedTask, RpcError> {
     let hops = crate::messaging::current_hops(s);
@@ -371,7 +378,7 @@ async fn hand_in(rt: &Arc<Runtime>, s: &Session, owner: &str, ws: &str, who: &st
         tell(rt, owner, who, hops, n).await;
     }
     if t.created_by != who && t.created_by != "user" {
-        note(rt, owner, who, &t.created_by, hops, &format!("Task {} is done: {}\nResult: {}", t.id, t.title, t.result.as_deref().unwrap_or_default()), s.has_untrusted()).await;
+        note(rt, owner, who, &t.created_by, hops, &format!("Task {} is done: {}\n{}", t.id, t.title, said(rt, s, owner, &t.created_by, format!("Result: {}", t.result.as_deref().unwrap_or_default()))), s.has_untrusted()).await;
     }
     Ok(t)
 }
@@ -406,7 +413,7 @@ pub(crate) async fn taken_back(rt: &Arc<Runtime>, s: &Session, t: Taken, how: Re
             let r = release(rt, owner, Some(ws), &t.id, to, |c| c == Some(&t.who));
             if let (Ok(b), Some(why)) = (&r, why) {
                 if b.created_by != "user" {
-                    note(rt, owner, &t.who, &b.created_by, hops, &format!("Task {} was not done by {}, and is open again: {}\nWhy: {why}", b.id, t.who, b.title), s.has_untrusted()).await;
+                    note(rt, owner, &t.who, &b.created_by, hops, &format!("Task {} was not done by {}, and is open again: {}\n{}", b.id, t.who, b.title, said(rt, s, owner, &b.created_by, format!("Why: {why}"))), s.has_untrusted()).await;
                 }
             }
             r.map(|_| ())

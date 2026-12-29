@@ -1039,6 +1039,9 @@ pub async fn open_session(rt: &Arc<Runtime>, meta: SessionMeta, kind: OpenKind, 
     Box::pin(open(rt, meta, kind, client_id)).await
 }
 
+/// Why a session cannot be opened that another process has.
+pub(crate) const ELSEWHERE: &str = "the session is open in another process";
+
 async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_id: Option<String>) -> Result<Arc<Session>, RpcError> {
     if let Some(why) = rt.cfg.refuse_without_sandbox.as_ref().filter(|_| !rt.cfg.sandbox.is_enforcing()) {
         return Err(RpcError::conflict(why.clone()));
@@ -1047,7 +1050,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     let asked = matches!(kind, OpenKind::Create) && meta.parent.is_none();
     admin.hold_session(&mut meta, asked).map_err(RpcError::forbidden)?;
     let log = EventLog::open(rt.store.clone(), meta.session_id.clone()).map_err(|e| match e {
-        LogError::Locked => RpcError::conflict("the session is open in another process"),
+        LogError::Locked => RpcError::conflict(ELSEWHERE),
         other => RpcError::internal(other.to_string()),
     })?;
 

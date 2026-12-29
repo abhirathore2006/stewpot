@@ -294,7 +294,9 @@ impl Tool for MessageTool {
             Ok(n) => n,
             Err(why) => return Ok(ToolResult::error(why)),
         };
-        if let Err(why) = crate::agents::may_reach(&h.rt, &lock(&h.session.meta).clone(), &target) {
+        // Its own line, so that the lock is free again: this looks at all sessions above both.
+        let me = lock(&h.session.meta).clone();
+        if let Err(why) = crate::agents::may_reach(&h.rt, &me, &target) {
             return Ok(ToolResult::error(format!("Not sent. {why}")));
         }
         let wait = input.get("wait").and_then(Value::as_bool).unwrap_or(false);

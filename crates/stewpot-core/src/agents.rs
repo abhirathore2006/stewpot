@@ -270,14 +270,32 @@ pub(crate) fn names(list: &[String], called: &[String]) -> bool {
     list.iter().any(|n| n == "*" || called.contains(n))
 }
 
+/// The session that a subagent works for in the end, or the session itself.
+fn top(rt: &Runtime, m: &SessionMeta) -> SessionMeta {
+    let mut m = m.clone();
+    while let Some(up) = m.parent.as_ref().filter(|p| p.kind == ParentKind::Subagent).and_then(|p| rt.meta(&p.session_id)) {
+        m = up;
+    }
+    m
+}
+
+/// Whom a session may write to and whom it hears, by its own limits and those of its agent. A copy of it keeps them.
+pub(crate) fn reach(rt: &Runtime, m: &SessionMeta) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    let m = top(rt, m);
+    let all = |l: &[String]| l.iter().any(|n| n == "*");
+    let both = |a: Option<Vec<String>>, b: Option<Vec<String>>| match (a.filter(|l| !all(l)), b.filter(|l| !all(l))) {
+        (Some(a), Some(b)) => Some(a.into_iter().filter(|n| b.contains(n)).collect()),
+        (a, b) => a.or(b),
+    };
+    let (peers, hears) = agent_of(rt, &m).map(|r| (r.spec.peers, r.spec.hears)).unwrap_or_default();
+    (both(peers, m.params.peers), both(hears, m.params.hears))
+}
+
 /// Check that a session may write to another: that it may send to that one, and that one takes messages from it (MSG-6).
 /// Subagents keep to what counts for the session that started them.
 pub(crate) fn may_reach(rt: &Runtime, from: &SessionMeta, to: &SessionMeta) -> Result<(), String> {
     let who = |m: &SessionMeta| {
-        let mut m = m.clone();
-        while let Some(up) = m.parent.as_ref().filter(|p| p.kind == ParentKind::Subagent).and_then(|p| rt.meta(&p.session_id)) {
-            m = up;
-        }
+        let m = top(rt, m);
         let agent = agent_of(rt, &m).map(|r| r.spec);
         let called: Vec<String> = [agent.as_ref().map(|a| a.name.clone()), m.name.clone(), Some(m.session_id.0.clone())].into_iter().flatten().collect();
         (m, agent, called)

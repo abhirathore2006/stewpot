@@ -150,7 +150,7 @@ pub(crate) fn below(rt: &Runtime, id: &SessionId, now: &stewpot_protocol::Sessio
 }
 
 /// The rules of a session changed. All below it get them too: what is written down, and what counts now.
-pub(crate) async fn hold_below(rt: &Runtime, below: Vec<SessionMeta>) {
+pub(crate) async fn hold_below(rt: &Runtime, s: &Session, first: Vec<SessionMeta>) {
     let live = |m: &SessionMeta| {
         let Some(s) = rt.live(&m.session_id) else { return false };
         {
@@ -163,16 +163,18 @@ pub(crate) async fn hold_below(rt: &Runtime, below: Vec<SessionMeta>) {
         s.save_meta();
         true
     };
-    let rest: Vec<_> = below.into_iter().filter(|m| !live(m)).collect();
-    if rest.is_empty() {
+    if first.is_empty() {
         return;
     }
-    // Nobody opens or deletes one meanwhile. What else is written down about it can be newer than what came here.
+    // Those at work do not wait for anything.
+    first.iter().for_each(|m| {
+        live(m);
+    });
+    // Nobody opens or deletes one meanwhile. The rules can have changed again since, and then the last ones count.
     let _g = rt.open_lock.lock().await;
-    for m in rest.into_iter().filter(|m| !live(m)) {
-        let Some(mut now) = rt.meta(&m.session_id) else { continue };
-        (now.params.deny, now.params.allow) = (m.params.deny, m.params.allow);
-        if let Err(e) = now.save(&*rt.store) {
+    let now = lock(&s.meta).params.clone();
+    for m in below(rt, &s.id, &now).into_iter().filter(|m| !live(m)) {
+        if let Err(e) = m.save(&*rt.store) {
             tracing::error!(session = %m.session_id, "a subagent could not be given the new rules: {e}");
         }
     }
@@ -845,10 +847,10 @@ fn is_cut_short(m: &SessionMeta) -> bool {
     m.unfinished && !m.closed && is_subagent(m)
 }
 
-/// Whether a session that was cut short waits for an answer of the user, or one below it does.
+/// Whether a session that was cut short waits for an answer of the user, or one below it does or goes on anyway.
 fn waits_for_user(rt: &Runtime, id: &SessionId) -> bool {
     let calls = crate::context::waiting_calls(&rt.events(id).unwrap_or_default());
-    calls.iter().any(|c| c.waiting) || cut_short(rt, id).iter().any(|m| waits_for_user(rt, &m.session_id))
+    calls.iter().any(|c| c.waiting) || cut_short(rt, id).iter().any(|m| m.goes_on || waits_for_user(rt, &m.session_id))
 }
 
 /// Whether a restart goes on with this subagent: it waits for the user, or its parent counts on it since the last one.
@@ -886,12 +888,12 @@ pub(crate) async fn reopen(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<Back
         };
         let sub = match crate::dispatch::resume_inner(rt, &client, m.clone(), dangerous).await {
             Ok(s) => s,
+            Err(e) if e.message == crate::session::ELSEWHERE => {
+                parent.queue(format!("[Stewpot restarted. Subagent {name} (session {id}) is open in another process, where the user can go on with it. You do not hear of it by itself.]"), Provenance::Tool, None);
+                continue;
+            }
             Err(e) => {
-                let mut m = m;
-                m.closed = true;
-                if let Err(e) = m.save(&*rt.store) {
-                    tracing::error!(session = %id, "could not close a subagent: {e}");
-                }
+                end(rt, &client, &id).await;
                 gives_up(e.message);
                 continue;
             }
@@ -906,7 +908,7 @@ pub(crate) async fn reopen(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<Back
         };
         sub.save_meta();
         if crashes >= crate::schedule::MAX_CRASHES {
-            let _ = crate::extras::call(rt, &client, "session/close", json!({"session_id": id})).await;
+            end(rt, &client, &id).await;
             gives_up(format!("Stewpot stopped {crashes} times in a row while it worked."));
             continue;
         }
@@ -927,6 +929,15 @@ pub(crate) async fn reopen(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<Back
         all.push(Back { sub: Started { session: sub, name, copy }, first, below, by_user });
     }
     all
+}
+
+/// Close a subagent that does not go on, and before it all below it, which nobody would open again.
+async fn end(rt: &Arc<Runtime>, client: &crate::ClientCtx, id: &SessionId) {
+    for id in crate::dispatch::with_subagents(&rt.all_meta(), id).into_iter().rev() {
+        if let Err(e) = crate::extras::call(rt, client, "session/close", json!({"session_id": id})).await {
+            tracing::error!(session = %id, "could not close a subagent: {}", e.message);
+        }
+    }
 }
 
 /// Let those that were opened again work. `parent` has its own turn by now, if it gets one.
@@ -992,7 +1003,11 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
     // It was charged just now with what those below it owed, so that is a part of what it had.
     let had = lock(&sub.live).usage;
     let budgets = budgets_below(rt, parent, own, &had, age).unwrap_or(first);
-    lock(&sub.meta).params.budgets = budgets;
+    {
+        let mut m = lock(&sub.meta);
+        // A new task, and nothing was said about a restart during that.
+        (m.params.budgets, m.goes_on) = (budgets, false);
+    }
     // The new task can be what untrusted content wants, like the first one.
     sub.inherit(parent);
     sub.save_meta();
@@ -1010,7 +1025,7 @@ fn stays_open(rt: &Arc<Runtime>, parent: &Arc<Session>, c: &Arc<Session>, work: 
     c.save_meta();
     bill(rt, parent, c, EventMeta::default());
     work.now.send_modify(|n| n.goes_on = true);
-    (false, "Stewpot stops. This subagent waits for the user and goes on when Stewpot runs again.".into())
+    (false, "Stewpot stops. This subagent goes on when Stewpot runs again.".into())
 }
 
 /// What a subagent is told that has waited for its own ones.
@@ -1035,11 +1050,11 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (St
         if busy {
             break;
         }
-        // What it has to ask the user itself does not wait for the others.
-        if origin.cause.as_deref() != Some(crate::context::WAITED) {
+        // A new task does not wait for the others, and neither does what it has to ask the user itself.
+        if matches!(origin.cause.as_deref(), Some("restart" | "below")) {
             wait_below(rt, c, cancel).await;
         }
-        if rt.stopping.is_cancelled() && waits_for_user(rt, &c.id) {
+        if rt.stopping.is_cancelled() && (lock(&c.meta).goes_on || waits_for_user(rt, &c.id)) {
             *lock(&c.turn) = None;
             return stays_open(rt, parent, c, work);
         }
@@ -1049,7 +1064,9 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (St
             _ => None,
         });
         let done = ended.as_ref().is_some_and(|(reason, _)| reason == "end_turn") && !cancel.is_cancelled();
-        if rt.stopping.is_cancelled() && waits_for_user(rt, &c.id) {
+        // Its parent was told that it goes on, or it waits.
+        let promised = lock(&c.meta).goes_on && ended.as_ref().is_some_and(|(reason, _)| reason == "shutdown");
+        if rt.stopping.is_cancelled() && (promised || waits_for_user(rt, &c.id)) {
             return stays_open(rt, parent, c, work);
         }
         // Decided under the turn lock, which whoever writes to it takes too: so nothing is lost in between.

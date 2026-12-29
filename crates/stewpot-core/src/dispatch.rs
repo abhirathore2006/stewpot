@@ -79,7 +79,7 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: SessionSetLimitsParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
             let below = crate::session::set_limits(rt, &s, client, r)?;
-            crate::subagent::hold_below(rt, below).await;
+            crate::subagent::hold_below(rt, &s, below).await;
             ok(s.info())
         }
         "copy/apply" | "copy/discard" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
@@ -809,6 +809,8 @@ async fn fork_from(
     meta.params.idempotency_key = None;
     // The user gave them to that session, and answered for that one.
     meta.params.credentials = vec![];
+    // It knows all that one knew, and is no agent or subagent that others have limits for.
+    (meta.params.peers, meta.params.hears) = crate::agents::reach(rt, parent);
     meta.untrusted = vec![];
     meta.session_approved.retain(|a| !a.starts_with(crate::credentials::APPROVED));
     meta.created_at = now();

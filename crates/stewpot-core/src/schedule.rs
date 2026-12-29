@@ -882,14 +882,14 @@ async fn continue_turns(rt: &Arc<Runtime>) {
 
 /// Go on with one session that a restart cut short, or with subagents of it.
 pub(crate) async fn continue_turn(rt: &Arc<Runtime>, s: &Arc<Session>) {
-    // It works since then.
-    if lock(&s.turn).is_some() {
-        return;
-    }
-    if !lock(&s.meta).unfinished {
+    // It works since then, perhaps on what came in meanwhile.
+    let works = lock(&s.turn).is_some();
+    if works || !lock(&s.meta).unfinished {
         let below = crate::subagent::reopen(rt, s).await;
         // Those that do not go on are something to hear of.
-        crate::extras::settle(rt, s, None);
+        if lock(&s.turn).is_none() {
+            crate::extras::settle(rt, s, None);
+        }
         crate::subagent::let_work(rt, s, below);
         return;
     }
@@ -906,6 +906,9 @@ pub(crate) async fn continue_turn(rt: &Arc<Runtime>, s: &Arc<Session>) {
         let message = format!("The service stopped {crashes} times in a row during this turn, so it will not be continued. Send a message to go on.");
         tracing::error!(session = %s.id, "{message}");
         s.emit(EventKind::Error { code: ErrorCode::Unavailable, message, retryable: false }, EventMeta::default());
+        // Those below it did not do that, and one of them may wait for the user.
+        let below = crate::subagent::reopen(rt, s).await;
+        crate::subagent::let_work(rt, s, below);
         return;
     }
     let below = crate::subagent::reopen(rt, s).await;
