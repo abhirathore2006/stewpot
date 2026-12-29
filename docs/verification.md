@@ -315,6 +315,19 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Times | Read `BrokerConfig` in `broker.rs`, `client.rs`, `tasks.rs` | 60 s, 30 s, 3 min, 5 times, 10 min, 1 h |
 | `npx`, `uvx`, Docker, the keychain, versions of Node and Safari | **Not tried.** The versions were taken off the page | |
 
+## external-agents.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Turning on, listing, running, the request, the own copy, a file outside, plan mode, `own_copy = false`, `tools`, a refused message to a remote agent, all messages in the last table but "no sandbox" | Ran with a small agent of our own that speaks ACP | Output as shown |
+| Keys, environment, home folder | Read `external_agents::it_gets_nothing_of_ours` | As written |
+| Files, hosts and plan mode in the sandbox; build tools; Git | Read `external_agents::the_sandbox_holds_what_it_does_by_itself`, `external_agents::its_commands_find_build_tools_and_no_sign_ins`, `external_agents::git_works_in_its_own_copy_and_leaves_the_project_alone` | As written |
+| Stewpot's tools and memory | Read `external_agents::it_leads_agents_with_other_models_in_their_own_copies`, `external_agents::what_it_saves_is_found_by_others_and_says_who_it_is_from`, `external_agents::only_the_program_of_the_session_comes_in` | As written |
+| The administrator's lists | Read the names of the five parts of `external_limits::the_administrators_word_holds_for_external_agents` | **(read)** |
+| Remote agents | Read `a2a_client::sending_goes_through_the_rules`, `a2a_client::the_key_and_the_task_go_to_the_users_server_only` | As written. No published agent tried |
+| The known agents: programs, hosts, folders, modes | Read `KNOWN` in `external_agents.rs` | As written. Goose and OpenCode were run on 28 December 2026, not again for this check; Codex, Gemini CLI and `claude-acp` **not tried**. What their makers say was **not read again** |
+| Limits | Read `external_agents.rs`, `acp_client.rs`, `a2a_client.rs` | As written |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -325,7 +338,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
-| Extend and connect | external-agents, mcp-server, hooks, plugins, write-plugins |
+| Extend and connect | mcp-server, hooks, plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
