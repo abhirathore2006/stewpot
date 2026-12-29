@@ -557,7 +557,7 @@ impl Ground {
     /// Where a path really leads. `None` if a link that others control takes it out of their folder.
     fn real(&self, p: &Path) -> Option<PathBuf> {
         let mut todo: Vec<std::ffi::OsString> = parts(p);
-        let (mut at, mut bounds, mut links) = (PathBuf::from("/"), vec![], 0);
+        let (mut at, mut bounds, mut links) = (root(p), vec![], 0);
         while let Some(part) = todo.pop() {
             if part == ".." {
                 at.pop();
@@ -572,7 +572,7 @@ impl Ground {
                     }
                     bounds.extend(self.holding(&next).cloned());
                     if to.is_absolute() {
-                        at = PathBuf::from("/");
+                        at = root(&to);
                     }
                     todo.extend(parts(&to));
                 }
@@ -627,7 +627,8 @@ pub(crate) fn writes(env: &crate::tool::PlanEnv, opened: &[PathBuf], scopes: &[S
 
 /// Of the folders that the user opened, where each is, without those that a link leads out of a place where others write.
 pub(crate) fn not_led_away<'a>(env: &crate::tool::PlanEnv, opened: Vec<PathBuf>, tools: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
-    let tools = tools.filter_map(|s| match crate::tool::named_by(s, env) {
+    // A pattern opens nothing for writing.
+    let tools = tools.filter(|s| !s.contains(['*', '?'])).filter_map(|s| match crate::tool::named_by(s, env) {
         Ok(crate::tool::Named::At(p)) => Some(p),
         _ => None,
     });
@@ -638,7 +639,7 @@ pub(crate) fn not_led_away<'a>(env: &crate::tool::PlanEnv, opened: Vec<PathBuf>,
 /// What a sandbox opens for a call of a tool made of a command, found out just before it starts.
 pub(crate) fn narrow(profile: &mut SandboxProfile, env: &crate::tool::PlanEnv, opened: &[PathBuf], decl: &stewpot_protocol::CapabilityDecl, made: &Made) -> Result<(), String> {
     let written = writes(env, opened, &decl.fs_write)?;
-    settle(&mut profile.write_roots, &written, &env.scratchpads())?;
+    settle(&mut profile.write_roots, &written, &env.scratchpads(), &decl.fs_write)?;
     profile.fixed = written.iter().map(|w| w.1.clone()).collect();
     if !decl.fs_read.is_empty() {
         if let Some(r) = reads(env, opened, decl, &written, made)? {
@@ -659,12 +660,12 @@ pub(crate) struct Reads {
 
 /// Have the sandbox open the places that [`writes`] found just now. An error if the policy was asked about another one:
 /// somebody put a link there since.
-pub(crate) fn settle(roots: &mut [PathBuf], written: &[(PathBuf, PathBuf)], pads: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn settle(roots: &mut [PathBuf], written: &[(PathBuf, PathBuf)], pads: &[PathBuf], scopes: &[String]) -> Result<(), String> {
+    let everything = scopes.iter().any(|s| s == "/" || s == "*");
     for w in roots {
         match written.iter().find(|(p, real)| p == w || crate::paths::normalize(real) == *w) {
             Some((_, real)) => *w = real.clone(),
-            // With `/` there is nothing that a link could add.
-            None if w.parent().is_none() || pads.contains(w) => {}
+            None if everything || pads.contains(w) => {}
             None => return Err(format!("{} leads somewhere else than when the call was allowed, so nothing was run", w.display())),
         }
     }
@@ -745,6 +746,12 @@ const INSTALLED: &[&str] = &[
     "bin", "sbin", "lib", "lib32", "lib64", "libexec", "share", "include", "etc", "ssl", "conf", "jmods", "modules", "Frameworks", "Resources", "pyvenv.cfg",
     "VERSION", "go.env", "release",
 ];
+
+/// Where a path begins, on Windows with its drive.
+fn root(p: &Path) -> PathBuf {
+    let r: PathBuf = p.components().take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir)).collect();
+    if r.has_root() { r } else { "/".into() }
+}
 
 /// The parts of a path, the last one first.
 fn parts(p: &Path) -> Vec<std::ffi::OsString> {
@@ -1873,17 +1880,18 @@ mod tests {
         let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared: Default::default(), home: h.root.clone(), project: None };
         let settled = |scope: &str, allowed: &str| {
             let mut roots = vec![at(allowed), at("pad")];
-            settle(&mut roots, &writes(&env, &[], &[scope.to_string()])?, &[at("pad")]).map(|_| roots)
+            settle(&mut roots, &writes(&env, &[], &[scope.to_string()])?, &[at("pad")], &[scope.to_string()]).map(|_| roots)
         };
         let full = at("proj/out").display().to_string();
         for scope in ["workspace/out", &full] {
             assert_eq!(settled(scope, "proj/out"), Ok(vec![at("proj/out"), at("pad")]), "{scope}");
             // It was a link when the policy was asked, and is a folder again.
+            assert!(settled(scope, "/").is_err(), "{scope}");
             assert!(settled(scope, "secret").unwrap_err().contains("when the call was allowed"), "{scope}");
         }
         for scope in ["/", "*"] {
             let mut roots = vec![PathBuf::from("/")];
-            assert_eq!(settle(&mut roots, &writes(&env, &[], &[scope.into()]).unwrap(), &[]).map(|_| roots), Ok(vec!["/".into()]), "{scope}");
+            assert_eq!(settle(&mut roots, &writes(&env, &[], &[scope.into()]).unwrap(), &[], &[scope.into()]).map(|_| roots), Ok(vec!["/".into()]), "{scope}");
         }
         // Each place that was followed is held to what was found: what it writes and reads, its program and the files it is given.
         h.put("proj/check.sh", "");
@@ -1907,12 +1915,18 @@ mod tests {
         let at = |p: &str| h.root.join(p);
         h.link("far", "way");
         let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared: Default::default(), home: h.root.clone(), project: None };
-        let all = || not_led_away(&env, ["proj/out", "work/cache", "way"].map(at).to_vec(), ["~/work".to_string()].iter());
+        let all = || not_led_away(&env, ["proj/out", "work/cache", "way"].map(at).to_vec(), ["~/work".to_string(), "~/*.log".to_string()].iter());
         assert_eq!(all(), [at("proj/out"), at("work/cache"), at("far")], "a link of the user's own is followed");
         for f in ["proj/out", "work/cache"] {
             std::fs::rename(at(f), at("before")).unwrap();
             h.link(&at("secret").display().to_string(), f);
             assert!(!all().contains(&at("secret")) && all().len() == 2, "{f}: {:?}", all());
+            // In each way that settings can name it.
+            let full = at(f).display().to_string();
+            for w in [&full, "~/proj/out", "workspace/out"].iter().filter(|_| f == "proj/out") {
+                let cfg = crate::config::LoadedConfig { write_roots: vec![w.to_string(), at("way").display().to_string()], ..Default::default() };
+                assert_eq!(crate::session::opened_for_commands(&cfg, &env), [at("far")], "{w}");
+            }
             std::fs::remove_file(at(f)).unwrap();
             std::fs::rename(at("before"), at(f)).unwrap();
         }

@@ -398,14 +398,18 @@ impl ToolContext {
     }
 }
 
-/// Expand one path scope from a declaration into policy patterns.
-pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
-    // Windows verbatim paths (`\\?\C:\x`, `\\?\UNC\host\share`) are not globs, whatever the `?` says.
-    let unverbatim = match scope.strip_prefix(r"\\?\UNC\") {
+/// Windows verbatim paths (`\\?\C:\x`, `\\?\UNC\host\share`) are not globs, whatever the `?` says.
+pub(crate) fn unverbatim(scope: &str) -> String {
+    match scope.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
         None => scope.strip_prefix(r"\\?\").unwrap_or(scope).to_string(),
-    };
-    let scope = unverbatim.as_str();
+    }
+}
+
+/// Expand one path scope from a declaration into policy patterns.
+pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
+    let plain = unverbatim(scope);
+    let scope = plain.as_str();
     let ws = to_policy_path(&env.workspace);
     let scratch = to_policy_path(&env.scratch);
     let home = to_policy_path(&env.home);

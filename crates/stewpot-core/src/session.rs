@@ -21,7 +21,7 @@ use crate::runtime::Runtime;
 use crate::store::{self, Store};
 use crate::sandbox::{NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::copies::InCopy;
-use crate::tool::{expand_path_scope, PlanEnv, Tool};
+use crate::tool::{PlanEnv, Tool};
 
 /// Largest notes file copied into the store.
 const MAX_SAVED_NOTES: usize = 256 * 1024;
@@ -864,11 +864,13 @@ pub fn origin_to_policy(o: Origin) -> policy::Origin {
 /// The folders of `[sandbox] write`, where they really are, as the paths of a call are written too. One that is a link
 /// made by the agent, by the project or by a tool of the settings opens nothing.
 pub(crate) fn opened_for_commands(cfg: &LoadedConfig, env: &PlanEnv) -> Vec<PathBuf> {
-    let at = |w: &String| match expand_path_scope(w, env) {
-        policy::PathPattern::Under(p) => Some(PathBuf::from(p)),
+    // As they are written: whoever follows a link first cannot see any more that there was one.
+    let at = |w: &String| match crate::tool::named_by(&crate::tool::unverbatim(w), env) {
+        Ok(crate::tool::Named::At(p)) => Some(p),
+        Ok(crate::tool::Named::All) => Some("/".into()),
         _ => None,
     };
-    let all: Vec<PathBuf> = cfg.write_roots.iter().filter_map(at).filter(|p| p.has_root()).collect();
+    let all: Vec<PathBuf> = cfg.write_roots.iter().filter_map(at).collect();
     if all.is_empty() {
         return all;
     }
@@ -878,14 +880,15 @@ pub(crate) fn opened_for_commands(cfg: &LoadedConfig, env: &PlanEnv) -> Vec<Path
 /// The sandbox of one call, narrowed to the tool's declaration (SBX-3, SBX-4).
 pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::Rule], pads: Vec<crate::scratch::Pad>, spec: &ToolSpec) -> SandboxProfile {
     let decl = &spec.capabilities;
-    let mut write_roots: Vec<PathBuf> = vec![];
+    let (mut write_roots, mut fixed): (Vec<PathBuf>, Vec<PathBuf>) = (vec![], vec![]);
     for s in crate::tool::scopes(&decl.fs_write, env) {
         if let policy::PathPattern::Under(p) = s {
             write_roots.push(PathBuf::from(p));
         }
     }
     if spec.kind == ToolKind::Builtin && decl.fs_write.iter().any(|s| s == "workspace") {
-        write_roots.extend(opened_for_commands(cfg, env));
+        fixed = opened_for_commands(cfg, env);
+        write_roots.extend(fixed.iter().cloned());
     }
     // The name of a shared scratchpad that this session does not have is no folder.
     write_roots.retain(|w| w.is_absolute());
@@ -936,7 +939,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     let mut profile = SandboxProfile {
         read_roots: vec![],
         write_roots,
-        fixed: vec![],
+        fixed,
         deny_paths,
         denied: crate::denied::Denied::new(deny_rules),
         network,
@@ -1716,6 +1719,9 @@ mod tests {
         assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["scratch"], &[], false), ("/scratch".into(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["workspace"], &[], false).0, "/ws /more");
+        let shell = profile(&cfg, &env, &[], vec![], &crate::tool::Tool::spec(&crate::tools::ShellTool));
+        assert_eq!(shell.fixed, opened_for_commands(&cfg, &env), "and has to be where it was when it was looked at");
+        assert_eq!(shell.fixed.len(), 1);
         assert_eq!(of_kind(ToolKind::Command, &cfg, &["workspace"], &[], true).0, "/ws", "what the user opened is for the agent's commands");
         // Of the hosts it names, those that the settings open. A command can reach all of these.
         assert_eq!(of(&cfg, &[], &["a.example", "c.example"], false).1, hosts(&["a.example"]));
