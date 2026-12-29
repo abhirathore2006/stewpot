@@ -93,7 +93,7 @@ Agents write to each other with the tool `core.message`, also between programs, 
 
 ```sh
 stewpot approvals                             # who asks, what would run, and until when it waits
-stewpot approvals answer req_…                # shows one, then asks you
+stewpot approvals answer req_…                # shows one, then asks you: y, s, n, or n and why
 ```
 
 A request waits 7 days, or as long as `stewpot service --approval-wait` says. Then it counts as rejected. It survives a restart, and the call is then checked against the rules of

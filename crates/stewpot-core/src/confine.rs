@@ -325,7 +325,10 @@ pub fn any_server(around: &Around, allow: &[AllowToml], s: &Loaded, store: Store
     let mut p = p.clone();
     let ws = around.workspace.display().to_string();
     p.grant.read.iter_mut().chain(&mut p.grant.write).for_each(|f| *f = f.replace("${workspace}", &ws));
-    Ok(ServerRun { seal: s.seal.clone(), ..part(around, allow, &p, store)? })
+    let mut run = part(around, allow, &p, store)?;
+    // Of one call, as for the others.
+    run.limits.cpu_secs = around.limits.cpu_secs;
+    Ok(ServerRun { seal: s.seal.clone(), ..run })
 }
 
 /// A key of a plugin that Stewpot adds to its own requests to a server that is elsewhere. It is read for each
@@ -463,7 +466,7 @@ impl std::fmt::Debug for Confined {
 pub struct ServerRun {
     /// The sandbox, unless the user turned it off or there is none.
     pub sandbox: Option<Confined>,
-    /// Memory and processes. A server runs for hours, so its time is not limited.
+    /// Memory and processes. A server runs for hours, so its processor time is only limited for each call, and not for others.
     pub limits: ResourceLimits,
     /// The files it was approved with, which are looked at each time it starts (PLG-10).
     pub seal: Option<Arc<crate::plugins::Seal>>,
@@ -475,7 +478,7 @@ impl ServerRun {
     /// Text that differs between two that may do different things, so that they share no process.
     pub fn key(&self) -> String {
         // An update of its plugin starts a new one too.
-        let l = (self.limits.memory_bytes, self.limits.processes, self.seal.as_ref().map(|s| s.hash()), &self.signed);
+        let l = (self.limits.memory_bytes, self.limits.cpu_secs, self.limits.processes, self.seal.as_ref().map(|s| s.hash()), &self.signed);
         match &self.sandbox {
             Some(c) => format!("{:?} {:?} {:?} {l:?}", SandboxProfile { refused: None, ..c.profile.clone() }, c.home, c.cwd),
             None => format!("{l:?}"),
@@ -942,9 +945,11 @@ pub(crate) fn approved(around: &Around, scratchpads: &[PathBuf], server: &mut Lo
     Ok(())
 }
 
-/// How to start `server`, a program on this computer.
+/// How to start `server`, a program on this computer. Its processor time is for one call.
 pub fn server(around: &Around, allow: &[AllowToml], server: &Loaded) -> ServerRun {
-    confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server, None)
+    let mut run = confined(around, granted(allow, &server.from, Some(&server.spec.name), None, server.spec.sandbox.as_ref()), server, None);
+    run.limits.cpu_secs = around.limits.cpu_secs;
+    run
 }
 
 /// `shared`: for a part of a plugin, see [`Part::shared`].
@@ -1675,6 +1680,21 @@ mod tests {
         assert_eq!((reads("proj/key"), reads(".ssh")), (false, true));
         // Shown as what it is, or not closed by default.
         assert!(!hidden(".ssh", ".ssh/id") && !hidden("", "") && !hidden("proj/x", "docs") && !hidden("proj/x", "proj"));
+    }
+
+    #[test]
+    fn a_server_has_processor_time_for_each_call_also_that_of_a_plugin() {
+        let h = Home::new();
+        let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
+        let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &h.root.join("data"), owner: "me", workspace: &h.root.join("ws"), deny: &[], limits: ResourceLimits { cpu_secs: Some(60), ..Default::default() } };
+        let p = Part { plugin: "p".into(), what: "mcp_server", name: "s".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
+        // A hook, a language server and the like have none: nobody counts their calls.
+        assert_eq!(part(&around, &[], &p, None).unwrap().limits.cpu_secs, None);
+        for part in [None, Some(p)] {
+            let spec = serde_json::from_value(serde_json::json!({"name": "s", "command": "true"})).unwrap();
+            let s = Loaded { spec, from: Whose::User, own: vec![], part, seal: None };
+            assert_eq!(any_server(&around, &[], &s, None).unwrap().limits.cpu_secs, Some(60));
+        }
     }
 
     struct Passes;

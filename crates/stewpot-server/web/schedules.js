@@ -62,6 +62,10 @@ async function editSchedule(name) {
   const known = RUN_TOOLS.map(([t]) => t), other = (old?.tools || []).filter((t) => !known.includes(t)), some = el('fieldset', { hidden: !old?.tools, disabled: !old?.tools }, RUN_TOOLS.map(([t, what]) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: `tool ${t}`, checked: old?.tools ? old.tools.includes(t) : t === 'core.read' || t === 'core.search' }), el('span', null, what))), other.length > 0 && el('p', { class: 'small quiet' }, `Also ${other.join(', ')}, which stay.`));
   const rules = [...(old?.allow || []), ...(old?.deny || [])].map((x) => x.id);
   const names = agents.map((a) => a.spec.name);
+  const cost = el('label', null, 'Most dollars for a run', el('input', { name: 'cost', type: 'number', min: '0.01', step: 'any', value: old?.budgets?.max_cost_usd ?? '', placeholder: 'no limit' }));
+  const most = el('label', null, 'Most tokens for a run', el('input', { name: 'tokens', type: 'number', min: '1', step: '1', value: old?.budgets?.max_tokens ?? '', placeholder: 'no limit' }));
+  const totals = (resume) => { cost.hidden = most.hidden = !!resume; };
+  totals(old?.resume);
   if (old?.resume && !names.includes(old.resume)) names.push(old.resume);
   await ask({
     title: old ? `Change ${old.name}` : 'New schedule', action: old ? 'Save changes' : 'Create schedule',
@@ -73,20 +77,22 @@ async function editSchedule(name) {
       modeField(old?.mode || 'manual'),
       modelField(old?.model, external),
       el('details', null, el('summary', null, 'More choices'), el('div', { class: 'stack' }, el('span'),
-        pickField('Where it works', 'resume', old?.resume || '', [['', 'In a new session each time'], ...names.map((n) => [n, `In the session of ${n}`])]),
+        pickField('Where it works', 'resume', old?.resume || '', [['', 'In a new session each time'], ...names.map((n) => [n, `In the session of ${n}`])], { change: (e) => totals(e.target.value) }),
         pickField('Times that passed while Stewpot was off', 'missed', old?.missed || 'run_once', [['run_once', 'Run once for all of them'], ['run_all', 'Run for each'], ['skip', 'Leave them out']]),
         pickField('When the last run is still going', 'overlap', old?.overlap || 'skip', [['skip', 'Leave the new run out'], ['queue', 'Wait for it'], ['replace', 'Stop it']]),
         pickField('Tools it may use', 'tools', old?.tools ? 'some' : 'all', [['all', 'All of its tools'], ['some', 'Only these']], { change: (e) => { some.hidden = some.disabled = e.target.value === 'all'; } }), some,
         pickField('After it read untrusted content', 'untrusted', old?.after_untrusted || '', [['', 'As your settings say'], ['review', 'Check risky calls again'], ['ask', 'Ask you about each risky call'], ...(old?.after_untrusted === 'off' ? [['off', 'Nothing changes']] : [])]),
+        cost, most,
         el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'review', checked: old?.review_all }), el('span', null, 'In auto mode, let the second model look at every call')),
         rules.length > 0 && el('p', { class: 'small quiet' }, `Its own rules stay: ${rules.join(', ')}.`),
-        el('p', { class: 'small quiet' }, 'A run has no limit of its own. The budgets in the settings hold for it, and the daily limits of an agent when it works in its session.'))),
+        el('p', { class: 'small quiet' }, 'Without a limit here the budgets in the settings hold for each run. In the session of an agent all runs add up, so there only its daily limits count.'))),
     ],
     work: async (f) => {
       await call(old ? 'schedule/update' : 'schedule/create', {
         ...old, name: old ? old.name : f.name, prompt: f.prompt, workspace: f.workspace, when: writeWhen(f), time_zone: f.zone || HERE,
         mode: f.mode, missed: f.missed, overlap: f.overlap, resume: f.resume || undefined, model: f.model.trim() || undefined,
         tools: f.tools === 'some' ? [...known.filter((t) => f[`tool ${t}`]), ...other] : undefined, after_untrusted: f.untrusted || undefined, review_all: !!f.review,
+        budgets: f.resume ? { max_wall_secs: old?.budgets?.max_wall_secs, max_steps_per_turn: old?.budgets?.max_steps_per_turn } : { ...old?.budgets, max_cost_usd: numberOr(f.cost), max_tokens: numberOr(f.tokens) },
       });
       toast(old ? `Changed ${old.name}` : `Created ${f.name}`);
     },

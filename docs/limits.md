@@ -35,7 +35,9 @@ session:
 /limits cost=none
 ```
 
-The names there are `cost`, `tokens`, `turns`, `steps` and `seconds`. `/limits` shows `no limit` for steps that you did not set; 200 counts then. Named agents also have [daily limits](agents.md).
+A session that you start in the web app takes a limit in **Stop at $**. Runs of a [schedule](schedules.md) take `--max-cost` and `--max-tokens`.
+
+The names in `/limits` are `cost`, `tokens`, `turns`, `steps` and `seconds`. `/limits` shows `no limit` for steps that you did not set; 200 counts then. Named agents also have [daily limits](agents.md).
 
 ## Limits for one command
 
@@ -79,5 +81,5 @@ Stewpot compares the calls of a turn. When the same calls give the same results 
 
 - Stewpot looks at the processes two to ten times a second, because neither macOS nor Linux can limit a group of processes everywhere without root. A command that
   takes gigabytes within a tenth of a second gets further than its limit.
-- Local MCP servers have the limits on memory and processes, and none on processor time.
+- A local MCP server can run for days, so the limit on processor time counts for each request to it: from the start of the oldest one that it works on, or else of the last one. Hooks, language servers and external agents that keep running have limits on memory and processes only.
 - On Windows only time and output are limited.

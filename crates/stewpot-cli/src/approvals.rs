@@ -102,6 +102,18 @@ fn show(a: &ApprovalInfo) {
     println!("    session: {}", a.session_id);
 }
 
+/// What somebody typed as an answer. After a no, the rest of the line is for the agent.
+pub fn answer(line: &str) -> Option<Value> {
+    let (word, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
+    match (word.to_lowercase().as_str(), rest.trim()) {
+        ("y" | "yes", "") => Some(json!({"decision": "allow_once"})),
+        ("s" | "session", "") => Some(json!({"decision": "allow_session"})),
+        ("n" | "no" | "n," | "no,", "") => Some(json!({"decision": "reject"})),
+        ("n" | "no" | "n," | "no,", why) => Some(json!({"decision": "reject", "reason": why})),
+        _ => None,
+    }
+}
+
 pub async fn main(common: &Common, cmd: Option<ApprovalCmd>) -> Result<()> {
     let cmd = cmd.unwrap_or(ApprovalCmd::List { json: false });
     if matches!(cmd, ApprovalCmd::Answer { .. }) {
@@ -139,26 +151,40 @@ pub async fn main(common: &Common, cmd: Option<ApprovalCmd>) -> Result<()> {
     let Some(a) = all.iter().find(|a| a.request_id == id) else { bail!("no open request has the ID {}; see: stewpot approvals", reveal(&id)) };
     show(a);
     forget_typed();
-    let (decision, said) = loop {
-        print!("\nAllow it? [y] once  [s] and everything like it in this session  [n] no  [Enter] decide later › ");
+    let mut p = loop {
+        print!("\nAllow it? [y] once  [s] and everything like it in this session  [n] no, and why if you like  [Enter] decide later › ");
         std::io::stdout().flush()?;
         let mut line = String::new();
         if std::io::stdin().read_line(&mut line)? == 0 {
             line.clear();
         }
-        match line.trim().to_lowercase().as_str() {
-            "y" | "yes" => break ("allow_once", "Allowed once."),
-            "s" | "session" => break ("allow_session", "Allowed for this session."),
-            "n" | "no" => break ("reject", "Rejected."),
-            "" => {
-                println!("Left open.");
-                return Ok(());
-            }
-            _ => {}
+        if let Some(a) = answer(&line) {
+            break a;
+        }
+        if line.trim().is_empty() {
+            println!("Left open.");
+            return Ok(());
         }
     };
-    let p = json!({"session_id": a.session_id, "request_id": a.request_id, "decision": decision});
+    let said = match p["decision"].as_str() {
+        Some("allow_once") => "Allowed once.",
+        Some("allow_session") => "Allowed for this session.",
+        _ => "Rejected.",
+    };
+    (p["session_id"], p["request_id"]) = (json!(a.session_id), json!(a.request_id));
     backend.call("approval/respond", p).await.map_err(|e| anyhow!(e.message))?;
     println!("{said}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_no_can_say_why_and_a_yes_is_only_that() {
+        assert_eq!(answer(" No, use the test database \n"), Some(json!({"decision": "reject", "reason": "use the test database"})));
+        assert_eq!((answer("n"), answer("Y"), answer("s")), (Some(json!({"decision": "reject"})), Some(json!({"decision": "allow_once"})), Some(json!({"decision": "allow_session"}))));
+        assert_eq!((answer("yes but not here"), answer("nothing"), answer("")), (None, None, None));
+    }
 }

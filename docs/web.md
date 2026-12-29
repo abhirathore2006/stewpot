@@ -88,7 +88,7 @@ A request shows the whole command or the change, and why you are asked.
 | Button | Effect |
 | --- | --- |
 | **Allow once** | This call runs |
-| **Reject** | It does not run |
+| **Reject** | It does not run. What you wrote in the field above the buttons goes to the agent, such as why, or what to do instead |
 | **Allow for this session** | This call and calls like it run without asking, until the session ends |
 
 **Everything it sends** shows the exact input. The app shows requests of agents that run in this service, not those of a `stewpot` in a terminal.
@@ -101,7 +101,7 @@ A request shows the whole command or the change, and why you are asked.
 - The microphone [dictates](#dictate). Nothing is sent before you press **Send**.
 - While the agent works, the button is **Stop**. Text that you send then is added to its work.
 
-For a new session you can also tick **Work in its own copy**, which keeps the folder [as it is](copies.md), and **Several attempts**, which gives the task to
+For a new session, **Stop at $** ends its work when it has cost that much. You can also tick **Work in its own copy**, which keeps the folder [as it is](copies.md), and **Several attempts**, which gives the task to
 [several models](attempts.md).
 
 ### Dictate

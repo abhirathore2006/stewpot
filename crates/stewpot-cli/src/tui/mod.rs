@@ -341,8 +341,8 @@ impl Ui {
                 let s = self.call("session/set_model", json!({"session_id": id, "model": &m})).await;
                 s.map(|s| self.app.set_model(s["model"].as_str().unwrap_or(&m)))
             }
-            Action::Approve { session, request, decision } => {
-                self.answer("approval/respond", json!({"session_id": session, "request_id": request, "decision": decision})).await
+            Action::Approve { session, request, decision, reason } => {
+                self.answer("approval/respond", json!({"session_id": session, "request_id": request, "decision": decision, "reason": reason})).await
             }
             Action::Answer { session, request, reply } => {
                 let mut p = json!({"session_id": session, "request_id": request, "action": "accept"});

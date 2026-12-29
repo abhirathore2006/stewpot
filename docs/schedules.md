@@ -66,6 +66,9 @@ stewpot schedules change nightly --allow "command:cargo test" --tools core.read,
 | `--tools a,b` | Runs have no other tools |
 | `--mode` | `plan`, `manual`, `auto` or `dangerous`. The default is `manual` |
 | `--after-untrusted` | How strict runs are after [untrusted content](untrusted-content.md): `review` or `ask` |
+| `--max-cost USD`, `--max-tokens N` | The most that one run may use. `none` lifts it. Not together with `--resume` |
+
+Without these two, the `[budgets]` in your own [settings](limits.md) hold for each run. In the session of a named agent the use of all runs adds up, so limit the agent [per day](agents.md) instead.
 
 A rule is `tool:NAME`, `command:PROGRAM ARG…`, `read:PATH`, `write:PATH`, `path:PATH` or `host:NAME`. What you and the administrator deny is read again for each run.
 

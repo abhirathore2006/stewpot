@@ -293,7 +293,7 @@ struct Gate {
     meta: EventMeta,
     rules: Vec<CredentialRule>,
     /// What the user said during this command. Held while they are asked, so they are asked once.
-    answers: Arc<tokio::sync::Mutex<HashMap<String, bool>>>,
+    answers: Arc<tokio::sync::Mutex<HashMap<String, Result<(), String>>>>,
     /// The proxy has a runtime of its own, which ends with the command.
     runtime: tokio::runtime::Handle,
     _end: DropGuard,
@@ -310,7 +310,7 @@ struct Asker {
 }
 
 impl Asker {
-    async fn ask(&self, rule: &CredentialRule, u: &CredentialUse) -> bool {
+    async fn ask(&self, rule: &CredentialRule, u: &CredentialUse) -> Result<(), String> {
         let spec = ToolSpec { name: "credential".into(), ..self.spec.clone() };
         let input = json!({"credential": rule.name, "method": u.method, "host": u.host, "path": u.path});
         let action = stewpot_policy::Action {
@@ -335,15 +335,11 @@ impl Asker {
         // As for a hook that asks: this is for the user, not for an agent that leads this one.
         let said = crate::agent::ask_user(&self.rt, &self.s, &self.ask, &spec, (&action, Effect::Destructive), &summary, &input, (&reason, true, Some("it uses a credential".into())), &self.end, false, None).await;
         self.clock.stop();
-        match said {
-            Ok(Some((ApprovalDecision::AllowSession, _))) => {
-                lock(&self.s.live).session_approved.insert(format!("{APPROVED}{}", rule.id));
-                self.s.save_meta();
-                true
-            }
-            Ok(Some((ApprovalDecision::AllowOnce, _))) => true,
-            _ => false,
+        if matches!(&said, Ok(Some(a)) if a.decision == ApprovalDecision::AllowSession) {
+            lock(&self.s.live).session_approved.insert(format!("{APPROVED}{}", rule.id));
+            self.s.save_meta();
         }
+        crate::agent::refusal(&said).map_or(Ok(()), Err)
     }
 }
 
@@ -363,14 +359,14 @@ impl CredentialGate for Gate {
             let asked = self.runtime.spawn(async move {
                 let mut answers = answers.lock().await;
                 if let Some(said) = answers.get(&rule.id) {
-                    return *said;
+                    return said.clone();
                 }
                 let said = asker.ask(&rule, &u).await;
-                answers.insert(rule.id.clone(), said);
+                answers.insert(rule.id.clone(), said.clone());
                 said
             });
-            if !asked.await.unwrap_or(false) {
-                return Err(format!("the user did not allow the credential {}", self.rules.iter().find(|r| r.id == id).map_or("", |r| &r.name)));
+            if let Err(why) = asked.await.unwrap_or_else(|_| Err("nobody could be asked".into())) {
+                return Err(format!("the credential {} was not allowed: {why}", self.rules.iter().find(|r| r.id == id).map_or("", |r| &r.name)));
             }
         }
         // Read now: the user may have removed it meanwhile.

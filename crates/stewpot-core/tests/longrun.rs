@@ -1589,6 +1589,7 @@ async fn a_lead_answers_for_the_user_and_is_named_in_the_log() {
         let want = if written { ApprovalDecision::AllowOnce } else { ApprovalDecision::Reject };
         assert_eq!(resolved(&events), (want, false, Some("planner".into()), Some("fits the plan".into())));
         assert_eq!(h.ws.join("new.txt").exists(), written);
+        assert_eq!(serde_json::to_string(&events).unwrap().contains("rejected by the lead agent planner: fits the plan"), !written);
     }
 }
 
@@ -4329,8 +4330,11 @@ async fn another_process_lists_and_answers_the_requests_of_the_service() {
     let next = |old: Value| { let other = &other; async move { loop { let v = asked(other).await; if v[0]["request_id"] != old["request_id"] { return v[0].clone(); } } } };
     let second = next(first[0].clone()).await;
     assert!(svc.ws.join("a.txt").exists() && !svc.ws.join("b.txt").exists(), "one answer is for one call");
-    other.call("approval/respond", answer(&second, "reject")).await.unwrap();
+    let mut no = answer(&second, "reject");
+    no["reason"] = json!("b is not wanted");
+    other.call("approval/respond", no).await.unwrap();
     let third = next(second.clone()).await;
+    assert!(serde_json::to_string(&svc.events(&id).await).unwrap().contains("rejected by the user: b is not wanted"));
     assert!(!svc.ws.join("b.txt").exists());
 
     // Two answers at once: one counts, and the other hears of it.
@@ -4635,6 +4639,39 @@ async fn schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win() {
     assert_eq!(h.call("schedule/create", s).await.unwrap_err().kind(), ErrorCode::Conflict);
 }
 
+/// Nobody watches a run, so it can have a limit of its own.
+#[tokio::test]
+async fn a_run_of_a_schedule_stops_at_its_own_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |id: &str| call(id, "core__read", json!({"path": "README.md"}));
+    let h = harness_at(dir.path(), Model::scripted((0..9).map(|i| read(&format!("c{i}"))).collect()), true);
+    let mut s = spec(&h, "nightly", "every:1h");
+    for bad in [json!({"max_cost_usd": 0.0}), json!({"max_cost_usd": -1}), json!({"max_tokens": 0}), json!({"max_steps_per_turn": 0})] {
+        s["budgets"] = bad.clone();
+        assert_eq!(h.call("schedule/create", s.clone()).await.unwrap_err().kind(), ErrorCode::InvalidParams, "{bad}");
+    }
+    s["budgets"] = json!({"max_steps_per_turn": 2});
+    h.call("schedule/create", s.clone()).await.unwrap();
+    // Each run has all of it.
+    for _ in 0..2 {
+        let ev = run_schedule(&h, "nightly").await;
+        assert!(ev.iter().any(|e| matches!(&e.kind, EventKind::TurnFinished { reason, .. } if reason == "budget")), "{ev:?}");
+        assert_eq!(finished_outputs(&ev).len(), 2);
+    }
+
+    // In one session the use of all runs adds up, so a total would end the later ones.
+    (s["name"], s["resume"]) = (json!("other"), json!("free"));
+    s["budgets"] = json!({"max_tokens": 1000});
+    let e = h.call("schedule/create", s.clone()).await.unwrap_err();
+    assert!(e.kind() == ErrorCode::InvalidParams && e.message.contains("adds up"), "{e:?}");
+    // One that is there has to be as strict.
+    h.create(json!({"name": "free", "budgets": {"max_steps_per_turn": 3}})).await;
+    for (most, fits) in [(2, false), (3, true)] {
+        s["budgets"] = json!({"max_steps_per_turn": most});
+        assert_eq!(h.call("schedule/create", s.clone()).await.is_ok(), fits, "{most}");
+    }
+}
+
 #[tokio::test]
 async fn an_agent_proposes_a_schedule_and_only_the_user_makes_it() {
     let proposal = |name: &str, mode: &str| json!({"name": name, "when": "every:1h", "prompt": "write the report", "mode": mode});
@@ -4654,6 +4691,7 @@ async fn an_agent_proposes_a_schedule_and_only_the_user_makes_it() {
             "mode": mode,
             "allow": [{"id": "all", "match": "tool", "tool": "*"}],
             "deny": [{"id": "no-shell", "match": "tool", "tool": "core.shell"}],
+            "budgets": {"max_tokens": 900_000},
         })).await;
         h.call("turn/send", json!({"session_id": id, "text": "do it every hour"})).await.unwrap();
         let mut answers = ["reject", "allow_session", "allow_once"].into_iter();
@@ -4672,7 +4710,7 @@ async fn an_agent_proposes_a_schedule_and_only_the_user_makes_it() {
         assert_eq!(made.iter().map(|s| s.spec.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         let s = &made[0].spec;
         assert!(made[0].created_by.contains(&id) && s.mode == Mode::Manual, "{:?}", made[0]);
-        assert_eq!((s.allow.len(), s.deny.len()), (1, 1), "the session's rules");
+        assert_eq!((s.allow.len(), s.deny.len(), s.budgets.max_tokens), (1, 1, Some(900_000)), "the session's rules and limits");
         let tools = s.tools.as_ref().unwrap();
         assert!(tools.contains(&"core.read".to_string()) && !tools.contains(&"core.schedule".to_string()), "{tools:?}");
     }

@@ -18,8 +18,8 @@ use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 use stewpot_core::confine::ServerRun;
 #[cfg(unix)]
-use stewpot_core::limits::{end_all, ended, watch_server};
-use stewpot_core::limits::{kill_group, on_lasting_thread, Over};
+use stewpot_core::limits::{end_all, ended, watch_calls};
+use stewpot_core::limits::{kill_group, Calls, on_lasting_thread, Over};
 use stewpot_core::sandbox::CommandSpec;
 use stewpot_protocol::McpServerSpec;
 
@@ -44,6 +44,7 @@ pub(crate) struct StdioTransport {
     pid: Option<u32>,
     shutting_down: Arc<AtomicBool>,
     told: Told,
+    calls: Arc<Calls>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -115,6 +116,7 @@ impl StdioTransport {
         let child = Arc::new(tokio::sync::Mutex::new(Some(child)));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let told = Told::default();
+        let calls: Arc<Calls> = Arc::default();
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         // Set before the server is ended, as its end may be noticed first.
         let over: Arc<OnceLock<Over>> = Arc::default();
@@ -124,6 +126,7 @@ impl StdioTransport {
         #[cfg(unix)]
         if let Some(pid) = pid {
             let (over, limits, mut done) = (over.clone(), run.limits.clone(), closed_tx.subscribe());
+            let calls = calls.clone();
             let note = stewpot_core::left_over::note(Some(pid));
             tokio::spawn(async move {
                 let _note = note;
@@ -134,7 +137,7 @@ impl StdioTransport {
                 };
                 tokio::select! {
                     _ = gone => kill_group(pid),
-                    _ = watch_server(pid, &limits, over) => {}
+                    _ = watch_calls(pid, &limits, calls, over) => {}
                     _ = done.wait_for(Option::is_some) => {}
                 }
             });
@@ -271,7 +274,7 @@ impl StdioTransport {
             });
         }
 
-        Ok(StdioTransport { stdin, pending, closed_tx, child, pid, shutting_down, told })
+        Ok(StdioTransport { stdin, pending, closed_tx, child, pid, shutting_down, told, calls })
     }
 
     fn close_message(&self) -> String {
@@ -298,6 +301,9 @@ impl Transport for StdioTransport {
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);
         let _guard = PendingGuard { pending: self.pending.clone(), id };
+        // Not what only asks after work that goes on, which would begin its time anew.
+        let asks = msg["method"].as_str().is_some_and(|m| m == "ping" || m.starts_with("tasks/"));
+        let _call = (!asks).then(|| self.calls.begin());
         if self.closed_tx.borrow().is_some() {
             return Err(McpError::Closed(self.close_message()));
         }
@@ -356,6 +362,26 @@ impl Transport for StdioTransport {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_request_has_its_own_processor_time_and_asking_after_work_has_none() {
+        // A second for each line that it reads.
+        let work = r#"while read line; do (ulimit -t 1; while :; do :; done) 2>/dev/null; id=${line##*\"id\":}; echo "{\"jsonrpc\":\"2.0\",\"id\":${id%%[,\}]*},\"result\":{}}"; done"#;
+        let spec: McpServerSpec = serde_json::from_value(serde_json::json!({"name": "a", "command": "/bin/sh", "args": ["-c", work]})).unwrap();
+        let limits = stewpot_core::sandbox::ResourceLimits { cpu_secs: Some(3), ..Default::default() };
+        for (method, lasts) in [("resources/read", true), ("tasks/get", false)] {
+            let t = StdioTransport::spawn(&spec, "/bin/sh", BTreeMap::new(), &ServerRun { limits: limits.clone(), ..Default::default() }).unwrap();
+            let mut all = Ok(Value::Null);
+            for id in 1..=6 {
+                all = t.request(id, serde_json::json!({"jsonrpc": "2.0", "method": method, "id": id})).await;
+                if all.is_err() {
+                    break;
+                }
+            }
+            assert_eq!(all.is_ok(), lasts, "{method}: {all:?}");
+            t.shutdown().await;
+        }
+    }
 
     #[tokio::test]
     async fn one_that_ends_before_it_is_written_to_still_says_why() {

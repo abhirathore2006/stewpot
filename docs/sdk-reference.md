@@ -171,7 +171,7 @@ session
             }
             // What the edit would change, and the state of the file that this is about.
             match c.approvals().preview(ApprovalPreviewParams { session_id, request_id }).await {
-                Ok(shown) => ApprovalAnswer { decision: answer(&shown.diff), seen: Some(shown.state) },
+                Ok(shown) => ApprovalAnswer { decision: answer(&shown.diff), seen: Some(shown.state), reason: None },
                 Err(_) => ApprovalDecision::Reject.into(),
             }
         }
@@ -195,7 +195,9 @@ Returns `ApprovalPreviewResult`: `path`, `exists`, `diff`, `state`, `hidden`, `n
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `request_id`, text: Request being answered.
 - `decision`, `ApprovalDecision`: Answer. One of `allow_once`, `allow_session`, `reject`.
+- `reason`, text, may be left out: Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
 - `seen`, text, may be left out: `state` of the `approval/preview` that the user saw. When the file has changed since, the answer is refused with `conflict` and the request stays open. When it changes after that and before the call, the call fails and writes nothing.
+- `unanswered`, boolean, may be left out: Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns nothing.
@@ -1390,6 +1392,7 @@ client.schedules().delete("nightly").await?;
 - `workspace`, text: Workspace for new sessions.
 - `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content; what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
 - `allow`, list of `RuleSpec`, may be left out: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals in advance. What the administrator and the user deny when a run starts still wins.
+- `budgets`, `Budgets`, may be left out: What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the others add up over all runs of a session.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules for runs, besides those of the administrator and the user.
 - `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all`.
 - `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's. One of `plan`, `manual`, `auto`, `dangerous`.
@@ -1450,6 +1453,7 @@ Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `cre
 - `workspace`, text: Workspace for new sessions.
 - `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content; what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
 - `allow`, list of `RuleSpec`, may be left out: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals in advance. What the administrator and the user deny when a run starts still wins.
+- `budgets`, `Budgets`, may be left out: What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the others add up over all runs of a session.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules for runs, besides those of the administrator and the user.
 - `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all`.
 - `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's. One of `plan`, `manual`, `auto`, `dangerous`.

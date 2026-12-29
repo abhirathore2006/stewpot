@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stewpot_policy as policy;
 use stewpot_protocol::{
-    AfterUntrusted, CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, UntrustedKind, UntrustedSource, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
+    AfterUntrusted, Budgets, CapabilityDecl, Effect, ErrorCode, EventKind, MatcherSpec, Mode, UntrustedKind, UntrustedSource, ParentKind, RpcError, RuleSpec, ScheduleInfo, ScheduleRun, ScheduleSpec, Scope, SessionId,
     SessionInfo, ToolKind, ToolSpec,
 };
 use time::OffsetDateTime;
@@ -432,6 +432,8 @@ fn same_rules(rt: &Runtime, m: &SessionMeta, spec: &ScheduleSpec, untrusted: &[U
     let fits = spec.deny.iter().all(|r| p.deny.contains(r))
         && spec.tools.as_ref().is_none_or(|t| p.tools.as_ref().is_some_and(|own| own.iter().all(|n| t.contains(n))))
         && (p.review_all || !spec.review_all)
+        // Its own already are the lower ones.
+        && { let mut both = p.budgets.clone(); both.tighten(&spec.budgets); both == p.budgets }
         && own.is_none_or(|v| least.is_none_or(|l| v >= l));
     match fits {
         true => Ok(()),
@@ -477,6 +479,15 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut 
     }
     if !matches!(spec.overlap.as_str(), "skip" | "queue" | "replace") {
         return Err(RpcError::invalid_params("overlap must be skip, queue or replace"));
+    }
+    let b = &spec.budgets;
+    if b.max_cost_usd.is_some_and(|c| !c.is_finite() || c <= 0.0) || [b.max_tokens, b.max_wall_secs, b.max_steps_per_turn.map(u64::from), b.max_turns.map(u64::from), b.max_age_secs, b.max_idle_secs].contains(&Some(0)) {
+        return Err(RpcError::invalid_params("budgets must be more than zero"));
+    }
+    // They would end all later runs too.
+    let of_turn = Budgets { max_wall_secs: b.max_wall_secs, max_steps_per_turn: b.max_steps_per_turn, ..Default::default() };
+    if spec.resume.is_some() && *b != of_turn {
+        return Err(RpcError::invalid_params("a session that a schedule goes on with adds up over all runs, so only max_wall_secs and max_steps_per_turn can be limited; give an agent daily limits instead"));
     }
     let ws = std::path::Path::new(&spec.workspace);
     if !ws.is_absolute() || !ws.is_dir() {
@@ -718,6 +729,7 @@ async fn create_session(rt: &Arc<Runtime>, client: &ClientCtx, spec: &ScheduleSp
         "allow": spec.allow,
         "deny": spec.deny,
         "review_all": spec.review_all,
+        "budgets": spec.budgets,
     });
     if let Some(m) = &spec.model {
         p["model"] = json!(m);
@@ -1103,6 +1115,7 @@ fn proposed(s: &Session, mode: policy::Mode, input: &Value) -> Result<ScheduleSp
         review_all: live.policy.review_all(),
         // Without it, runs are as strict as the user's configuration says, and never `off`.
         after_untrusted: Some(s.cfg.after_untrusted).filter(|v| *v == AfterUntrusted::Ask),
+        budgets: meta.params.budgets,
     })
 }
 

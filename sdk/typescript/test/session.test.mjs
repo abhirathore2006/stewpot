@@ -109,6 +109,7 @@ test("the approval handler answers approval.requested once; failures reject", as
   const s = await client.session.create();
   s.onApproval((req) => {
     if (req.tool === "core.shell") throw new Error("handler bug");
+    if (req.tool === "core.list") return { decision: "reject", reason: "not here" };
     return req.tool === "core.read" ? "allow_once" : "maybe";
   });
   await until(() => c.subscriptions.size === 1);
@@ -128,6 +129,9 @@ test("the approval handler answers approval.requested once; failures reject", as
       ["r3", "reject", SID],
     ],
   );
+  c.emit(req("r4", "core.list"));
+  await until(() => c.calls("approval/respond").length === 4);
+  assert.equal(c.calls("approval/respond")[3].reason, "not here");
   await client.close();
 });
 

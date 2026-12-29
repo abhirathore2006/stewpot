@@ -95,6 +95,7 @@ async fn store(engine: &Engine, which: Option<String>, copy: bool) -> Result<()>
     let copied = if copy { Some(engine.memory_copy(&owner, &which).await.map_err(|why| anyhow::anyhow!("{}; files stay in use", clean(&why)))?) } else { None };
     save(Some(&which))?;
     let what = match copied {
+        Some(1) => format!("1 entry was copied to it. The files stay in {}.", cfg.memory_root().display()),
         Some(n) => format!("{n} entries were copied to it. The files stay in {}.", cfg.memory_root().display()),
         None => format!("What was in files stays in {} and is not used.", cfg.memory_root().display()),
     };

@@ -25,8 +25,8 @@ folder, and then tries to send the file somewhere. Nobody is there to answer:
 ? core.shell
   command: curl -sS -d @issue.md http://localhost:7571/
   the command can send data to localhost, and this session has read untrusted content that may be behind it: a command (localhost)
-  allow? [y] once  [s] for this session  [n] no › 
-  no input: rejecting
+  allow? [y] once  [s] for this session  [n] no, and why if you like › 
+  nobody is here to answer: not allowed
 ```
 
 1. The first call brings the text in. The session is marked, with the source.

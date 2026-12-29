@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use stewpot_policy::{HookOutcome, HookVerdict};
 use stewpot_protocol::{
-    ApprovalDecision, CapabilityDecl, ContentBlock, ErrorCode, EventKind, GuardAction, GuardInfo, GuardMoment, GuardOutcome, GuardResult, GuardTried, GuardrailRule, GuardrailsSpec, MaskPlace, Message, StopReason,
+    CapabilityDecl, ContentBlock, ErrorCode, EventKind, GuardAction, GuardInfo, GuardMoment, GuardOutcome, GuardResult, GuardTried, GuardrailRule, GuardrailsSpec, MaskPlace, Message, StopReason,
     ToolKind, ToolSpec, Usage,
 };
 use tokio_util::sync::CancellationToken;
@@ -707,8 +707,8 @@ impl Live<'_> {
         }
     }
 
-    /// Have a person decide about a text.
-    async fn person(&self, name: &str, why: &str, at: GuardMoment, text: &str) -> bool {
+    /// Have a person decide about a text. Gives why it is not let through.
+    async fn person(&self, name: &str, why: &str, at: GuardMoment, text: &str) -> Option<String> {
         let what = match at {
             GuardMoment::Request => "a request",
             GuardMoment::Call => "a call",
@@ -734,7 +734,7 @@ impl Live<'_> {
         }
         let reason = format!("the guardrail {name} asks: {why}");
         let asked = crate::agent::ask_user(self.rt, self.s, self.meta, &spec, (&action, stewpot_protocol::Effect::ReadOnly), &plan.summary, &input, (&reason, true, None), self.cancel, false, None).await;
-        matches!(asked, Ok(Some((ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession, _))))
+        crate::agent::refusal(&asked)
     }
 }
 
@@ -759,8 +759,8 @@ pub(crate) async fn text(rt: &Arc<Runtime>, s: &Arc<Session>, meta: &EventMeta, 
     let What::Text(text) = std::mem::replace(&mut looked.what, What::Text(String::new())) else { unreachable!("a text stays one") };
     if looked.refused.is_none() {
         if let Some((name, why)) = looked.ask {
-            if !live.person(&name, &why, at, &text).await {
-                looked.refused = Some((name, format!("{why}, and nobody let it through")));
+            if let Some(no) = live.person(&name, &why, at, &text).await {
+                looked.refused = Some((name, format!("{why}, and it was not let through: {no}")));
             }
         }
     }

@@ -240,12 +240,16 @@ export interface ApprovalRespondParams {
   request_id: string;
   /** Answer. */
   decision: ApprovalDecision;
+  /** Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters. */
+  reason?: string | null;
   /**
    * `state` of the `approval/preview` that the user saw. When the file has changed since, the
    * answer is refused with `conflict` and the request stays open. When it changes after that and
    * before the call, the call fails and writes nothing.
    */
   seen?: string | null;
+  /** Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no. */
+  unanswered?: boolean;
 }
 
 /** Work an agent kept: a page, document, image or other file. */
@@ -924,7 +928,7 @@ export interface ConfigSourceUser {
 }
 
 /**
- * Only what restricts in the computer's and the user's config files: their deny rules, and
+ * Only what restricts in the computer's and the user's config files: their deny rules, the user's budgets, and
  * having every call reviewed. For sessions nobody asked to load the rest into.
  */
 export interface ConfigSourceUserLimits {
@@ -4902,6 +4906,11 @@ export interface ScheduleSpec {
    * in advance. What the administrator and the user deny when a run starts still wins.
    */
   allow?: RuleSpec[];
+  /**
+   * What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the
+   * others add up over all runs of a session.
+   */
+  budgets?: Budgets;
   /** Deny rules for runs, besides those of the administrator and the user. */
   deny?: RuleSpec[];
   /** Missed-run policy: `skip`, `run_once` or `run_all`. */

@@ -39,7 +39,7 @@ MCP servers give agents more tools, such as a search in your tickets, over the [
    ? mcp.notes.find
      word: leek
      no allow rule matches this call
-     allow? [y] once  [s] for this session  [n] no ›
+     allow? [y] once  [s] for this session  [n] no, and why if you like ›
    ```
 
 4. To be asked less often, add a rule.
@@ -125,7 +125,7 @@ For `npx` and `uvx`, which download the server at its start, also allow the host
 | Servers of a project or plugin | What they name themselves opens nothing. A project's `sandbox` part is left out, and a plugin with one does not load |
 | Folder of the project | `${workspace}` in `args`, `env`, `cwd`, `read` and `write` stands for it. Each session then has a process of its own |
 | Keys in your home folder | Folders such as `~/.ssh` open only when you name them. What your `deny` rules close stays closed |
-| Memory and processes | As for [one command](limits.md). Processor time is not limited. When a server ends, all it started is ended |
+| Memory and processes | As for [one command](limits.md). Processor time counts for each request. When a server ends, all it started is ended |
 | Time for a call | 60 seconds, not counting the time in which you answer a question |
 
 To give more to a server of a project or plugin, write in your own `config.toml`:

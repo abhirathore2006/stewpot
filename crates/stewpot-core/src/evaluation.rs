@@ -422,7 +422,7 @@ impl Run {
             }
             match event.kind {
                 EventKind::ApprovalRequested { request_id, .. } => {
-                    let no = json!({"session_id": s.session_id, "request_id": request_id, "decision": "reject"});
+                    let no = json!({"session_id": s.session_id, "request_id": request_id, "decision": "reject", "unanswered": true});
                     let _ = engine.handle(&client, "approval/respond", no).await;
                 }
                 EventKind::TurnFinished { reason, .. } => break reason,

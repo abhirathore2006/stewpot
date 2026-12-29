@@ -191,7 +191,7 @@ pub struct InitializeResult {
 pub enum ConfigSource {
     /// The user's config file.
     User,
-    /// Only what restricts in the computer's and the user's config files: their deny rules, and
+    /// Only what restricts in the computer's and the user's config files: their deny rules, the user's budgets, and
     /// having every call reviewed. For sessions nobody asked to load the rest into.
     UserLimits,
     /// The workspace's `.stewpot/` config, subject to project trust.
@@ -1166,6 +1166,12 @@ pub struct ApprovalRespondParams {
     /// before the call, the call fails and writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<String>,
+    /// Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
 }
 
 /// `question/respond` parameters.
@@ -2008,6 +2014,10 @@ pub struct ScheduleSpec {
     /// `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_untrusted: Option<AfterUntrusted>,
+    /// What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the
+    /// others add up over all runs of a session.
+    #[serde(default, skip_serializing_if = "Budgets::is_empty")]
+    pub budgets: Budgets,
 }
 
 fn utc() -> String {
@@ -2028,7 +2038,7 @@ impl Default for ScheduleSpec {
     fn default() -> Self {
         ScheduleSpec {
             name: String::new(), when: String::new(), time_zone: utc(), prompt: String::new(), workspace: String::new(), resume: None, mode: manual(), missed: run_once(), overlap: skip(),
-            model: None, tools: None, allow: vec![], deny: vec![], review_all: false, after_untrusted: None,
+            model: None, tools: None, allow: vec![], deny: vec![], review_all: false, after_untrusted: None, budgets: Budgets::default(),
         }
     }
 }

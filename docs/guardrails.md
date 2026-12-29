@@ -107,9 +107,9 @@ $ stewpot run "Clean up for Blue Heron"
 ? core.shell
   command: rm -rf build
   hook guardrail destructive-commands: it holds a word or a pattern that is looked for
-  allow? [y] once  [s] for this session  [n] no › 
-  no input: rejecting
-✗ core.shell: Rejected by policy (User): rejected by the user
+  allow? [y] once  [s] for this session  [n] no, and why if you like › 
+  nobody is here to answer: not allowed
+✗ core.shell: Rejected by policy (User): nobody answered
   Guardrail, the answer: no-customers hid a part of it: it holds a word or a pattern that is looked for
 [hidden by guardrail no-customers] is done.
 ```

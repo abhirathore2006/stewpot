@@ -240,6 +240,11 @@ pub struct Budgets {
 }
 
 impl Budgets {
+    /// Whether nothing is limited.
+    pub fn is_empty(&self) -> bool {
+        *self == Budgets::default()
+    }
+
     /// Take every limit this one leaves open from `other`.
     pub fn fill_from(&mut self, other: &Budgets) {
         self.max_tokens = self.max_tokens.or(other.max_tokens);

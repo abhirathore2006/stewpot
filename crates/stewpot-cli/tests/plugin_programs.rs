@@ -879,7 +879,7 @@ fn a_program_keeps_memory_once_the_user_chose_it() {
     let (ok, said) = p.cli(&["memory", "store", "acme.other"]);
     assert!(!ok && said.contains("no plugin that is on keeps memory as acme.other; nothing was changed"), "{said}");
     let (ok, said) = p.cli(&["memory", "store", "acme.graph", "--copy"]);
-    assert!(ok && said.contains("The plugin acme.graph keeps memory for new sessions. 1 entries were copied to it."), "{said}");
+    assert!(ok && said.contains("The plugin acme.graph keeps memory for new sessions. 1 entry was copied to it."), "{said}");
     let entry = ops(&p).into_iter().find(|o| o["op"] == "write").unwrap()["entry"].clone();
     assert!(entry["space"].as_str().unwrap().contains("/project/ws-") && entry["text"] == "Tests run with nextest" && entry["origin"] == "agent", "{entry}");
     assert!(p.cli(&["memory", "store"]).1.contains("The plugin acme.graph keeps memory."));

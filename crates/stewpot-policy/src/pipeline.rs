@@ -400,8 +400,8 @@ impl PendingUser {
             _ => reject(
                 Source::User,
                 match self.care {
-                    Some(why) => format!("no answer before the timeout. A person had to decide: {why}"),
-                    None => "no answer before the timeout".into(),
+                    Some(why) => format!("nobody answered. A person had to decide: {why}"),
+                    None => "nobody answered".into(),
                 },
             ),
         }

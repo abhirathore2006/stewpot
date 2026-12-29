@@ -317,10 +317,16 @@ class ApprovalPreviewResult(_ApprovalPreviewResultOptional):
 
 
 class _ApprovalRespondParamsOptional(TypedDict, total=False):
+    #: Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
+    reason: Optional[str]
+
     #: `state` of the `approval/preview` that the user saw. When the file has changed since, the
     #: answer is refused with `conflict` and the request stays open. When it changes after that and
     #: before the call, the call fails and writes nothing.
     seen: Optional[str]
+
+    #: Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
+    unanswered: bool
 
 
 class ApprovalRespondParams(_ApprovalRespondParamsOptional):
@@ -1276,7 +1282,7 @@ class ConfigSourceUser(TypedDict):
 
 
 class ConfigSourceUserLimits(TypedDict):
-    """Only what restricts in the computer's and the user's config files: their deny rules, and
+    """Only what restricts in the computer's and the user's config files: their deny rules, the user's budgets, and
     having every call reviewed. For sessions nobody asked to load the rest into.
     """
 
@@ -6639,6 +6645,10 @@ class _ScheduleSpecOptional(TypedDict, total=False):
     #: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals
     #: in advance. What the administrator and the user deny when a run starts still wins.
     allow: List[RuleSpec]
+
+    #: What one run may use, instead of the user's own budgets. With `resume` only limits of one turn, as the
+    #: others add up over all runs of a session.
+    budgets: Budgets
 
     #: Deny rules for runs, besides those of the administrator and the user.
     deny: List[RuleSpec]

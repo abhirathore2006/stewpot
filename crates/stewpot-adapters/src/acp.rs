@@ -952,7 +952,7 @@ impl Conn {
             Ok(v) => permission_decision(&v),
             Err(e) => {
                 tracing::debug!(error = %e, "permission request failed; rejecting");
-                ApprovalDecision::Reject
+                None
             }
         };
         let r = self
@@ -960,7 +960,7 @@ impl Conn {
             .handle(
                 &self.ctx,
                 "approval/respond",
-                json!({"session_id": sid, "request_id": request_id, "decision": decision_str(decision)}),
+                json!({"session_id": sid, "request_id": request_id, "decision": decision_str(decision.unwrap_or(ApprovalDecision::Reject)), "unanswered": decision.is_none()}),
             )
             .await;
         if let Err(e) = r {
@@ -1019,17 +1019,17 @@ fn mode_id(m: Mode) -> &'static str {
     }
 }
 
-/// Map a `session/request_permission` result to a decision.
-fn permission_decision(v: &Value) -> ApprovalDecision {
+/// Map a `session/request_permission` result to a decision. `None` when nobody made one.
+fn permission_decision(v: &Value) -> Option<ApprovalDecision> {
     let outcome = v.get("outcome").unwrap_or(&Value::Null);
     if outcome.get("outcome").and_then(|o| o.as_str()) != Some(permission::OUTCOME_SELECTED) {
-        return ApprovalDecision::Reject;
+        return None;
     }
-    match outcome.get(field::OPTION_ID).and_then(|o| o.as_str()) {
+    Some(match outcome.get(field::OPTION_ID).and_then(|o| o.as_str()) {
         Some(permission::OPT_ALLOW_ONCE) => ApprovalDecision::AllowOnce,
         Some(permission::OPT_ALLOW_SESSION) => ApprovalDecision::AllowSession,
         _ => ApprovalDecision::Reject,
-    }
+    })
 }
 
 /// The text of an ACP prompt: text blocks verbatim, embedded resources wrapped
@@ -1317,10 +1317,11 @@ mod tests {
 
     #[test]
     fn permission_outcomes() {
-        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}})), ApprovalDecision::AllowOnce);
-        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "selected", "optionId": "allow_session"}})), ApprovalDecision::AllowSession);
-        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "cancelled"}})), ApprovalDecision::Reject);
-        assert_eq!(permission_decision(&json!({})), ApprovalDecision::Reject);
+        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}})), Some(ApprovalDecision::AllowOnce));
+        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "selected", "optionId": "allow_session"}})), Some(ApprovalDecision::AllowSession));
+        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "selected", "optionId": "reject"}})), Some(ApprovalDecision::Reject));
+        assert_eq!(permission_decision(&json!({"outcome": {"outcome": "cancelled"}})), None);
+        assert_eq!(permission_decision(&json!({})), None);
     }
 
     #[test]

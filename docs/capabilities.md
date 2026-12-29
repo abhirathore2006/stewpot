@@ -215,7 +215,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 | POL-6 | Built | `config::the_administrators_limits_hold_for_every_session`, `config::project_cannot_loosen` |
 | POL-7 | Built | `invariants::imported_config_cannot_add_allow_rules`, `longrun::moved_state_folders_are_still_off_limits` |
 | POL-8 | Built | `allow-covers::every_command_needs_a_rule`, `invariants::auto_reviews_destructive` |
-| POL-9 | Built | `engine::allow_for_session_is_remembered`, `engine::rejection_reaches_the_model`, `longrun::an_unanswered_request_ends_as_a_no` |
+| POL-9 | Built | `engine::allow_for_session_is_remembered`, `engine::rejection_reaches_the_model`, `engine::the_agent_reads_why_a_call_was_refused`, `longrun::an_unanswered_request_ends_as_a_no` |
 | POL-10 | Built | `danger::download_piped_to_shell`, `engine::auto_mode_reviews_with_the_session_model` |
 | POL-11 | Built | `engine::review_all_with_a_chosen_reviewer` |
 | POL-12 | Built | `longrun::the_reviewer_does_not_take_a_parents_task_for_the_users_request` |
@@ -239,7 +239,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
 | SBX-4 | Built | What it may write and which hosts it reaches: `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox`, `cli::what_the_user_opened_is_for_commands_and_checks`. What it may read: `cli::a_tool_made_of_a_command_reads_only_what_it_declares`, `cli::a_tool_made_of_git_works_in_a_working_tree`, `confine::a_tool_with_declared_files_opens_no_others`, `confine::a_link_that_comes_after_the_answer_of_the_policy_opens_nothing`, `confine::a_link_in_place_of_an_opened_folder_opens_nothing`; one that names nothing reads what the agent's commands can. Tools of plugins that name what they use: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else` |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
-| SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
+| SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, with processor time for each call: `confined::a_server_that_uses_too_much_is_ended_and_time_counts_for_each_call`, `command-limits::processor_time_of_a_server_counts_for_each_call`. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
 | SEC-1 | Built | `intercept::the_server_gets_the_value_and_the_command_does_not`, `credentials::the_first_use_asks_and_each_use_is_recorded_without_the_value` |
 | SEC-2 | Built | `live-output::the_model_and_commands_cannot_stream_a_secret`, `masking-rules::events_are_cleaned_where_they_tell_something`, `otlp::content_goes_only_when_asked_for_and_without_secrets` |
@@ -370,7 +370,7 @@ What each asks for: [requirements.md](requirements.md#cross-harness-compatibilit
 | XH-6 | Built | `skills::discovery_precedence_dedupe_and_extras`, `import::rules_files_keep_fields_that_stewpot_does_not_use` |
 | XH-7 | Built | `aside::rules_for_some_files_are_given_when_the_agent_comes_to_one`, `path_rules::each_harness_reads_patterns_in_its_own_way` |
 | XH-8 | Built | `ecosystem::skills_respect_trust_imports_and_flags` |
-| XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
+| XH-9 | Built | Hooks: `ecosystem::hooks_of_a_project_run_after_trust_and_approval`, `import::what_was_approved_is_known_by_its_place`. MCP servers: `import::servers_wait_for_approval_and_for_a_new_one_after_a_change`, `cli::servers_of_other_harnesses_start_only_once_approved` |
 | XH-10 | Built | `import::claude_patterns`, `invariants::imported_config_cannot_add_allow_rules` |
 | XH-11 | Built | Claude Code and Codex: `import::reads_the_shared_hook_format`. Cursor: `cli::hooks_of_cursor_are_translated`, `cursor_hooks::a_hook_gets_the_calls_it_is_for_in_cursors_words`, `cursor_hooks::answers_are_read_as_cursor_means_them`, `cursor_hooks::what_cannot_be_translated_is_reported` |
 | XH-12 | Built | `ecosystem::skills_respect_trust_imports_and_flags`, `import::imports_claude_files_read_only` |
@@ -465,7 +465,7 @@ What each asks for: [requirements.md](requirements.md#always-on-agents-schedulin
 | SCH-4 | Built | `longrun::schedule_crud_and_run_now` for new sessions, `untrusted::a_schedule_is_never_less_strict_than_what_made_it` for a named one |
 | SCH-5 | Built | `longrun::schedule_crud_and_run_now` |
 | SCH-6 | Built | `longrun::an_agent_proposes_a_schedule_and_only_the_user_makes_it` |
-| SCH-7 | Built | `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`. Budgets are not kept |
+| SCH-7 | Built | `longrun::a_run_of_a_schedule_stops_at_its_own_limit`, `longrun::schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win`, `longrun::a_scheduled_run_keeps_to_the_users_deny_rules`, `config::the_users_limits_come_without_anything_that_loosens` |
 | SCH-8 | Built | `longrun::schedules_need_the_service` |
 | SCH-9 | Built | `longrun::schedule_crud_and_run_now`, `longrun::failed_runs_and_limits_make_one_notification_an_hour` |
 | TMR-1 | Built | Every tool has one: `sandbox::timeout_kills_tree`. A call can ask for another, up to the configured longest: `command-limits::only_the_user_raises_a_limit`, `agent::a_command_gets_the_time_it_asks_for`, `engine::a_slow_tool_gets_the_time_a_call_asks_for` |
@@ -887,7 +887,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#access-and-con
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. A change is shown before it is allowed: `engine::an_edit_is_shown_as_it_will_be_written`, `masking::a_change_that_is_shown_before_it_is_made_keeps_values_hidden`, `web-code::who is asked sees what the service compared, and answers for that`, `web-code::text of a model becomes text, and what cannot be seen gets a mark`. The other pages were only tried by hand, and budgets of single sessions are missing |
+| CLD-44 | Partial | The server's side: `web::a_link_signs_one_browser_in_and_the_app_speaks_the_protocol`, `web::a_session_started_in_the_browser_follows_the_users_settings_and_brings_no_programs`. A change is shown before it is allowed: `engine::an_edit_is_shown_as_it_will_be_written`, `masking::a_change_that_is_shown_before_it_is_made_keeps_values_hidden`, `web-code::who is asked sees what the service compared, and answers for that`, `web-code::text of a model becomes text, and what cannot be seen gets a mark`. A limit for one session is set when it starts or later. The other pages were only tried by hand |
 | CLD-45 | Partial | `remote::a_lost_link_loses_and_repeats_nothing`, `tui::works_on_another_computer_through_a_restart`. No copying of files, plugins or backups |
 | CLD-46 | Partial | `cli::a_link_from_the_terminal_signs_a_browser_in_until_it_is_revoked`, `web::revoking_a_device_ends_its_open_connection_and_leaves_the_others`. No passkeys |
 | CLD-8 | Built | `remote::a_message_whose_answer_was_lost_is_not_run_twice`, `ts-reconnect::a killed service asks again, and the turn goes on to its end`, `py-reconnect::test_a_killed_service_asks_again_and_the_turn_goes_on`, `sdk-link::a_killed_service_asks_again_and_the_turn_goes_on_to_its_end` |

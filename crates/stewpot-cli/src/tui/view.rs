@@ -84,7 +84,7 @@ pub enum Action {
     /// Choose among the themes with the user's own, whose files have to be read. With what was typed.
     Themes(String),
     Resume(String),
-    Approve { session: String, request: String, decision: &'static str },
+    Approve { session: String, request: String, decision: &'static str, reason: Option<String> },
     Answer { session: String, request: String, reply: Reply },
     /// A command that needs the engine, and what was typed after it.
     Command(&'static str, String),
@@ -249,10 +249,12 @@ struct Ask {
     printed: bool,
     since: Instant,
     sel: usize,
+    /// Why not, while it is written.
+    why: Option<Input>,
 }
 
 enum Answered {
-    Ask(Ask),
+    Ask(Box<Ask>),
     Form(Box<Form>),
 }
 
@@ -654,7 +656,9 @@ impl App {
             }
             EventKind::ConfigLoaded { skipped, .. } if live => {
                 for s in skipped {
-                    self.note(&format!("Skipped {s}"));
+                    let line = format!("Skipped {s}");
+                    // Something that protected the user does not any more.
+                    if s.contains(stewpot_core::import::CHANGED) { self.say(vec![colored(clean(&line), Color::Ember)]) } else { self.note(&line) }
                 }
             }
             EventKind::TurnStarted { text, attachments, .. } => {
@@ -998,7 +1002,7 @@ impl App {
         match self.answered.take().filter(|_| !yes) {
             Some(Answered::Ask(mut a)) if self.asks.iter().all(|b| b.request != a.request) => {
                 a.since = Instant::now();
-                self.asks.push_front(a);
+                self.asks.push_front(*a);
             }
             Some(Answered::Form(mut f)) if self.questions.iter().all(|b| b.request != f.request) => {
                 f.since = Instant::now();
@@ -1039,6 +1043,7 @@ impl App {
                     printed: false,
                     since: Instant::now(),
                     sel: 0,
+                    why: None,
                 });
             }
             EventKind::QuestionRequested { request_id, question, server, fields, url, lead, .. } => {
@@ -1062,7 +1067,7 @@ impl App {
             return vec![];
         }
         self.bell = !self.questions.is_empty();
-        self.asks.drain(..).map(|a| Action::Approve { session: a.session, request: a.request, decision: "allow_once" }).collect()
+        self.asks.drain(..).map(|a| Action::Approve { session: a.session, request: a.request, decision: "allow_once", reason: None }).collect()
     }
 
     /// A step in words: what it does, and to what.
@@ -1345,7 +1350,16 @@ impl App {
         }
         lines.extend(wrap(&[dim(format!("Why you are asked: {}", clean(&a.reason)))], w).into_iter().take(3));
         lines.push(vec![]);
-        let options = [("y", "Yes, this once"), ("s", "Yes, and calls like it for the rest of this session"), ("n", "No (esc)")];
+        if let Some(why) = &a.why {
+            lines.push(vec![dim("Why not, or what to do instead? Enter sends it, esc goes back.")]);
+            let (rows, (row, col)) = why.rows(w.saturating_sub(2));
+            let first = lines.len();
+            lines.extend(rows.into_iter().enumerate().map(|(i, r)| vec![if i == 0 { colored("❯ ", Color::Brand) } else { plain("  ") }, plain(r)]));
+            let cut = lines.len().saturating_sub(height);
+            lines.drain(..cut);
+            return (lines, ((first + row).saturating_sub(cut), col + 2));
+        }
+        let options = [("y", "Yes, this once"), ("s", "Yes, and calls like it for the rest of this session"), ("n", "No (esc)"), ("w", "No, and say why")];
         let first = lines.len();
         for (i, (k, t)) in options.iter().enumerate() {
             lines.push(choice(i == a.sel, vec![plain(*t)], Some(k)));
@@ -1560,6 +1574,8 @@ impl App {
     pub fn paste(&mut self, s: &str) {
         if let Some(q) = self.questions.front_mut().filter(|_| self.asks.is_empty()) {
             q.paste(s);
+        } else if let Some(why) = self.asks.front_mut().and_then(|a| a.why.as_mut()) {
+            why.insert(s);
         } else if self.asks.is_empty() && self.pick.is_none() && self.chat {
             self.input.insert(s);
         }
@@ -1615,14 +1631,32 @@ impl App {
             return None;
         }
         if let Some(a) = self.asks.front_mut() {
+            if let Some(why) = &mut a.why {
+                match k {
+                    Key::Esc => {
+                        a.why = None;
+                        a.since = now;
+                    }
+                    Key::Enter => {
+                        let a = self.asks.pop_front()?;
+                        let reason = a.why.as_ref().map(|w| w.text().trim().to_string()).filter(|w| !w.is_empty());
+                        self.answered = Some(Answered::Ask(Box::new(a.clone())));
+                        self.next(now);
+                        return Some(Action::Approve { session: a.session, request: a.request, decision: "reject", reason });
+                    }
+                    k => why.edit(k),
+                }
+                return None;
+            }
             match k {
                 Key::Up => a.sel = a.sel.saturating_sub(1),
-                Key::Down => a.sel = (a.sel + 1).min(2),
+                Key::Down => a.sel = (a.sel + 1).min(3),
                 _ => {
                     let pick = match k {
                         Key::Char('y' | 'Y') => 0,
                         Key::Char('s' | 'S') => 1,
                         Key::Char('n' | 'N') | Key::Esc => 2,
+                        Key::Char('w' | 'W') => 3,
                         Key::Enter => a.sel,
                         _ => {
                             a.since = now;
@@ -1634,10 +1668,14 @@ impl App {
                         a.since = now;
                         return None;
                     }
+                    if pick == 3 {
+                        a.why = Some(Input::default());
+                        return None;
+                    }
                     let a = self.asks.pop_front()?;
-                    self.answered = Some(Answered::Ask(a.clone()));
+                    self.answered = Some(Answered::Ask(Box::new(a.clone())));
                     self.next(now);
-                    return Some(Action::Approve { session: a.session, request: a.request, decision: ["allow_once", "allow_session", "reject"][pick] });
+                    return Some(Action::Approve { session: a.session, request: a.request, decision: ["allow_once", "allow_session", "reject"][pick], reason: None });
                 }
             }
             return None;

@@ -77,9 +77,9 @@ None runs before you approve it.
 
 4. Start a session with them: `stewpot run --import claude "…"`, or `--import codex`, `--import cursor`.
 
-> **Warning: loss of protection.** An approval is for the hook and the content of the scripts it names. After a change it is left out of new sessions until you approve it again, and what it would have refused goes through. The start of the session says `skipped: hook:…: not approved`.
+> **Warning: loss of protection.** An approval is for the hook and the content of the scripts it names. After a change it is left out of new sessions until you approve it again, and what it would have refused goes through. The start of the session warns of it in orange: `changed since you approved it, so it does not run and refuses nothing`. `stewpot hooks` shows it as `changed since you approved it, so it does not run`.
 
-If a script changes during a session, the hook fails, which refuses the call. Files that a script loads itself, and programs elsewhere on the computer, are not looked at. `stewpot hooks revoke ID` takes an approval back.
+If a script changes during a session, the hook fails, which refuses the call. Files that a script loads itself, and programs elsewhere on the computer, are not looked at. `stewpot hooks revoke ID` takes an approval back. For a changed hook it also ends the approval of what it was before.
 
 ## Events
 

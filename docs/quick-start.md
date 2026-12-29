@@ -36,10 +36,11 @@ wrong change does no harm.
    │ ❯ y  Yes, this once                                            │
    │   s  Yes, and calls like it for the rest of this session       │
    │   n  No (esc)                                                  │
+   │   w  No, and say why                                           │
    ╰────────────────────────────────────────────────────────────────╯
    ```
 
-3. Read the whole request, then press `y` to allow this one call, or `n` to refuse it.
+3. Read the whole request, then press `y` to allow this one call, or `n` to refuse it. With `w` you can write why, or what to do instead, and the agent reads it.
 
    The step appears in the conversation, with `you said yes` beside it. When the agent is done, a line such as
    `Done in 10s, 502 tokens in and 15 out` follows.
@@ -103,7 +104,7 @@ stewpot run "Summarise this project"
 another way, for example because the model could not be reached.
 
 > **Caution:** exit code 0 does not mean that every step was allowed. Without a terminal nobody can answer, so Stewpot refuses what it would ask, prints
-> `no input: rejecting`, and the agent goes on. Set [rules](permissions.md) before you use Stewpot in a script.
+> `nobody is here to answer: not allowed`, and the agent goes on. Set [rules](permissions.md) before you use Stewpot in a script.
 
 ## Trust the project
 

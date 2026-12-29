@@ -1128,6 +1128,7 @@ impl Loader<'_> {
             out.masking_floor = rest.masking_floor;
             if sources.contains(&ConfigSource::UserLimits) {
                 out.masking_floor.join(&rest.masking.above_default());
+                out.budgets = rest.budgets;
             }
             // They only make things stricter, so all that were read count.
             out.guardrails = rest.guardrails;
@@ -1775,7 +1776,7 @@ mod tests {
     #[test]
     fn the_users_limits_come_without_anything_that_loosens() {
         let dir = tempfile::tempdir().unwrap();
-        let toml = "mode = \"auto\"\nreview_all = true\n[[deny]]\nid=\"mine\"\nmatch=\"tool\"\ntool=\"core.shell\"\n[[allow]]\nid=\"a\"\nmatch=\"tool\"\ntool=\"*\"\n[mcp_servers.x]\ncommand=\"true\"\n";
+        let toml = "mode = \"auto\"\nreview_all = true\n[[deny]]\nid=\"mine\"\nmatch=\"tool\"\ntool=\"core.shell\"\n[[allow]]\nid=\"a\"\nmatch=\"tool\"\ntool=\"*\"\n[mcp_servers.x]\ncommand=\"true\"\n[budgets]\nmax_tokens = 7\n";
         std::fs::write(dir.path().join("config.toml"), toml).unwrap();
         let e = env(dir.path());
         let l = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e };
@@ -1784,6 +1785,7 @@ mod tests {
             let out = l.load(&sources);
             assert_eq!(out.deny.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["mine"]);
             assert!(out.review_all && out.allow.is_empty() && out.mcp_servers.is_empty() && out.mode.is_none());
+            assert_eq!(out.budgets.and_then(|b| b.max_tokens), Some(7));
         }
         assert_eq!(l.load(&[ConfigSource::User, ConfigSource::UserLimits]).deny.len(), 1, "once, not twice");
     }

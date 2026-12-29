@@ -1039,7 +1039,7 @@ mod shared_hooks {
         for step in 0..4 {
             match step {
                 1 => Trust::new(&h.data).trust(&h.ws).unwrap(),
-                2 => h.engine.hooks_approve(&found, true).unwrap(),
+                2 => h.engine.hooks_approve(&found, &found, true).unwrap(),
                 _ => {}
             }
             model.steps.lock().unwrap().extend([sh("c1", "echo hi"), sh("c2", "true"), Message::assistant_text("ok")]);
@@ -1060,7 +1060,7 @@ mod shared_hooks {
 
         // Approved once and taken back once, with the file it runs and without its arguments (TEL-5).
         for on in [true, false, false] {
-            h.engine.hooks_approve(&found, on).unwrap();
+            h.engine.hooks_approve(&found, &found, on).unwrap();
         }
         let r: ChangeListResult = serde_json::from_value(h.engine.handle(&h.client, "change/list", json!({})).await.unwrap()).unwrap();
         assert_eq!(r.changes.iter().map(|c| (c.kind, c.action, c.name.as_str(), c.hash == found[0].id)).collect::<Vec<_>>(), [(ChangeKind::Hook, ChangeAction::Revoked, "PreToolUse", true), (ChangeKind::Hook, ChangeAction::Approved, "PreToolUse", true)]);
@@ -1131,7 +1131,7 @@ mod shared_hooks {
         skill(&h.ws.join(".agents/skills"), "shared", "Shared skill", "s");
         let ws = stewpot_core::paths::normalize(&h.ws);
         Trust::new(&h.data).trust(&h.ws).unwrap();
-        h.engine.hooks_approve(&stewpot_core::import::find_hooks("claude", &ws, &h.home).0, true).unwrap();
+        h.engine.hooks_approve(&stewpot_core::import::find_hooks("claude", &ws, &h.home).0, &stewpot_core::import::find_hooks("claude", &ws, &h.home).0, true).unwrap();
         let servers = stewpot_core::import::find_servers("claude", &ws, &h.home).0;
         h.engine.servers_approve(&servers[..1], true).unwrap();
         let sources: Vec<Value> = [json!({"kind": "user"}), json!({"kind": "project"})].into_iter().chain(["agents", "claude", "codex", "cursor"].map(|e| json!({"kind": "import", "ecosystem": e}))).collect();

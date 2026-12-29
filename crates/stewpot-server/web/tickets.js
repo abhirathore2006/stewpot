@@ -111,9 +111,10 @@ function approvalTicket(a, done) {
   const mine = { of, done, when: el('p', { class: 'small quiet' }, when) };
   // A change of a file is shown as one. The answer names what was shown, and counts for nothing else.
   const change = Code.approval(a);
+  const why = el('input', { type: 'text', maxlength: '2000', autocomplete: 'off', placeholder: 'If you reject: why, or what to do instead', 'aria-label': 'Why you reject it. The agent reads this' });
   const answer = (decision, said) => async () => {
     if (tooSoon()) return;
-    try { await call('approval/respond', { session_id: a.session_id, request_id: key, decision, seen: change?.seen() }); } catch (e) { await change?.again(); throw e; }
+    try { await call('approval/respond', { session_id: a.session_id, request_id: key, decision, seen: change?.seen(), reason: decision === 'reject' && why.value.trim() || undefined }); } catch (e) { await change?.again(); throw e; }
     approvalNodes.delete(key);
     toast(said);
     mine.done();
@@ -128,7 +129,8 @@ function approvalTicket(a, done) {
     // A short command is all in its summary. Anything else is not.
     change ? change.node : Code.sent(a.input, `d${key}`, !(a.tool === 'core.shell' && Logic.isWhole(a.summary, a.input))),
     mine.when,
-    !may('answer_approvals') ? el('p', { class: 'quiet' }, NO_ANSWER) : el('div', { class: 'row' }, allow[0], button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`), allow[1]));
+    !may('answer_approvals') ? el('p', { class: 'quiet' }, NO_ANSWER) : why,
+    may('answer_approvals') && el('div', { class: 'row' }, allow[0], button('Reject', answer('reject', 'Rejected'), 'danger', `r${key}`), allow[1]));
   approvalNodes.set(key, mine);
   if (approvalNodes.size > 50) approvalNodes.delete(approvalNodes.keys().next().value);
   return mine.node;
