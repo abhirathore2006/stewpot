@@ -61,7 +61,7 @@ pub fn about(method: &str) -> Option<&'static str> {
         "command/list" => "The commands made of a prompt that a session has. `turn/send` starts one.",
         "theme/list" => "The themes that can be chosen: the built-in ones and those of the user, and which files were refused.",
         "theme/get" => "The colours of a theme.",
-        "flags/list" => "The feature flags and their defaults.",
+        "flags/list" => "The feature flags and their defaults, with those of the user's plugins.",
         "panel/list" => "The panels that plugins have, beside a session or by themselves.",
         "panel/show" => "What a panel shows now. The program of the plugin is asked.",
         "panel/page" => "The page of a panel that has one, for a frame that keeps it away from everything else.",

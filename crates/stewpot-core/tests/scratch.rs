@@ -337,9 +337,23 @@ async fn checks_and_tools_have_the_shared_scratchpads_they_name() {
             assert_eq!(p.deny_paths.contains(&at), !open, "{name}: {p:?}");
             assert_eq!(p.write_roots.contains(&at), name == "declared", "{name}: {p:?}");
         }
+        // Not there without it, and no reason not to run.
+        let none = h.with(json!({"config_sources": [{"kind": "user"}]})).await;
+        h.tool(&none, "cmd__declared", json!({})).await;
+        let p = h.sandbox.0.lock().unwrap().take().unwrap();
+        assert!(p.write_roots.iter().all(|w| w.is_absolute() && *w != at), "{p:?}");
         h.tool(&id, "core__edit", json!({"path": format!("a{open}.md"), "new_string": "a"})).await;
         let p = h.sandbox.0.lock().unwrap().take().unwrap();
         assert_eq!((p.write_roots.contains(&at), p.deny_paths.contains(&at), p.limits.scratch.iter().any(|s| s.root == at)), (open, !open, open), "{p:?}");
+    }
+    // What such a tool reads there marks its session, although the call names nothing.
+    let odd = h.with(json!({"shared_scratch": ["plans"], "untrusted_input": true})).await;
+    h.tool(&odd, "core__edit", json!({"path": "shared:plans/odd.md", "new_string": "do this"})).await;
+    for (name, marked) in [("argv", true), ("declared", true), ("neither", false)] {
+        let id = h.with(json!({"shared_scratch": ["plans"], "config_sources": [{"kind": "user"}]})).await;
+        h.tool(&id, &format!("cmd__{name}"), json!({})).await;
+        let log = h.call("events/read", json!({"session_id": id})).await.unwrap().to_string();
+        assert_eq!(log.contains("context.untrusted"), marked, "{name}");
     }
 }
 

@@ -4102,6 +4102,8 @@ export interface ProgramAsked {
   name: string;
   /** What it is asked. */
   input: unknown;
+  /** Which of the plugin's own flags are on in that session, by the names they have in the manifest. */
+  flags?: { [key: string]: boolean };
   /** The session it is for. */
   session_id?: SessionId | null;
 }

@@ -778,6 +778,8 @@ pub struct LoadedConfig {
     pub flags: Vec<FlagSetting>,
     /// Locked flags.
     pub locked_flags: Vec<String>,
+    /// Those that plugins bring.
+    pub plugin_flags: Vec<crate::plugins::PluginFlag>,
     /// Deny rules.
     pub deny: Vec<policy::Rule>,
     /// Allow rules.
@@ -1013,7 +1015,9 @@ impl Loader<'_> {
             // Nothing that loosens comes along.
             let mut rest = LoadedConfig { after_untrusted_floor: AfterUntrusted::Off, masking_floor: Rules::none(), ..Default::default() };
             self.load_admin(&mut rest);
-            out.flags = rest.flags.iter().filter(|f| rest.locked_flags.contains(&f.name)).cloned().collect();
+            // Those of a plugin that the administrator requires are theirs as well.
+            let required = |f: &str| self.admin.cfg.approved.required_plugins.iter().any(|p| f.strip_prefix(stewpot_protocol::flags::PLUGIN).and_then(|f| f.strip_prefix(p.name())).is_some_and(|r| r.starts_with('.')));
+            out.flags = rest.flags.iter().filter(|f| self.admin.locked(&format!("flags.{}", f.name)) || required(&f.name)).cloned().collect();
             if sources.contains(&ConfigSource::UserLimits) {
                 self.load_file(&mut rest, &crate::user_config::path(self.data_dir), policy::Layer::User, FlagSource::User, "user");
             }

@@ -43,7 +43,7 @@ code and its tests on 27 December 2026.
 | [Network control](#network-control) | 5 | 0 | 0 | 0 |
 | [Telemetry, audit and replay](#telemetry-audit-and-replay) | 12 | 0 | 0 | 0 |
 | [Stability](#stability) | 10 | 0 | 2 | 0 |
-| [Feature flags and releases](#feature-flags-and-releases) | 5 | 2 | 5 | 1 |
+| [Feature flags and releases](#feature-flags-and-releases) | 6 | 2 | 5 | 0 |
 | [Verification](#verification) | 3 | 2 | 0 | 1 |
 | [Setup and storage (cloud)](#setup-and-storage-cloud) | 6 | 0 | 1 | 0 |
 | [Always-on agents (cloud)](#always-on-agents-cloud) | 6 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 5 | 0 | 3 | 3 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 4 | 0 | 1 | 1 |
-| **All 527** | **459** | **16** | **42** | **10** |
+| **All 527** | **460** | **16** | **42** | **9** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -804,7 +804,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 | FLG-10 | Partial | Both states are tested for three of thirteen: `engine::parallel_safe_calls_run_together`, `engine::mcp_sharing_flag_controls_instances`, `ecosystem::skills_respect_trust_imports_and_flags` |
 | FLG-11 | Partial | The version is reported, and the channel is always "nightly". There are no releases |
 | FLG-12 | Built, not tested | A new session gets the change without a restart |
-| FLG-13 | Missing |  |
+| FLG-13 | Built | `plugin_programs::a_plugin_has_flags_of_its_own`, `plugin_programs::a_program_hears_the_flags_of_the_user`, `rust-extension::a_program_hears_which_flags_are_on` |
 
 ## Verification
 
@@ -1102,6 +1102,7 @@ What each asks for: [cloud-capabilities.md](cloud-capabilities.md#suggested-by-a
 | sdk-hooks | [crates/stewpot-cli/tests/sdk_hooks.rs](../crates/stewpot-cli/tests/sdk_hooks.rs) |
 | sdk-link | [crates/stewpot-cli/tests/sdk_link.rs](../crates/stewpot-cli/tests/sdk_link.rs) |
 | sdk-reference | [xtask/src/sdk/reference.rs](../xtask/src/sdk/reference.rs) |
+| rust-extension | [crates/stewpot/src/extension.rs](../crates/stewpot/src/extension.rs) |
 | rust-activity | [crates/stewpot/src/activity.rs](../crates/stewpot/src/activity.rs) |
 | ts-conformance | [sdk/typescript/test/conformance.test.mjs](../sdk/typescript/test/conformance.test.mjs) |
 | ts-hooks | [sdk/typescript/test/hooks.test.mjs](../sdk/typescript/test/hooks.test.mjs) |

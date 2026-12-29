@@ -83,12 +83,12 @@ fn show(common: &Common, ws: &Path) -> Result<ExitCode> {
     }
     let admin = cfg.admin.read().map_err(anyhow::Error::msg)?;
     let env = PlanEnv { workspace: stewpot_core::paths::normalize(ws), scratch: cfg.scratch_dir.clone(), shared: Default::default(), home: cfg.home.clone(), project: None };
-    let loaded = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
+    let mut loaded = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::User, ConfigSource::Project]);
     if let Some(why) = loaded.broken.as_ref().or(loaded.unsafe_config.as_ref()) {
         anyhow::bail!("{why}");
     }
     let trusted = Trust::new(&cfg.data_dir).is_trusted(ws);
-    let (flags, _) = stewpot_protocol::flags::resolve(&loaded.flags, &loaded.locked_flags);
+    let (flags, _) = loaded.settle_flags(&loaded.flags.clone());
     let all = list(&loaded, &flags, trusted);
     for (s, off) in &all {
         println!("{}", clean(&format!("{:<14} {} {}", s.name, s.def.command, s.def.args.join(" "))));

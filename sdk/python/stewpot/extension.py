@@ -8,6 +8,7 @@ import inspect
 import sys
 import threading
 import traceback
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Awaitable, BinaryIO, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 
@@ -125,6 +126,10 @@ ModelHandler = Callable[[Dict[str, Any], ModelStream], Union[str, Dict[str, Any]
 Handler = TypeVar("Handler", bound=Callable[..., Any])
 
 
+# For the question that is answered. Each has a task, and so a context, of its own.
+_flags: "ContextVar[Dict[str, bool]]" = ContextVar("flags", default={})
+
+
 async def _done(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
@@ -154,6 +159,11 @@ class Extension:
         self._listeners: List[Callable[[Dict[str, Any]], None]] = []
         self._rpc: Optional[RpcConnection] = None
         self._tasks: "set[asyncio.Task[None]]" = set()
+
+    def flag(self, name: str) -> bool:
+        """Whether one of the plugin's ``[flags]`` is on, for what a handler was just asked: in its session, or else in the
+        user's settings."""
+        return _flags.get().get(name, False)
 
     def command(self, name: str) -> Callable[[CommandHandler], CommandHandler]:
         """Write the text that the agent reads for a command with ``served = true`` in the manifest."""
@@ -324,6 +334,7 @@ class Extension:
 
     async def _asked(self, q: Dict[str, Any]) -> None:
         answer: Dict[str, Any] = {"id": q["id"]}
+        _flags.set(q.get("flags") or {})
         try:
             handler = self._parts.get((q["part"], q["name"]))
             if handler is None:

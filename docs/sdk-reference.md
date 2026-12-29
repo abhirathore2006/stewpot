@@ -741,7 +741,7 @@ for f in client.flags().list().await?.flags {
 }
 ```
 
-**`client.flags.list`**: The feature flags and their defaults. Needs `read_events`.
+**`client.flags.list`**: The feature flags and their defaults, with those of the user's plugins. Needs `read_events`.
 
 Returns `FlagsListResult`: `flags`.
 

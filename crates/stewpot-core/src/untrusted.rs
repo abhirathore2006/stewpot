@@ -404,8 +404,8 @@ fn named(s: &Session, files: &Files, words: &[Vec<String>], text: &str) -> Optio
         .all
         .iter()
         .find(|(p, _)| {
-            // The folder of a shared scratchpad has a name like no other, and to a command that does not have it in full
-            // it is closed.
+            // The folder of a shared scratchpad has a name like no other, and to a command that names it nowhere it is
+            // closed.
             let shared = s.env.shared.joined.iter().any(|(_, at)| key(at) == **p && stands_in(&text, p.rsplit('/').next().unwrap_or(p)));
             if shared || stands_in(&text, p) {
                 return true;
@@ -526,6 +526,9 @@ pub(crate) fn taken(s: &Session, spec: &ToolSpec, action: &policy::Action, input
     if hit.is_none() && (runs(spec) || spec.kind != ToolKind::Builtin) {
         let mut text = String::new();
         strings(input, &mut text);
+        for at in s.opened(spec, input, Some(action)) {
+            text.extend(["\n", &*at.to_string_lossy()]);
+        }
         let words: Vec<Vec<String>> = action.commands().cloned().collect();
         hit = named(s, &files, &words, &text);
     }

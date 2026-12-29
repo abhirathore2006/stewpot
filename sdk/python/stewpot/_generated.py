@@ -5554,6 +5554,9 @@ class ProgramAnswerParams(_ProgramAnswerParamsOptional):
 
 
 class _ProgramAskedOptional(TypedDict, total=False):
+    #: Which of the plugin's own flags are on in that session, by the names they have in the manifest.
+    flags: Dict[str, bool]
+
     #: The session it is for.
     session_id: Optional[SessionId]
 

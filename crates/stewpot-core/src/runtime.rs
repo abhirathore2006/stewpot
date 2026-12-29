@@ -227,6 +227,7 @@ impl Runtime {
         let (admin, broken) = self.admin().map_or_else(|why| (Default::default(), Some(why)), |a| (a, None));
         let mut cfg = crate::config::Loader { data_dir: &self.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
         cfg.broken = broken.or(cfg.broken);
+        cfg.settle_flags(&cfg.flags.clone());
         cfg
     }
 

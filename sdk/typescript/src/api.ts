@@ -715,7 +715,7 @@ export class Flags {
   constructor(protected readonly client: Caller) {}
 
   /**
-   * The feature flags and their defaults.
+   * The feature flags and their defaults, with those of the user's plugins.
    * `flags/list`, needs the `read_events` scope.
    */
   async list(): Promise<FlagsListResult> {

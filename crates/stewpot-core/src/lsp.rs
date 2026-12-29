@@ -224,6 +224,10 @@ impl Servers {
         self.each.retain(|name, _| keep(name));
     }
 
+    pub(crate) fn take_out(&mut self, name: &str) {
+        self.each.remove(name);
+    }
+
     /// For a session that runs nothing by itself.
     pub(crate) fn clear(&mut self) {
         self.each.clear();
@@ -981,11 +985,11 @@ impl crate::Engine {
         let _gone = crate::checks::Gone(scratch.clone());
         let env = PlanEnv { workspace: crate::paths::normalize(workspace), scratch: crate::paths::normalize(&scratch), shared: Default::default(), home: rt.cfg.home.clone(), project: None };
         let sources = [stewpot_protocol::ConfigSource::User, stewpot_protocol::ConfigSource::Project];
-        let cfg = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
+        let mut cfg = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env }.load(&sources);
         if let Some(why) = cfg.broken.as_ref().or(cfg.unsafe_config.as_ref()) {
             return Err(why.clone());
         }
-        let (flags, _) = stewpot_protocol::flags::resolve(&cfg.flags, &cfg.locked_flags);
+        let (flags, _) = cfg.settle_flags(&cfg.flags.clone());
         let trusted = crate::config::Trust::new(&rt.cfg.data_dir).is_trusted(&env.workspace);
         let Some((server, off)) = list(&cfg, &flags, trusted).into_iter().find(|(s, _)| s.name == name) else {
             return Err(format!("there is no language server {name} here"));

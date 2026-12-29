@@ -565,7 +565,7 @@ pub struct Flags<'a> {
 }
 
 impl Flags<'_> {
-    /// The feature flags and their defaults.
+    /// The feature flags and their defaults, with those of the user's plugins.
     /// `flags/list`, needs the `read_events` scope.
     pub async fn list(&self) -> Result<p::FlagsListResult, Error> {
         self.client.ask("flags/list", json!({})).await

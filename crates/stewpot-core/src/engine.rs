@@ -283,8 +283,8 @@ impl Engine {
             )
         })?;
         // As a session gets them that names the user's configuration and no project.
-        let cfg = self.inner.config_for(None);
-        let (flags, _) = stewpot_protocol::flags::resolve(&cfg.flags, &cfg.locked_flags);
+        let mut cfg = self.inner.config_for(None);
+        let (flags, _) = cfg.settle_flags(&cfg.flags.clone());
         Ok(InitializeResult {
             protocol_version: version,
             server: ServerInfo {

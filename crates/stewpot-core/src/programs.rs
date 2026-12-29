@@ -219,6 +219,8 @@ struct Running {
     log: PathBuf,
     /// Events that wait for it.
     waits: AtomicUsize,
+    /// Which flags of the plugin the user has on.
+    flags: Mutex<std::collections::BTreeMap<String, bool>>,
     /// Its subscriptions, by session.
     subs: Mutex<HashMap<SessionId, String>>,
     turns: Arc<Turns>,
@@ -261,7 +263,9 @@ pub(crate) async fn ask_in_pieces(rt: &Arc<Runtime>, (owner, session): (&str, Op
         asked.insert(id.clone(), Asked { answer: tx, pieces });
     }
     let _open = Open { run: &run, id: id.clone() };
-    let asked = ProgramAsked { id, part, name: name.into(), session_id: session.map(|s| s.0.clone()), input };
+    // Outside of a session the settings of the user count.
+    let flags = session.and_then(|s| rt.live(s.0)).map_or_else(|| lock(&run.flags).clone(), |s| crate::plugins::flags_of(plugin, &s.flags));
+    let asked = ProgramAsked { id, part, name: name.into(), session_id: session.map(|s| s.0.clone()), flags, input };
     let line = line(&Notification { jsonrpc: "2.0".into(), method: "program.asked".into(), params: json!(asked) });
     let answer = async {
         run.to.send(line).await.map_err(|_| run.why())?;
@@ -433,7 +437,7 @@ async fn running(rt: &Arc<Runtime>, owner: &str, plugin: &str, hash: Option<&str
     // Before they are read, so that a change during the wait below is one.
     let at = settings_at(rt);
     // It reads the settings and all files of the plugin.
-    let (of, (command, own, run)) = tokio::task::spawn_blocking(move || found(&rt2, &owner2, &plugin2)).await.map_err(|e| e.to_string())??;
+    let (of, (command, own, run), flags) = tokio::task::spawn_blocking(move || found(&rt2, &owner2, &plugin2)).await.map_err(|e| e.to_string())??;
     let of = &*of;
     if hash.is_some_and(|h| h != of.program.seal.hash()) {
         return Err(format!("another version of the plugin {plugin} is installed than this session was opened with"));
@@ -452,6 +456,7 @@ async fn running(rt: &Arc<Runtime>, owner: &str, plugin: &str, hash: Option<&str
         *now = Now { key, ..Default::default() };
     } else if let Some(old) = old {
         if !old.stop.is_cancelled() {
+            *lock(&old.flags) = flags;
             return Ok(old);
         }
         let (why, itself, at) = old.over.get().cloned().unwrap_or(("it ended".into(), true, Instant::now()));
@@ -470,6 +475,7 @@ async fn running(rt: &Arc<Runtime>, owner: &str, plugin: &str, hash: Option<&str
         }
     }
     let run = start(rt, (plugin, owner), of, (command, own, run), (now.key.clone(), at, place.did.clone(), place.turns.clone()))?;
+    *lock(&run.flags) = flags;
     now.run = Some(run.clone());
     Ok(run)
 }
@@ -494,13 +500,17 @@ fn in_use(rt: &Runtime, plugin: &str, hash: &str) -> bool {
 
 type Prepared = (CommandSpec, std::collections::BTreeMap<String, String>, crate::confine::ServerRun);
 
+/// With the flags of the plugin that are on.
+type Found = (Arc<OfPlugin>, Prepared, std::collections::BTreeMap<String, bool>);
+
 /// The program as the user's settings and those of the administrator have it, and how it is started. Sessions have
 /// their own settings, but there is one program for all of them, so none decides how it runs.
-fn found(rt: &Runtime, owner: &str, plugin: &str) -> Result<(Arc<OfPlugin>, Prepared), String> {
+fn found(rt: &Runtime, owner: &str, plugin: &str) -> Result<Found, String> {
     // It is in none of the projects, so nothing in one is its own.
     let data = &rt.cfg.data_dir;
     let env = PlanEnv { workspace: data.join("plugins"), scratch: rt.cfg.scratch_dir.clone(), shared: Default::default(), home: rt.cfg.home.clone(), project: None };
-    let cfg = crate::config::Loader { data_dir: data, admin: &rt.admin()?, env: &env }.load(&[stewpot_protocol::ConfigSource::User]);
+    let mut cfg = crate::config::Loader { data_dir: data, admin: &rt.admin()?, env: &env }.load(&[stewpot_protocol::ConfigSource::User]);
+    let (flags, _) = cfg.settle_flags(&cfg.flags.clone());
     let of = cfg.programs.get(plugin).cloned().ok_or_else(|| {
         let why = cfg.skipped.iter().find(|i| i.name == plugin && matches!(i.kind.as_str(), "plugin" | "program")).and_then(|i| i.note.clone());
         format!("the plugin {plugin} is off{}", why.map(|w| format!(": {w}")).unwrap_or_default())
@@ -514,7 +524,7 @@ fn found(rt: &Runtime, owner: &str, plugin: &str) -> Result<(Arc<OfPlugin>, Prep
     let mut env = crate::sandbox::allowlisted_env(&[]);
     env.extend(own.clone());
     let command = CommandSpec { program: part.command.clone(), args: of.program.args.clone(), cwd: part.data.clone(), env, stdin: None };
-    Ok((of, (command, own, run)))
+    Ok((of, (command, own, run), crate::plugins::flags_of(plugin, &flags)))
 }
 
 fn start(rt: &Arc<Runtime>, (plugin, owner): (&str, &str), of: &OfPlugin, (mut command, own, run): Prepared, (key, at, did, turns): (String, SettingsAt, Did, Arc<Turns>)) -> Result<Arc<Running>, String> {
@@ -539,6 +549,7 @@ fn start(rt: &Arc<Runtime>, (plugin, owner): (&str, &str), of: &OfPlugin, (mut c
         did,
         log: log_file(&rt.cfg.data_dir, plugin),
         waits: Default::default(),
+        flags: Default::default(),
         subs: Default::default(),
         turns,
         to,
@@ -970,7 +981,7 @@ impl Running {
                 let (rt, this, hash, key, changed) = (rt.clone(), self.clone(), hash.clone(), key.clone(), seen != now);
                 seen = now;
                 // What was taken back from it counts for one that runs too.
-                let same = move || in_use(&rt, &this.plugin, &hash) && (!changed || found(&rt, &this.owner, &this.plugin).is_ok_and(|(of, (_, own, run))| self::key(&of, &own, &run) == key));
+                let same = move || in_use(&rt, &this.plugin, &hash) && (!changed || found(&rt, &this.owner, &this.plugin).is_ok_and(|(of, (_, own, run), _)| self::key(&of, &own, &run) == key));
                 if !tokio::task::spawn_blocking(same).await.unwrap_or(false) {
                     return;
                 }

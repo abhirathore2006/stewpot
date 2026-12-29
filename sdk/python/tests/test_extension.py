@@ -57,6 +57,38 @@ def asked(id, name, text):
 
 
 class ExtensionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hears_which_flags_are_on(self):
+        t, said, ready = MemoryTransport(), {}, []
+
+        def answer(m):
+            if m["method"] == "program/answer":
+                said[m["params"]["id"]] = m["params"]["output"]["text"]
+            t.peer.push({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+
+        t.peer.on_message = answer
+        pot = Extension(t)
+
+        @pot.command("status")
+        async def status(call):
+            before = pot.flag("fast")
+            await asyncio.sleep(0.02)
+            return f"{before} {pot.flag('fast')} {pot.flag('other')}"
+
+        over = asyncio.ensure_future(pot.run(lambda: ready.append(1)))
+        while not ready:
+            await asyncio.sleep(0.001)
+        for i, flags in enumerate([{"fast": True}, {"fast": False}, None]):
+            q = asked(str(i), "status", "")
+            if flags is not None:
+                q["params"]["flags"] = flags
+            t.peer.push(q)
+        while len(said) < 3:
+            await asyncio.sleep(0.001)
+        self.assertEqual(said, {"0": "True True False", "1": "False False False", "2": "False False False"})
+        self.assertFalse(pot.flag("fast"))
+        t.peer.disconnect()
+        await over
+
     async def test_answers_what_it_is_asked(self):
         t = MemoryTransport()
         t.peer.on_message = lambda m: t.peer.push({"jsonrpc": "2.0", "id": m["id"], "result": {"sessions": []}})

@@ -177,7 +177,7 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
             push(key, None, "administrator");
         }
     }
-    let (flags, _) = stewpot_protocol::flags::resolve(&loaded.flags, &loaded.locked_flags);
+    let (flags, _) = loaded.clone().settle_flags(&loaded.flags);
     for f in &flags {
         let (name, on) = (&f.name, f.enabled);
         let key = format!("flags.{name}");

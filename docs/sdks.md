@@ -176,6 +176,9 @@ There is one function for each part of the manifest: `command`, `tool`, `hook`, 
 thrown is the reason that people see. For a model or telemetry, `RetryLater` (in Rust `retry: true`) says that trying again may help. `call` asks Stewpot for
 what the `api` in the manifest allows, and `onEvent` (`on_event`) gets the events of sessions that `events/subscribe` was called for.
 
+`pot.flag("fast")` says whether [a flag of the plugin](hooks-and-plugins.md#flags-of-a-plugin) is on for what the handler was just asked. In Rust, ask the
+`Extension` that the handler gets.
+
 What it prints goes to its log. In Rust use `eprintln!`: the output belongs to Stewpot.
 
 ## What a session did

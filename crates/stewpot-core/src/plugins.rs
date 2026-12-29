@@ -1027,6 +1027,62 @@ fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
     }));
 }
 
+/// A flag of a plugin, as a session has it (FLG-13).
+#[derive(Clone, Debug)]
+pub struct PluginFlag {
+    /// With its whole name, `plugin.NAME.FLAG`.
+    pub def: stewpot_protocol::flags::FlagDef,
+    /// What is there only when it is on: kinds and names.
+    parts: Vec<(&'static str, String)>,
+    origin: String,
+    /// The administrator requires the plugin, so only they change it.
+    required: bool,
+}
+
+/// The flags of one plugin, by their names in its manifest.
+pub(crate) fn flags_of(plugin: &str, all: &[FlagState]) -> BTreeMap<String, bool> {
+    let own = format!("{}{plugin}.", stewpot_protocol::flags::PLUGIN);
+    all.iter().filter_map(|f| Some((f.name.strip_prefix(&own)?.to_string(), f.enabled))).collect()
+}
+
+impl LoadedConfig {
+    /// Work out all flags, those of plugins too, and take out what is there only with one that is off. The second list
+    /// has the names that nothing here knows.
+    pub fn settle_flags(&mut self, settings: &[stewpot_protocol::FlagSetting]) -> (Vec<FlagState>, Vec<String>) {
+        let mut locked = self.locked_flags.clone();
+        locked.extend(self.plugin_flags.iter().filter(|f| f.required || self.admin.locked(&format!("flags.{}", f.def.name))).map(|f| f.def.name.clone()));
+        let reg: Vec<_> = stewpot_protocol::flags::registry().into_iter().chain(self.plugin_flags.iter().map(|f| f.def.clone())).collect();
+        let (states, unknown) = stewpot_protocol::flags::resolve_in(&reg, settings, &locked);
+        for mut f in std::mem::take(&mut self.plugin_flags) {
+            if !stewpot_protocol::flags::is_on(&states, &f.def.name) {
+                for (kind, name) in &std::mem::take(&mut f.parts) {
+                    self.take_out(kind, name);
+                    self.items.retain(|i| i.kind != *kind || i.name != *name || i.origin != f.origin);
+                    self.skipped.push(item(kind, name, &f.origin, Some(format!("the feature {} is off", f.def.name))));
+                }
+            }
+            self.plugin_flags.push(f);
+        }
+        (states, unknown)
+    }
+
+    fn take_out(&mut self, kind: &str, name: &str) {
+        let not = |plugin: &str, part: &str| format!("{plugin}.{part}") != name;
+        match kind {
+            "tool" => {
+                self.command_tools.retain(|t| t.name != name);
+                self.served_tools.retain(|t| t.spec.name != name);
+            }
+            "command" => {
+                self.command_files.retain(|(p, n, _)| not(p, n));
+                self.served_commands.retain(|(p, n, ..)| not(p, n));
+            }
+            "mcp_server" => self.mcp_servers.retain(|s| s.spec.name != name || !matches!(s.from, Whose::Plugin(_))),
+            _ => self.lsp_servers.take_out(name),
+        }
+    }
+}
+
 /// Folders with skills: the ones a manifest names, or `skills`.
 fn skill_dirs(named: &[String], root: &Path) -> Vec<String> {
     if named.is_empty() && root.join("skills").is_dir() {
@@ -1688,6 +1744,27 @@ fn load_v2(out: &mut LoadedConfig, m: ManifestV2, rec: &PluginRecord, root: &Pat
             Err(why) => out.skipped.push(item("program", &rec.name, &origin, Some(why))),
         }
     }
+    let about = m.flags.iter().map(|(n, f)| {
+        let parts = m.with_flags().into_iter().filter(|w| w.2 == n).map(|(kind, part, _)| {
+            let name = match kind {
+                "tool" => format!("plugin.{}.{part}", rec.name),
+                "mcp_server" => server_name(&rec.name, part),
+                _ => format!("{}.{part}", rec.name),
+            };
+            (kind, name)
+        });
+        let def = stewpot_protocol::flags::FlagDef {
+            name: format!("{}{}.{n}", stewpot_protocol::flags::PLUGIN, rec.name),
+            description: f.about.clone(),
+            stage: f.stage,
+            default: f.default,
+            owner: format!("plugin {}", rec.name),
+            // That is up to the plugin.
+            remove_by: String::new(),
+        };
+        PluginFlag { def, parts: parts.collect(), origin: origin.clone(), required }
+    });
+    out.plugin_flags.extend(about);
     let skills = skill_dirs(&m.skills, root);
     load_words(out, (&rec.name, required), (m.agents, &m.deny, skills), root, env);
     // Otherwise whoever clears a setting would take the guard out that the plugin is required for.

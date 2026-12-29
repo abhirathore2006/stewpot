@@ -553,18 +553,27 @@ impl Session {
         self.profile_of_call(spec, &serde_json::Value::Null, None)
     }
 
-    /// A program has only the shared scratchpads that the call, the command it runs or the tool's declaration names. One that others fill does not end it otherwise,
-    /// and what it reads there is never a surprise.
-    pub(crate) fn profile_of_call(&self, spec: &ToolSpec, input: &serde_json::Value, action: Option<&policy::Action>) -> SandboxProfile {
+    /// The shared scratchpads that a program gets: those that the call, the command it runs or the tool's declaration
+    /// names. One that others fill does not end it otherwise, and what it reads there is never a surprise.
+    pub(crate) fn opened(&self, spec: &ToolSpec, input: &serde_json::Value, action: Option<&policy::Action>) -> Vec<PathBuf> {
+        if self.env.shared.joined.is_empty() {
+            return vec![];
+        }
         let mut text = String::new();
         crate::untrusted::strings(input, &mut text);
         for t in action.into_iter().flat_map(|a| a.commands().flatten().chain(&a.reads).chain(&a.writes)) {
             text.extend(["\n", t]);
         }
         let declared: Vec<&str> = spec.capabilities.fs_read.iter().chain(&spec.capabilities.fs_write).filter_map(|s| Some(s.strip_prefix("shared:")?.split('/').next().unwrap_or_default())).collect();
-        let programs = spec.capabilities.exec.allowed || spec.kind != ToolKind::Builtin;
         let named = |at: &Path| at.file_name().is_some_and(|n| text.contains(&*n.to_string_lossy()));
-        let closed: Vec<PathBuf> = self.env.shared.joined.iter().filter(|(name, at)| programs && !named(at) && !declared.contains(&name.as_str())).map(|s| s.1.clone()).collect();
+        self.env.shared.joined.iter().filter(|(name, at)| named(at) || declared.contains(&name.as_str())).map(|s| s.1.clone()).collect()
+    }
+
+    /// The profile of one call, with the shared scratchpads that are open to it.
+    pub(crate) fn profile_of_call(&self, spec: &ToolSpec, input: &serde_json::Value, action: Option<&policy::Action>) -> SandboxProfile {
+        let programs = spec.capabilities.exec.allowed || spec.kind != ToolKind::Builtin;
+        let opened = self.opened(spec, input, action);
+        let closed: Vec<PathBuf> = self.env.shared.joined.iter().map(|s| s.1.clone()).filter(|at| programs && !opened.contains(at)).collect();
         let open = self.env.scratchpads().into_iter().filter(|p| !closed.contains(p));
         let pads = open.map(|root| crate::scratch::Pad { root, quota: self.pad.quota.clone() }).collect();
         let mut p = profile(&self.cfg, &self.env, &lock(&self.live).deny_rules, pads, spec);
@@ -849,12 +858,13 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     }
     for extra in &cfg.write_roots {
         if let policy::PathPattern::Under(p) = expand_path_scope(extra, env) {
-            // The name of a shared scratchpad that this session does not have is no folder.
-            if decl.fs_write.iter().any(|s| s == "workspace") && Path::new(&p).is_absolute() {
+            if decl.fs_write.iter().any(|s| s == "workspace") {
                 write_roots.push(PathBuf::from(p));
             }
         }
     }
+    // The name of a shared scratchpad that this session does not have is no folder.
+    write_roots.retain(|w| w.is_absolute());
     let mut deny_paths = vec![];
     for r in deny_rules.iter().filter(|r| crate::copies::guards(r).is_none()) {
         if let policy::Matcher::Path(p) | policy::Matcher::Read(p) | policy::Matcher::Write(p) = &r.matcher {
@@ -1260,7 +1270,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         }
         settings.push(f);
     }
-    let (flags, unknown) = stewpot_protocol::flags::resolve(&settings, &cfg.locked_flags);
+    let (flags, unknown) = cfg.settle_flags(&settings);
     for u in unknown {
         cfg.skipped.push(stewpot_protocol::ConfigItem { kind: "flag".into(), name: u, origin: "session".into(), note: Some("unknown flag".into()) });
     }

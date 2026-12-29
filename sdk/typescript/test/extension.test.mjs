@@ -14,6 +14,33 @@ import { binary } from "./pot.mjs";
 
 const asked = (id, name, text) => ({ jsonrpc: "2.0", method: "program.asked", params: { id, part: "command", name, input: { text }, session_id: "s1" } });
 
+test("a program hears which flags are on for each question", async () => {
+  const { transport, peer } = memoryTransport();
+  const said = {};
+  peer.onMessage = (m) => {
+    if (m.method === "program/answer") said[m.params.id] = m.params.output.text;
+    peer.push({ jsonrpc: "2.0", id: m.id, result: {} });
+  };
+  const pot = new Extension(transport);
+  pot.command("status", async () => {
+    const before = pot.flag("fast");
+    await new Promise((done) => setTimeout(done, 20));
+    return `${before} ${pot.flag("fast")} ${pot.flag("other")}`;
+  });
+  let ready = false;
+  const over = pot.run(() => void (ready = true));
+  await until(() => ready);
+  [{ fast: true }, { fast: false }, undefined].forEach((flags, i) => {
+    const q = asked(`${i}`, "status", "");
+    peer.push({ ...q, params: { ...q.params, flags } });
+  });
+  await until(() => Object.keys(said).length === 3);
+  assert.deepEqual(said, { 0: "true true false", 1: "false false false", 2: "false false false" });
+  assert.equal(pot.flag("fast"), false);
+  peer.disconnect();
+  await over;
+});
+
 test("a program answers what it is asked, and says why when it cannot", async (t) => {
   const { error } = console;
   t.after(() => Object.assign(console, { error }));

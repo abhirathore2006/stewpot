@@ -540,6 +540,32 @@ never read by a shell. A part whose setting is missing is left out, and the sess
 - When a secret would go somewhere else, because you chose another server or an update says so, it is not used until you type it again.
 - `stewpot plugin set acme server --clear` takes a value back. Removing the plugin removes its settings and keys.
 
+### Flags of a plugin
+
+A plugin can bring something that is not ready for everybody, and let you turn it on:
+
+```toml
+[flags.fast]
+about = "Reads whole books at once"
+stage = "experimental"               # the default; or beta, stable, deprecated
+default = false                      # always so for an experimental one
+
+[tools.book]
+flag = "fast"                        # there only when it is on
+served = true
+description = "Reads a book"
+```
+
+Its name is `plugin.acme.fast`, and it works like [Stewpot's own](../README.md): in your settings under `[flags]` as `"plugin.acme.fast" = true`, with
+`stewpot run --enable plugin.acme.fast`, in `STEWPOT_FLAGS`, or in `flags` of `session/create`. A project can turn one off, and none on that is off.
+Your administrator can lock it as `"flags.plugin.acme.fast"`. For a plugin they require, only they set its flags.
+
+- **Tools, commands, MCP servers and language servers can have a `flag`.** What keeps an agent from something cannot, such as hooks, guardrails,
+  checks and deny rules: a project could turn it off with the flag.
+- **The program is told** which are on, with each question: those of the session, or else those of your settings. See
+  [the SDKs](sdks.md#the-program-of-a-plugin).
+- The install shows each flag, and `flags/list` has them with the others.
+
 ### Subagents of a plugin
 
 In a `stewpot-plugin.toml`, with the fields a subagent has in your own `config.toml`:

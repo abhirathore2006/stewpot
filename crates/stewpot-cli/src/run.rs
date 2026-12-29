@@ -1068,7 +1068,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
         sources.push(json!({"kind": "import", "ecosystem": eco}));
     }
     let known = stewpot_protocol::flags::registry();
-    if let Some(f) = a.enable.iter().chain(&a.disable).find(|f| !known.iter().any(|d| d.name == **f)) {
+    if let Some(f) = a.enable.iter().chain(&a.disable).find(|f| !known.iter().any(|d| d.name == **f) && !f.starts_with(stewpot_protocol::flags::PLUGIN)) {
         let names: Vec<_> = known.iter().map(|d| d.name.as_str()).collect();
         return Err(anyhow!("unknown flag {f}; known flags: {}", names.join(", ")));
     }

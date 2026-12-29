@@ -298,8 +298,8 @@ impl Place {
         let (tx, lines) = channel();
         let out = child.stdout.take().unwrap();
         std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).try_for_each(|l| tx.send(serde_json::from_str(&l).unwrap())));
-        let mut c = Client { stdin: child.stdin.take(), child, lines, n: 0, events: vec![] };
-        c.ok("initialize", json!({"protocol_version": "0.1", "client": {"name": "t", "version": "1"}}));
+        let mut c = Client { stdin: child.stdin.take(), child, lines, n: 0, events: vec![], hello: Value::Null };
+        c.hello = c.ok("initialize", json!({"protocol_version": "0.1", "client": {"name": "t", "version": "1"}}));
         c
     }
 }
@@ -310,6 +310,7 @@ struct Client {
     lines: Receiver<Value>,
     n: u64,
     events: Vec<Value>,
+    hello: Value,
 }
 
 impl Client {
@@ -1226,6 +1227,119 @@ fn a_program_answers_for_its_models() {
     assert!(!named, "it is not told which session asks");
 }
 
+/// FLG-13: a plugin has flags of its own, which hold like those of Stewpot.
+#[test]
+fn a_plugin_has_flags_of_its_own() {
+    let Some(p) = Place::new("") else { return };
+    let flags = "[flags.fast]\nabout = \"Reads whole books\"\n[flags.kind]\nabout = \"Says please\"\nstage = \"beta\"\ndefault = true\n";
+    let with = "[tools.book]\nserved = true\nflag = \"fast\"\ndescription = \"Reads a book\"\n[commands.book]\nserved = true\nflag = \"fast\"\ndescription = \"Reads a book\"\n[mcp_servers.far]\nurl = \"https://a.example/mcp\"\nflag = \"fast\"\n";
+    p.manifest("", &format!("{flags}{with}"));
+    let said = p.install();
+    assert!(said.contains("feature plugin.acme.fast, experimental and off until you turn it on: Reads whole books, with tool book, command book, mcp server far"), "{said}");
+    let mut c = p.serve();
+    let here = |c: &mut Client, sources: Value, flags: Value| {
+        let s = c.ok("session/create", json!({"workspace": p.at("ws"), "config_sources": sources, "flags": flags}));
+        let id = s["session_id"].as_str().unwrap().to_string();
+        c.ok("events/subscribe", json!({"session_id": id, "from_seq": 0}));
+        let commands = c.ok("command/list", json!({"session_id": id}))["commands"].to_string().contains("acme.book");
+        c.status(&id, "soup").unwrap();
+        let asked = p.log().iter().rev().find(|l| l["asked"]["part"] == "command").unwrap()["asked"]["flags"].clone();
+        let read = c.ok("events/read", json!({"session_id": id}));
+        let loaded = read["events"].as_array().unwrap().iter().find(|e| e["type"] == "config.loaded").unwrap().clone();
+        let (has, out) = (loaded["items"].to_string(), loaded["skipped"].to_string());
+        assert_eq!((has.contains("plugin.acme.book"), out.contains("the feature plugin.acme.fast is off")), (commands, !commands), "{loaded}");
+        assert_eq!(asked["fast"], commands);
+        (commands, asked["kind"].as_bool().unwrap(), out)
+    };
+    let user = json!([{"kind": "user"}]);
+    let both = json!([{"kind": "user"}, {"kind": "project"}]);
+    let (fast, kind, out) = here(&mut c, user.clone(), json!([]));
+    assert_eq!((fast, kind, out.contains("unknown flag")), (false, true, false), "{out}");
+    let all = c.ok("flags/list", json!({}))["flags"].clone();
+    let mine = all.as_array().unwrap().iter().find(|f| f["name"] == "plugin.acme.fast").unwrap();
+    assert_eq!((&mine["stage"], &mine["default"], &mine["owner"]), (&json!("experimental"), &json!(false), &json!("plugin acme")));
+    let on = json!([{"name": "plugin.acme.fast", "enabled": true, "source": "session"}]);
+    assert!(here(&mut c, user.clone(), on.clone()).0, "a session turns it on");
+    assert!(here(&mut c, user.clone(), json!([{"name": "plugin.acme.slow", "enabled": true, "source": "session"}])).2.contains("unknown flag"));
+
+    // A project can only turn one off.
+    let config = |at: &str, text: &str| std::fs::write(p.at(at), text).unwrap();
+    std::fs::create_dir_all(p.at("ws/.stewpot")).unwrap();
+    config("ws/.stewpot/config.toml", "[flags]\n\"plugin.acme.fast\" = true\n\"plugin.acme.kind\" = false\n");
+    assert!(p.cli(&["trust", &p.at("ws").display().to_string()]).0);
+    let (fast, kind, _) = here(&mut c, both.clone(), json!([]));
+    assert_eq!((fast, kind), (false, false));
+    // The user's settings.
+    config("data/config.toml", "[flags]\n\"plugin.acme.fast\" = true\n");
+    let (fast, kind, _) = here(&mut c, user.clone(), json!([]));
+    assert_eq!((fast, kind), (true, true));
+    let told = p.serve().hello.clone();
+    assert!(told["flags"].to_string().contains("{\"enabled\":true,\"locked\":false,\"name\":\"plugin.acme.fast\""), "{told}");
+    let (ok, said) = p.cli(&["mcp", "list"]);
+    assert!(ok && said.contains("a.example"), "{said}");
+    // The administrator's hold for all, and name only flags that can be there.
+    config("admin.toml", "[flags]\n\"plugin.acme.fast\" = false\n[admin]\nlocked = [\"flags.plugin.acme.fast\"]\n");
+    assert!(!here(&mut c, user, on.clone()).0);
+    assert!(!here(&mut c, plugins(), on).0, "also in a session that names no settings of the user");
+    let (ok, said) = p.cli(&["mcp", "list"]);
+    assert!(ok && !said.contains("a.example"), "{said}");
+    // One that is locked, or of a plugin that is required, is so in each session.
+    let off = json!([{"name": "plugin.acme.fast", "enabled": false, "source": "session"}]);
+    for (more, on) in [("[admin]\nlocked = [\"flags.plugin.acme.fast\"]", true), ("[approved]\nrequired_plugins = [\"acme\"]", true), ("", false)] {
+        config("admin.toml", &format!("[flags]\n\"plugin.acme.fast\" = true\n{more}\n"));
+        assert_eq!(here(&mut c, plugins(), off.clone()).0, on, "{more}");
+    }
+}
+
+/// FLG-13: what goes with a flag cannot be called while it is off.
+#[test]
+fn tools_and_language_servers_go_with_their_flag() {
+    let Some(p) = Place::new("") else { return };
+    p.manifest("", "[flags.fast]\nabout = \"d\"\n[tools.book]\nserved = true\nflag = \"fast\"\ndescription = \"d\"\n[tools.say]\ncommand = [\"/bin/echo\", \"hello\"]\nflag = \"fast\"\ndescription = \"d\"\n[lsp_servers.l]\ncommand = \"soup-ls\"\nextensions = [\".soup\"]\npermissions = { read = [\"workspace\"] }\nflag = \"fast\"\n[commands.notes]\nfile = \"notes.md\"\nflag = \"fast\"\n");
+    std::fs::write(p.at("kit/notes.md"), "---\ndescription: Notes\n---\nWrite notes").unwrap();
+    p.calls(&[("plugin.acme.book", json!({})), ("plugin.acme.say", json!({})), ("plugin.acme.book", json!({})), ("plugin.acme.say", json!({}))]);
+    p.install();
+    let mut c = p.serve();
+    for on in [false, true] {
+        std::fs::write(p.at("data/config.toml"), format!("[flags]\n\"plugin.acme.fast\" = {on}\n")).unwrap();
+        let id = c.ok("session/create", json!({"workspace": p.at("ws"), "config_sources": [{"kind": "user"}], "allow": [{"id": "a", "match": "tool", "tool": "plugin.acme.*"}]}))["session_id"].as_str().unwrap().to_string();
+        c.ok("events/subscribe", json!({"session_id": id, "from_seq": 0}));
+        for tool in ["book", "say"] {
+            let e = c.turn(&id, "go");
+            assert_eq!(e.iter().any(|x| x["type"] == "tool.finished" && x["outcome"] == "ok"), on, "{tool}: {e:?}");
+        }
+        assert_eq!(c.ok("command/list", json!({"session_id": id})).to_string().contains("acme.notes"), on);
+        let (ok, said) = p.cli(&["lsp"]);
+        assert_eq!((ok, said.contains("soup-ls"), said.contains("lsp_server acme.l: the feature plugin.acme.fast is off")), (true, on, !on), "{said}");
+    }
+}
+
+/// Outside of a session the program hears the flags that the user's settings have.
+#[test]
+fn a_program_hears_the_flags_of_the_user() {
+    let Some(p) = Place::new("") else { return };
+    p.manifest("", "[flags.fast]\nabout = \"d\"\n[channels.pager]\nabout = \"Calls\"\n");
+    p.install();
+    for on in [false, true] {
+        std::fs::write(p.at("data/config.toml"), format!("[flags]\n\"plugin.acme.fast\" = {on}\n")).unwrap();
+        p.cli(&["notifications", "channel", "acme.pager", "on"]);
+        p.cli(&["notifications", "test"]);
+        let asked = p.log().iter().rev().find(|l| l["asked"]["part"] == "channel").unwrap()["asked"].clone();
+        assert_eq!(asked["flags"], json!({"fast": on}), "{asked}");
+    }
+    // One that runs already hears of a change.
+    p.manifest("", &format!("[flags.fast]\nabout = \"d\"\n{PANELS}"));
+    p.install();
+    let mut c = p.serve();
+    let before = p.started().len();
+    for on in [false, true] {
+        std::fs::write(p.at("data/config.toml"), format!("[flags]\n\"plugin.acme.fast\" = {on}\n")).unwrap();
+        c.ok("panel/show", json!({"plugin": "acme", "name": "board"}));
+        assert_eq!(p.log().iter().rev().find(|l| l["asked"]["part"] == "panel").unwrap()["asked"]["flags"], json!({"fast": on}));
+    }
+    assert_eq!(p.started().len(), before + 1);
+}
+
 #[test]
 fn a_manifest_has_to_fit() {
     let Some(p) = Place::new("") else { return };
@@ -1242,6 +1356,13 @@ fn a_manifest_has_to_fit() {
         ("permissions = { write = [\"~/notes\"] }", "[tools.x]\nserved = true\ndescription = \"d\"\neffect = \"read_only\"\n", "permissions of the program have write"),
         ("", "[tools.x]\ndescription = \"d\"\n", "it has no command"),
         ("", "[[hooks]]\nname = \"h\"\nevent = \"stop\"\nserved = true\ncommand = \"ls\"\n", "served by the program, so it has no command"),
+        ("", "[flags.x]\nabout = \"d\"\ndefault = true\n", "experimental is off by default"),
+        ("", "[flags.x]\nabout = \"\"\n", "about must say"),
+        ("", "[flags.\"a.b\"]\nabout = \"d\"\n", "lowercase letters"),
+        ("", "[tools.x]\nserved = true\ndescription = \"d\"\nflag = \"y\"\n", "its flag y is not under [flags]"),
+        // A project may turn a flag off, and with it what guards the user.
+        ("", "[flags.y]\nabout = \"d\"\n[[hooks]]\nname = \"h\"\nevent = \"stop\"\nserved = true\nflag = \"y\"\n", "unknown field `flag`"),
+        ("", "[flags.y]\nabout = \"d\"\n[guardrails.g]\nat = [\"call\"]\nserved = true\nflag = \"y\"\n", "unknown field `flag`"),
         ("", "[channels.x]\nabout = \" \"\n", "about does not say"),
         ("", "[providers.x]\nmodels = [\"a\"]\n", "either api and base_url, or served"),
         ("", "[providers.x]\nserved = true\napi = \"openai\"\nmodels = [\"a\"]\n", "either api and base_url, or served"),

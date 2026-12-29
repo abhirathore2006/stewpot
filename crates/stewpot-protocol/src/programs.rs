@@ -1,5 +1,7 @@
 //! What Stewpot and the program of a plugin say to each other (PLG-15).
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -55,6 +57,9 @@ pub struct ProgramAsked {
     /// The session it is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// Which of the plugin's own flags are on in that session, by the names they have in the manifest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flags: BTreeMap<String, bool>,
     /// What it is asked.
     pub input: Value,
 }

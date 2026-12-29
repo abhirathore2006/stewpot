@@ -236,6 +236,8 @@ struct Shared {
 #[derive(Clone, Default)]
 pub struct Extension {
     shared: Arc<Shared>,
+    /// For the question that is answered.
+    flags: Arc<std::collections::BTreeMap<String, bool>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -261,6 +263,12 @@ impl Extension {
     /// One that serves nothing yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether one of the plugin's `[flags]` is on, for what a handler was just asked: in its session, or else in the
+    /// user's settings. For that, ask the `Extension` that the handler got.
+    pub fn flag(&self, name: &str) -> bool {
+        self.flags.get(name).copied().unwrap_or(false)
     }
 
     /// Write the text that the agent reads for a command with `served = true` in the manifest.
@@ -493,7 +501,7 @@ impl Extension {
         let (part, id) = (said(q.part), q.id.clone());
         let handler = lock(&self.shared.parts).get(&(part.clone(), q.name.clone())).cloned();
         let done = match handler {
-            Some(h) => h(self.clone(), q).await,
+            Some(h) => h(Extension { shared: self.shared.clone(), flags: Arc::new(q.flags.clone()) }, q).await,
             None => Err(format!("the program does not serve the {part} {}", q.name).into()),
         };
         let answer = match done {
@@ -594,6 +602,34 @@ mod tests {
         drop((read, write));
         running.await.unwrap().unwrap();
         assert!(matches!(pot.call::<SessionList>(Default::default()).await, Err(Error::Closed)), "it is over");
+    }
+
+    #[tokio::test]
+    async fn a_program_hears_which_flags_are_on() {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (from, to) = tokio::io::split(ours);
+        let (read, mut write) = tokio::io::split(theirs);
+        let mut read = BufReader::new(read).lines();
+        let pot = Extension::new();
+        pot.command("status", |pot, _| async move { Ok(format!("{} {}", pot.flag("fast"), pot.flag("other"))) });
+        tokio::spawn({
+            let pot = pot.clone();
+            async move { pot.run_over(from, to).await }
+        });
+        for (id, flags) in [("a", json!({"fast": true})), ("b", json!({"fast": false})), ("c", json!({}))] {
+            let q = json!({"jsonrpc": "2.0", "method": "program.asked", "params": {"id": id, "part": "command", "name": "status", "flags": flags, "input": {"text": ""}}});
+            write.write_all(format!("{q}\n").as_bytes()).await.unwrap();
+        }
+        let mut said = std::collections::BTreeMap::new();
+        while said.len() < 3 {
+            let m: Value = serde_json::from_str(&read.next_line().await.unwrap().unwrap()).unwrap();
+            if m["method"] == "program/answer" {
+                said.insert(m["params"]["id"].as_str().unwrap().to_string(), m["params"]["output"]["text"].as_str().unwrap().to_string());
+            }
+            write.write_all(format!("{}\n", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})).as_bytes()).await.unwrap();
+        }
+        assert_eq!(said.into_values().collect::<Vec<_>>(), ["true false", "false false", "false false"]);
+        assert!(!pot.flag("fast"));
     }
 
     #[tokio::test]

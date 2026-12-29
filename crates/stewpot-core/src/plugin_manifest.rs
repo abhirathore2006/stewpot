@@ -10,6 +10,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use stewpot_protocol::flags::FlagStage;
 use stewpot_protocol::{Effect, GuardAction, GuardMoment, GuardrailRule, PluginSetting, PluginSettingKind as Kind, RuleSpec, SandboxGrant};
 
 use crate::config::AgentDef;
@@ -74,6 +75,24 @@ pub(crate) struct SettingToml {
     pub env: Option<String>,
 }
 
+/// `[flags.NAME]`: a feature of the plugin that can be on or off (FLG-13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FlagV2 {
+    /// What it does, in one line.
+    pub about: String,
+    /// How far it is. Only the user turns an experimental one on.
+    #[serde(default = "experimental")]
+    pub stage: FlagStage,
+    /// Whether it is on when nobody says anything.
+    #[serde(default)]
+    pub default: bool,
+}
+
+fn experimental() -> FlagStage {
+    FlagStage::Experimental
+}
+
 /// `[program]`: one that runs beside Stewpot and serves parts of the plugin (PLG-15).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +122,9 @@ pub(crate) struct ChosenV2 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CommandV2 {
+    /// The flag of the plugin that it is there with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
     #[serde(default)]
     pub file: Option<String>,
     #[serde(default)]
@@ -125,6 +147,9 @@ pub(crate) struct InFile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolV2 {
+    /// The flag of the plugin that it is there with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
     pub description: String,
     #[serde(default)]
     pub command: Vec<String>,
@@ -175,6 +200,9 @@ pub(crate) struct HookV2 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ServerV2 {
+    /// The flag of the plugin that it is there with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
@@ -247,6 +275,9 @@ pub(crate) struct CheckV2 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LspV2 {
+    /// The flag of the plugin that it is there with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -278,6 +309,8 @@ pub(crate) struct ManifestV2 {
     pub description: String,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingToml>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flags: BTreeMap<String, FlagV2>,
     #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
@@ -517,6 +550,16 @@ impl ManifestV2 {
         Ok(m)
     }
 
+    /// The parts that are there only with a flag: kind, name in the manifest, and flag. What keeps an agent from
+    /// something, such as a hook, a guardrail or a check, cannot have one: a project may turn a flag off (FLG-5).
+    pub fn with_flags(&self) -> Vec<(&'static str, &String, &String)> {
+        let tools = self.tools.iter().map(|(n, p)| ("tool", n, &p.flag));
+        let commands = self.commands.iter().map(|(n, p)| ("command", n, &p.flag));
+        let servers = self.mcp_servers.iter().map(|(n, p)| ("mcp_server", n, &p.flag));
+        let lsp = self.lsp_servers.iter().map(|(n, p)| ("lsp_server", n, &p.flag));
+        tools.chain(commands).chain(servers).chain(lsp).filter_map(|(kind, n, f)| Some((kind, n, f.as_ref()?))).collect()
+    }
+
     /// Everything that can be told without the user's settings.
     fn check(&self) -> Result<(), (String, String)> {
         if !valid_name(&self.name) {
@@ -533,6 +576,24 @@ impl ManifestV2 {
                 if named(h).is_empty() {
                     check_host(h, false).map_err(at)?;
                 }
+            }
+        }
+        if self.flags.len() > MAX_SETTINGS {
+            return Err(("flags".into(), format!("there can be {MAX_SETTINGS}")));
+        }
+        for (name, f) in &self.flags {
+            let at = |e: &str| (format!("flag {name}"), e.to_string());
+            own_name(name).map_err(|e| at(&e))?;
+            if f.about.trim().is_empty() || f.about.chars().count() > 300 || f.about.contains(char::is_control) {
+                return Err(at("about must say in one line what it does"));
+            }
+            if f.stage == FlagStage::Experimental && f.default {
+                return Err(at("one that is experimental is off by default"));
+            }
+        }
+        for (kind, name, flag) in self.with_flags() {
+            if !self.flags.contains_key(flag) {
+                return Err((format!("{kind} {name}"), format!("its flag {flag} is not under [flags]")));
             }
         }
         for (key, t) in &self.tools {
@@ -1179,6 +1240,12 @@ impl Filled<'_> {
                 _ => format!("has the setting {n}"),
             });
         }
+        out.extend(m.flags.iter().map(|(n, f)| {
+            let of = m.with_flags().into_iter().filter(|w| w.2 == n).map(|w| format!("{} {}", w.0.replace('_', " "), w.1)).collect::<Vec<_>>().join(", ");
+            let of = if of.is_empty() { String::new() } else { format!(", with {of}") };
+            let stage = serde_json::to_value(f.stage).ok().and_then(|v| Some(v.as_str()?.to_string())).unwrap_or_default();
+            format!("feature {}{}.{n}, {stage} and {}: {}{of}", stewpot_protocol::flags::PLUGIN, m.name, if f.default { "on unless you turn it off" } else { "off until you turn it on" }, f.about.trim_end_matches('.'))
+        }));
         out.extend(m.tools.iter().map(|(k, t)| format!("tool plugin.{}.{k}{}: {}", m.name, about_effect(t.effect), if t.served { SERVED.into() } else { format!("runs {}; {}", t.command.join(" "), self.reach(&t.permissions)) })));
         out.extend(m.hooks.iter().map(|h| format!("hook {} on {}{}: {}", h.name, h.event, about_matcher(h.matcher.as_deref()), if h.served { SERVED.into() } else { format!("runs {}; {}", [std::slice::from_ref(&h.command), &h.args].concat().join(" "), self.reach(&h.permissions)) })));
         out.extend(m.mcp_servers.iter().map(|(n, s)| {

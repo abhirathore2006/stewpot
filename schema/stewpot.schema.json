@@ -10785,6 +10785,13 @@
     "ProgramAsked": {
       "description": "Parameters of the notification `program.asked`, which goes to the program that serves the part and to nobody else.",
       "properties": {
+        "flags": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Which of the plugin's own flags are on in that session, by the names they have in the manifest.",
+          "type": "object"
+        },
         "id": {
           "description": "For the answer.",
           "type": "string"
@@ -16386,7 +16393,7 @@
       "scope": "send_turns"
     },
     "flags/list": {
-      "about": "The feature flags and their defaults.",
+      "about": "The feature flags and their defaults, with those of the user's plugins.",
       "keyed": false,
       "params": {
         "$ref": "#/$defs/Empty"

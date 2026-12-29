@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Event, Message, Methods, NotificationInfo, PanelBlock, PanelView, ProgramAsked, StopReason, Usage } from "./generated.js";
 import { StewpotError, TransportError } from "./errors.js";
 import { RpcConnection } from "./rpc.js";
@@ -155,9 +156,19 @@ export class Extension {
   private readonly parts = new Map<string, Serve>();
   private readonly open = new Map<string, AbortController>();
   private readonly listeners: Array<(event: Event) => void> = [];
+  /** For the question that is answered. */
+  private readonly flags = new AsyncLocalStorage<Record<string, boolean>>();
   private rpc: RpcConnection | undefined;
 
   constructor(private readonly transport: Transport = new ParentTransport()) {}
+
+  /**
+   * Whether one of the plugin's `[flags]` is on, for what a handler was just asked: in its session, or else in the
+   * user's settings.
+   */
+  flag(name: string): boolean {
+    return this.flags.getStore()?.[name] ?? false;
+  }
 
   /** Write the text that the agent reads for a command with `served = true` in the manifest. */
   command(name: string, handler: (call: CommandCall) => Later<string>): this {
@@ -282,7 +293,7 @@ export class Extension {
     try {
       const handler = this.parts.get(`${q.part} ${q.name}`);
       if (!handler) throw new Error(`the program does not serve the ${q.part} ${q.name}`);
-      answer = { id: q.id, output: (await handler(q.input, q.session_id ?? undefined, q.id, stop.signal)) as {} };
+      answer = { id: q.id, output: (await this.flags.run(q.flags ?? {}, () => handler(q.input, q.session_id ?? undefined, q.id, stop.signal))) as {} };
     } catch (e) {
       if (!stop.signal.aborted) console.error(e);
       answer = { id: q.id, error: e instanceof Error ? e.message : String(e), ...(e instanceof RetryLater && { retry: true }) };

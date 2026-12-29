@@ -159,6 +159,7 @@ impl Admin {
                 // Users choose these names.
                 || ["mcp_servers", "agents", "external_agents", "tools", "checks", "setup", "lsp_servers"].iter().any(|g| within(key, g) && key.len() > g.len() + 1)
                 || flags.iter().any(|f| within(&format!("flags.{}", f.name), key))
+                || within(key, "flags.plugin") && key != "flags.plugin"
                 || one_of("budgets", &["max_tokens", "max_cost_usd", "max_wall_secs", "max_steps_per_turn", "max_turns", "max_age_secs", "max_idle_secs"])
                 || one_of("limits", &["memory", "cpu", "processes", "time", "subagents", "subagent_depth"])
         };

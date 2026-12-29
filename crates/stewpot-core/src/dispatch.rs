@@ -444,7 +444,7 @@ async fn of_setup(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
             ok(PluginListResult { plugins: plugins.map_err(|e| RpcError::internal(e.0))? })
         }
         "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
-        "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
+        "flags/list" => ok(FlagsListResult { flags: flags::registry().into_iter().chain(rt.config_for(None).plugin_flags.into_iter().map(|f| f.def)).collect() }),
         "command/list" => ok(command_list(rt, client, params(p)?).await?),
         "theme/list" => {
             let rt = rt.clone();

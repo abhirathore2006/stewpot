@@ -756,7 +756,7 @@ class Flags:
         self._client = client
 
     async def list(self) -> FlagsListResult:
-        """The feature flags and their defaults.
+        """The feature flags and their defaults, with those of the user's plugins.
         `flags/list`, needs the `read_events` scope.
         """
         return cast(FlagsListResult, await self._client.request("flags/list", {}))

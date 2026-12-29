@@ -514,6 +514,26 @@ async fn deny_rules_hold() {
     }
 }
 
+/// SCR-8: a setup command has the shared scratchpads that it names, unless a rule closes them.
+#[tokio::test]
+async fn it_has_the_shared_scratchpads_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path(), "");
+    let first = h.open(json!({"own_copy": false, "shared_scratch": ["plans"]})).await;
+    let at = h.call("scratch/list", json!({"session_id": first.id})).await.unwrap()["shared"][0]["root"].as_str().unwrap().to_string();
+    let at = std::fs::canonicalize(at).unwrap();
+    let rule = json!([{"id": "no", "match": "write", "path": "shared:plans"}]);
+    for (run, deny, open) in [(format!("ls '{}'", at.display()), json!([]), true), ("ls".into(), json!([]), false), (format!("ls '{}'", at.display()), rule, false)] {
+        std::fs::write(h.root.join("data/config.toml"), format!("[setup.s]\nrun = \"{run}\"\n")).unwrap();
+        h.sandbox.0.lock().unwrap().clear();
+        let s = h.open(json!({"shared_scratch": ["plans"], "deny": deny})).await;
+        h.turn(&s, "true").await;
+        let all = h.sandbox.0.lock().unwrap().clone();
+        let (_, p) = all.iter().find(|(c, _)| c.contains(&run)).unwrap_or_else(|| panic!("{run}: {all:?}"));
+        assert_eq!((p.write_roots.contains(&at) && !p.deny_paths.contains(&at), p.deny_paths.contains(&at)), (open, !open), "{run} {deny}: {p:?}");
+    }
+}
+
 /// With untrusted content in the session, or in what decides about the packages, there is no way out
 /// unless the user said so beforehand.
 #[tokio::test(flavor = "multi_thread")]
