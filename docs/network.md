@@ -42,7 +42,7 @@ administrator blocks names and has no `only` list: nobody could say which name i
 
 | | |
 | --- | --- |
-| Commands, tools and hooks in the sandbox, and local MCP servers | Through the proxy of the sandbox. `sandbox.network` has to open the host as well. A tool that you made of a command (`[tools.NAME]`) reaches only the hosts that its own `capabilities.network` names |
+| Commands, tools and hooks in the sandbox, and local MCP servers | Through the proxy of the sandbox. `sandbox.network` has to open the host as well. A tool that you made of a command (`[tools.NAME]`) reaches of those only the hosts that its own `capabilities.network` names |
 | Credentials for commands | Before a key is added |
 | Model providers, and signing in to them | Each request |
 | [Pushes, pull requests and their checks](review.md#push-and-open-a-pull-request) | Before `git` or `gh` starts. They look the name up again themselves, and `gh` follows redirects to where GitHub keeps logs; the usual hosts for that are checked too |

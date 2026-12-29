@@ -884,7 +884,6 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         .filter(|h| {
             cfg.network.iter().any(|a| a == "*" || *a == **h)
                 || spec.kind == ToolKind::Mcp
-                || spec.kind == ToolKind::Command && !cfg.network.is_empty()
         })
         .cloned()
         .collect();
@@ -1704,6 +1703,7 @@ mod tests {
         for cfg in [&open, &cfg] {
             assert_eq!(of_kind(ToolKind::Command, cfg, &[], &[], true).1, NetworkAccess::None, "a tool made of a command says what it needs");
         }
+        assert_eq!(of_kind(ToolKind::Command, &cfg, &[], &["a.example", "c.example"], true).1, hosts(&["a.example"]), "and the settings open it");
         assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), ("/ws".into(), hosts(&[])));
     }
 }
