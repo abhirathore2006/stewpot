@@ -26,7 +26,7 @@ use crate::reviewer::ReviewRequest;
 use crate::runtime::Runtime;
 use crate::guardrails;
 use crate::masking::{has_mark_in, Stream};
-use crate::session::{lock, IntoProtocol, Session};
+use crate::session::{lock, ApprovalAnswer, IntoProtocol, Session};
 use crate::tool::{to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
 /// Default output token limit per model call.
@@ -1614,6 +1614,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
     let (mut care, mut taken) = look();
     // Which state of a file the user saw the change of.
     let mut shown = None;
+    let mut words = None;
     // Only a service comes back to a call, and only to one the model made itself.
     let keep_open = rt.cfg.service && turn.call_id.is_none();
     let decision = loop {
@@ -1740,7 +1741,8 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
                         let Ok(asked) = asked else {
                             return CallDone { postponed: true, ..CallDone::unrun(sig, String::new()) };
                         };
-                        let (asked, seen) = asked.unzip();
+                        words = asked.as_ref().and_then(said_no);
+                        let (asked, seen) = asked.map(|a| (a.decision, a.seen)).unzip();
                         shown = seen.flatten();
                         match asked {
                             Some(ApprovalDecision::AllowOnce) => UserAnswer::Allow,
@@ -1754,7 +1756,13 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
                         }
                     };
                     let current = lock(&s.live).policy.clone();
-                    let d = p.resolve(&current, answer);
+                    let mut d = p.resolve(&current, answer);
+                    if let (Decision::Rejected(r), Some(w)) = (&mut d, words.take().filter(|_| answer == UserAnswer::Reject)) {
+                        // A rule that came meanwhile has its own reason.
+                        if r.source == policy::Source::User {
+                            r.reason = w;
+                        }
+                    }
                     emit_decision(s, &meta, &spec.name, &d, effect);
                     d
                 }
@@ -1891,6 +1899,15 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
     CallDone { ok, kind: Some(spec.kind), ran, changes, ..CallDone::unrun(sig, output) }
 }
 
+/// Who said no and why, for the agent. `None` when there is no more to say than that the user did.
+fn said_no(a: &ApprovalAnswer) -> Option<String> {
+    let who = a.by.as_ref().map(|by| format!("rejected by the lead agent {by}"));
+    match (who, a.reason.as_deref().filter(|r| !r.is_empty())) {
+        (None, None) => None,
+        (who, why) => Some([Some(who.unwrap_or_else(|| "rejected by the user".into())), why.map(String::from)].into_iter().flatten().collect::<Vec<_>>().join(": ")),
+    }
+}
+
 /// The service stopped before anyone answered.
 pub(crate) struct Postponed;
 
@@ -1909,7 +1926,7 @@ pub(crate) async fn ask_user(
     cancel: &CancellationToken,
     keep: bool,
     tool: Option<&Arc<dyn Tool>>,
-) -> Result<Option<(ApprovalDecision, Option<String>)>, Postponed> {
+) -> Result<Option<ApprovalAnswer>, Postponed> {
     if let Some(r) = &s.replay {
         r.refuse();
         return Ok(None);
@@ -1965,7 +1982,7 @@ pub(crate) async fn ask_user(
     let answer = tokio::select! {
         biased;
         r = rx => Ok(r.ok()),
-        a = elsewhere => Ok(Some(a)),
+        a = elsewhere => Ok(a),
         _ = rt.stopping.cancelled(), if keep => Err(Postponed),
         _ = cancel.cancelled() => Ok(None),
         _ = tokio::time::sleep(left) => Ok(None),
@@ -1983,7 +2000,7 @@ pub(crate) async fn ask_user(
         },
         meta.clone(),
     );
-    Ok(answer.map(|a| (a.decision, a.seen)))
+    Ok(answer)
 }
 
 /// The session waits for the user.

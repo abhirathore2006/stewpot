@@ -1166,6 +1166,12 @@ pub struct ApprovalRespondParams {
     /// before the call, the call fails and writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<String>,
+    /// Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
 }
 
 /// `question/respond` parameters.

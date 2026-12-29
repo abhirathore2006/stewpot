@@ -1886,11 +1886,17 @@ pub mod args {
         pub request_id: String,
         /// Answer.
         pub decision: p::ApprovalDecision,
+        /// Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub reason: Option<String>,
         /// `state` of the `approval/preview` that the user saw. When the file has changed since, the
         /// answer is refused with `conflict` and the request stays open. When it changes after that and
         /// before the call, the call fails and writes nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub seen: Option<String>,
+        /// Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
+        #[serde(default)]
+        pub unanswered: bool,
     }
 
     /// Parameters of `session.attempts().diff`.

@@ -9,7 +9,7 @@ use std::time::Duration;
 use sdk::{until, Pot};
 use serde_json::{json, Value};
 use stewpot::protocol::{ApprovalDecision, ErrorCode, Event, EventKind, SessionCreateParams, SessionResumeParams, ToolOutcome};
-use stewpot::{Client, ClientHook, HookAnswer, LinkState, Session, WsOptions};
+use stewpot::{ApprovalAnswer, Client, ClientHook, HookAnswer, LinkState, Session, WsOptions};
 
 fn given() -> Value {
     serde_json::from_str(include_str!("../../../sdk/conformance/hooks.json")).unwrap()
@@ -42,7 +42,7 @@ async fn functions_of_a_program_decide_before_calls_and_are_told_after_them() {
         if let EventKind::ApprovalRequested { reason, .. } = e.kind {
             r.lock().unwrap().push(reason);
         }
-        async { ApprovalDecision::Reject.into() }
+        async { ApprovalAnswer { reason: Some("not without me".into()), ..ApprovalDecision::Reject.into() } }
     })
     .await
     .unwrap();
@@ -83,6 +83,7 @@ async fn functions_of_a_program_decide_before_calls_and_are_told_after_them() {
         assert!(json!(got.0) == want[0] && got.1.contains(want[1].as_str().unwrap()), "{got:?} {want}");
     }
     assert!(!serde_json::to_string(&r.events).unwrap().contains("a secret of this program"));
+    assert!(serde_json::to_string(&outs).unwrap().contains("rejected by the user: not without me"));
     assert_eq!(json!(*asked.lock().unwrap()), g["asked"]);
     assert!(matches!(&reasons.lock().unwrap()[..], [one] if one.contains("look twice")));
     until(|| told.lock().unwrap().len() >= g["told"].as_array().unwrap().len()).await;

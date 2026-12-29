@@ -1709,6 +1709,36 @@ async fn asked(h: &mut H) -> String {
     }
 }
 
+/// Who refused a call and why is what the agent does something with, and nobody is not the user.
+#[tokio::test]
+async fn the_agent_reads_why_a_call_was_refused() {
+    let reads = (0..3).map(|i| call(&format!("c{i}"), "core.read", json!({"path": "README.md"}))).chain([Message::assistant_text("ok")]).collect();
+    let mut h = harness(Scripted::new(reads));
+    let id = h.create(json!({})).await;
+    h.call("turn/send", json!({"session_id": id, "text": "go"})).await.unwrap();
+    let request = asked(&mut h).await;
+    let answer = |r: &str, more: Value| {
+        let mut p = json!({"session_id": id, "request_id": r, "decision": "reject"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    for bad in [json!({"reason": "x".repeat(2001)}), json!({"decision": "allow_once", "reason": "fine"}), json!({"decision": "allow_once", "unanswered": true})] {
+        assert_eq!(h.call("approval/respond", answer(&request, bad.clone())).await.unwrap_err().kind(), ErrorCode::InvalidParams, "{bad}");
+    }
+    h.call("approval/respond", answer(&request, json!({"reason": " read the other one \n"}))).await.unwrap();
+    let request = asked(&mut h).await;
+    h.call("approval/respond", answer(&request, json!({"unanswered": true}))).await.unwrap();
+    let request = asked(&mut h).await;
+    h.call("approval/respond", answer(&request, json!({"reason": " "}))).await.unwrap();
+    h.collect(&id, None).await;
+    let all = h.engine.handle(&h.client, "events/read", json!({"session_id": id, "from_seq": 1})).await.unwrap();
+    let of = |kind: &str, key: &str| all["events"].as_array().unwrap().iter().filter(|e| e["type"] == kind).map(|e| e[key].clone()).collect::<Vec<_>>();
+    let said = of("tool.finished", "output");
+    assert_eq!(said, ["Rejected by policy (User): rejected by the user: read the other one", "Rejected by policy (User): nobody answered", "Rejected by policy (User): rejected by the user"]);
+    assert_eq!(of("approval.resolved", "reason"), [json!("read the other one"), Value::Null, Value::Null]);
+    assert_eq!(of("approval.resolved", "timed_out"), [Value::Null, json!(true), Value::Null]);
+}
+
 /// What a person is shown before they allow an edit is what the edit then writes.
 #[tokio::test]
 async fn an_edit_is_shown_as_it_will_be_written() {

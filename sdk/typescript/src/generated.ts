@@ -240,12 +240,16 @@ export interface ApprovalRespondParams {
   request_id: string;
   /** Answer. */
   decision: ApprovalDecision;
+  /** Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters. */
+  reason?: string | null;
   /**
    * `state` of the `approval/preview` that the user saw. When the file has changed since, the
    * answer is refused with `conflict` and the request stays open. When it changes after that and
    * before the call, the call fails and writes nothing.
    */
   seen?: string | null;
+  /** Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no. */
+  unanswered?: boolean;
 }
 
 /** Work an agent kept: a page, document, image or other file. */

@@ -55,6 +55,7 @@ SDK_VERSION = "0.1.0"
 
 #: An answer to an approval request: a decision, or ``{"decision": ..., "seen": ...}``. With ``seen``, the
 #: ``state`` that ``session.approvals.preview`` gave, a yes only counts while the file is still as it was shown.
+#: With a ``reject``, the agent reads the ``reason``.
 ApprovalAnswer = Union[ApprovalDecision, Mapping[str, str]]
 
 #: Decides an approval request (POL-9); may be sync or async. Raising, or
@@ -596,7 +597,7 @@ class Session(SessionApi):
             if await self._settled(cast(Any, e), "approval.resolved", "request_id"):
                 return None
             d = await _maybe_await(_call_approval(handler, e, self))
-            given = {k: v for k, v in d.items() if k in ("decision", "seen") and v is not None} if isinstance(d, Mapping) else {"decision": d}
+            given = {k: v for k, v in d.items() if k in ("decision", "seen", "reason") and v is not None} if isinstance(d, Mapping) else {"decision": d}
             if given.get("decision") in _DECISIONS:
                 return given
             _log.error("approval handler returned %r, not one of %s; rejecting", d, ", ".join(sorted(_DECISIONS)))

@@ -203,11 +203,13 @@ pub struct ApprovalAnswer {
     /// The `state` that `session.approvals().preview(...)` gave: a yes only counts while the file is still as it
     /// was shown.
     pub seen: Option<String>,
+    /// With a no: why, or what to do instead. The agent reads it.
+    pub reason: Option<String>,
 }
 
 impl From<ApprovalDecision> for ApprovalAnswer {
     fn from(decision: ApprovalDecision) -> Self {
-        ApprovalAnswer { decision, seen: None }
+        ApprovalAnswer { decision, seen: None, reason: None }
     }
 }
 
@@ -532,7 +534,7 @@ impl Session {
                         return;
                     }
                     let a = answer.get_or_init(|| handler(ev)).await.clone();
-                    let params = ApprovalRespondParams { session_id, request_id, decision: a.decision, seen: a.seen };
+                    let params = ApprovalRespondParams { session_id, request_id, decision: a.decision, seen: a.seen, reason: a.reason, unanswered: false };
                     if let Err(e) = client.call::<ApprovalRespond>(params).await {
                         tracing::warn!("approval/respond failed: {e}");
                     }

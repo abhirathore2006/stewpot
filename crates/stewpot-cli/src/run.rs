@@ -462,12 +462,13 @@ impl Client {
             let decision = if !self.still_open(request_id).await? {
                 None
             } else if approve_all {
-                Some("allow_once".to_string())
+                Some(json!({"decision": "allow_once"}))
             } else {
                 self.ask(request_id, tool, input, reason, lead.as_deref(), at_line_start).await?
             };
             if let Some(decision) = decision {
-                let answer = json!({"session_id": e.session_id, "request_id": request_id, "decision": decision});
+                let mut answer = json!({"session_id": e.session_id, "request_id": request_id});
+                answer.as_object_mut().zip(decision.as_object()).into_iter().for_each(|(a, d)| a.extend(d.clone()));
                 match self.try_call("approval/respond", answer).await? {
                     // Its lead agent, or the owner on another device, answered a moment earlier.
                     Err(e) if e.kind() == ErrorCode::NotFound => {}
@@ -557,7 +558,7 @@ impl Client {
     }
 
     /// Ask the user about a call. `None` means its lead agent, or the time limit, settled it first.
-    async fn ask(&mut self, request: &str, tool: &str, input: &Value, reason: &str, lead: Option<&str>, at_line_start: &mut bool) -> Result<Option<String>> {
+    async fn ask(&mut self, request: &str, tool: &str, input: &Value, reason: &str, lead: Option<&str>, at_line_start: &mut bool) -> Result<Option<Value>> {
         if !*at_line_start {
             eprintln!();
             *at_line_start = true;
@@ -576,7 +577,7 @@ impl Client {
         let mut prompt = true;
         loop {
             if prompt {
-                eprint!("  allow? [y] once  [s] for this session  [n] no › ");
+                eprint!("  allow? [y] once  [s] for this session  [n] no, and why if you like › ");
                 let _ = std::io::stderr().flush();
             }
             prompt = true;
@@ -607,14 +608,14 @@ impl Client {
                     (typing, prompt) = (false, false);
                     continue;
                 }
-                eprintln!("\n  {}", self.term.dim("no input: rejecting"));
-                return Ok(Some("reject".into()));
+                eprintln!("\n  {}", self.term.dim("nobody is here to answer: not allowed"));
+                return Ok(Some(json!({"decision": "reject", "unanswered": true})));
             };
-            match line.trim().to_lowercase().as_str() {
-                "y" | "yes" => return Ok(Some("allow_once".into())),
-                "s" | "session" => return Ok(Some("allow_session".into())),
-                "n" | "no" | "" => return Ok(Some("reject".into())),
-                _ => {}
+            if let Some(a) = crate::approvals::answer(&line) {
+                return Ok(Some(a));
+            }
+            if line.trim().is_empty() {
+                return Ok(Some(json!({"decision": "reject"})));
             }
         }
     }

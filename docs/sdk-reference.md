@@ -171,7 +171,7 @@ session
             }
             // What the edit would change, and the state of the file that this is about.
             match c.approvals().preview(ApprovalPreviewParams { session_id, request_id }).await {
-                Ok(shown) => ApprovalAnswer { decision: answer(&shown.diff), seen: Some(shown.state) },
+                Ok(shown) => ApprovalAnswer { decision: answer(&shown.diff), seen: Some(shown.state), reason: None },
                 Err(_) => ApprovalDecision::Reject.into(),
             }
         }
@@ -195,7 +195,9 @@ Returns `ApprovalPreviewResult`: `path`, `exists`, `diff`, `state`, `hidden`, `n
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `request_id`, text: Request being answered.
 - `decision`, `ApprovalDecision`: Answer. One of `allow_once`, `allow_session`, `reject`.
+- `reason`, text, may be left out: Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
 - `seen`, text, may be left out: `state` of the `approval/preview` that the user saw. When the file has changed since, the answer is refused with `conflict` and the request stays open. When it changes after that and before the call, the call fails and writes nothing.
+- `unanswered`, boolean, may be left out: Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns nothing.

@@ -132,11 +132,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         c = core()
         async with await c.connect() as client:
             s = await client.session.create()
-            s.on_approval(lambda req: "allow_once")
+            s.on_approval(lambda req: "allow_once" if req["tool"] == "x" else {"decision": "reject", "reason": "not here"})
             await until(lambda: len(c.subscriptions) == 1)
             c.emit(approval("r", "x"))
             await until(lambda: len(c.calls("approval/respond")) == 1)
             self.assertEqual(c.calls("approval/respond")[0]["decision"], "allow_once")
+            c.emit(approval("r2", "y"))
+            await until(lambda: len(c.calls("approval/respond")) == 2)
+            self.assertEqual(c.calls("approval/respond")[1]["reason"], "not here")
 
     async def test_client_level_approval_handler(self):
         c = core()

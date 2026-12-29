@@ -32,7 +32,7 @@ pub async fn groups(client: &Client, workspace: &str, ask: fn(&str) -> bool) -> 
                 }
                 // What the edit would change, and the state of the file that this is about.
                 match c.approvals().preview(ApprovalPreviewParams { session_id, request_id }).await {
-                    Ok(shown) => ApprovalAnswer { decision: answer(&shown.diff), seen: Some(shown.state) },
+                    Ok(shown) => ApprovalAnswer { decision: answer(&shown.diff), seen: Some(shown.state), reason: None },
                     Err(_) => ApprovalDecision::Reject.into(),
                 }
             }

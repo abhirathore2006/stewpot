@@ -23,6 +23,8 @@
         {"do": "session.approvals.preview", "with": "$request", "get": {"path": "~notes.txt", "exists": true, "diff": "~+three"}, "keep": {"state": "state"}},
         {"do": "client.approvals.preview", "with": {"session_id": "$session", "request_id": "$request"}, "get": {"state": "$state"}},
         {"do": "client.approvals.respond", "with": {"session_id": "$session", "request_id": "$request", "decision": "allow_once", "seen": "another"}, "fails": "conflict"},
+        {"do": "session.approvals.respond", "with": {"request_id": "$request", "decision": "allow_once", "reason": "only a no has one"}, "fails": "invalid_params"},
+        {"do": "session.approvals.respond", "with": {"request_id": "$request", "decision": "allow_once", "unanswered": true}, "fails": "invalid_params"},
         {"do": "session.approvals.respond", "with": {"request_id": "$request", "decision": "allow_once", "seen": "$state"}},
         {"wait": "checkpoint.created", "keep": {"checkpoint": "checkpoint_id"}},
         {"wait": "turn.finished", "get": {"reason": "end_turn", "result": "Changed."}},

@@ -317,10 +317,16 @@ class ApprovalPreviewResult(_ApprovalPreviewResultOptional):
 
 
 class _ApprovalRespondParamsOptional(TypedDict, total=False):
+    #: Only with `reject`: why, or what to do instead. The agent reads it. At most 2,000 characters.
+    reason: Optional[str]
+
     #: `state` of the `approval/preview` that the user saw. When the file has changed since, the
     #: answer is refused with `conflict` and the request stays open. When it changes after that and
     #: before the call, the call fails and writes nothing.
     seen: Optional[str]
+
+    #: Only with `reject`, for a program that has nobody to ask: the agent is told that nobody answered, and not that the user said no.
+    unanswered: bool
 
 
 class ApprovalRespondParams(_ApprovalRespondParamsOptional):

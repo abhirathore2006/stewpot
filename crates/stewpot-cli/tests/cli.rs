@@ -686,13 +686,22 @@ fn without_input_an_approval_waits_for_the_lead() {
     for line in BufReader::new(c.stderr.take().unwrap()).lines() {
         seen.push_str(&line.unwrap());
         seen.push('\n');
-        if seen.contains("waiting for planner") || seen.contains("rejecting") {
+        if seen.contains("waiting for planner") || seen.contains("nobody is here") {
             break;
         }
     }
     let _ = c.kill();
     let _ = c.wait();
-    assert!(seen.contains("waiting for planner") && !seen.contains("rejecting"), "{seen}");
+    assert!(seen.contains("waiting for planner") && !seen.contains("nobody is here"), "{seen}");
+}
+
+/// The agent hears that nobody was there, and not that the user said no.
+#[test]
+fn without_input_nobody_said_no() {
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": "x.txt", "new_string": "x"}}]}, {"text": "well"}]}));
+    let o = f.cmd().args(["run", "--json", "write x"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(said.contains("nobody answered") && !said.contains("rejected by the user") && !f.ws().join("x.txt").exists(), "{said}");
 }
 
 /// A program that is stopped when the test ends, also when it fails.

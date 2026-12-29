@@ -266,13 +266,15 @@ class Approvals:
         session_id: SessionId,
         request_id: str,
         decision: ApprovalDecision,
+        reason: Optional[str] = None,
         seen: Optional[str] = None,
+        unanswered: Optional[bool] = None,
         idempotency_key: Optional[str] = None,
     ) -> None:
         """Answer an approval request.
         `approval/respond`, needs the `answer_approvals` scope.
         """
-        await self._client.request("approval/respond", {"session_id": session_id, "request_id": request_id, "decision": decision, **_given({"seen": seen, "idempotency_key": idempotency_key})})
+        await self._client.request("approval/respond", {"session_id": session_id, "request_id": request_id, "decision": decision, **_given({"reason": reason, "seen": seen, "unanswered": unanswered, "idempotency_key": idempotency_key})})
 
 
 class SessionApprovals:
@@ -293,13 +295,15 @@ class SessionApprovals:
         *,
         request_id: str,
         decision: ApprovalDecision,
+        reason: Optional[str] = None,
         seen: Optional[str] = None,
+        unanswered: Optional[bool] = None,
         idempotency_key: Optional[str] = None,
     ) -> None:
         """Answer an approval request.
         `approval/respond`, needs the `answer_approvals` scope.
         """
-        await self._client.request("approval/respond", {"session_id": self._id, "request_id": request_id, "decision": decision, **_given({"seen": seen, "idempotency_key": idempotency_key})})
+        await self._client.request("approval/respond", {"session_id": self._id, "request_id": request_id, "decision": decision, **_given({"reason": reason, "seen": seen, "unanswered": unanswered, "idempotency_key": idempotency_key})})
 
 
 class Artifacts:

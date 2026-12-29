@@ -1589,6 +1589,7 @@ async fn a_lead_answers_for_the_user_and_is_named_in_the_log() {
         let want = if written { ApprovalDecision::AllowOnce } else { ApprovalDecision::Reject };
         assert_eq!(resolved(&events), (want, false, Some("planner".into()), Some("fits the plan".into())));
         assert_eq!(h.ws.join("new.txt").exists(), written);
+        assert_eq!(serde_json::to_string(&events).unwrap().contains("rejected by the lead agent planner: fits the plan"), !written);
     }
 }
 
@@ -4329,8 +4330,11 @@ async fn another_process_lists_and_answers_the_requests_of_the_service() {
     let next = |old: Value| { let other = &other; async move { loop { let v = asked(other).await; if v[0]["request_id"] != old["request_id"] { return v[0].clone(); } } } };
     let second = next(first[0].clone()).await;
     assert!(svc.ws.join("a.txt").exists() && !svc.ws.join("b.txt").exists(), "one answer is for one call");
-    other.call("approval/respond", answer(&second, "reject")).await.unwrap();
+    let mut no = answer(&second, "reject");
+    no["reason"] = json!("b is not wanted");
+    other.call("approval/respond", no).await.unwrap();
     let third = next(second.clone()).await;
+    assert!(serde_json::to_string(&svc.events(&id).await).unwrap().contains("rejected by the user: b is not wanted"));
     assert!(!svc.ws.join("b.txt").exists());
 
     // Two answers at once: one counts, and the other hears of it.

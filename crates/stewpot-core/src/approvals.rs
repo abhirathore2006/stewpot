@@ -36,7 +36,14 @@ struct Left {
     at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unanswered: bool,
 }
+
+/// Most characters of a reason.
+const MAX_REASON: usize = 2000;
 
 fn key(session: &SessionId, request: &str) -> String {
     record_key(session, &format!("answer-{request}.json"))
@@ -128,6 +135,14 @@ pub(crate) fn list(rt: &Arc<Runtime>, client: &ClientCtx) -> Result<Vec<Approval
 /// Answer a request. Single-use, and it must match an open one (CSEC-8).
 pub(crate) async fn respond(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalRespondParams) -> Result<(), RpcError> {
     let gone = || RpcError::not_found("no open approval request with that ID");
+    let mut r = r;
+    r.reason = r.reason.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+    if (r.reason.is_some() || r.unanswered) && r.decision != ApprovalDecision::Reject {
+        return Err(RpcError::invalid_params("reason and unanswered go with reject"));
+    }
+    if r.reason.as_ref().is_some_and(|w| w.chars().count() > MAX_REASON) {
+        return Err(RpcError::invalid_params(format!("a reason has at most {MAX_REASON} characters")));
+    }
     let meta = rt.meta(&r.session_id).filter(|m| client.may_see(&m.owner, &m.session_id));
     if meta.as_ref().is_some_and(|m| elsewhere(rt, m, held_elsewhere).iter().any(|a| a.request_id == r.request_id)) {
         return leave(rt, r).await;
@@ -144,7 +159,10 @@ pub(crate) async fn respond(rt: &Arc<Runtime>, client: &ClientCtx, r: ApprovalRe
         }
     }
     let open = lock(&s.approvals).remove(&r.request_id).ok_or_else(gone)?;
-    let _ = open.answer.send(ApprovalAnswer { decision: r.decision, by: None, reason: None, seen: r.seen });
+    // Whoever waits takes an answer that never comes for what it is.
+    if !r.unanswered {
+        let _ = open.answer.send(ApprovalAnswer { decision: r.decision, by: None, reason: r.reason, seen: r.seen });
+    }
     Ok(())
 }
 
@@ -269,7 +287,7 @@ async fn leave(rt: &Arc<Runtime>, r: ApprovalRespondParams) -> Result<(), RpcErr
         if store::get_json::<Left>(&*rt.store, &key).as_ref().is_some_and(fresh) {
             return Err(RpcError::conflict("this request is being answered already"));
         }
-        store::put_json(&*rt.store, &key, &Left { request_id: r.request_id.clone(), decision: r.decision, at: crate::ids::now(), seen: r.seen.clone() }).map_err(failed)?;
+        store::put_json(&*rt.store, &key, &Left { request_id: r.request_id.clone(), decision: r.decision, at: crate::ids::now(), seen: r.seen.clone(), reason: r.reason.clone(), unanswered: r.unanswered }).map_err(failed)?;
     }
     let settled = || {
         rt.events(&r.session_id).unwrap_or_default().into_iter().rev().find_map(|e| match e.kind {
@@ -283,7 +301,7 @@ async fn leave(rt: &Arc<Runtime>, r: ApprovalRespondParams) -> Result<(), RpcErr
         if let Some((decision, timed_out, by)) = settled() {
             // Taking the answer removes it. One that is still there lost to another.
             let unused = rt.store.delete(&key).unwrap_or(false);
-            if unused && (decision != r.decision || timed_out || by.is_some()) {
+            if unused && (decision != r.decision || timed_out != r.unanswered || by.is_some()) {
                 return Err(RpcError::conflict("it was answered otherwise before this answer arrived"));
             }
             return Ok(());
@@ -301,14 +319,14 @@ async fn leave(rt: &Arc<Runtime>, r: ApprovalRespondParams) -> Result<(), RpcErr
     }
 }
 
-/// An answer that another process left for this request. Resolves only when there is one.
-pub(crate) async fn left(rt: &Runtime, session: &SessionId, request: &str) -> ApprovalAnswer {
+/// An answer that another process left for this request, or `None` when it had nobody to ask. Resolves only when there is one.
+pub(crate) async fn left(rt: &Runtime, session: &SessionId, request: &str) -> Option<ApprovalAnswer> {
     let key = key(session, request);
     loop {
         if let Some(a) = store::get_json::<Left>(&*rt.store, &key) {
             let _ = rt.store.delete(&key);
             if a.request_id == request {
-                return ApprovalAnswer { decision: a.decision, by: None, reason: None, seen: a.seen };
+                return (!a.unanswered).then_some(ApprovalAnswer { decision: a.decision, by: None, reason: a.reason, seen: a.seen });
             }
         }
         tokio::time::sleep(LOOK).await;

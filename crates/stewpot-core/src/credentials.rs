@@ -336,12 +336,12 @@ impl Asker {
         let said = crate::agent::ask_user(&self.rt, &self.s, &self.ask, &spec, (&action, Effect::Destructive), &summary, &input, (&reason, true, Some("it uses a credential".into())), &self.end, false, None).await;
         self.clock.stop();
         match said {
-            Ok(Some((ApprovalDecision::AllowSession, _))) => {
+            Ok(Some(a)) if a.decision == ApprovalDecision::AllowSession => {
                 lock(&self.s.live).session_approved.insert(format!("{APPROVED}{}", rule.id));
                 self.s.save_meta();
                 true
             }
-            Ok(Some((ApprovalDecision::AllowOnce, _))) => true,
+            Ok(Some(a)) => a.decision == ApprovalDecision::AllowOnce,
             _ => false,
         }
     }

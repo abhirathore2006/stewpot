@@ -31,9 +31,9 @@ export type { ParamsArgs };
 
 /**
  * An answer to an approval request. With `seen`, the `state` that `session.approvals.preview` gave, a yes only
- * counts while the file is still as it was shown.
+ * counts while the file is still as it was shown. With a `reject`, the agent reads the `reason`.
  */
-export type ApprovalAnswer = ApprovalDecision | { decision: ApprovalDecision; seen?: string };
+export type ApprovalAnswer = ApprovalDecision | { decision: ApprovalDecision; seen?: string; reason?: string };
 
 /** Decides an approval request (POL-9). Throwing or returning anything else rejects. */
 export type ApprovalHandler = (request: EventApprovalRequested, session: Session) => ApprovalAnswer | Promise<ApprovalAnswer>;

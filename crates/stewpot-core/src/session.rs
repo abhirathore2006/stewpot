@@ -258,7 +258,7 @@ pub struct ApprovalAnswer {
     pub decision: ApprovalDecision,
     /// The lead agent that gave it, if the user did not.
     pub by: Option<String>,
-    /// That agent's reason.
+    /// Why not, or the reason of that agent.
     pub reason: Option<String>,
     /// What the user was shown, if it was a change of a file.
     pub seen: Option<String>,
@@ -1703,8 +1703,10 @@ mod tests {
 
     #[test]
     fn a_call_gets_no_more_than_its_tool_declares() {
+        // A full path has a drive on Windows.
+        let more = if cfg!(windows) { "C:/more" } else { "/more" };
         let env = PlanEnv { workspace: "/ws".into(), scratch: "/scratch".into(), shared: Default::default(), home: "/home".into(), project: None };
-        let cfg = LoadedConfig { network: vec!["a.example".into(), "b.example".into()], write_roots: vec!["/more".into()], ..Default::default() };
+        let cfg = LoadedConfig { network: vec!["a.example".into(), "b.example".into()], write_roots: vec![more.into()], ..Default::default() };
         let of_kind = |kind: ToolKind, cfg: &LoadedConfig, writes: &[&str], network: &[&str], exec: bool| {
             let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
             let capabilities = CapabilityDecl { fs_read: vec!["*".into()], fs_write: words(writes), network: words(network), exec: ExecDecl { allowed: exec, ..Default::default() }, effect: stewpot_protocol::Effect::Mutating, idempotent: false, parallel: false, long_running: false, secrets: vec![], timeout_ms: Some(1500), max_output: Some(99) };
@@ -1718,7 +1720,7 @@ mod tests {
         // One that only reads writes nowhere and reaches nothing, whatever the settings open.
         assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["scratch"], &[], false), ("/scratch".into(), NetworkAccess::None));
-        assert_eq!(of(&cfg, &["workspace"], &[], false).0, "/ws /more");
+        assert_eq!(of(&cfg, &["workspace"], &[], false).0, format!("/ws {more}"));
         let shell = profile(&cfg, &env, &[], vec![], &crate::tool::Tool::spec(&crate::tools::ShellTool));
         assert_eq!(shell.fixed, opened_for_commands(&cfg, &env), "and has to be where it was when it was looked at");
         assert_eq!(shell.fixed.len(), 1);

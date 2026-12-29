@@ -128,7 +128,7 @@ export interface HookDefinition {
   after?(call: EventHookRequested, session: Session): unknown;
 }
 
-type Answer = { decision: ApprovalDecision; seen?: string };
+type Answer = { decision: ApprovalDecision; seen?: string; reason?: string };
 
 /** How long a restarted service has to go on with a turn. */
 const GOES_ON_MS = 30_000;
@@ -443,7 +443,7 @@ export class Session extends SessionApi {
     try {
       if (await this.settled(e, (l) => l.type === "approval.resolved" && l.request_id === e.request_id)) return undefined;
       const d = await handler(e, this);
-      const given = typeof d === "object" && d !== null ? { decision: d.decision, ...(d.seen !== undefined ? { seen: d.seen } : {}) } : { decision: d };
+      const given = typeof d === "object" && d !== null ? { decision: d.decision, ...(d.seen !== undefined ? { seen: d.seen } : {}), ...(d.reason !== undefined ? { reason: d.reason } : {}) } : { decision: d };
       if (["allow_once", "allow_session", "reject"].includes(given.decision)) return given;
       console.error(`stewpot: the approval handler returned ${String(given.decision)}; rejecting ${e.tool}`);
     } catch (err) {
