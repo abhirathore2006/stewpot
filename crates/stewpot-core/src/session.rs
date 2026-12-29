@@ -861,13 +861,18 @@ pub fn origin_to_policy(o: Origin) -> policy::Origin {
     }
 }
 
-/// The folders of `[sandbox] write`, where they really are, as the paths of a call are written too.
+/// The folders of `[sandbox] write`, where they really are, as the paths of a call are written too. One that is a link
+/// made by the agent, by the project or by a tool of the settings opens nothing.
 pub(crate) fn opened_for_commands(cfg: &LoadedConfig, env: &PlanEnv) -> Vec<PathBuf> {
     let at = |w: &String| match expand_path_scope(w, env) {
         policy::PathPattern::Under(p) => Some(PathBuf::from(p)),
         _ => None,
     };
-    cfg.write_roots.iter().filter_map(at).filter(|p| p.has_root()).map(|p| normalize(&p)).collect()
+    let all: Vec<PathBuf> = cfg.write_roots.iter().filter_map(at).filter(|p| p.has_root()).collect();
+    if all.is_empty() {
+        return all;
+    }
+    crate::confine::not_led_away(env, all, cfg.command_tools.iter().flat_map(|t| &t.def.capabilities.fs_write))
 }
 
 /// The sandbox of one call, narrowed to the tool's declaration (SBX-3, SBX-4).

@@ -25,9 +25,13 @@ fn ok<T: Serialize>(v: T) -> Result<Value, RpcError> {
     serde_json::to_value(v).map_err(|e| RpcError::internal(e.to_string()))
 }
 
-/// A folder as sessions have it: where it really is.
-fn real(folder: String) -> String {
-    crate::paths::normalize(std::path::Path::new(&folder)).display().to_string()
+/// A folder as sessions have it: where it really is. A client does not know in which folder Stewpot runs, so one that
+/// begins nowhere is a mistake.
+fn real(folder: String) -> Result<String, RpcError> {
+    match std::path::Path::new(&folder).is_absolute() {
+        true => Ok(crate::paths::normalize(std::path::Path::new(&folder)).display().to_string()),
+        false => Err(RpcError::invalid_params("the workspace must be the absolute path of a folder")),
+    }
 }
 
 /// What a client that is limited to some sessions may not do. What comes out of some of these is not among the sessions
@@ -602,7 +606,7 @@ async fn of_agents(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value
         "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
         "artifact/list" => {
             let r: ArtifactListParams = params(p)?;
-            ok(ArtifactListResult { artifacts: crate::artifacts::list(rt, &client.owner, r.workspace.map(real).as_deref())? })
+            ok(ArtifactListResult { artifacts: crate::artifacts::list(rt, &client.owner, r.workspace.map(real).transpose()?.as_deref())? })
         }
         "artifact/read" => {
             use base64::Engine as _;
@@ -633,13 +637,13 @@ async fn of_agents(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value
         }
         "shared_task/list" => {
             let r: SharedTaskListParams = params(p)?;
-            ok(SharedTaskListResult { tasks: crate::board::listed(rt, &client.owner, r.workspace.map(real).as_deref()) })
+            ok(SharedTaskListResult { tasks: crate::board::listed(rt, &client.owner, r.workspace.map(real).transpose()?.as_deref()) })
         }
         "shared_task/add" => {
             let mut r: SharedTaskAddParams = params(p)?;
             let from_program = r.from_program;
             let by = if from_program { "a program" } else { "user" };
-            r.workspace = real(r.workspace);
+            r.workspace = real(r.workspace)?;
             r.mode = if r.queue { crate::board::held(client, r.mode) } else { r.mode };
             if let Some(a) = r.assignee.as_deref().filter(|a| crate::messaging::resolve(rt, &client.owner, a).is_none()) {
                 return Err(RpcError::not_found(format!("there is no agent {a}")));
@@ -658,10 +662,10 @@ async fn of_agents(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value
             ok(Empty {})
         }
         "board/list" => ok(crate::board::summaries(rt, &client.owner)),
-        "board/get" => ok(crate::board::get(rt, &client.owner, &real(params::<BoardGetParams>(p)?.workspace)).await?),
+        "board/get" => ok(crate::board::get(rt, &client.owner, &real(params::<BoardGetParams>(p)?.workspace)?).await?),
         "board/set" => {
             let mut r: BoardSetParams = params(p)?;
-            r.workspace = real(r.workspace);
+            r.workspace = real(r.workspace)?;
             ok(crate::board::set(rt, client, r).await?)
         }
         "board/move_task" => ok(crate::board::put(rt, client, params(p)?).await?),

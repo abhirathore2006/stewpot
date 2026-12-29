@@ -453,17 +453,8 @@ impl Tool for CommandTool {
         let cwd = self.cwd(&ctx.env);
         // One of a plugin that says itself what it may use has a sandbox of its own.
         if !self.own_place {
-            let caps = &self.def.capabilities;
-            let written = crate::confine::writes(&ctx.env, &ctx.opened, &caps.fs_write).map_err(ToolError::Failed)?;
-            crate::confine::settle(&mut ctx.profile.write_roots, &written, &ctx.env.scratchpads()).map_err(ToolError::Failed)?;
-            ctx.profile.fixed = written.iter().map(|w| w.1.clone()).collect();
             let made = crate::confine::Made { command: &self.def.command, mine: self.mine, projects: self.projects, cwd: &cwd };
-            if !caps.fs_read.is_empty() {
-                if let Some((open, fixed)) = crate::confine::reads(&ctx.env, &ctx.opened, &self.spec().capabilities, &written, &made).map_err(ToolError::Failed)? {
-                    ctx.profile.read_roots = open;
-                    ctx.profile.fixed.extend(fixed);
-                }
-            }
+            crate::confine::narrow(&mut ctx.profile, &ctx.env, &ctx.opened, &self.spec().capabilities, &made).map_err(ToolError::Failed)?;
         }
         let closed = !ctx.profile.read_roots.is_empty() && ctx.sandbox.is_enforcing();
         let spec = CommandSpec { program, args: argv, cwd, env: Default::default(), stdin: None, after_kill: None };

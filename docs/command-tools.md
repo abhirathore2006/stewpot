@@ -114,6 +114,7 @@ With `fs_read`, the sandbox opens these and nothing else:
 
 A place in `fs_read` or `fs_write` that is a link out of the project, out of the scratchpad, out of a folder of `[sandbox] write` or out of
 another folder that the tool can write is refused, because the agent could have made that link. The call ends with an error. Name the place that the link leads to instead.
+For the same reason a folder of `[sandbox] write` opens nothing while it is a link in one of these places.
 
 Tools of plugins have the same limits. One whose manifest has version 2 says what it needs in [`permissions`](hooks-and-plugins.md) instead.
 
