@@ -84,6 +84,8 @@ fn session_of(key: &str) -> Option<&str> {
 /// Where the keys of sessions are, as files `<session>.<name>.key`.
 struct Keys {
     dir: PathBuf,
+    /// Ends the names of notes about deletions. It names the store, as others can have the same session and use the same folder.
+    deleting: String,
     /// What sessions of this store are written with. `None` for a session that is not encrypted.
     used: Mutex<HashMap<String, Option<Key>>>,
 }
@@ -148,14 +150,14 @@ impl Keys {
 
     /// Note that the session goes, so that its key goes too if Stewpot stops in between.
     fn going(&self, id: &str, name: &str) -> io::Result<()> {
-        match write_new(&self.file(id, name, "deleting")?, b"") {
+        match write_new(&self.file(id, name, &self.deleting)?, b"") {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
             _ => sync_dir(&self.dir),
         }
     }
 
     fn stays(&self, id: &str, name: &str) -> io::Result<()> {
-        remove(&self.file(id, name, "deleting")?)
+        remove(&self.file(id, name, &self.deleting)?)
     }
 
     fn destroy(&self, id: &str, name: &str) -> io::Result<()> {
@@ -207,7 +209,8 @@ pub struct SealedStore {
 impl SealedStore {
     /// Encrypt new sessions in `store` if `on`, and read all that are. The keys go to the folder `keys`.
     pub fn new(store: Arc<dyn Store>, keys: &Path, on: bool) -> Self {
-        SealedStore { store, keys: Keys { dir: keys.into(), used: Default::default() }, on, making: Mutex::default(), looked: std::sync::Once::new() }
+        let deleting = format!("{}.deleting", &crate::ids::sha256_hex(store.place().as_bytes())[..16]);
+        SealedStore { store, keys: Keys { dir: keys.into(), deleting, used: Default::default() }, on, making: Mutex::default(), looked: std::sync::Once::new() }
     }
 
     /// What the store has of a session: nothing, something plain (`Some(None)`), or something encrypted with the key of this name.
@@ -268,12 +271,12 @@ impl SealedStore {
         unseal(&self.keys.get(id, name)?.key, at, sealed).ok_or_else(damaged)
     }
 
-    /// Finish deletions that Stewpot was stopped in: the key goes if the session did.
+    /// Finish deletions of this store that Stewpot was stopped in. The description of a session goes first.
     fn finish(&self) -> io::Result<()> {
-        for (id, name) in self.keys.all("deleting")? {
-            if self.there(&id)?.flatten().as_ref() == Some(&name) {
+        for (id, name) in self.keys.all(&self.keys.deleting)? {
+            if self.store.get(&format!("sessions/{id}/meta.json"))?.is_some() {
                 self.keys.stays(&id, &name)?;
-            } else {
+            } else if self.store.delete_session(&SessionId(id.clone()))? {
                 self.keys.destroy(&id, &name)?;
             }
         }
@@ -492,7 +495,7 @@ mod tests {
         // Deleted: the key goes, and what somebody kept of it cannot be read. The others can.
         let (kept, was) = (inner.read_log(&id).unwrap(), key(&id));
         assert!(s.delete_session(&id).unwrap());
-        assert!(!was.exists() && !was.with_extension("deleting").exists());
+        assert!(!was.exists() && std::fs::read_dir(&keys).unwrap().count() == 1);
         inner.open_log(&id).unwrap().unwrap().0.append_all(1, &kept).unwrap();
         inner.put(&meta(&id), &left.1).unwrap();
         for s in [&s, &off, &open(true)] {
@@ -533,15 +536,20 @@ mod tests {
         let left = || std::fs::read_dir(&keys).unwrap().count();
         assert_eq!(left(), 2);
 
-        // Stopped between deleting a session and its key, or before the session was deleted.
+        // Stopped before the session was deleted, in the middle, or before its key was.
         let s = open(&a);
         let name = s.there(&id.0).unwrap().unwrap().unwrap();
         s.keys.going(&id.0, &name).unwrap();
         open(&a).inspect(false).unwrap();
         assert_eq!((reads(&a, &id), left()), (is("one"), 2));
         s.keys.going(&id.0, &name).unwrap();
-        a.delete_session(&id).unwrap();
+        a.delete(&format!("sessions/{}/meta.json", id.0)).unwrap();
+        // It says nothing to another store, which does not have the session.
+        let elsewhere = SealedStore::new(Arc::new(FileStore::new(t.path().join("files"))), &keys, true);
+        elsewhere.inspect(false).unwrap();
+        assert_eq!(left(), 3);
         open(&a).inspect(false).unwrap();
+        assert!(a.read_log(&id).unwrap().is_empty());
         assert_eq!(left(), 1);
     }
 }

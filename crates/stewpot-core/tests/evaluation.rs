@@ -143,6 +143,12 @@ async fn a_model_that_cannot_be_reached_is_no_failure_of_the_agent() {
     assert_eq!((up.variant.as_str(), up.judged, up.passed, r.complete), ("m", 2, 2, false));
     assert!(r.attempts[0].reason.contains("no such key"), "{:?}", r.attempts[0]);
 
+    // The key of an encrypted log is beside it, where `stewpot events` looks for it.
+    let secret = EngineConfig { encrypt_sessions: true, keys_dir: Some(dir.path().join("keys")), ..cfg.clone() };
+    let r = evaluation::run(secret, plan.clone(), CancellationToken::new(), |_| {}).await.unwrap();
+    let at = cfg.data_dir.join("evals").join(&r.run).join(&r.attempts.last().unwrap().log);
+    assert_eq!((std::fs::read_dir(at.join("session-keys")).unwrap().count(), dir.path().join("keys").exists()), (1, false));
+
     // Without a sandbox nothing runs.
     let mut open = cfg.clone();
     open.sandbox = Arc::new(NoSandbox);

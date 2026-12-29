@@ -440,7 +440,7 @@ pub fn restore(cfg: &EngineConfig, input: impl Read, replace: bool) -> Result<Re
     let running = "Stewpot is running with this data; stop it first";
     let Some(_service) = store.try_lock(crate::schedule::LOCK)? else { return fail(running) };
     for id in store.list("sessions")? {
-        if store.open_log(&SessionId(id))?.is_none() {
+        if store.log_is_held(&SessionId(id))? {
             return fail(running);
         }
     }

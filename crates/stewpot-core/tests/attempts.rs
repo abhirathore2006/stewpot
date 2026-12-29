@@ -307,6 +307,14 @@ async fn the_same_request_starts_them_once() {
     let one: AttemptsInfo = as_(h.call("attempt/start", p.clone()).await.unwrap());
     let two: AttemptsInfo = as_(h.call("attempt/start", p).await.unwrap());
     assert_eq!((one.attempts_id, h.sessions()), (two.attempts_id, 2));
+    // What was asked for is with a session, and nowhere else.
+    let mut notes = vec![h.dir.path().join("data/calls")];
+    while let Some(p) = notes.pop() {
+        match std::fs::read_dir(&p) {
+            Ok(d) => notes.extend(d.map(|e| e.unwrap().path())),
+            Err(_) => assert!(!std::fs::read_to_string(&p).unwrap().contains("all: true"), "{}", p.display()),
+        }
+    }
 }
 
 /// Several at once give nobody more than one session would.

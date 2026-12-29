@@ -192,6 +192,10 @@ async fn keyed(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, kind: Kind, 
     let save = |c: &Call| serde_json::to_vec(c).map_err(std::io::Error::from).and_then(|b| rt.store.put(&at, &b));
     save(&c).map_err(|e| RpcError::internal(format!("could not note the idempotency key, so nothing was done: {e}")))?;
     let result = call().await;
+    // Attempts begin with what was asked for.
+    let of = of.or_else(|| Some(SessionId(result.as_ref().ok().filter(|_| method == "attempt/start")?.pointer("/attempts/0/session/session_id")?.as_str()?.into())));
+    // A session is deleted before this or after it, not in between.
+    let open = rt.open_lock.lock().await;
     let noted = match &result {
         Ok(_) if kind == Kind::Own => Ok(()),
         Ok(v) => match of {
@@ -216,6 +220,7 @@ async fn keyed(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, kind: Kind, 
     if let Err(e) = noted {
         tracing::error!("could not note the end of a call: {e}");
     }
+    drop(open);
     result
 }
 
