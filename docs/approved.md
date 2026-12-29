@@ -2,9 +2,16 @@
 
 An administrator can limit which models, MCP servers and plugins the users of a computer may use.
 
-## Which models and servers
+**Applies to:** all sessions of a computer. The lists count only in the [administrator's file](administrator.md), `/etc/stewpot/config.toml`. A list in a user's file approves nothing.
 
-In the administrator's file only:
+| Key under `[approved]` | Missing | Empty |
+| --- | --- | --- |
+| `providers`, `models` | All models | None |
+| `mcp_servers` | All servers | Only those in the administrator's own `[mcp_servers]` |
+| `plugins` | All plugins | Only required ones |
+| `required_plugins` | None is required | None is required |
+
+## Which models and servers
 
 ```toml
 [approved]
@@ -17,7 +24,7 @@ mcp_servers = [
 ]
 ```
 
-A list that is missing allows everything, an empty one nothing. A model is checked when a session starts or changes to it and
+A model is checked when a session starts or changes to it and
 again at each request, which covers subagents, reviewers, summaries and fallbacks.
 
 An [external agent](external-agents.md) counts as the model `external/NAME` of the provider `external`. So a list that does not name it
@@ -48,8 +55,6 @@ That is up to the rights they have on the computer.
 
 ## Which plugins
 
-In the administrator's file only. A list that is missing allows every [plugin](plugins.md#plugins), an empty one none:
-
 ```toml
 [approved]
 plugins = [
@@ -77,8 +82,19 @@ must not get around the list, use `publisher` or `hash`.
 `from` and `catalogue` alone do not approve a commit that no branch or tag of the repository names, as it can be anybody's. With a `publisher` or
 `hash` that fits, they do. A commit that an approved catalogue names is approved by `catalogue`.
 
-**`required_plugins`** are approved, load in every session, also in one of an SDK that names no configuration, and cannot be turned off or
+### Plugins that every session must have
+
+Plugins in `required_plugins` are approved, load in every session, also in one of an SDK that names no configuration, and cannot be turned off or
 removed. Nor can anybody replace its servers and subagents, or turn off its servers, checks and
 language servers, not even with a switch for all of them such as `[flags] checks = false`.
 No session starts while one of these parts lacks a setting that it needs. Its skills can, with `skills.disabled`. Without one of them no session starts, and the message says which plugin to install. Stewpot does not install it by itself.
+
 `plugins.disabled` in this file forbids plugins by name.
+
+## If something goes wrong
+
+| Message | Cause | Do this |
+| --- | --- | --- |
+| `… did not approve the model …` | The model or its provider is not in the lists | Choose another model, or ask your administrator |
+| `… did not approve this server`, in the log of the session | The address, the command or an argument differs from the entry, or the server has a variable that the entry does not name | Compare it with the entry, letter by letter |
+| `… requires the plugin … from …, which is not installed` | A required plugin is missing | Install it with `stewpot plugin install` |

@@ -423,6 +423,16 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Limits | Read `otlp.rs` | 5 s, 1 min, 2 s, 2,048, 16 KiB |
 | The administrator's telemetry, protobuf, a plugin, a real collector | **Not tried** | |
 
+## approved.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Models, reviewers, servers; a user's file approves nothing | Read `admin::only_approved_models_and_servers_are_used` | As written |
+| An approved name is not looked up in the project; variables | Read `admin::an_approved_server_is_not_looked_up_in_the_project` | As written |
+| Plugins by name, folder, hash, repository, catalogue, key | Read `admin::only_approved_plugins_are_installed_and_loaded`, `plugin_sources::an_administrator_approves_by_repository_catalogue_and_key` | As written |
+| Required plugins | Read `plugin_sources::a_required_plugin_is_in_every_session_and_stays`, `plugin_sources::nobody_turns_off_or_replaces_a_part_of_a_required_plugin` | As written |
+| All of it with a file in `/etc` | **Not tried**, needs administrator rights | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -434,6 +444,5 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
 | SDKs | . `sdk-reference` is generated |
-| Administer | approved |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |
 
