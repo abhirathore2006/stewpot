@@ -714,9 +714,21 @@ fn tell(rt: &Arc<Runtime>, s: &Session, member: Record, lead: Record, text: Stri
     asked
 }
 
+/// Whether the agent of a session has the tool to answer with here. One that another process has open does not hear of this one's
+/// questions.
+fn can_answer(rt: &Runtime, id: &stewpot_protocol::SessionId) -> bool {
+    match rt.live(id) {
+        Some(lead) => crate::subagent::may_answer(&lead),
+        None => {
+            let off = |events| crate::session::flags_recorded(events).iter().any(|f| f.name == "subagents" && !f.enabled);
+            !rt.store.log_is_held(id).unwrap_or(true) && rt.events(id).is_ok_and(|e| !off(e))
+        }
+    }
+}
+
 /// Put a question of a named agent to its lead. `text` gets the agent's name. Returns the lead's name.
 pub(crate) fn tell_lead(rt: &Arc<Runtime>, s: &Session, text: impl Fn(&str) -> String) -> Option<String> {
-    let (member, _, lead) = led(rt, s).filter(|(member, ..)| member.session_id == s.id)?;
+    let (member, _, lead) = led(rt, s).filter(|(member, _, lead)| member.session_id == s.id && can_answer(rt, &lead.session_id))?;
     let text = text(&member.spec.name);
     Some(tell(rt, s, member, lead, text))
 }

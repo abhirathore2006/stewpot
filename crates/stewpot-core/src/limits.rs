@@ -615,7 +615,7 @@ mod tests {
         use crate::sandbox::{allowlisted_env, run_command, CommandSpec, ExecOutput};
 
         async fn sh(script: &str, limits: ResourceLimits) -> ExecOutput {
-            let cmd = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), env: allowlisted_env(&[]), stdin: None };
+            let cmd = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), env: allowlisted_env(&[]), stdin: None, after_kill: None };
             run_command(&cmd, &ResourceLimits { wall: Duration::from_secs(20), ..limits }, &Default::default(), None).await.unwrap()
         }
 

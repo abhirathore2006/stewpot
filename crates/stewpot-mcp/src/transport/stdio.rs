@@ -80,6 +80,7 @@ impl StdioTransport {
             cwd: spec.cwd.clone().unwrap_or_default().into(),
             env,
             stdin: None,
+            after_kill: None,
         };
         if let Some(seal) = &run.seal {
             seal.check().map_err(McpError::Spawn)?;

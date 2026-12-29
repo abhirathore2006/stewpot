@@ -427,6 +427,7 @@ impl Sandbox for SeatbeltSandbox {
             cwd: cmd.cwd,
             env,
             stdin: cmd.stdin,
+            after_kill: None,
         })
     }
 }
@@ -439,7 +440,7 @@ mod tests {
     use stewpot_core::sandbox::ResourceLimits;
 
     fn cmd(program: &str) -> CommandSpec {
-        CommandSpec { program: program.into(), args: vec![], cwd: "/".into(), env: BTreeMap::new(), stdin: None }
+        CommandSpec { program: program.into(), args: vec![], cwd: "/".into(), env: BTreeMap::new(), stdin: None, after_kill: None }
     }
 
     fn profile(network: NetworkAccess) -> SandboxProfile {

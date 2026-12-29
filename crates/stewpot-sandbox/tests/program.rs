@@ -28,7 +28,7 @@ fn opened() -> Option<ProgramSandbox> {
 }
 
 fn sh(script: &str, cwd: &Path) -> CommandSpec {
-    CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: cwd.into(), env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into()), ("MINE".into(), "yes".into())]), stdin: Some(b"from outside".to_vec()) }
+    CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: cwd.into(), env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into()), ("MINE".into(), "yes".into())]), stdin: Some(b"from outside".to_vec()), after_kill: None }
 }
 
 fn profile(write: &[&Path]) -> SandboxProfile {

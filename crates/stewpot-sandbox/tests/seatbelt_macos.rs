@@ -33,6 +33,7 @@ fn spec(program: &str, args: &[&str], cwd: &Path) -> CommandSpec {
         cwd: cwd.to_path_buf(),
         env: allowlisted_env(&[]),
         stdin: None,
+        after_kill: None,
     }
 }
 

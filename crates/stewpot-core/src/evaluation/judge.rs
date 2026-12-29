@@ -144,7 +144,7 @@ impl Judge<'_> {
             reached: None,
             limits: ResourceLimits { wall: Duration::from_secs(c.timeout_secs.unwrap_or(300)), max_output: 64 * 1024, ..Default::default() },
         };
-        let spec = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), command.into()], cwd: work.to_path_buf(), env, stdin: None };
+        let spec = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), command.into()], cwd: work.to_path_buf(), env, stdin: None, after_kill: None };
         let spec = self.sandbox.wrap(spec, &profile).map_err(|e| e.to_string())?;
         let r = run_command(&spec, &profile.limits, self.cancel, None).await.map_err(|e| e.to_string())?;
         if r.cancelled {

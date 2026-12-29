@@ -351,6 +351,7 @@ async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value)
                 check_sandbox_ack(rt, &s, r.mode)?;
             }
             s.set_mode(r.mode, Origin::Client, Some(client.client_id.clone()))?;
+            crate::subagent::mode_changed(rt, &s);
             ok(s.info())
         }
         "policy/get" => {

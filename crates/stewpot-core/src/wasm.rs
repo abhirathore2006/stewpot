@@ -17,6 +17,10 @@ use crate::sandbox::{CommandSpec, SandboxError, DEFAULT_ENV_ALLOWLIST};
 /// The first argument of the process that runs one.
 pub const WORD: &str = "__wasm";
 
+/// Before the name of each variable that is for the program. Under its own name one could make the process that runs
+/// the program load something, such as `LD_PRELOAD`.
+pub const VAR: &str = "STEWPOT_WASM_VAR_";
+
 /// Whether a command is WebAssembly.
 pub fn is(command: &str) -> bool {
     Path::new(command).extension().is_some_and(|e| e == "wasm")
@@ -51,7 +55,7 @@ pub struct Folder {
 pub struct Job {
     /// Its folders. It has no other files.
     pub folders: Vec<Folder>,
-    /// The variables of that process that it sees.
+    /// The variables that it sees. That process has them with [`VAR`] before their names.
     pub env: Vec<String>,
     /// Compiled programs are kept here. The program itself cannot use this folder.
     pub cache: Option<PathBuf>,
@@ -81,7 +85,13 @@ impl Wasm {
         if let Some(f) = self.folders.iter().filter(|f| cwd.starts_with(&f.at)).max_by_key(|f| f.at.components().count()) {
             folders.push(Folder { at: cwd, name: ".".into(), write: f.write });
         }
-        let job = Job { folders, env: seen(&cmd.env), cache: Some(self.cache.clone()) };
+        let env = seen(&cmd.env);
+        for k in &env {
+            if let Some(v) = cmd.env.remove(k) {
+                cmd.env.insert(format!("{VAR}{k}"), v);
+            }
+        }
+        let job = Job { folders, env, cache: Some(self.cache.clone()) };
         let job = serde_json::to_string(&job).map_err(|e| SandboxError(e.to_string()))?;
         let own = std::mem::take(&mut cmd.args);
         cmd.args = [WORD.into(), job, std::mem::replace(&mut cmd.program, runner.display().to_string())].into_iter().chain(own).collect();

@@ -816,6 +816,11 @@ async fn schedules_that_are_off_start_nothing() {
         }
         let runs = h.sessions_of_agent("schedule:nightly").await.len();
         assert_eq!((outcome.as_str(), runs), if on { ("ok", 1) } else { ("skipped", 0) });
+        // A parameter that these methods do not know opens nothing either.
+        for method in ["schedule/run", "schedule/resume"] {
+            let r = h.call(method, json!({"name": "nightly", "session_id": "x"})).await;
+            assert_eq!(r.is_ok(), on, "{method}: {r:?}");
+        }
     }
 }
 
@@ -2285,6 +2290,25 @@ async fn an_agent_can_wait_for_one_in_another_process() {
     assert!(paused.is_ok(), "{paused:?}");
     let out = h.order(&a, "core__message", json!({"to": "ben", "text": "still there?", "wait": true, "wait_seconds": 20})).await;
     assert!(out.contains("is kept for ben"), "{out}");
+}
+
+/// CLD-50: a lead that waits for its agent hears that this one waits for it, or neither would go on.
+#[tokio::test]
+async fn a_wait_ends_when_the_other_agent_asks_this_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_at(dir.path(), obedient("ok"), false);
+    let a = h.agent("ann", free(), Value::Null).await.unwrap();
+    let b = h.agent("ben", free(), json!({"agent": "ann"})).await.unwrap();
+    let ask = format!("\ndo core__ask {}", json!({"question": "Which plums?"}));
+    let out = h.order(&a, "core__message", json!({"to": "ben", "text": ask, "wait": true, "wait_seconds": 20})).await;
+    assert!(out.contains("has a question for you"), "{out}");
+    assert!(h.eventually(&a, read("Which plums?")).await);
+    h.call("turn/interrupt", json!({"session_id": b})).await.unwrap();
+    // One that has no tool to answer with is not asked: the user is, at once.
+    h.agent("cat", json!({"mode": "dangerous", "flags": [{"name": "subagents", "enabled": false, "source": "session"}]}), Value::Null).await.unwrap();
+    let d = h.agent("dan", free(), json!({"agent": "cat"})).await.unwrap();
+    h.call("turn/send", json!({"session_id": d, "text": ask})).await.unwrap();
+    assert!(h.eventually(&d, |e| matches!(&e.kind, EventKind::QuestionRequested { lead: None, .. })).await);
 }
 
 #[tokio::test]

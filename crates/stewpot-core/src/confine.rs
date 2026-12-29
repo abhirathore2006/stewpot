@@ -1571,9 +1571,11 @@ mod tests {
             let p = Part { plugin: "p".into(), what: "tool", name: "a".into(), command: command.clone(), grant, project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: h.root.join("d") };
             let c = part(&around, allow, &p, None).unwrap().sandbox.expect("never outside");
             assert_eq!(*c.network(), NetworkAccess::None);
-            let env = [("PATH", "/bin"), ("HOME", "/home"), ("GIVEN", "x")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-            let cmd = c.wrap(CommandSpec { program: command.clone(), args: vec!["one".into()], cwd: h.root.join("d"), env, stdin: None }, &Default::default())?;
+            let env = [("PATH", "/bin"), ("HOME", "/home"), ("GIVEN", "x"), ("LD_PRELOAD", "/r/x.so")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            let cmd = c.wrap(CommandSpec { program: command.clone(), args: vec!["one".into()], cwd: h.root.join("d"), env, stdin: None, after_kill: None }, &Default::default())?;
             assert_eq!((cmd.program.as_str(), cmd.args[0].as_str(), &cmd.args[2..]), ("/bin/runner", crate::wasm::WORD, &[command, "one".to_string()][..]));
+            // Its variables do nothing to the process that runs it.
+            assert!(cmd.env.contains_key("STEWPOT_WASM_VAR_LD_PRELOAD") && !cmd.env.contains_key("LD_PRELOAD"), "{:?}", cmd.env);
             Ok::<_, SandboxError>(serde_json::from_str::<crate::wasm::Job>(&cmd.args[1]).unwrap())
         };
         let all: Vec<AllowToml> = vec![toml::from_str("from = 'plugin:p'\ntool = 'a'\noff = true\nnetwork = ['*']\nread = ['~/docs']").unwrap()];
@@ -1583,7 +1585,7 @@ mod tests {
         assert_eq!(names(&job)[..2], own);
         assert!(names(&job)[2..].iter().all(|(n, _)| n == "."), "{job:?}");
         // `PATH` and `HOME` are the user's; its own folders have variables.
-        assert_eq!(job.env, ["GIVEN", "PLUGIN_DATA", "PLUGIN_ROOT"]);
+        assert_eq!(job.env, ["GIVEN", "LD_PRELOAD", "PLUGIN_DATA", "PLUGIN_ROOT"]);
         assert!(names(&at(&inside, &[], &all).unwrap()).contains(&("docs".into(), false)));
         assert_eq!(names(&at(&none, &[], &[]).unwrap())[..2], own);
         assert!(at(&none, &["~/docs"], &[]).unwrap_err().0.contains("only runs in a sandbox"));
@@ -1602,7 +1604,7 @@ mod tests {
         let sandbox: Arc<dyn Sandbox> = Arc::new(Passes);
         let (data, proj) = (h.root.join("data"), h.root.join("proj"));
         let around = Around { sandbox: &sandbox, home: &h.root, data_dir: &data, owner: "me", workspace: &proj, deny: &[], limits: ResourceLimits::default() };
-        let start = |c: &Confined| c.wrap(CommandSpec { program: "true".into(), args: vec![], cwd: "/".into(), env: Default::default(), stdin: None }, &Default::default());
+        let start = |c: &Confined| c.wrap(CommandSpec { program: "true".into(), args: vec![], cwd: "/".into(), env: Default::default(), stdin: None, after_kill: None }, &Default::default());
         let first = server(&around, &[], &s).sandbox.unwrap();
         assert!(first.profile.read_roots.contains(&h.root.join("notes/sub")) && start(&first).is_ok());
         std::fs::remove_dir_all(h.root.join("notes/sub")).unwrap();
@@ -1646,7 +1648,7 @@ mod tests {
         }
         // Nor the home of a program.
         let c = Confined { home: Some(data("link")), ..part(&around, &[], &Part { plugin: "p".into(), what: "tool", name: "t".into(), command: "true".into(), grant: Default::default(), project: vec![], shared: Default::default(), secrets: vec![], root: h.root.join("r"), data: data("real") }, None).unwrap().sandbox.unwrap() };
-        let cmd = CommandSpec { program: "true".into(), args: vec![], cwd: h.root.clone(), env: Default::default(), stdin: None };
+        let cmd = CommandSpec { program: "true".into(), args: vec![], cwd: h.root.clone(), env: Default::default(), stdin: None, after_kill: None };
         assert!(c.wrap(cmd, &Default::default()).unwrap_err().0.contains("is a link"));
     }
 

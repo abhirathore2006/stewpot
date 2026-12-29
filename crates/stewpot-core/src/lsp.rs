@@ -333,7 +333,7 @@ impl Site<'_> {
             open: run.sandbox.as_ref().is_none_or(|c| *c.network() != NetworkAccess::None),
             sandbox: run.sandbox.clone(),
         };
-        Client::start(around, CommandSpec { program: command, args: def.args.clone(), cwd: ws.clone(), env: all, stdin: None }, &env, run, held)
+        Client::start(around, CommandSpec { program: command, args: def.args.clone(), cwd: ws.clone(), env: all, stdin: None, after_kill: None }, &env, run, held)
     }
 }
 

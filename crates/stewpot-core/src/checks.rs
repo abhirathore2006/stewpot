@@ -554,7 +554,7 @@ impl Place<'_> {
         let line = if let Some(p) = &c.program { (p.part.command.clone(), p.args.clone()) } else if cfg!(windows) { ("cmd".into(), vec!["/C".into(), c.def.run.clone()]) } else { ("/bin/sh".into(), vec!["-c".into(), c.def.run.clone()]) };
         let mut vars = if self.vars.is_empty() { BTreeMap::new() } else { crate::sandbox::allowlisted_env(&[]) };
         vars.extend(self.vars.clone());
-        let command = CommandSpec { program: line.0, args: line.1, cwd: self.env.workspace.clone(), env: vars, stdin: None };
+        let command = CommandSpec { program: line.0, args: line.1, cwd: self.env.workspace.clone(), env: vars, stdin: None, after_kill: None };
         let out = ctx.run(command).await;
         drop(ctx);
         let (raw, all) = tail.await.unwrap_or_default();

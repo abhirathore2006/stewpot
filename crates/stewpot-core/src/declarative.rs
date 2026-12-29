@@ -444,7 +444,7 @@ impl Tool for CommandTool {
         }
         let mut argv = self.argv(&*self.with_paths(&input, &ctx.env)?)?;
         let program = argv.remove(0);
-        let spec = CommandSpec { program, args: argv, cwd: self.cwd(&ctx.env), env: Default::default(), stdin: None };
+        let spec = CommandSpec { program, args: argv, cwd: self.cwd(&ctx.env), env: Default::default(), stdin: None, after_kill: None };
         let out = ctx.run(spec).await?;
         if out.timed_out {
             return Err(ToolError::Timeout);

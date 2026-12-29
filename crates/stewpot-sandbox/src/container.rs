@@ -33,17 +33,16 @@ const CLIENT_ENV: &[&str] = &["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", 
 /// Holds the variables of the command until the client has read them. Arguments would be visible to everybody.
 const VARS: &str = "STEWPOT_CONTAINER_VARS";
 
-/// Ends the container when its client is gone. Stewpot kills the client, or is killed itself, and neither tells the
-/// container. So this waits outside of the group that is killed, with nothing of the command's open.
-const WATCH: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 1; done; "$2" rm -f "$3"; sleep 2; "$2" rm -f "$3""#;
+/// Ends the container when its client or Stewpot is gone. Neither tells the container when it is killed. So this waits outside of the group that is killed, with nothing of the command's open.
+const WATCH: &str = r#"while kill -0 "$1" && kill -0 "$4"; do sleep 1; done; "$2" rm -f "$3"; sleep 2; "$2" rm -f "$3""#;
 
 /// `$1` is the watch, `$2` the name of the container, and what follows starts it. The subshell in between ends at once, so the watch
 /// is no child of the client, whose children are ended with it.
 const START: &str = r#"watch=$1 name=$2; shift 2
-if command -v setsid; then (setsid /bin/sh -c "$watch" watch $$ "$1" "$name" &)
-else (set -m; /bin/sh -c "$watch" watch $$ "$1" "$name" &)
-fi >/dev/null 2>&1 </dev/null
 vars=$STEWPOT_CONTAINER_VARS; unset STEWPOT_CONTAINER_VARS
+if command -v setsid; then (setsid /bin/sh -c "$watch" watch $$ "$1" "$name" $PPID &)
+else (set -m; /bin/sh -c "$watch" watch $$ "$1" "$name" $PPID &)
+fi >/dev/null 2>&1 </dev/null
 exec "$@" 9<<E
 $vars
 E
@@ -248,10 +247,11 @@ impl Sandbox for ContainerSandbox {
         args.push(cmd.program);
         args.extend(cmd.args);
         let mut env = client_env();
+        let end = CommandSpec { program: path_string(&self.program)?, args: vec!["rm".into(), "-f".into(), name], cwd: "/".into(), env: env.clone(), stdin: None, after_kill: None };
         env.insert(VARS.into(), vars.trim_end().into());
         // Another shell may not let a job have a group of its own without a terminal.
         let shell = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
-        Ok(CommandSpec { program: shell.into(), args, cwd: "/".into(), env, stdin: cmd.stdin })
+        Ok(CommandSpec { program: shell.into(), args, cwd: "/".into(), env, stdin: cmd.stdin, after_kill: Some(Box::new(end)) })
     }
 }
 
@@ -287,7 +287,7 @@ mod tests {
     }
 
     fn cmd(cwd: &Path, env: &[(&str, &str)]) -> CommandSpec {
-        CommandSpec { program: "/bin/echo".into(), args: vec!["two words".into(), "$HOME".into()], cwd: cwd.into(), env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), stdin: Some(b"in".to_vec()) }
+        CommandSpec { program: "/bin/echo".into(), args: vec!["two words".into(), "$HOME".into()], cwd: cwd.into(), env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), stdin: Some(b"in".to_vec()), after_kill: None }
     }
 
     fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -349,8 +349,14 @@ mod tests {
         assert!(said(&p, &[]).contains("cannot be held to some hosts"));
         p.network = NetworkAccess::None;
         assert!(said(&p, &[("A", "one\nB=two")]).contains("line break"));
-        // Whoever can write to the client is not held by it.
+        // Whoever can write to the client is not held by it, also where only a link on the way to it is theirs.
         assert!(said(&profile(&[&tool]), &[]).contains("could be changed by one"));
+        let (way, away) = (ws.join("way"), tempfile::tempdir().unwrap());
+        std::os::unix::fs::symlink(tool.join("client"), &way).unwrap();
+        std::os::unix::fs::symlink(&way, away.path().join("docker")).unwrap();
+        let linked = ContainerSandbox { program: away.path().join("docker"), ..sb.clone() };
+        assert!(linked.wrap(cmd(&ws, &[]), &profile(&[&ws])).unwrap_err().0.contains("could be changed by one"));
+        assert!(linked.wrap(cmd(&ws, &[]), &profile(&[&tool])).unwrap_err().0.contains("could be changed by one"));
         let open = |image: &str, program: &str, runtime: Option<&str>| ContainerSandbox::untried(Container { image: image.into(), program: Some(program.into()), runtime: runtime.map(String::from) }).unwrap_err();
         assert!(open("--privileged", "docker", None).contains("not the name of a container image"));
         assert!(open("debian", "docker", Some("a b")).contains("container runtime"));
@@ -370,8 +376,24 @@ mod tests {
         let begun = std::time::Instant::now();
         let out = run_command(&run, &p.limits, &CancellationToken::new(), None).await.unwrap();
         assert!(out.timed_out && begun.elapsed() < Duration::from_secs(10), "the watch holds nothing of the command open");
+        // It is gone already when the call returns: files that are put back next are not written over.
+        assert!(std::fs::read_to_string(tool.join("removed")).is_ok_and(|t| t.trim() == name));
+        // Without anybody to say so, as when Stewpot is killed, the watch sees to it.
+        std::fs::remove_file(tool.join("removed")).unwrap();
+        let run = sb.wrap(cmd(&ws, &[("TOKEN", "abc")]), &p).unwrap();
+        let name = run.args[4].clone();
+        let mut stewpot = std::process::Command::new("/bin/sh").args(["-c", "\"$@\" & wait", "sh", &run.program]).args(&run.args).env_clear().envs(&run.env).stdin(std::process::Stdio::null()).spawn().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let watches = std::process::Command::new("ps").args(["-axwwE", "-o", "command="]).output().unwrap();
+        let watches = String::from_utf8_lossy(&watches.stdout).into_owned();
+        let of_ours: Vec<_> = watches.lines().filter(|l| l.contains(&name) && l.contains("while kill -0")).collect();
+        assert!(!of_ours.is_empty() && !of_ours.iter().any(|l| l.contains("TOKEN")), "{of_ours:?}");
+        let removed = || std::fs::read_to_string(tool.join("removed")).is_ok_and(|t| t.lines().any(|l| l == name));
+        assert!(!removed());
+        stewpot.kill().unwrap();
+        stewpot.wait().unwrap();
         for _ in 0..100 {
-            if std::fs::read_to_string(tool.join("removed")).is_ok_and(|t| t.lines().any(|l| l == name)) {
+            if removed() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

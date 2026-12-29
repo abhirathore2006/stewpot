@@ -167,7 +167,7 @@ pub(super) fn ready(rt: &Runtime, client: &ClientCtx, id: &SessionId) -> Result<
     }
     let rules = match rt.live(&m.session_id) {
         Some(s) => lock(&s.live).deny_rules.clone(),
-        None => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &crate::session::flags_asked(&m.params), &m.params.deny).map_err(failed)?,
+        None => crate::copies::rules_of_session(rt, &m).map_err(failed)?,
     };
     let folder = crate::checkpoint::folder(&m);
     Ok((m, folder, rules))

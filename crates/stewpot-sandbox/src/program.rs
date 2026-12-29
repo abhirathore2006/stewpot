@@ -177,7 +177,7 @@ pub(crate) fn try_out(sb: &dyn Sandbox) -> Result<(), String> {
     let socket = std::os::unix::net::UnixListener::bind(at("out/s")).ok().filter(|s| s.set_nonblocking(true).is_ok());
     #[cfg(not(unix))]
     let socket: Option<std::net::TcpListener> = None;
-    let command = |script: &str| CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into(), "sh".into(), port.to_string()], cwd: at("in"), env: allowlisted_env(&[]), stdin: None };
+    let command = |script: &str| CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into(), "sh".into(), port.to_string()], cwd: at("in"), env: allowlisted_env(&[]), stdin: None, after_kill: None };
     let denied = stewpot_core::denied::Denied { paths: vec![stewpot_core::denied::ClosedPattern { glob: path_string(&at("in/fixed")).map_err(|e| e.0)?, only_writing: true }], ..Default::default() };
     let mut profile = SandboxProfile {
         read_roots: vec![],
@@ -256,7 +256,15 @@ fn run(sb: &dyn Sandbox, cmd: CommandSpec, profile: &SandboxProfile) -> Result<S
 
 /// Whoever can change the program is not held by it.
 pub(crate) fn out_of_reach(program: &Path, profile: &SandboxProfile) -> Result<(), SandboxError> {
-    let writable = |p: &PathBuf| canonicalize_lossy(p).is_ok_and(|p| program.starts_with(p));
+    // Each link on the way to it could be changed too.
+    let (mut way, mut at) = (vec![], Some(program.to_path_buf()));
+    while let Some(p) = at.take().filter(|_| way.len() < 40) {
+        let p = p.parent().and_then(|d| Some(canonicalize_lossy(d).ok()?.join(p.file_name()?))).unwrap_or(p);
+        at = std::fs::read_link(&p).ok().map(|to| p.parent().map_or(to.clone(), |d| d.join(&to)));
+        way.push(p);
+    }
+    way.extend(std::fs::canonicalize(program).ok());
+    let writable = |p: &PathBuf| canonicalize_lossy(p).is_ok_and(|p| way.iter().any(|w| w.starts_with(&p)));
     if profile.write_roots.iter().chain(profile.exceptions.iter().filter(|e| e.1).map(|e| &e.0)).any(writable) {
         return Err(SandboxError(format!("the sandbox program {} lies where commands may write, so it could be changed by one; move it", program.display())));
     }
@@ -295,6 +303,6 @@ impl Sandbox for ProgramSandbox {
         // It runs outside, so nothing of the command's own environment reaches it.
         let mut env = allowlisted_env(&[]);
         env.insert(SANDBOX_ENV.into(), text);
-        Ok(CommandSpec { program: path_string(&self.program)?, args: vec![], cwd: "/".into(), env, stdin })
+        Ok(CommandSpec { program: path_string(&self.program)?, args: vec![], cwd: "/".into(), env, stdin, after_kill: None })
     }
 }

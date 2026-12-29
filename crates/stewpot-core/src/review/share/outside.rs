@@ -399,7 +399,7 @@ fn run(dir: &Path, program: &Path, args: &[&str], env: BTreeMap<String, String>,
 
 #[allow(clippy::too_many_arguments)]
 fn run_until(dir: &Path, program: &Path, args: &[&str], env: BTreeMap<String, String>, stdin: Option<Vec<u8>>, wall: u64, tail: bool, cancel: &tokio_util::sync::CancellationToken) -> Result<Said, RpcError> {
-    let spec = CommandSpec { program: program.display().to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: dir.into(), env, stdin };
+    let spec = CommandSpec { program: program.display().to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: dir.into(), env, stdin, after_kill: None };
     let limits = ResourceLimits { wall: Duration::from_secs(wall), max_output: 0, ..Default::default() };
     let (mut out, mut err, mut cut) = (vec![], vec![], false);
     let sink = |is_err: bool, b: &[u8]| {

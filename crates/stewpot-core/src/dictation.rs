@@ -511,7 +511,7 @@ async fn program(rt: &Runtime, client: &ClientCtx, d: &Dictation, sound: &Sound,
     let run = crate::confine::server(&around, &[], &Loaded { spec, from: Whose::User, own: vec![], part: None, seal: None });
     let mut all = crate::sandbox::allowlisted_env(&[]);
     all.extend(own_env.clone());
-    let mut cmd = CommandSpec { program: command, args, cwd: own.clone(), env: all, stdin: None };
+    let mut cmd = CommandSpec { program: command, args, cwd: own.clone(), env: all, stdin: None, after_kill: None };
     if let Some(c) = &run.sandbox {
         cmd = c.wrap(cmd, &own_env).map_err(|e| e.to_string())?;
     }

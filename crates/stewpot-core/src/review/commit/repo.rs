@@ -541,7 +541,7 @@ impl<'r> Repo<'r> {
             reached: None,
             limits: ResourceLimits { wall: Duration::from_secs(60), max_output: 4096, ..Default::default() },
         };
-        let spec = CommandSpec { program: shown(&self.git), args: args.iter().map(|a| a.to_string()).collect(), cwd: self.folder.clone(), env, stdin };
+        let spec = CommandSpec { program: shown(&self.git), args: args.iter().map(|a| a.to_string()).collect(), cwd: self.folder.clone(), env, stdin, after_kill: None };
         let spec = self.rt.cfg.sandbox.wrap(spec, &profile).map_err(failed)?;
         let (mut out, mut err) = (vec![], vec![]);
         let sink = |is_err: bool, b: &[u8]| {

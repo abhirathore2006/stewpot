@@ -301,7 +301,7 @@ impl Seen {
 }
 
 /// Wait for the end of the turn in which the other session reads the message.
-async fn answer(events: &mut Seen, seen_as: &str, patience: Duration) -> String {
+async fn answer(events: &mut Seen, seen_as: &str, me: Option<&str>, patience: Duration) -> String {
     use tokio::sync::broadcast::error::RecvError;
     let mut turn = None;
     let mut checked = None;
@@ -328,6 +328,10 @@ async fn answer(events: &mut Seen, seen_as: &str, patience: Duration) -> String 
                 stuck = Some((tokio::time::Instant::now() + patience, summary));
             }
             EventKind::ApprovalResolved { .. } if e.turn_id == turn => stuck = None,
+            // It waits for this one, which can only answer when it does not wait itself.
+            EventKind::QuestionRequested { lead: Some(lead), .. } if turn.is_some() && e.turn_id == turn && me == Some(&lead) => {
+                return "No answer yet: that agent has a question for you, which comes to you as a message. Answer it with core.answer. It goes on then, and you can ask it again.".into();
+            }
             EventKind::ChecksFinished { .. } if turn.is_some() && e.turn_id == turn => {
                 checked = stewpot_protocol::checks_line([&e].into_iter()).or(checked);
             }
@@ -451,7 +455,8 @@ impl Tool for MessageTool {
             return Ok(ToolResult::ok(format!("Message {message_id} delivered to {}.", target.session_id.0)));
         };
         let seen_as = crate::extras::as_input(from, &sent);
-        let said = tokio::time::timeout(Duration::from_secs(secs), answer(events, &seen_as, APPROVAL_WAIT.min(Duration::from_secs(secs) / 2))).await;
+        let me = lock(&h.session.meta).agent.clone();
+        let said = tokio::time::timeout(Duration::from_secs(secs), answer(events, &seen_as, me.as_deref(), APPROVAL_WAIT.min(Duration::from_secs(secs) / 2))).await;
         match &other {
             Some(s) => h.session.heard(s),
             None if !crate::untrusted::marks_in(&h.rt.events(&target.session_id).unwrap_or_default()).is_empty() => {

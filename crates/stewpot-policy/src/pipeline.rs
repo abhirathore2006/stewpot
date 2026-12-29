@@ -283,6 +283,12 @@ impl Policy {
     pub fn hold_to(&mut self, mode: Mode) {
         self.above.add(mode);
     }
+
+    /// The same for all of these, and no others from before: the modes above can become less strict too.
+    pub fn hold_to_only(&mut self, modes: impl IntoIterator<Item = Mode>) {
+        self.above = Modes::default();
+        modes.into_iter().for_each(|m| self.above.add(m));
+    }
 }
 
 fn reject(source: Source, reason: impl Into<String>) -> Decision {

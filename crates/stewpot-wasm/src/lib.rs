@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use stewpot_core::wasm::{Job, WORD};
+use stewpot_core::wasm::{Job, VAR, WORD};
 use wasmtime::component::{self, Component, ResourceTable};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Linker, Module, Store};
 use wasmtime_wasi::p2::bindings::sync::Command;
@@ -45,7 +45,7 @@ fn run(args: Vec<OsString>) -> Result<i32> {
     let mut ctx = WasiCtxBuilder::new();
     ctx.inherit_stdio().args(own);
     for name in &job.env {
-        if let Ok(value) = std::env::var(name) {
+        if let Ok(value) = std::env::var(format!("{VAR}{name}")) {
             ctx.env(name, value);
         }
     }

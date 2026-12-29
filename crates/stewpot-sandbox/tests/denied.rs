@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 fn sh(script: &str, cwd: &Path) -> CommandSpec {
-    CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: cwd.into(), env: allowlisted_env(&[]), stdin: None }
+    CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: cwd.into(), env: allowlisted_env(&[]), stdin: None, after_kill: None }
 }
 
 #[cfg(target_os = "macos")]

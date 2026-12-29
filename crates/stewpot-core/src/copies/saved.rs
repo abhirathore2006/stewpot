@@ -197,7 +197,7 @@ fn in_place(root: &Path) -> io::Result<()> {
 
 /// The rules of the user, the administrator and the project about the files of a folder.
 fn closed_in(rt: &Runtime, workspace: &Path) -> io::Result<Closed> {
-    let rules = rules_for_project(rt, &workspace.display().to_string(), &[ConfigSource::User, ConfigSource::Project], &[], &[]).map_err(say)?;
+    let rules = rules_for_project(rt, &workspace.display().to_string(), &[ConfigSource::User, ConfigSource::Project], &[], &[], &[]).map_err(say)?;
     Ok(Closed::new(&rules))
 }
 

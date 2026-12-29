@@ -52,7 +52,7 @@ impl Place {
     fn run(&self, folders: serde_json::Value, file: &Path, args: &[&str]) -> Output {
         let job = json!({"folders": folders, "env": ["GIVEN"], "cache": self.at("compiled")});
         let mut c = Command::new(std::env::current_exe().unwrap());
-        c.arg("__wasm").arg(job.to_string()).arg(file).args(args).env("GIVEN", "yes").env("HIDDEN", "no").stdin(Stdio::null());
+        c.arg("__wasm").arg(job.to_string()).arg(file).args(args).env("STEWPOT_WASM_VAR_GIVEN", "yes").env("HIDDEN", "no").stdin(Stdio::null());
         c.output().unwrap()
     }
 }

@@ -499,7 +499,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
         }
     }
     let program_name = program.clone();
-    let mut cmd = CommandSpec { program, args, cwd, env, stdin: Some(serde_json::to_vec(payload).unwrap_or_default()) };
+    let mut cmd = CommandSpec { program, args, cwd, env, stdin: Some(serde_json::to_vec(payload).unwrap_or_default()), after_kill: None };
     if let Some((sandbox, _)) = &how.sandbox {
         cmd = sandbox.wrap(cmd, &hook.extra.env).map_err(|e| format!("{e}. {}", sandbox.help("")))?;
     }

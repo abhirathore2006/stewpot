@@ -545,6 +545,24 @@ async fn a_subagent_opened_again_gets_no_new_allow_rules() {
     h.nth(&sub, 1, |k| matches!(k, EventKind::ApprovalRequested { .. })).await;
 }
 
+/// SUB-2: an open subagent follows the mode of its parent at once, and is held to nothing that no longer holds there.
+#[tokio::test]
+async fn an_open_subagent_follows_the_mode_of_its_parent() {
+    let h = harness(vec![start(), say("ok")], vec![say("blue")]);
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    h.turn(&id, "go").await;
+    let sub = h.sub(&id).await;
+    h.call("session/resume", json!({"session_id": sub, "confirm_dangerous": true})).await.unwrap();
+    h.call("mode/set", json!({"session_id": id, "mode": "plan"})).await.unwrap();
+    assert_eq!(h.info(&sub).await["mode"], "plan");
+    for s in [&id, &sub] {
+        h.call("mode/set", json!({"session_id": s, "mode": "dangerous"})).await.unwrap();
+    }
+    h.model.add(true, vec![does("core__edit", json!({"path": "README.md", "old_string": "hello", "new_string": "bye"})), say("done")]);
+    h.turn(&sub, "edit it").await;
+    assert_eq!(h.outputs(&sub).await[0].0, ToolOutcome::Ok, "{:?}", h.outputs(&sub).await);
+}
+
 /// The parent got stricter while the subagent was open: that holds from its next turn on.
 #[tokio::test]
 async fn a_stricter_parent_holds_an_open_subagent() {

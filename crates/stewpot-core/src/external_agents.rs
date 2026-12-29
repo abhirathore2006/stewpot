@@ -2138,7 +2138,7 @@ fn prepare(rt: &Runtime, s: &Session, a: &ExternalAgent, depth: usize) -> Result
     // In the sandbox they are set with the others.
     all.extend(part.iter().flat_map(|(p, _)| p.vars()));
     all.extend(env.clone());
-    let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None };
+    let command = CommandSpec { program: a.command.clone(), args: a.args.clone(), cwd: s.env.workspace.clone(), env: all, stdin: None, after_kill: None };
     let tools = offered(s, a, &door);
     let mode = a.mode.clone().or_else(|| a.known.mode.filter(|_| run.sandbox.is_some()).map(String::from)).map(|want| ExternalMode { want, stricter: a.known.stricter.iter().map(|m| m.to_string()).collect() });
     let with: Vec<&str> = tools.iter().flat_map(|t| t.offered.iter().map(|o| o.name)).collect();

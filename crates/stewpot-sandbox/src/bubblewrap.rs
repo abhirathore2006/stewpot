@@ -313,7 +313,7 @@ impl Sandbox for BubblewrapSandbox {
             program = "/bin/sh".into();
             args = outer;
         }
-        Ok(CommandSpec { program, args, cwd: cmd.cwd, env, stdin: cmd.stdin })
+        Ok(CommandSpec { program, args, cwd: cmd.cwd, env, stdin: cmd.stdin, after_kill: None })
     }
 }
 
@@ -331,6 +331,7 @@ mod tests {
             cwd: "/work".into(),
             env: BTreeMap::new(),
             stdin: None,
+            after_kill: None,
         }
     }
 
@@ -489,6 +490,7 @@ mod tests {
                         cwd: std::env::temp_dir(),
                         env: allowlisted_env(&[]),
                         stdin: None,
+                        after_kill: None,
                     };
                     let w = sb.wrap(c, &p).unwrap();
                     run_command(&w, &p.limits, &CancellationToken::new(), None).await.unwrap()

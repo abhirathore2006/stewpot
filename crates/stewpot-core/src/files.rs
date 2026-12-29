@@ -39,7 +39,7 @@ impl Open {
         let rules = match (rt.live(&m.session_id), &m.copy) {
             (Some(s), _) => lock(&s.live).deny_rules.clone(),
             (None, Some(c)) => crate::copies::rules_in(rt, &c.id)?,
-            (None, None) => crate::copies::rules_for_project(rt, &m.workspace, &m.params.config_sources, &crate::session::flags_asked(&m.params), &m.params.deny).map_err(io::Error::other)?,
+            (None, None) => crate::copies::rules_of_session(rt, m).map_err(io::Error::other)?,
         };
         Ok(Open { root: Root::open(&crate::checkpoint::folder(m))?, denied: Denied::new(&rules), rules })
     }

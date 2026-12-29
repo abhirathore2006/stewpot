@@ -1183,7 +1183,7 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
     let mut out = Prepared { rt: rt.clone(), id: None };
     if let Some(place) = &m.copy {
         let (rt2, m2) = (rt.clone(), m.clone());
-        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &crate::session::flags_asked(&m2.params), &m2.params.deny)).await??;
+        let rules = aside(move || rules_for_project(&rt2, &m2.workspace, &m2.params.config_sources, &crate::session::flags_asked(&m2.params), &[], &m2.params.deny)).await??;
         let e = enter(rt, m, place, rules).await?;
         out.id = e.new.then(|| place.id.clone());
     }
@@ -1191,15 +1191,30 @@ pub(crate) async fn prepare(rt: &Arc<Runtime>, m: &SessionMeta) -> Result<Prepar
 }
 
 /// The deny rules of a session in the project itself.
-pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], flags: &[FlagSetting], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
+pub(crate) fn rules_for_project(rt: &Runtime, project: &str, sources: &[ConfigSource], flags: &[FlagSetting], recorded: &[stewpot_protocol::FlagState], deny: &[RuleSpec]) -> Result<Vec<policy::Rule>, String> {
     let admin = rt.admin()?;
     let env = PlanEnv { workspace: normalize(Path::new(project)), scratch: rt.cfg.scratch_dir.clone(), shared: Default::default(), home: rt.cfg.home.clone(), project: None };
     let loader = crate::config::Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &env };
-    let cfg = loader.load_for(sources, flags, &[]);
+    let cfg = loader.load_for(sources, flags, recorded);
     match &cfg.broken {
         Some(why) => Err(why.clone()),
         None => Ok(crate::session::deny_rules(rt, &cfg, deny, &env)),
     }
+}
+
+/// The same for a session that is not open here.
+pub(crate) fn rules_of_session(rt: &Runtime, m: &SessionMeta) -> Result<Vec<policy::Rule>, String> {
+    let recorded = recorded(rt, &m.params.config_sources, &m.session_id)?;
+    rules_for_project(rt, &m.workspace, &m.params.config_sources, &crate::session::flags_asked(&m.params), &recorded, &m.params.deny)
+}
+
+/// The flags a session was recorded with, if they can matter here (FLG-7): only the one for imported files does, and a log
+/// can be long.
+fn recorded(rt: &Runtime, sources: &[ConfigSource], id: &SessionId) -> Result<Vec<stewpot_protocol::FlagState>, String> {
+    if !sources.iter().any(|s| matches!(s, ConfigSource::Import { .. })) {
+        return Ok(vec![]);
+    }
+    Ok(crate::session::flags_recorded(rt.events(id).map_err(|e| e.to_string())?))
 }
 
 /// The deny rules in a copy.
@@ -1208,7 +1223,8 @@ pub(crate) fn rules_in(rt: &Runtime, id: &str) -> io::Result<Vec<policy::Rule>> 
 }
 
 fn rules_of(rt: &Runtime, r: &Record) -> io::Result<Vec<policy::Rule>> {
-    let of_project = rules_for_project(rt, &r.project, &r.config_sources, &r.flags, &r.deny).map_err(io::Error::other)?;
+    let recorded = recorded(rt, &r.config_sources, &r.session).map_err(io::Error::other)?;
+    let of_project = rules_for_project(rt, &r.project, &r.config_sources, &r.flags, &recorded, &r.deny).map_err(io::Error::other)?;
     Ok(rules(of_project, &r.place, Path::new(&r.project)))
 }
 

@@ -546,7 +546,7 @@ fn found(rt: &Runtime, owner: &str, plugin: &str) -> Result<Found, String> {
     own.insert("PATH".into(), crate::confine::path_without(None, &crate::dictation::theirs(rt))?);
     let mut env = crate::sandbox::allowlisted_env(&[]);
     env.extend(own.clone());
-    let command = CommandSpec { program: part.command.clone(), args: of.program.args.clone(), cwd: part.data.clone(), env, stdin: None };
+    let command = CommandSpec { program: part.command.clone(), args: of.program.args.clone(), cwd: part.data.clone(), env, stdin: None, after_kill: None };
     Ok((of, (command, own, run), crate::plugins::flags_of(plugin, &flags)))
 }
 

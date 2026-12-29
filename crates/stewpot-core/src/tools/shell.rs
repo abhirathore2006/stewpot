@@ -349,7 +349,7 @@ impl Tool for ShellTool {
         } else {
             ("/bin/sh".to_string(), vec!["-c".to_string(), command.clone()])
         };
-        let spec = CommandSpec { program, args, cwd: ctx.env.workspace.clone(), env: Default::default(), stdin: None };
+        let spec = CommandSpec { program, args, cwd: ctx.env.workspace.clone(), env: Default::default(), stdin: None, after_kill: None };
         if input.get("background").and_then(Value::as_bool) == Some(true) {
             return crate::tasks::spawn_shell(ctx, spec, &command, u64_arg(&input, "timeout_ms"));
         }

@@ -1160,6 +1160,18 @@ pub async fn open_session(rt: &Arc<Runtime>, meta: SessionMeta, kind: OpenKind, 
 /// Why a session cannot be opened that another process has.
 pub(crate) const ELSEWHERE: &str = "the session is open in another process";
 
+/// The flags that these events of a session say it has.
+pub(crate) fn flags_recorded(events: Vec<stewpot_protocol::Event>) -> Vec<FlagState> {
+    let mut had: BTreeMap<String, FlagState> = BTreeMap::new();
+    for e in events {
+        if let EventKind::SessionStarted { flags, .. } = e.kind {
+            // What an administrator locked for a while was not the session's own.
+            had.extend(flags.into_iter().filter(|f| !f.locked).map(|f| (f.name.clone(), f)));
+        }
+    }
+    had.into_values().collect()
+}
+
 /// The flags a session was asked to have. A client cannot say that they are from elsewhere.
 pub(crate) fn flags_asked(p: &SessionCreateParams) -> Vec<FlagSetting> {
     let own = |s| matches!(s, FlagSource::Session | FlagSource::Cli | FlagSource::Env);
@@ -1211,14 +1223,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
         (OpenKind::Create, Some(of)) => rt.events(&of.session).unwrap_or_default().into_iter().filter(|e| e.seq <= of.upto).collect(),
         (OpenKind::Create, None) => vec![],
     };
-    let mut had: BTreeMap<String, FlagState> = BTreeMap::new();
-    for e in recorded {
-        if let EventKind::SessionStarted { flags, .. } = e.kind {
-            // What an administrator locked for a while was not the session's own.
-            had.extend(flags.into_iter().filter(|f| !f.locked).map(|f| (f.name.clone(), f)));
-        }
-    }
-    let recorded: Vec<FlagState> = had.into_values().collect();
+    let recorded = flags_recorded(recorded);
     let loader = Loader { data_dir: &rt.cfg.data_dir, admin: &admin, env: &at_project };
     let mut cfg = loader.load_for(&meta.params.config_sources, &own_flags, &recorded);
     if let Some(why) = &cfg.broken {

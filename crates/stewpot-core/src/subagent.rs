@@ -238,13 +238,24 @@ fn tighten(rt: &Runtime, s: &Session) {
     let now = lock(&s.live).policy.mode().into_protocol();
     let meta = lock(&s.meta).clone();
     let theirs = modes_above(rt, &meta);
-    {
-        let mut live = lock(&s.live);
-        theirs.iter().for_each(|m| live.policy.hold_to(mode_to_policy(*m)));
+    // Without any, what is above it is gone, and what held last still does.
+    if !theirs.is_empty() {
+        lock(&s.live).policy.hold_to_only(theirs.iter().map(|m| mode_to_policy(*m)));
     }
     if let Some(most) = theirs.into_iter().reduce(stricter).filter(|m| stricter(*m, now) != now) {
         if let Err(e) = s.set_mode(most, Origin::Config, None) {
             tracing::error!(session = %s.id, "could not hold a subagent to the mode of its parent: {}", e.message);
+        }
+    }
+}
+
+/// The mode of a session changed: what is open below it follows at once.
+pub(crate) fn mode_changed(rt: &Runtime, s: &Session) {
+    let open: Vec<_> = lock(&rt.sessions).values().cloned().collect();
+    for sub in open {
+        let meta = lock(&sub.meta).clone();
+        if above(rt, &meta).iter().any(|m| m.session_id == s.id) {
+            tighten(rt, &sub);
         }
     }
 }
@@ -609,7 +620,7 @@ impl Work {
 }
 
 /// Whether a session has the tool to answer its subagents.
-fn may_answer(s: &Session) -> bool {
+pub(crate) fn may_answer(s: &Session) -> bool {
     crate::external_agents::name_in(&lock(&s.meta).model).is_none() && lock(&s.live).tools.contains_key(crate::leads::ANSWER)
 }
 

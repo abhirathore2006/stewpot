@@ -319,8 +319,9 @@ impl Engine {
                 return Err(RpcError::forbidden(format!("{method} needs the {} scope", scope.as_str())));
             }
         }
-        // A session can have other flags than the user's settings. Its own are looked at where it is looked up.
-        if let Some(flag) = of_method(method).filter(|_| params.get("session_id").is_none()) {
+        // A session can have other flags than the user's settings. Its own are looked at where it is looked up. Schedules
+        // belong to none, whatever the parameters say.
+        if let Some(flag) = of_method(method).filter(|f| *f == "schedules" || params.get("session_id").is_none()) {
             let mut cfg = self.inner.config_for(None);
             if !is_on(&cfg.settle_flags(&cfg.flags.clone()).0, flag) {
                 return Err(RpcError::feature_off(method, flag));

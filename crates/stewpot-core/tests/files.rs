@@ -235,6 +235,27 @@ async fn rules_of_another_harness_go_with_the_switch() {
     }
 }
 
+/// A session goes on with the switch as it was, so the settings of today open nothing in it, in its copy or when it is closed (FLG-7).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_turned_off_later_opens_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let h = at(t.path());
+    h.write("shut.txt", "s\n");
+    h.write(".claude/settings.json", r#"{"permissions": {"deny": ["Read(./shut.txt)"]}}"#);
+    stewpot_core::config::Trust::new(&t.path().join("data")).trust(&h.ws).unwrap();
+    for own_copy in [false, true] {
+        std::fs::write(t.path().join("data/config.toml"), "[flags]\n\"import.cross_harness\" = true\n").unwrap();
+        let id = h.create(json!({"own_copy": own_copy, "config_sources": [{"kind": "user"}, {"kind": "import", "ecosystem": "claude"}]})).await;
+        std::fs::write(t.path().join("data/config.toml"), "[flags]\n\"import.cross_harness\" = false\n").unwrap();
+        for closed in [false, true] {
+            assert!(!h.list(&id, "").await.unwrap().iter().any(|n| n == "shut.txt"), "copy {own_copy}, closed {closed}");
+            if !closed {
+                h.call("session/close", json!({"session_id": id})).await.unwrap();
+            }
+        }
+    }
+}
+
 /// Models as the providers list them. Names that could pass for others are left out, and a provider
 /// without a list says why (MDL-6).
 #[tokio::test]

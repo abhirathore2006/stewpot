@@ -27,7 +27,7 @@ fn profile(write: &[&Path]) -> SandboxProfile {
 
 async fn run(sb: &ContainerSandbox, script: &str, cwd: &Path, p: &SandboxProfile) -> ExecOutput {
     let env = BTreeMap::from([("MINE".to_string(), "it's $HOME".to_string())]);
-    let cmd = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: cwd.into(), env, stdin: Some(b"from outside".to_vec()) };
+    let cmd = CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: cwd.into(), env, stdin: Some(b"from outside".to_vec()), after_kill: None };
     run_command(&sb.wrap(cmd, p).unwrap(), &p.limits, &CancellationToken::new(), None).await.unwrap()
 }
 

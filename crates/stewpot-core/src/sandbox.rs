@@ -212,6 +212,8 @@ pub struct CommandSpec {
     pub env: BTreeMap<String, String>,
     /// Bytes written to stdin, then closed.
     pub stdin: Option<Vec<u8>>,
+    /// Ends what goes on when the command is killed, such as a container. Only a sandbox sets it: this runs outside.
+    pub after_kill: Option<Box<CommandSpec>>,
 }
 
 /// A sandbox error.
@@ -548,6 +550,12 @@ pub(crate) async fn run_streams(
         }
     };
     out.over = over.get().copied();
+    if let Some(end) = cmd.after_kill.as_ref().filter(|_| out.timed_out || out.cancelled || out.over.is_some()) {
+        let mut c = tokio::process::Command::new(&end.program);
+        c.args(&end.args).current_dir(&end.cwd).env_clear().envs(&end.env).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // Whatever is done next, such as putting files back, must not meet it.
+        let _ = tokio::time::timeout(Duration::from_secs(20), async { c.spawn()?.wait().await }).await;
+    }
     out.status = status.filter(|_| out.over.is_none());
     out.output = String::from_utf8_lossy(&kept).into_owned();
     Ok(out)
@@ -574,6 +582,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             env: allowlisted_env(&[]),
             stdin: None,
+            after_kill: None,
         }
     }
 
