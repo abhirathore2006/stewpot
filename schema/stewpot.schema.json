@@ -21,7 +21,7 @@
       ]
     },
     "AfterUntrusted": {
-      "description": "What happens to risky calls once untrusted content is in a session's context (SEC-5). The later\nones are stricter.",
+      "description": "What happens to risky calls once untrusted content is in a session's context. The later\nones are stricter.",
       "oneOf": [
         {
           "const": "off",
@@ -365,7 +365,7 @@
           "type": "string"
         },
         "version": {
-          "description": "Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says.",
+          "description": "Go back to this version, see `agent/versions`. What is given besides counts instead of what the version says.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -447,7 +447,7 @@
       "type": "object"
     },
     "ApprovalDecision": {
-      "description": "An answer to an approval request (POL-9).",
+      "description": "An answer to an approval request.",
       "oneOf": [
         {
           "const": "allow_once",
@@ -607,7 +607,7 @@
       "type": "object"
     },
     "ApprovalRespondParams": {
-      "description": "`approval/respond` parameters (CSEC-8).",
+      "description": "`approval/respond` parameters.",
       "properties": {
         "decision": {
           "$ref": "#/$defs/ApprovalDecision",
@@ -1516,7 +1516,7 @@
       "type": "object"
     },
     "BoardInfo": {
-      "description": "The work board of a project (WBD-1).",
+      "description": "The work board of a project.",
       "properties": {
         "budgets": {
           "$ref": "#/$defs/Budgets",
@@ -1815,7 +1815,7 @@
       "type": "object"
     },
     "Budgets": {
-      "description": "Hard limits for a session or subagent (CTX-5). `None` means no limit.",
+      "description": "Hard limits for a session or subagent. `None` means no limit.",
       "properties": {
         "max_age_secs": {
           "description": "Seconds after its creation when the session ends its work, time spent waiting included.",
@@ -1883,7 +1883,7 @@
       "type": "object"
     },
     "CapabilityDecl": {
-      "description": "A tool's capability declaration. The core and the sandbox enforce it (P-7).\n\nPath scopes are strings: `workspace`, `scratch`, `workspace/<glob>`, an absolute\npath, an absolute glob, or `~/<path>`. Host scopes are a host name, `*.domain`,\nor `*` for any host.",
+      "description": "A tool's capability declaration. The core and the sandbox enforce it.\n\nPath scopes are strings: `workspace`, `scratch`, `workspace/<glob>`, an absolute\npath, an absolute glob, or `~/<path>`. Host scopes are a host name, `*.domain`,\nor `*` for any host.",
       "properties": {
         "effect": {
           "$ref": "#/$defs/Effect",
@@ -2405,7 +2405,7 @@
       "type": "object"
     },
     "ConfigExplainResult": {
-      "description": "`config/explain` result (TOOL-14, XH-12).",
+      "description": "`config/explain` result.",
       "properties": {
         "items": {
           "description": "Each loaded item and its origin.",
@@ -2429,7 +2429,7 @@
       "type": "object"
     },
     "ConfigGetResult": {
-      "description": "`config/get` result: the caller's own configuration only (SDK-17).",
+      "description": "`config/get` result: the caller's own configuration only.",
       "properties": {
         "allow": {
           "default": [],
@@ -2542,7 +2542,7 @@
       "type": "object"
     },
     "ConfigSource": {
-      "description": "A configuration source a session may load. SDK sessions load none unless\nnamed (SDK-15).",
+      "description": "A configuration source a session may load. SDK sessions load none unless\nnamed.",
       "oneOf": [
         {
           "description": "The user's config file.",
@@ -2602,7 +2602,7 @@
           "type": "object"
         },
         {
-          "description": "Another harness's files found in the workspace (XH-1).",
+          "description": "Another harness's files found in the workspace.",
           "properties": {
             "ecosystem": {
               "description": "Ecosystem: `agents`, `claude`, `codex` or `cursor`.",
@@ -2620,7 +2620,7 @@
           "type": "object"
         },
         {
-          "description": "An installed plugin, also without the rest of the user's configuration. One that the user turned\noff, or a project does, stays off (PLG-4).",
+          "description": "An installed plugin, also without the rest of the user's configuration. One that the user turned\noff, or a project does, stays off.",
           "properties": {
             "kind": {
               "const": "plugin",
@@ -3483,7 +3483,7 @@
       ]
     },
     "DecisionSource": {
-      "description": "What decided a call (POL-19).",
+      "description": "What decided a call.",
       "oneOf": [
         {
           "const": "deny_rule",
@@ -3577,7 +3577,7 @@
         },
         {
           "const": "plugin",
-          "description": "The program of a plugin (PLG-16).",
+          "description": "The program of a plugin.",
           "type": "string"
         }
       ]
@@ -4522,7 +4522,7 @@
               "description": "Budgets."
             },
             "flags": {
-              "description": "Resolved feature flags (FLG-7).",
+              "description": "Resolved feature flags.",
               "items": {
                 "$ref": "#/$defs/FlagState"
               },
@@ -4562,7 +4562,7 @@
               "type": "boolean"
             },
             "sandbox": {
-              "description": "Name of the active sandbox backend, or `none` (SBX-7).",
+              "description": "Name of the active sandbox backend, or `none`.",
               "type": "string"
             },
             "system_prompt": {
@@ -4578,7 +4578,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The administrator has telemetry of this session sent (TEL-10)."
+              "description": "The administrator has telemetry of this session sent."
             },
             "tools": {
               "description": "Tools available to the model.",
@@ -4613,21 +4613,21 @@
           "description": "A turn started with a user message.",
           "properties": {
             "attachments": {
-              "description": "Pictures and PDFs that go with it (ATT-1).",
+              "description": "Pictures and PDFs that go with it.",
               "items": {
                 "$ref": "#/$defs/Attachment"
               },
               "type": "array"
             },
             "idempotency_key": {
-              "description": "The key the client sent the turn with, so that it is recognised if it is sent again,\nalso after a restart (PROTO-12).",
+              "description": "The key the client sent the turn with, so that it is recognised if it is sent again,\nalso after a restart.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "output_schema": {
-              "description": "JSON Schema the final answer must match (SDK-7)."
+              "description": "JSON Schema the final answer must match."
             },
             "text": {
               "description": "The message text.",
@@ -4648,7 +4648,7 @@
           "description": "Input added to a running turn at a step boundary: a steer message, a\ndelivered message, a task completion or a fired timer.",
           "properties": {
             "attachments": {
-              "description": "Pictures and PDFs that go with it (ATT-1).",
+              "description": "Pictures and PDFs that go with it.",
               "items": {
                 "$ref": "#/$defs/Attachment"
               },
@@ -4711,7 +4711,7 @@
           "type": "object"
         },
         {
-          "description": "An error that did not end the session (STB-8).",
+          "description": "An error that did not end the session.",
           "properties": {
             "code": {
               "$ref": "#/$defs/ErrorCode",
@@ -4792,7 +4792,7 @@
           "description": "Usage after a model call.",
           "properties": {
             "cache_broken": {
-              "description": "The provider read much less from its cache than the last call left there, though that was\nminutes ago, so the start of the request must have changed (MDL-5). Never set for what a\nreviewer or a subagent used, or for providers that do not report cache use.",
+              "description": "The provider read much less from its cache than the last call left there, though that was\nminutes ago, so the start of the request must have changed. Never set for what a\nreviewer or a subagent used, or for providers that do not report cache use.",
               "type": "boolean"
             },
             "call": {
@@ -4841,7 +4841,7 @@
           "description": "The model asked for a tool call.",
           "properties": {
             "client_side": {
-              "description": "True when the tool runs in a client (SDK-4): the client must answer with tool/result.",
+              "description": "True when the tool runs in a client: the client must answer with tool/result.",
               "type": "boolean"
             },
             "input": {
@@ -4917,7 +4917,7 @@
               "type": "string"
             },
             "output_ref": {
-              "description": "Pointer to the full output when it was truncated (TOOL-11).",
+              "description": "Pointer to the full output when it was truncated.",
               "type": [
                 "string",
                 "null"
@@ -4953,7 +4953,7 @@
           "type": "object"
         },
         {
-          "description": "A file changed (TOOL-4).",
+          "description": "A file changed.",
           "properties": {
             "change": {
               "$ref": "#/$defs/FileChange",
@@ -4971,10 +4971,10 @@
           "type": "object"
         },
         {
-          "description": "The pipeline decided a call (POL-19).",
+          "description": "The pipeline decided a call.",
           "properties": {
             "dangerous": {
-              "description": "True in dangerous mode, so every audit record marks it (POL-17).",
+              "description": "True in dangerous mode, so every audit record marks it.",
               "type": "boolean"
             },
             "decision": {
@@ -5025,7 +5025,7 @@
           "type": "object"
         },
         {
-          "description": "The core asks a client to approve a call (PROTO-9, POL-9).",
+          "description": "The core asks a client to approve a call.",
           "properties": {
             "input": {
               "description": "Tool input."
@@ -5240,7 +5240,7 @@
           "type": "object"
         },
         {
-          "description": "The mode changed (PROTO-10).",
+          "description": "The mode changed.",
           "properties": {
             "from": {
               "$ref": "#/$defs/Mode",
@@ -5268,7 +5268,7 @@
           "type": "object"
         },
         {
-          "description": "Policy or configuration changed (PROTO-10).",
+          "description": "Policy or configuration changed.",
           "properties": {
             "origin": {
               "$ref": "#/$defs/Origin",
@@ -5291,7 +5291,7 @@
           "type": "object"
         },
         {
-          "description": "A configuration source was loaded (TEL-5).",
+          "description": "A configuration source was loaded.",
           "properties": {
             "items": {
               "description": "Items loaded.",
@@ -5309,10 +5309,10 @@
                   "type": "null"
                 }
               ],
-              "description": "An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then."
+              "description": "An MCP server of the running session that ended or runs again. The lists are about it then."
             },
             "skipped": {
-              "description": "Items skipped, each with its reason (XH-12).",
+              "description": "Items skipped, each with its reason.",
               "items": {
                 "type": "string"
               },
@@ -5335,7 +5335,7 @@
           "type": "object"
         },
         {
-          "description": "A hook ran (HOOK-5).",
+          "description": "A hook ran.",
           "properties": {
             "duration_ms": {
               "description": "Duration in milliseconds.",
@@ -5377,7 +5377,7 @@
           "type": "object"
         },
         {
-          "description": "A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of\nthe session with the hook, for the calls of its subagents too. The client answers one from before a\ncall with `hook/result`.",
+          "description": "A hook that runs in a client is asked before a tool call, or told after it. It is in the log of\nthe session with the hook, for the calls of its subagents too. The client answers one from before a\ncall with `hook/result`.",
           "properties": {
             "at": {
               "$ref": "#/$defs/HookMoment",
@@ -5451,7 +5451,7 @@
           "type": "object"
         },
         {
-          "description": "A skill body was loaded (SKL-2).",
+          "description": "A skill body was loaded.",
           "properties": {
             "content_hash": {
               "description": "SHA-256 of the skill body. Not `hash`, which is the envelope's chain hash.",
@@ -5479,7 +5479,7 @@
           "type": "object"
         },
         {
-          "description": "The context was compacted (CTX-2).",
+          "description": "The context was compacted.",
           "properties": {
             "after_tokens": {
               "description": "Estimated tokens after.",
@@ -5532,7 +5532,7 @@
           "type": "object"
         },
         {
-          "description": "The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on.",
+          "description": "The user pinned parts of the context, left them out, or took that back. It counts from the next request on.",
           "properties": {
             "seqs": {
               "description": "The events that brought the parts.",
@@ -5560,7 +5560,7 @@
           "type": "object"
         },
         {
-          "description": "The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool\nthat names its files this comes before the change; for a command, a hook or a server's tool\nit comes after, with what turned out to have changed.",
+          "description": "The files a call changes, as they were before it, are kept for a rewind. For a tool\nthat names its files this comes before the change; for a command, a hook or a server's tool\nit comes after, with what turned out to have changed.",
           "properties": {
             "checkpoint_id": {
               "description": "Checkpoint ID. Empty when nothing could be kept; `not_kept` says why.",
@@ -5639,7 +5639,7 @@
           "type": "object"
         },
         {
-          "description": "Two sessions, or a session and something outside Stewpot, changed the same file (STB-7).",
+          "description": "Two sessions, or a session and something outside Stewpot, changed the same file.",
           "properties": {
             "detail": {
               "description": "What happened, for people.",
@@ -5678,7 +5678,7 @@
           "type": "object"
         },
         {
-          "description": "Untrusted content is about to enter the context. From here on risky calls are stricter\n(SEC-5). Each source is written once, and nothing takes it back.",
+          "description": "Untrusted content is about to enter the context. From here on risky calls are stricter. Each source is written once, and nothing takes it back.",
           "properties": {
             "after_untrusted": {
               "$ref": "#/$defs/AfterUntrusted",
@@ -5701,7 +5701,7 @@
           "type": "object"
         },
         {
-          "description": "A command asked for a host that it may not reach (NET-5).",
+          "description": "A command asked for a host that it may not reach.",
           "properties": {
             "host": {
               "description": "The host.",
@@ -5724,7 +5724,7 @@
           "type": "object"
         },
         {
-          "description": "Something sensitive was found in a text that came in (MSK-6). It follows the event with that\ntext, and says how often and what was done, never what it was.",
+          "description": "Something sensitive was found in a text that came in. It follows the event with that\ntext, and says how often and what was done, never what it was.",
           "properties": {
             "found": {
               "description": "How often each form was found.",
@@ -5745,7 +5745,7 @@
           "type": "object"
         },
         {
-          "description": "Guardrails looked at something (GRD-5). It comes before the event with that text, or before\nthe policy decides about that call.",
+          "description": "Guardrails looked at something. It comes before the event with that text, or before\nthe policy decides about that call.",
           "properties": {
             "at": {
               "$ref": "#/$defs/GuardMoment",
@@ -5789,7 +5789,7 @@
           "type": "object"
         },
         {
-          "description": "A language server reports errors in files that the agent changed, or could not say anything (LSP-1).",
+          "description": "A language server reports errors in files that the agent changed, or could not say anything.",
           "properties": {
             "errors": {
               "default": [],
@@ -5833,7 +5833,7 @@
           "type": "object"
         },
         {
-          "description": "The agent came to a folder of the project that has instructions of its own, and has them from here\non (CTX-7).",
+          "description": "The agent came to a folder of the project that has instructions of its own, and has them from here\non.",
           "properties": {
             "again": {
               "description": "The file changed, and this is instead of what the agent was told before.",
@@ -5864,7 +5864,7 @@
           "type": "object"
         },
         {
-          "description": "The user asked something on the side (SID-13). It is no part of the conversation: the agent never\nsees it.",
+          "description": "The user asked something on the side. It is no part of the conversation: the agent never\nsees it.",
           "properties": {
             "answer": {
               "description": "The answer, if there is one.",
@@ -5896,7 +5896,7 @@
           "type": "object"
         },
         {
-          "description": "Checks of the project start to run (CHK-4).",
+          "description": "Checks of the project start to run.",
           "properties": {
             "names": {
               "description": "Their names.",
@@ -5922,7 +5922,7 @@
           "type": "object"
         },
         {
-          "description": "Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`\nin a turn says what is known about the files as the agent left them.",
+          "description": "Checks of the project ended, or files changed and none ran. The last one with `done`\nin a turn says what is known about the files as the agent left them.",
           "properties": {
             "definitions": {
               "description": "Files that decide what the checks do, and that changed in this session.",
@@ -5966,7 +5966,7 @@
           "type": "object"
         },
         {
-          "description": "The commands that prepare the session's new copy start to run (CPS-4).",
+          "description": "The commands that prepare the session's new copy start to run.",
           "properties": {
             "names": {
               "description": "Their names.",
@@ -5987,7 +5987,7 @@
           "type": "object"
         },
         {
-          "description": "The commands that prepare the session's new copy ended. The agent starts after this, also\nwhen one failed (CPS-4).",
+          "description": "The commands that prepare the session's new copy ended. The agent starts after this, also\nwhen one failed.",
           "properties": {
             "changed": {
               "description": "Files that the project had and that are different or gone in the copy now. The first few.",
@@ -6021,7 +6021,7 @@
           "type": "object"
         },
         {
-          "description": "The session works in an own copy of its workspace (SUB-5).",
+          "description": "The session works in an own copy of its workspace.",
           "properties": {
             "copy_id": {
               "description": "Copy ID.",
@@ -6112,7 +6112,7 @@
           "type": "object"
         },
         {
-          "description": "The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`.",
+          "description": "The user pushed commits of the project's branch from Stewpot. The client is in `client_id`.",
           "properties": {
             "before": {
               "description": "The one it named before, if it was there.",
@@ -6159,7 +6159,7 @@
           "type": "object"
         },
         {
-          "description": "The user opened a pull request from Stewpot (REV-11). The client is in `client_id`.",
+          "description": "The user opened a pull request from Stewpot. The client is in `client_id`.",
           "properties": {
             "base": {
               "description": "The branch they are for.",
@@ -6204,7 +6204,7 @@
           "type": "object"
         },
         {
-          "description": "A budget was reached (CTX-5).",
+          "description": "A budget was reached.",
           "properties": {
             "budget": {
               "description": "Which budget.",
@@ -6234,7 +6234,7 @@
           "type": "object"
         },
         {
-          "description": "A replay is over (TEL-7). It is in the log of the new session.",
+          "description": "A replay is over. It is in the log of the new session.",
           "properties": {
             "report": {
               "$ref": "#/$defs/ReplayReport",
@@ -6270,20 +6270,20 @@
           "type": "object"
         },
         {
-          "description": "A message arrived from another session (MSG-1).",
+          "description": "A message arrived from another session.",
           "properties": {
             "from": {
               "description": "Sender address.",
               "type": "string"
             },
             "hops": {
-              "description": "Hop count (MSG-7).",
+              "description": "Hop count.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
             },
             "message_id": {
-              "description": "Message ID, for de-duplication (MSG-3).",
+              "description": "Message ID, for de-duplication.",
               "type": "string"
             },
             "text": {
@@ -6361,7 +6361,7 @@
           "type": "object"
         },
         {
-          "description": "A timer fired (TMR-5).",
+          "description": "A timer fired.",
           "properties": {
             "note": {
               "description": "Note set when the timer was created.",
@@ -6412,7 +6412,7 @@
           "type": "object"
         },
         {
-          "description": "A typed UI payload such as A2UI or MCP Apps content (ADP-7).",
+          "description": "A typed UI payload such as A2UI or MCP Apps content.",
           "properties": {
             "fallback_text": {
               "description": "Text for clients that cannot render it.",
@@ -6460,7 +6460,7 @@
           ]
         },
         "client_id": {
-          "description": "Client whose call caused it (CSEC-14).",
+          "description": "Client whose call caused it.",
           "type": [
             "string",
             "null"
@@ -6477,7 +6477,7 @@
           "type": "integer"
         },
         "hash": {
-          "description": "SHA-256 chaining this event to the previous one (SEC-9). Durable events only.",
+          "description": "SHA-256 chaining this event to the previous one. Durable events only.",
           "type": [
             "string",
             "null"
@@ -6595,7 +6595,7 @@
       "type": "object"
     },
     "EventsSubscribeParams": {
-      "description": "`events/subscribe` parameters (PROTO-7).",
+      "description": "`events/subscribe` parameters.",
       "properties": {
         "from_seq": {
           "default": 1,
@@ -6732,7 +6732,7 @@
           "type": "string"
         },
         "sandboxed": {
-          "description": "It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds\nwhat it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.",
+          "description": "It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds\nwhat it does by itself. False: nothing holds that, or it is not on this computer.",
           "type": "boolean"
         }
       },
@@ -6795,7 +6795,7 @@
       ]
     },
     "FileChange": {
-      "description": "One file a tool changed (TOOL-4).",
+      "description": "One file a tool changed.",
       "properties": {
         "diff": {
           "description": "Unified diff.",
@@ -7078,7 +7078,7 @@
         },
         {
           "const": "project",
-          "description": "Project config: may only turn flags off (FLG-4), also one that the user turned on.",
+          "description": "Project config: may only turn flags off, also one that the user turned on.",
           "type": "string"
         },
         {
@@ -7103,12 +7103,12 @@
       "oneOf": [
         {
           "const": "experimental",
-          "description": "Off by default. Project and imported config cannot turn it on (FLG-4).",
+          "description": "Off by default. Project and imported config cannot turn it on.",
           "type": "string"
         },
         {
           "const": "beta",
-          "description": "Tested in both states in CI (FLG-10).",
+          "description": "Tested in both states in CI.",
           "type": "string"
         },
         {
@@ -7572,7 +7572,7 @@
       "type": "object"
     },
     "GuardrailsTryParams": {
-      "description": "`guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails.",
+      "description": "`guardrails/try` parameters. Without a text and a session it only lists the guardrails.",
       "properties": {
         "at": {
           "anyOf": [
@@ -8106,7 +8106,7 @@
       "type": "object"
     },
     "HookMoment": {
-      "description": "When a hook of a client is told of a tool call (SDK-5).",
+      "description": "When a hook of a client is told of a tool call.",
       "oneOf": [
         {
           "const": "pre_tool",
@@ -8258,7 +8258,7 @@
       ]
     },
     "HookRegisterParams": {
-      "description": "`hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when\nthe client is gone: calls it wants to see are then refused.",
+      "description": "`hook/register` parameters: a hook that runs in a client. It stays with the session, also when\nthe client is gone: calls it wants to see are then refused.",
       "properties": {
         "at": {
           "description": "When it wants to be told.",
@@ -8544,7 +8544,7 @@
       "type": "object"
     },
     "InitializeParams": {
-      "description": "`initialize` parameters (PROTO-3).",
+      "description": "`initialize` parameters.",
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/ClientCapabilities",
@@ -8592,7 +8592,7 @@
           ]
         },
         "flags": {
-          "description": "Feature flags and their default values (FLG-8).",
+          "description": "Feature flags and their default values.",
           "items": {
             "$ref": "#/$defs/FlagState"
           },
@@ -8981,7 +8981,7 @@
       "type": "object"
     },
     "MaskingTryParams": {
-      "description": "`masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are.",
+      "description": "`masking/try` parameters. Without a text and a session it only says what the rules are.",
       "properties": {
         "masking": {
           "anyOf": [
@@ -9170,7 +9170,7 @@
       "type": "object"
     },
     "McpServerInfo": {
-      "description": "One MCP server, as `mcp/list` shows it (MCP-33).",
+      "description": "One MCP server, as `mcp/list` shows it.",
       "properties": {
         "instance": {
           "description": "`shared` or `per_session`.",
@@ -9205,7 +9205,7 @@
       "type": "object"
     },
     "McpServerSpec": {
-      "description": "An MCP server definition (MCP-10).",
+      "description": "An MCP server definition.",
       "properties": {
         "args": {
           "default": [],
@@ -9254,7 +9254,7 @@
         },
         "instance": {
           "default": "shared",
-          "description": "`shared` or `per_session` (MCP-22).",
+          "description": "`shared` or `per_session`.",
           "type": "string"
         },
         "name": {
@@ -9270,7 +9270,7 @@
               "type": "null"
             }
           ],
-          "description": "What a stdio server may use besides its own folder (TOOL-6)."
+          "description": "What a stdio server may use besides its own folder."
         },
         "skills": {
           "description": "Offer the skills that the server publishes to the agent. The user is asked before one is first used,\nand again when it changed.",
@@ -9484,7 +9484,7 @@
       "type": "object"
     },
     "MessageSendParams": {
-      "description": "`message/send` parameters (MSG-1).",
+      "description": "`message/send` parameters.",
       "properties": {
         "from": {
           "anyOf": [
@@ -9635,7 +9635,7 @@
         },
         {
           "const": "side_question",
-          "description": "A side question of the user (SID-13).",
+          "description": "A side question of the user.",
           "type": "string"
         }
       ]
@@ -9700,7 +9700,7 @@
       "type": "object"
     },
     "NotificationChannel": {
-      "description": "A way to be notified that a plugin brings (PLG-16).",
+      "description": "A way to be notified that a plugin brings.",
       "properties": {
         "about": {
           "default": "",
@@ -10933,7 +10933,7 @@
         },
         {
           "const": "replay",
-          "description": "Runs the parent again with changes (TEL-7).",
+          "description": "Runs the parent again with changes.",
           "type": "string"
         }
       ]
@@ -11151,7 +11151,7 @@
       "type": "object"
     },
     "PluginSetting": {
-      "description": "A setting that a plugin has (PLG-17).",
+      "description": "A setting that a plugin has.",
       "properties": {
         "about": {
           "description": "What it is for, in the plugin's words.",
@@ -11236,7 +11236,7 @@
       ]
     },
     "PolicyExplainParams": {
-      "description": "A hypothetical call for `policy/explain` (POL-20).",
+      "description": "A hypothetical call for `policy/explain`.",
       "properties": {
         "input": {
           "description": "Tool input."
@@ -11332,7 +11332,7 @@
       "type": "object"
     },
     "PolicySimulateParams": {
-      "description": "`policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules.",
+      "description": "`policy/simulate` parameters: what calls of earlier sessions would have met with other rules.",
       "properties": {
         "allow": {
           "description": "Allow rules to add.",
@@ -11616,7 +11616,7 @@
       ]
     },
     "ProgramServeParams": {
-      "description": "`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`\nand `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.",
+      "description": "`program/serve` parameters. A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`\nand `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.",
       "properties": {
         "parts": {
           "description": "All that this client serves from now on.",
@@ -11659,7 +11659,7 @@
       "type": "object"
     },
     "Provenance": {
-      "description": "Where a piece of content came from (SEC-4). Only `user` and `system` carry authority.",
+      "description": "Where a piece of content came from. Only `user` and `system` carry authority.",
       "oneOf": [
         {
           "const": "user",
@@ -11688,7 +11688,7 @@
         },
         {
           "const": "client_tool",
-          "description": "Returned by a client-side tool (CSEC-13).",
+          "description": "Returned by a client-side tool.",
           "type": "string"
         },
         {
@@ -11929,7 +11929,7 @@
       "type": "object"
     },
     "ReplayTools": {
-      "description": "Where a replay gets the results of tool calls from (TEL-7).",
+      "description": "Where a replay gets the results of tool calls from.",
       "oneOf": [
         {
           "const": "copy",
@@ -12528,7 +12528,7 @@
       ],
       "properties": {
         "after_untrusted": {
-          "description": "For an allow rule: it also counts for risky calls after untrusted content was read, unless the\nsetting is `ask` (SEC-5). A project's rule cannot say this.",
+          "description": "For an allow rule: it also counts for risky calls after untrusted content was read, unless the\nsetting is `ask`. A project's rule cannot say this.",
           "type": "boolean"
         },
         "id": {
@@ -12796,7 +12796,7 @@
       "type": "object"
     },
     "ScheduleInfo": {
-      "description": "A schedule and its state (SCH-9).",
+      "description": "A schedule and its state.",
       "properties": {
         "created_by": {
           "description": "Who created it.",
@@ -12929,7 +12929,7 @@
       "type": "object"
     },
     "ScheduleSpec": {
-      "description": "A schedule (SCH-1).",
+      "description": "A schedule.",
       "properties": {
         "after_untrusted": {
           "anyOf": [
@@ -12940,7 +12940,7 @@
               "type": "null"
             }
           ],
-          "description": "How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but\n`ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is."
+          "description": "How strict runs are after untrusted content; what the user set when absent. Anything but\n`ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is."
         },
         "allow": {
           "description": "Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals\nin advance. What the administrator and the user deny when a run starts still wins.",
@@ -12958,13 +12958,13 @@
         },
         "missed": {
           "default": "run_once",
-          "description": "Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).",
+          "description": "Missed-run policy: `skip`, `run_once` or `run_all`.",
           "type": "string"
         },
         "mode": {
           "$ref": "#/$defs/Mode",
           "default": "manual",
-          "description": "Mode for runs; never looser than its creator's (SCH-7)."
+          "description": "Mode for runs; never looser than its creator's."
         },
         "model": {
           "description": "Model for runs.",
@@ -12983,7 +12983,7 @@
           "type": "string"
         },
         "prompt": {
-          "description": "Complete instruction sent as the turn (SCH-4).",
+          "description": "Complete instruction sent as the turn.",
           "type": "string"
         },
         "resume": {
@@ -13003,7 +13003,7 @@
           "type": "string"
         },
         "tools": {
-          "description": "Built-in tools runs may use; all when absent (SCH-7).",
+          "description": "Built-in tools runs may use; all when absent.",
           "items": {
             "type": "string"
           },
@@ -13030,7 +13030,7 @@
       "type": "object"
     },
     "Scope": {
-      "description": "What a client token may do. Tokens default to least privilege (CSEC-7).",
+      "description": "What a client token may do. Tokens default to least privilege.",
       "oneOf": [
         {
           "const": "read_events",
@@ -13044,12 +13044,12 @@
         },
         {
           "const": "answer_approvals",
-          "description": "Answer approval requests and questions (CSEC-8).",
+          "description": "Answer approval requests and questions.",
           "type": "string"
         },
         {
           "const": "change_mode",
-          "description": "Switch a session to a less strict mode (CSEC-9). Automation tokens lack it by default.",
+          "description": "Switch a session to a less strict mode. Automation tokens lack it by default.",
           "type": "string"
         },
         {
@@ -13276,7 +13276,7 @@
       "description": "Server identity.",
       "properties": {
         "channel": {
-          "description": "Release channel: `stable`, `beta` or `nightly` (FLG-11).",
+          "description": "Release channel: `stable`, `beta` or `nightly`.",
           "type": "string"
         },
         "name": {
@@ -13296,7 +13296,7 @@
       "type": "object"
     },
     "SessionAskParams": {
-      "description": "`session/ask` parameters: a side question (SID-13).",
+      "description": "`session/ask` parameters: a side question.",
       "properties": {
         "question": {
           "description": "What to ask. The session's model answers from what the session knows, without tools. A running\nturn goes on meanwhile, and the agent sees neither the question nor the answer.",
@@ -13331,7 +13331,7 @@
       "properties": {
         "acknowledge_no_sandbox": {
           "default": false,
-          "description": "Acknowledge that no sandbox backend is available (SBX-7).",
+          "description": "Acknowledge that no sandbox backend is available.",
           "type": "boolean"
         },
         "after_untrusted": {
@@ -13343,7 +13343,7 @@
               "type": "null"
             }
           ],
-          "description": "What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured\none. Anything but `ask` needs the change_mode scope, and nothing goes below what the\nadministrator set."
+          "description": "What happens to risky calls after untrusted content is read. Defaults to the configured\none. Anything but `ask` needs the change_mode scope, and nothing goes below what the\nadministrator set."
         },
         "agent": {
           "description": "Agent this session belongs to.",
@@ -13367,7 +13367,7 @@
         },
         "config_sources": {
           "default": [],
-          "description": "Configuration sources to load. Empty means none (SDK-15).",
+          "description": "Configuration sources to load. Empty means none.",
           "items": {
             "$ref": "#/$defs/ConfigSource"
           },
@@ -13411,7 +13411,7 @@
               "type": "null"
             }
           ],
-          "description": "Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs."
+          "description": "Guardrails for this session, besides those of the configuration. It cannot name programs."
         },
         "hears": {
           "description": "Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.\nThe user can always write to it.",
@@ -13424,7 +13424,7 @@
           ]
         },
         "idempotency_key": {
-          "description": "Idempotency key (PROTO-12): creating again with the same key returns the first session.",
+          "description": "Idempotency key: creating again with the same key returns the first session.",
           "type": [
             "string",
             "null"
@@ -13439,7 +13439,7 @@
               "type": "null"
             }
           ],
-          "description": "What is hidden of sensitive information (MSK-4), instead of what the configuration says.\nNothing goes below what the administrator set, and hiding less than the defaults needs the\nchange_mode scope."
+          "description": "What is hidden of sensitive information, instead of what the configuration says.\nNothing goes below what the administrator set, and hiding less than the defaults needs the\nchange_mode scope."
         },
         "mcp_servers": {
           "default": [],
@@ -13450,7 +13450,7 @@
           "type": "array"
         },
         "memory": {
-          "description": "Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).",
+          "description": "Memory that a connected program serves with `program/serve`, by its name, instead of the usual one.",
           "type": [
             "string",
             "null"
@@ -13465,7 +13465,7 @@
               "type": "null"
             }
           ],
-          "description": "Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16)."
+          "description": "Mode. Defaults to `manual`. `dangerous` needs the change_mode scope."
         },
         "model": {
           "description": "Model, as `provider/model` or a bare model name for the default provider.",
@@ -13504,7 +13504,7 @@
           "type": "boolean"
         },
         "reviewer": {
-          "description": "A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.\nNeeds the change_mode scope (SDK-8).",
+          "description": "A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.\nNeeds the change_mode scope.",
           "type": [
             "string",
             "null"
@@ -13518,28 +13518,28 @@
           ]
         },
         "reviewer_model": {
-          "description": "Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then\nto the session's model.",
+          "description": "Model that reviews calls in auto mode. Defaults to the configured reviewer, then\nto the session's model.",
           "type": [
             "string",
             "null"
           ]
         },
         "shared_scratch": {
-          "description": "Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is\nnot there yet is made. Needs the answer_approvals scope (SCR-8).",
+          "description": "Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is\nnot there yet is made. Needs the answer_approvals scope.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "skip_checks": {
-          "description": "Names of the project's checks that this session does without, or `*` for all (CHK-1).",
+          "description": "Names of the project's checks that this session does without, or `*` for all.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "summarizer": {
-          "description": "Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does\nnot, the model does (CTX-2).",
+          "description": "Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does\nnot, the model does.",
           "type": [
             "string",
             "null"
@@ -13616,7 +13616,7 @@
       "type": "object"
     },
     "SessionId": {
-      "description": "A session's universal ID: a UUIDv7 in canonical hyphenated form (SID-1).\n\nThe same ID is used by every client, adapter, log and scratchpad (SID-2). It is\nan identifier, not a credential: knowing it grants nothing (SID-7).",
+      "description": "A session's universal ID: a UUIDv7 in canonical hyphenated form.\n\nThe same ID is used by every client, adapter, log and scratchpad. It is\nan identifier, not a credential: knowing it grants nothing.",
       "type": "string"
     },
     "SessionInfo": {
@@ -13671,7 +13671,7 @@
               "type": "null"
             }
           ],
-          "description": "The program that does the work of this session, when that is not a model but another agent (ADP-11)."
+          "description": "The program that does the work of this session, when that is not a model but another agent."
         },
         "last_seq": {
           "description": "Sequence number of the latest durable event.",
@@ -13688,7 +13688,7 @@
           "type": "string"
         },
         "name": {
-          "description": "Optional human-readable name (SID-12).",
+          "description": "Optional human-readable name.",
           "type": [
             "string",
             "null"
@@ -13703,7 +13703,7 @@
               "type": "null"
             }
           ],
-          "description": "Parent session, for forks and subagents (SID-6)."
+          "description": "Parent session, for forks and subagents."
         },
         "reviewer_model": {
           "description": "The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`.",
@@ -13728,7 +13728,7 @@
           ]
         },
         "untrusted": {
-          "description": "Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).",
+          "description": "Where untrusted content in its context came from. When there is any, risky calls get stricter.",
           "items": {
             "$ref": "#/$defs/UntrustedSource"
           },
@@ -13751,7 +13751,7 @@
       "type": "object"
     },
     "SessionListParams": {
-      "description": "`session/list` parameters (SID-12).",
+      "description": "`session/list` parameters.",
       "properties": {
         "agent": {
           "description": "Only sessions of this agent.",
@@ -13814,7 +13814,7 @@
       "type": "object"
     },
     "SessionReplayParams": {
-      "description": "`session/replay` parameters (TEL-7). What is left out stays as it was recorded.",
+      "description": "`session/replay` parameters. What is left out stays as it was recorded.",
       "properties": {
         "budgets": {
           "$ref": "#/$defs/Budgets",
@@ -13941,11 +13941,11 @@
       "properties": {
         "confirm_dangerous": {
           "default": false,
-          "description": "Confirm dangerous mode again (SID-11). Needs the change_mode scope.",
+          "description": "Confirm dangerous mode again. Needs the change_mode scope.",
           "type": "boolean"
         },
         "name": {
-          "description": "Or a name that resolves to it (SID-12).",
+          "description": "Or a name that resolves to it.",
           "type": [
             "string",
             "null"
@@ -13966,7 +13966,7 @@
       "type": "object"
     },
     "SessionRewindParams": {
-      "description": "`session/rewind` parameters (STB-3).",
+      "description": "`session/rewind` parameters.",
       "properties": {
         "checkpoint_id": {
           "description": "Checkpoint to restore: one of this session, or of a session it was forked from.",
@@ -14040,7 +14040,7 @@
       "type": "object"
     },
     "SessionSetLimitsParams": {
-      "description": "`session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is\ngiven replaces all the session has of it; what is left out stays. Those of the settings and of the\nadministrator stay too.",
+      "description": "`session/set_limits` parameters: other budgets and rules for a session that exists. What is\ngiven replaces all the session has of it; what is left out stays. Those of the settings and of the\nadministrator stay too.",
       "properties": {
         "allow": {
           "description": "Allow rules of the session. A new one needs the answer_approvals scope.",
@@ -14122,7 +14122,7 @@
       "type": "object"
     },
     "SessionSetReviewerParams": {
-      "description": "`session/set_reviewer` parameters (CLD-52).",
+      "description": "`session/set_reviewer` parameters.",
       "properties": {
         "model": {
           "default": null,
@@ -14171,7 +14171,7 @@
       "description": "`session/trace` result.",
       "properties": {
         "trace": {
-          "description": "The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,\nwhich Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3)."
+          "description": "The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,\nwhich Jaeger and others can read. It has names, times, counts and cost, and no content."
         }
       },
       "required": [
@@ -14322,7 +14322,7 @@
       "type": "object"
     },
     "SettingsListResult": {
-      "description": "`settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.\n\nNo method changes a setting: the web app has an address of its own for that, which a person opens\nwith a code from the computer that runs Stewpot.",
+      "description": "`settings/list` result. It holds names of rules and never words, patterns, commands or keys.\n\nNo method changes a setting: the web app has an address of its own for that, which a person opens\nwith a code from the computer that runs Stewpot.",
       "properties": {
         "administrator": {
           "description": "The administrator's file, if there is one.",
@@ -14462,7 +14462,7 @@
       "type": "object"
     },
     "SharedScratch": {
-      "description": "A scratchpad that several sessions share (SCR-8).",
+      "description": "A scratchpad that several sessions share.",
       "properties": {
         "bytes": {
           "description": "Bytes on the disk. The limits are those of any scratchpad.",
@@ -15152,7 +15152,7 @@
       "type": "object"
     },
     "TaskColumn": {
-      "description": "Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session\nor agent does.",
+      "description": "Where a task stands on the work board. Except for ideas, the queue and done, it follows from what its session\nor agent does.",
       "oneOf": [
         {
           "const": "ideas",
@@ -15255,7 +15255,7 @@
       "type": "object"
     },
     "TaskKind": {
-      "description": "Kind of background task (TASK-1).",
+      "description": "Kind of background task.",
       "oneOf": [
         {
           "const": "mcp",
@@ -15384,7 +15384,7 @@
       "type": "object"
     },
     "TaskState": {
-      "description": "State of a task (TASK-2).",
+      "description": "State of a task.",
       "oneOf": [
         {
           "const": "working",
@@ -15413,7 +15413,7 @@
         },
         {
           "const": "lost",
-          "description": "Lost across a restart (TASK-3).",
+          "description": "Lost across a restart.",
           "type": "string"
         }
       ]
@@ -15901,7 +15901,7 @@
         },
         {
           "const": "client",
-          "description": "Implemented by a client and called back over the protocol (SDK-4).",
+          "description": "Implemented by a client and called back over the protocol.",
           "type": "string"
         },
         {
@@ -15916,7 +15916,7 @@
         },
         {
           "const": "program",
-          "description": "Served by the program of a plugin, which runs beside Stewpot (PLG-15).",
+          "description": "Served by the program of a plugin, which runs beside Stewpot.",
           "type": "string"
         },
         {
@@ -15957,7 +15957,7 @@
         },
         {
           "const": "timeout",
-          "description": "The timeout passed; the process tree was killed (TMR-2).",
+          "description": "The timeout passed; the process tree was killed.",
           "type": "string"
         },
         {
@@ -15972,7 +15972,7 @@
         },
         {
           "const": "unknown",
-          "description": "A crash interrupted it; it may or may not have run (STB-2).",
+          "description": "A crash interrupted it; it may or may not have run.",
           "type": "string"
         },
         {
@@ -15983,7 +15983,7 @@
       ]
     },
     "ToolRegisterParams": {
-      "description": "`tool/register` parameters: a client-side tool (SDK-4).",
+      "description": "`tool/register` parameters: a client-side tool.",
       "properties": {
         "session_id": {
           "$ref": "#/$defs/SessionId",
@@ -16036,7 +16036,7 @@
       "type": "object"
     },
     "ToolRole": {
-      "description": "The four roles a built-in tool fills. A custom tool may claim one and replace\nthe built-in for it (TOOL-2, TOOL-3).",
+      "description": "The four roles a built-in tool fills. A custom tool may claim one and replace\nthe built-in for it.",
       "oneOf": [
         {
           "const": "read",
@@ -16050,7 +16050,7 @@
         },
         {
           "const": "edit",
-          "description": "Edit files; must return a list of file changes (TOOL-4).",
+          "description": "Edit files; must return a list of file changes.",
           "type": "string"
         },
         {
@@ -16061,7 +16061,7 @@
       ]
     },
     "ToolSpec": {
-      "description": "A tool as clients and the model see it (TOOL-1).",
+      "description": "A tool as clients and the model see it.",
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/CapabilityDecl",
@@ -16110,28 +16110,28 @@
       "description": "`turn/send` parameters.",
       "properties": {
         "attachments": {
-          "description": "Pictures and PDFs that go with it (ATT-1).",
+          "description": "Pictures and PDFs that go with it.",
           "items": {
             "$ref": "#/$defs/AttachmentInput"
           },
           "type": "array"
         },
         "command": {
-          "description": "Start this command of `command/list` (PLG-13). `text` is then what goes after its name.",
+          "description": "Start this command of `command/list`. `text` is then what goes after its name.",
           "type": [
             "string",
             "null"
           ]
         },
         "idempotency_key": {
-          "description": "Idempotency key (PROTO-12).",
+          "description": "Idempotency key.",
           "type": [
             "string",
             "null"
           ]
         },
         "output_schema": {
-          "description": "JSON Schema the final answer must match (SDK-7)."
+          "description": "JSON Schema the final answer must match."
         },
         "session_id": {
           "$ref": "#/$defs/SessionId",
@@ -16162,10 +16162,10 @@
       "type": "object"
     },
     "TurnSteerParams": {
-      "description": "`turn/steer` parameters (PROTO-6).",
+      "description": "`turn/steer` parameters.",
       "properties": {
         "attachments": {
-          "description": "Pictures and PDFs that go with it (ATT-1).",
+          "description": "Pictures and PDFs that go with it.",
           "items": {
             "$ref": "#/$defs/AttachmentInput"
           },
@@ -16187,7 +16187,7 @@
       "type": "object"
     },
     "UiContent": {
-      "description": "Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`.",
+      "description": "Something to show with the result of a tool. Clients get it as `ui.block`.",
       "properties": {
         "fallback_text": {
           "description": "Text for clients that do not know the format. `stewpot.blocks` has one without it.",
@@ -16246,7 +16246,7 @@
       "type": "object"
     },
     "UntrustedKind": {
-      "description": "How untrusted content came into a session (SEC-5).",
+      "description": "How untrusted content came into a session.",
       "oneOf": [
         {
           "const": "command",
@@ -16347,7 +16347,7 @@
       "description": "`untrusted/list` and `untrusted/forget` result.",
       "properties": {
         "files": {
-          "description": "Files, and folders as a whole, last changed by a session that had read untrusted content: those\nthere are, or those that no longer count as such. A session that reads one counts as having\nread untrusted content too (SEC-5).",
+          "description": "Files, and folders as a whole, last changed by a session that had read untrusted content: those\nthere are, or those that no longer count as such. A session that reads one counts as having\nread untrusted content too.",
           "items": {
             "type": "string"
           },

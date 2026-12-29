@@ -64,7 +64,7 @@ pub struct ServeArgs {
     /// How long a request for permission waits for you before it is refused, such as 30m or 12h.
     #[arg(long, default_value = "1h", value_parser = crate::wait_time)]
     approval_wait: Duration,
-    /// Accept auto mode without a sandbox (SBX-7).
+    /// Accept auto mode without a sandbox.
     #[arg(long)]
     acknowledge_no_sandbox: bool,
 }

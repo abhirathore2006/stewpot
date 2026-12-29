@@ -11,7 +11,7 @@ use crate::agent::describe;
 use crate::engine::ClientCtx;
 use crate::runtime::Runtime;
 use crate::session::{lock, IntoProtocol, Session, SessionMeta};
-use crate::tool::{policy_capabilities, to_action};
+use crate::tool::to_action;
 
 const SESSIONS: u32 = 20;
 const MAX_SESSIONS: u32 = 200;
@@ -112,7 +112,7 @@ fn twice(s: &Session, old: &policy::Policy, new: &policy::Policy, tool: &str, in
     let spec = tool.spec();
     let plan = tool.plan(input, &s.env).ok()?;
     let action = to_action("simulate", &spec.name, &plan, &spec.capabilities);
-    let caps = policy_capabilities(&spec.capabilities, &s.env);
+    let caps = s.capabilities(&spec.capabilities);
     let by = |pol: &policy::Policy| {
         let person = plan.person.clone().filter(|_| pol.mode() != policy::Mode::Dangerous).map(|why| policy::HookVerdict { name: spec.name.clone(), outcome: policy::HookOutcome::Ask(why) });
         let asks: Vec<_> = crate::schedule::verdict(s, pol.mode(), &spec, input).into_iter().chain(person).collect();

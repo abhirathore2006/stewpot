@@ -245,7 +245,7 @@ pub fn collect(out: &mut LoadedConfig, tools: BTreeMap<String, CommandToolToml>,
                 continue;
             }
             let any = out.network.iter().any(|h| h == "*");
-            if let Some(h) = def.capabilities.network.iter().find(|h| !any && !out.network.contains(h)) {
+            if let Some(h) = def.capabilities.network.iter().find(|h| !any && !crate::plugins::host_within(h, &out.network)) {
                 let note = format!("project config cannot widen the sandbox: host {h} is not on the user's allowlist");
                 out.skipped.push(ConfigItem { kind: "tool".into(), name, origin: origin.into(), note: Some(note) });
                 continue;
@@ -452,9 +452,17 @@ impl Tool for CommandTool {
         let program = argv.remove(0);
         let cwd = self.cwd(&ctx.env);
         // One of a plugin that says itself what it may use has a sandbox of its own.
-        if !self.def.capabilities.fs_read.is_empty() && !self.own_place {
+        if !self.own_place {
+            let caps = &self.def.capabilities;
+            let written = crate::confine::writes(&ctx.env, &caps.fs_write).map_err(ToolError::Failed)?;
+            for w in &mut ctx.profile.write_roots {
+                // Where it was found just now, and not where a link leads that is put there next.
+                *w = written.iter().find(|(p, _)| p == w).map_or(w.clone(), |(_, real)| real.clone());
+            }
             let made = crate::confine::Made { command: &self.def.command, mine: self.mine, projects: self.projects, cwd: &cwd };
-            ctx.profile.read_roots = crate::confine::reads(&ctx.env, &self.spec().capabilities, &made).map_err(ToolError::Failed)?.unwrap_or_default();
+            if !caps.fs_read.is_empty() {
+                ctx.profile.read_roots = crate::confine::reads(&ctx.env, &self.spec().capabilities, &written, &made).map_err(ToolError::Failed)?.unwrap_or_default();
+            }
         }
         let closed = !ctx.profile.read_roots.is_empty() && ctx.sandbox.is_enforcing();
         let spec = CommandSpec { program, args: argv, cwd, env: Default::default(), stdin: None, after_kill: None };

@@ -548,6 +548,16 @@ impl Session {
         Some((std::time::Duration::from_secs(max.saturating_sub(age(&meta).unwrap_or(max))), max))
     }
 
+    /// What a tool declares, as the policy checks it. Commands can also write in the folders that the user opened for them,
+    /// as in their sandbox.
+    pub(crate) fn capabilities(&self, decl: &stewpot_protocol::CapabilityDecl) -> policy::Capabilities {
+        let mut may = crate::tool::policy_capabilities(decl, &self.env);
+        if decl.exec.allowed && decl.fs_write.iter().any(|s| s == "workspace") {
+            may.fs_write.extend(self.cfg.write_roots.iter().map(|w| expand_path_scope(w, &self.env)));
+        }
+        may
+    }
+
     /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4). Without the call, no shared
     /// scratchpad is open to a program.
     pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
@@ -882,8 +892,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         .network
         .iter()
         .filter(|h| {
-            cfg.network.iter().any(|a| a == "*" || *a == **h)
-                || spec.kind == ToolKind::Mcp
+            crate::plugins::host_within(h, &cfg.network) || spec.kind == ToolKind::Mcp
         })
         .cloned()
         .collect();
@@ -1704,6 +1713,8 @@ mod tests {
             assert_eq!(of_kind(ToolKind::Command, cfg, &[], &[], true).1, NetworkAccess::None, "a tool made of a command says what it needs");
         }
         assert_eq!(of_kind(ToolKind::Command, &cfg, &[], &["a.example", "c.example"], true).1, hosts(&["a.example"]), "and the settings open it");
+        let below = LoadedConfig { network: vec!["*.example".into()], ..Default::default() };
+        assert_eq!(of_kind(ToolKind::Command, &below, &[], &["a.example", "a.test"], true).1, hosts(&["a.example"]), "also with others of its domain");
         assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), ("/ws".into(), hosts(&[])));
     }
 }

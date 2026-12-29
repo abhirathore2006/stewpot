@@ -247,7 +247,7 @@ async function palette() {
 // ------------------------------------------------------------------ keys
 const KEYS = [
   ['Everywhere', [[`${MOD}K`, 'Find sessions, files and commands'], [`${MOD},`, 'Settings'], [`${MOD}B`, 'Fold the side'], [`${MOD}J`, 'Open or close the panel'], ['Alt \u2191 \u2193', 'Session before or after'], ['N', 'New session'], ['?', 'This list']]],
-  ['In a session', [['/', 'Go to the message box'], ['1 to 5', 'Changes, Files, Calls, Agents, Details'], ['0', 'Close the panel'], ['Escape', 'Close what is open, or end dictation']]],
+  ['In a session', [['/', 'Go to the message box'], ['1 to 6', 'Changes, Files, Calls, Agents, Plugins, Details'], ['0', 'Close the panel'], ['Escape', 'Close what is open, or end dictation']]],
   ['In the message box', [[() => (keep.get('enter', 'enter') === 'enter' ? 'Enter' : `${MOD}Enter`), 'Send'], [() => (keep.get('enter', 'enter') === 'enter' ? 'Shift Enter' : 'Enter'), 'New line'], ['/', 'Commands, at the start'], ['@', 'Find a file and put its name in']]],
   ['In lists of calls and files', [['\u2191 \u2193', 'Move'], ['\u2190 \u2192', 'Close or open a folder']]],
 ];

@@ -173,7 +173,7 @@ pub(crate) fn place(project: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// The folder with the objects of the repository of `project`, for a program that may read little else.
-pub(super) fn lent(project: &Path) -> Option<PathBuf> {
+pub(crate) fn lent(project: &Path) -> Option<PathBuf> {
     place(project).map(|(_, common)| common.join("objects"))
 }
 

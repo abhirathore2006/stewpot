@@ -823,7 +823,7 @@ fn decide(rt: &Runtime, lead: &Session, request_id: &str, approve: bool, reason:
             if *only_person {
                 return Err("This request is for the user, so only the user can approve it.".into());
             }
-            (action.clone(), *effect, crate::tool::policy_capabilities(capabilities, &lead.env))
+            (action.clone(), *effect, lead.capabilities(capabilities))
         };
         if for_the_user(&action, effect) && !authority.destructive {
             return Err("Destructive actions and publishing are for the user to decide.".into());

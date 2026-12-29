@@ -120,7 +120,9 @@ fn the_shared_scenarios_pass() {
 }
 
 async fn all_pass() {
-    for s in scenarios() {
+    // Measuring runs commands, and only in a sandbox. There is none on Windows.
+    let measures = |s: &Value| s["steps"].as_array().unwrap().iter().any(|s| s["do"].as_str().is_some_and(|d| d.starts_with("client.evaluations.")));
+    for s in scenarios().into_iter().filter(|s| cfg!(unix) || !measures(s)) {
         if s["service"] == true {
             let pot = Pot::start(&s["model"], &[]).await;
             let client = Client::connect_ws(&pot.url(), &pot.token).await.unwrap();
@@ -134,6 +136,7 @@ async fn all_pass() {
     }
 }
 
+#[cfg(unix)] // measures models too
 #[tokio::test]
 async fn the_examples_of_the_reference_run() {
     let given: Value = serde_json::from_str(include_str!("../../../sdk/conformance/examples.json")).unwrap();

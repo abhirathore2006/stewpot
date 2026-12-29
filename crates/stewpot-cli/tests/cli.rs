@@ -328,12 +328,35 @@ fn a_tool_made_of_a_command_reads_only_what_it_declares() {
     let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     let of = |id: &str| said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished" && e["call_id"] == id).unwrap_or_else(|| panic!("{id}: {said}{}", String::from_utf8_lossy(&out.stderr)))["output"].as_str().unwrap().to_string();
-    for (id, project, docs, outside) in [("all", "yes", "yes", "yes"), ("held", "yes", "yes", "no"), ("part", "no", "yes", "no"), ("linked", "no", "yes", "no"), ("theirs", "no", "yes", "no")] {
+    for (id, project, docs, outside) in [("all", "yes", "yes", "yes"), ("held", "yes", "yes", "no"), ("part", "no", "yes", "no"), ("theirs", "no", "yes", "no")] {
         assert!(of(id).starts_with(&format!("project={project}\ndocs={docs}\noutside={outside}\n")), "{id}: {}", of(id));
     }
+    assert!(of("linked").contains("leads to another place"), "{}", of("linked"));
     assert!(of("away").contains("its fs_read does not name"), "{}", of("away"));
     assert!(of("near").starts_with("beside"), "{}", of("near"));
     assert!(of("temp").contains("can only read what its fs_read names"), "{}", of("temp"));
+}
+
+/// A folder that the user opened for commands is open to one that names it, and no other is.
+#[cfg(unix)]
+#[test]
+fn a_command_writes_where_the_user_opened_a_folder() {
+    let copy = |id: &str, to: &str| json!({"tool_calls": [{"id": id, "name": "core.shell", "input": {"command": format!("cp README.md {to}/")}}]});
+    let f = Fixture::new(json!({}));
+    for d in ["data", "open", "shut"] {
+        std::fs::create_dir(f.dir.path().join(d)).unwrap();
+    }
+    let at = |d: &str| f.dir.path().join(d).display().to_string();
+    std::fs::write(f.dir.path().join("data/config.toml"), format!("[sandbox]\nwrite = [{:?}]\n", at("open"))).unwrap();
+    std::fs::write(f.dir.path().join("script.json"), json!({"steps": [copy("c1", &at("open")), copy("c2", &at("shut")), {"text": "hi"}]}).to_string()).unwrap();
+    let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(f.dir.path().join("open/README.md").exists() && !f.dir.path().join("shut/README.md").exists(), "{said}");
+    assert!(said.contains("write outside declared scope"), "{said}");
+    for (to, kind) in [("open", "needs_user"), ("shut", "rejected")] {
+        let out = f.cmd().args(["explain", "core.shell", &json!({"command": format!("cp README.md {}/", at(to))}).to_string()]).current_dir(f.ws()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains(kind), "{to}: {}", String::from_utf8_lossy(&out.stdout));
+    }
 }
 
 /// Such a tool works in a working tree of Git too, whose repository is elsewhere. The user's own settings of Git are declared.
@@ -343,7 +366,7 @@ fn a_tool_made_of_git_works_in_a_working_tree() {
     if !stewpot_sandbox::detect().is_enforcing() {
         return;
     }
-    for (more, works) in [(", \"~/.gitconfig\"", true), ("", false)] {
+    for (more, copy) in [(", \"~/.gitconfig\"", false), (", \"~/.gitconfig\"", true), ("", false)] {
         let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "cmd.log", "input": {}}]}, {"text": "hi"}]}));
         let git = |dir: &str, args: &[&str]| {
             let c = Command::new("git").args(["-c", "user.name=a", "-c", "user.email=a@example.com"]).args(args).current_dir(f.dir.path().join(dir)).env("HOME", f.dir.path()).output().unwrap();
@@ -356,10 +379,16 @@ fn a_tool_made_of_git_works_in_a_working_tree() {
         std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
         let tool = format!("[tools.log]\ndescription = \"d\"\ncommand = [\"git\", \"log\", \"--oneline\"]\n[tools.log.capabilities]\nfs_read = [\"workspace\"{more}]\n");
         std::fs::write(f.dir.path().join("data/config.toml"), tool).unwrap();
-        let out = f.cmd().env("HOME", f.dir.path()).args(["run", "--approve-all", "--json", "go"]).current_dir(f.dir.path().join("tree")).stdin(Stdio::null()).output().unwrap();
+        let out = f.cmd().env("HOME", f.dir.path()).args(["run", "--approve-all", "--json", "go"]).args(copy.then_some("--own-copy")).current_dir(f.dir.path().join(if copy { "ws" } else { "tree" })).stdin(Stdio::null()).output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert_eq!(said.contains("plums"), works, "{said}");
-        assert!(works || said.contains("can only read what its fs_read names"), "{said}");
+        if more.is_empty() && cfg!(target_os = "macos") {
+            assert!(!said.contains("plums") && said.contains("can only read what its fs_read names"), "{said}");
+            continue;
+        }
+        // On Linux a closed file is as good as not there, and Git goes on without it.
+        let done = said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished").unwrap();
+        let line = done["output"].as_str().unwrap().split_once(" plums").unwrap_or_else(|| panic!("{done}")).0;
+        assert_eq!(line.len() == 10, !more.is_empty(), "{done}");
     }
 }
 

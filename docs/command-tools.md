@@ -84,7 +84,7 @@ In `[tools.NAME.capabilities]`:
 |---|---|---|
 | `fs_read` | not limited | Files and folders that the program can read. See below |
 | `fs_write` | none | Files and folders that it can write |
-| `network` | none | Hosts that it can reach. Your `sandbox.network` has to open each of them as well |
+| `network` | none | Hosts that it can reach. Your `sandbox.network` has to open each of them as well, by its name, with `*.` and its domain, or with `*` |
 | `effect` | `mutating` | `read_only`, `mutating` or `destructive`: the most that it does |
 | `idempotent` | `false` | It can be tried again after a failure |
 | `parallel` | `false` | It can run beside other calls |
@@ -102,13 +102,18 @@ In `[tools.NAME.capabilities]`:
 With `fs_read`, the sandbox opens these and nothing else:
 
 - what `fs_read` and `fs_write` name: `workspace`, `scratch`, a folder below one of them, `~/…` or a full path. Of a pattern such as `workspace/docs/*.md`,
-  the folder that it begins in is opened, so all of `workspace/docs`;
-- the program, what is installed with it, the folders on your `PATH`, and in your own `config.toml` also files that `command` names by their full path;
+  the folder that it begins in is opened, so all of `workspace/docs`. One that begins in no folder, such as `*.md`, is an error;
+- the program, what is installed with it, the folders on your `PATH`, and in your own `config.toml` also files that `command` names by their full path.
+  Of a program in the project, only the file and the folder that it is in, and not that folder if it is the project itself;
 - the files of the system, and the folder for temporary files;
-- if all of the project is named and it is a linked working tree of Git, the repository that it belongs to.
+- if all of the project is named and it is a linked working tree of Git, the repository that it belongs to. In an [own copy](copies.md) of a project, also the
+  Git objects of the project. If you work in a folder below the top of a repository, name its `.git` yourself, as in
+  `fs_read = ["workspace", "~/code/shop/.git"]`.
 
-`deny` rules close files also where `fs_read` names them. A link in the project that leads out of it opens nothing there. `fs_read = ["/"]` takes the limit
-away again.
+`deny` rules close files also where `fs_read` names them. `fs_read = ["/"]` takes the limit away again.
+
+A place in `fs_read` or `fs_write` that is a link out of the project, out of the scratchpad or out of another folder that the tool can write is refused,
+because the agent could have made that link. The call ends with an error. Name the place that the link leads to instead.
 
 Tools of plugins have the same limits. One whose manifest has version 2 says what it needs in [`permissions`](hooks-and-plugins.md) instead.
 
@@ -122,6 +127,8 @@ scratchpad, or name a host that your own settings do not open. One that asks for
 | Message | Cause | What to do |
 |---|---|---|
 | `it starts in …, which its fs_read does not name` | The program would start in a folder that it cannot read | Add that folder to `fs_read`, or set `cwd` to one that is there |
-| `this tool can only read what its fs_read names …` | The program failed, and its message speaks of a file that is closed or missing. Often it looks for its own settings | Add the file. Git, for example, needs `"~/.gitconfig"` if you have one |
+| `this tool can only read what its fs_read names …` | The program failed, and its message speaks of a file that is closed or missing. Often it looks for its own settings | Add the file. On macOS, Git fails without `"~/.gitconfig"` if you have one. On Linux it goes on without your settings |
+| `… is a link, or behind one, that leads to another place` | See the end of the part before this one | Name the place that the link leads to |
+| `… does not say which folder it is in` | A pattern or name in `fs_read` begins in no folder | Begin it with `workspace/`, `scratch/`, `~/` or a full path |
 | `read outside declared scope: …` | A field in `paths` names a file outside `fs_read` | Ask for another file, or add the folder |
 | `value "…" may not start with '-'` | The value would be read as an option | Set `allow_dash_values = true` if the program takes any option safely |

@@ -848,7 +848,15 @@ async fn schedules_that_are_off_start_nothing() {
         assert_eq!((outcome.as_str(), runs), if on { ("ok", 1) } else { ("skipped", 0) });
         // A parameter that these methods do not know opens nothing either.
         for method in ["schedule/run", "schedule/resume"] {
-            let r = h.call(method, json!({"name": "nightly", "session_id": "x"})).await;
+            let mut r = h.call(method, json!({"name": "nightly", "session_id": "x"})).await;
+            // The history has a run from its start on.
+            for _ in 0..100 {
+                if !r.as_ref().is_err_and(|e| e.message.contains("still going")) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                r = h.call(method, json!({"name": "nightly", "session_id": "x"})).await;
+            }
             assert_eq!(r.is_ok(), on, "{method}: {r:?}");
         }
     }

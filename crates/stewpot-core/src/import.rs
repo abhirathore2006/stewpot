@@ -124,7 +124,7 @@ fn imported_servers(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Pl
         let name = s.spec.name.clone();
         let same = |x: &Loaded| crate::tool::name_segment(&x.spec.name) == crate::tool::name_segment(&name);
         if !approved.contains(&s.id) {
-            skipped(out, "mcp_server", &name, &origin, "not approved; look at it with `stewpot mcp list` and approve it to use it (XH-9)");
+            skipped(out, "mcp_server", &name, &origin, "not approved; look at it with `stewpot mcp list` and approve it to use it");
         } else if out.mcp_servers.iter().any(same) {
             skipped(out, "mcp_server", &name, &origin, "there is another server of that name");
         } else {
@@ -278,7 +278,7 @@ pub fn import(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &PlanEnv,
                         }
                     }
                     if v.pointer("/permissions/allow").is_some() {
-                        skipped(out, "allow_rule", "permissions.allow", &origin, "imported config cannot add allow rules (XH-10)");
+                        skipped(out, "allow_rule", "permissions.allow", &origin, "imported config cannot add allow rules");
                     }
                 }
             }
@@ -360,7 +360,7 @@ fn imported_hooks(out: &mut LoadedConfig, ecosystem: &str, ws: &Path, env: &Plan
             out.add_hook(def, &origin);
         } else {
             let what = format!("{} {}", h.def.event, h.def.name);
-            skipped(out, "hook", &what, &origin, "not approved; look at it with `stewpot hooks` and approve it to use it (XH-9)");
+            skipped(out, "hook", &what, &origin, "not approved; look at it with `stewpot hooks` and approve it to use it");
         }
     }
     for (name, why) in not {

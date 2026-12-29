@@ -27,7 +27,7 @@ use crate::runtime::Runtime;
 use crate::guardrails;
 use crate::masking::{has_mark_in, Stream};
 use crate::session::{lock, IntoProtocol, Session};
-use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+use crate::tool::{to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
 /// Default output token limit per model call.
 pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
@@ -1575,7 +1575,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
         }
         verdicts.push(v);
     }
-    let caps = policy_capabilities(&spec.capabilities, &s.env);
+    let caps = s.capabilities(&spec.capabilities);
     // Guardrails come last of those that can only refuse or ask (GRD-3). What is refused anyway is
     // not shown to a model or a program.
     if !s.cfg.guardrails.is_empty() {

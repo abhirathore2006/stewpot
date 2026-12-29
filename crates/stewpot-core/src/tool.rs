@@ -441,6 +441,46 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
     }
 }
 
+/// The folder or file that a scope names, as it is written: a link in it is not followed yet. Of a pattern, the folder
+/// that it begins in.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Named {
+    All,
+    At(PathBuf),
+    /// A shared scratchpad that this session does not have.
+    Nothing,
+}
+
+/// See [`Named`]. An error for what begins nowhere, such as `*.md`.
+pub(crate) fn named_by(scope: &str, env: &PlanEnv) -> Result<Named, String> {
+    let (base, rest) = match scope {
+        "/" | "*" => return Ok(Named::All),
+        "workspace" => (env.workspace.clone(), ""),
+        "scratch" => (env.scratch.clone(), ""),
+        s => match (s.strip_prefix("workspace/"), s.strip_prefix("scratch/"), s.strip_prefix("~/")) {
+            (Some(r), ..) => (env.workspace.clone(), r),
+            (_, Some(r), _) => (env.scratch.clone(), r),
+            (.., Some(r)) => (env.home.clone(), r),
+            _ if s.starts_with("shared:") => match env.in_shared(s) {
+                Some((at, _)) => (at.to_path_buf(), s.split_once('/').map_or("", |r| r.1)),
+                None => return Ok(Named::Nothing),
+            },
+            _ => (PathBuf::new(), s),
+        },
+    };
+    let mut at = base.clone();
+    for part in Path::new(rest).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?'])) {
+        // `workspace//etc` is a folder of the project too.
+        if base.as_os_str().is_empty() || !matches!(part, std::path::Component::RootDir) {
+            at.push(part);
+        }
+    }
+    match at.is_absolute() && at.parent().is_some() {
+        true => Ok(Named::At(at)),
+        false => Err(format!("{scope:?} does not say which folder it is in; begin it with workspace/, scratch/, ~/ or a full path")),
+    }
+}
+
 /// The same for what is forbidden. That holds for a shared scratchpad which this session does not have as well: it can
 /// be told the folder. What is allowed or opened does not.
 pub(crate) fn expand_denied_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {

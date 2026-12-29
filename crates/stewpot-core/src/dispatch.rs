@@ -14,7 +14,7 @@ use crate::eventlog::EventMeta;
 use crate::ids::{new_id, new_session_id, now};
 use crate::runtime::Runtime;
 use crate::session::{lock, open_session, IntoProtocol, OpenKind, Session, SessionMeta, TurnHandle};
-use crate::tool::{policy_capabilities, to_action, validate_input};
+use crate::tool::{to_action, validate_input};
 
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
     let v = if v.is_null() { Value::Object(Default::default()) } else { v };
@@ -749,7 +749,7 @@ fn check_sandbox_ack(rt: &Runtime, s: &Session, mode: Mode) -> Result<(), RpcErr
     if matches!(mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() && !acked {
         return Err(RpcError::new(
             ErrorCode::Conflict,
-            "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox (SBX-7)",
+            "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox",
         ));
     }
     Ok(())
@@ -816,7 +816,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     if matches!(mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() && !p.acknowledge_no_sandbox {
         return Err(RpcError::new(
             ErrorCode::Conflict,
-            "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox (SBX-7)",
+            "no sandbox backend is available; auto and dangerous modes need acknowledge_no_sandbox",
         ));
     }
     if p.idempotency_key.as_ref().is_some_and(|k| k.len() > crate::repeat::MAX_KEY) {
@@ -915,7 +915,7 @@ async fn session_resume(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionResumeP
     };
     let m = check_visible(rt, client, &id)?;
     if p.confirm_dangerous && !client.has(Scope::ChangeMode) {
-        return Err(RpcError::forbidden("confirming dangerous mode needs the change_mode scope (SID-11)"));
+        return Err(RpcError::forbidden("confirming dangerous mode needs the change_mode scope"));
     }
     // One that is being closed takes nothing more.
     if let Some(s) = rt.live(&id).filter(|s| !lock(&s.meta).closed) {
@@ -1649,7 +1649,7 @@ async fn policy_explain(rt: &Arc<Runtime>, client: &ClientCtx, p: PolicyExplainP
     validate_input(&spec.input_schema, &p.input).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     let plan = tool.plan(&p.input, &s.env).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     let action = to_action("explain", &spec.name, &plan, &spec.capabilities);
-    let caps = policy_capabilities(&spec.capabilities, &s.env);
+    let caps = s.capabilities(&spec.capabilities);
     let effect = plan.effect.unwrap_or(spec.capabilities.effect);
     let risk = crate::untrusted::risk(rt, &s, &spec, &action, effect);
     let taken = risk.as_ref().and_then(|_| crate::untrusted::taken(&s, &spec, &action, &p.input));

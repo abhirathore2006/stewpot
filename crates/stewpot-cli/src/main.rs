@@ -134,7 +134,7 @@ enum Cmd {
     },
     /// Serve the client protocol.
     Serve(ServeArgs),
-    /// Trust a folder so its project config and instructions load (CSEC-1).
+    /// Trust a folder so its project config and instructions load.
     Trust {
         /// Folder to trust (default: the current directory).
         path: Option<PathBuf>,
@@ -482,7 +482,7 @@ enum Cmd {
         /// Let the editor delete sessions for good, with their history.
         #[arg(long)]
         allow_delete: bool,
-        /// Accept auto mode without a sandbox (SBX-7).
+        /// Accept auto mode without a sandbox.
         #[arg(long)]
         acknowledge_no_sandbox: bool,
     },
@@ -660,7 +660,7 @@ struct ServiceArgs {
     /// Mode for adapter sessions.
     #[arg(long, value_parser = run::parse_mode)]
     mode: Option<Mode>,
-    /// Accept auto mode without a sandbox for adapter sessions (SBX-7).
+    /// Accept auto mode without a sandbox for adapter sessions.
     #[arg(long)]
     acknowledge_no_sandbox: bool,
     /// TLS certificate chain (PEM), for non-loopback binds.

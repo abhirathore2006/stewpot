@@ -143,7 +143,7 @@ pub struct RunArgs {
     /// Let its shell commands use this stored credential, without seeing it. May be repeated.
     #[arg(long = "credential", value_name = "NAME")]
     pub credentials: Vec<String>,
-    /// Accept running auto or dangerous mode without a sandbox (SBX-7).
+    /// Accept running auto or dangerous mode without a sandbox.
     #[arg(long)]
     pub acknowledge_no_sandbox: bool,
     /// Do not load user or project config.
@@ -1116,7 +1116,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     let info = backend.call("session/create", p).await.map_err(|e| {
         if let Some(r) = backend.remote() {
             anyhow!("{}: {}", r.name(), e.message)
-        } else if e.message.contains("SBX-7") {
+        } else if e.message.contains("acknowledge_no_sandbox") {
             anyhow!("{}\nNo sandbox backend is available here. Pass --acknowledge-no-sandbox to run without one.", e.message)
         } else if e.message.contains("no default model") {
             anyhow!("no model configured: set ANTHROPIC_API_KEY (or OPENAI_API_KEY), or pass --model")
