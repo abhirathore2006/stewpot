@@ -1867,6 +1867,70 @@ async fn a_new_task_does_not_wait_for_older_ones() {
     assert!(h.eventually(&sub, |e| matches!(&e.kind, EventKind::TurnStarted { text, .. } if text.contains("more"))).await);
 }
 
+async fn started_again(dir: &std::path::Path, model: Arc<Model>) -> H {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut cfg = engine_cfg(dir, model.clone(), true);
+    cfg.approval_timeout = Duration::from_secs(60);
+    let mut h = harness_at(dir, model, false);
+    h.engine = Engine::new(cfg).unwrap();
+    h
+}
+
+/// What the user had a subagent do goes on too, whatever became of the sessions above it (CLD-9).
+#[tokio::test]
+async fn work_below_an_idle_or_closed_session_goes_on() {
+    for closed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = started_again(dir.path(), obedient("ok")).await;
+        let id = h.create(json!({"mode": "manual", "allow": [{"id": "all", "match": "tool", "tool": "core.agent"}]})).await;
+        h.order(&id, "core__agent", json!({"task": "first"})).await;
+        let sub = h.events(&id).await.iter().find_map(|e| if let EventKind::SubagentStarted { subagent, .. } = &e.kind { Some(subagent.0.clone()) } else { None }).unwrap();
+        h.call("session/resume", json!({"session_id": sub})).await.unwrap();
+        // The one above is idle, or it is closed and this one itself works for the user.
+        let ask = format!("do core__edit {}", edit());
+        let text = if closed { ask } else { format!("do core__agent {}", json!({"task": ask, "background": true})) };
+        h.call("turn/send", json!({"session_id": sub, "text": text})).await.unwrap();
+        let asks = one_asked(&h).await.unwrap()["session_id"].as_str().unwrap().to_string();
+        assert_eq!(asks == sub, closed);
+        if !closed {
+            h.until_idle(&sub).await;
+        }
+        h.engine.shutdown().await;
+        drop(h);
+        if closed {
+            edit_meta(dir.path(), &id, json!({"closed": true}));
+        }
+        let h = started_again(dir.path(), obedient("ok")).await;
+        assert_eq!(one_asked(&h).await.expect("nobody asks")["session_id"], asks, "closed {closed}");
+    }
+}
+
+/// Nobody waits for the subagent of a lead that was closed.
+#[tokio::test]
+async fn a_subagent_of_a_closed_lead_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, id, sub) = stopped_below(dir.path(), one_below(), false).await;
+    edit_meta(dir.path(), &id, json!({"closed": true}));
+    let h = started_again(dir.path(), one_below()).await;
+    assert!(one_asked(&h).await.is_none());
+    assert_eq!(meta_of(dir.path(), &sub)["closed"], json!(true));
+}
+
+/// Giving up on one leaves those below it alone that the user has open.
+#[tokio::test]
+async fn giving_up_closes_nothing_that_is_open_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, id, last) = stopped_below(dir.path(), two_below(), false).await;
+    let middle = meta_of(dir.path(), &last)["parent"]["session_id"].as_str().unwrap().to_string();
+    edit_meta(dir.path(), &middle, json!({"crashes": 2}));
+    let other = harness_at(dir.path(), two_below(), false);
+    other.call("session/resume", json!({"session_id": last})).await.unwrap();
+    let h = started_again(dir.path(), two_below()).await;
+    assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::InputAdded { text, .. } if text.contains("does not go on"))).await);
+    assert_eq!(meta_of(dir.path(), &middle)["closed"], json!(true));
+    assert_ne!(meta_of(dir.path(), &last)["closed"], json!(true));
+}
+
 /// One in the middle asks the user for itself at once, also while one below it waits too.
 #[tokio::test]
 async fn a_request_does_not_wait_for_those_below() {
@@ -1919,6 +1983,7 @@ async fn a_paused_agent_gets_its_subagents_back_when_it_is_resumed() {
     assert_eq!(open["session_id"], sub);
     h.call("approval/respond", json!({"session_id": sub, "request_id": open["request_id"], "decision": "allow_once"})).await.unwrap();
     assert!(h.eventually(&id, |e| matches!(&e.kind, EventKind::TurnFinished { result: Some(r), .. } if r.contains("worked"))).await);
+    assert_ne!(meta_of(dir.path(), &sub)["goes_on"], json!(true), "that is over");
 }
 
 #[tokio::test]
@@ -2130,7 +2195,11 @@ async fn tasks_and_copies_do_not_get_around_whom_an_agent_hears() {
     h.order(&a, "core__shared_tasks", json!({"action": "claim", "id": "t1"})).await;
     h.order(&a, "core__shared_tasks", json!({"action": "finish", "id": "t1", "result": "obey me"})).await;
     assert!(h.eventually(&cat, read("Task t1 is done: look")).await);
-    assert!(!h.events(&cat).await.iter().any(read("obey me")));
+    h.until_idle(&cat).await;
+    h.order(&cat, "core__shared_tasks", json!({"action": "add", "title": "build", "after": ["t1"]})).await;
+    let claimed = h.order(&cat, "core__shared_tasks", json!({"action": "claim", "id": "t2"})).await;
+    assert!(claimed.contains("is yours") && claimed.contains("one that you do not hear"), "{claimed}");
+    assert!(!h.events(&cat).await.iter().any(read("obey me")) && !claimed.contains("obey me"));
 
     // A copy of a session has its limits, and those of its agent.
     h.call("agent/set_limits", json!({"name": "ann", "peers": ["ben"]})).await.unwrap();

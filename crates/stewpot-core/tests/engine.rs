@@ -480,6 +480,21 @@ async fn output_schema_is_enforced_with_retry() {
     assert_eq!(structured, Some(json!({"answer": 42})));
 }
 
+/// A program that has Stewpot inside chooses its threads itself. The usual ones have 2 MB, and need some for what they do.
+#[test]
+fn a_thread_with_a_small_stack_is_enough() {
+    let work = || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let steps = vec![call("c1", "core__agent", json!({"task": "look"})), call("c2", "core__edit", json!({"path": "a.txt", "new_string": "x"})), Message::assistant_text("looked")];
+            let mut h = harness(Scripted::new(steps));
+            let id = h.create(json!({"mode": "dangerous"})).await;
+            let events = h.turn(&id, "go", None).await;
+            assert!(finished_outputs(&events)[0].1.contains("looked"), "{events:?}");
+        });
+    };
+    std::thread::Builder::new().stack_size(1_000_000).spawn(work).unwrap().join().unwrap();
+}
+
 #[tokio::test]
 async fn client_side_tools_round_trip() {
     let model = Scripted::new(vec![call("c1", "app__lookup", json!({"q": "x"})), Message::assistant_text("found")]);

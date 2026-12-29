@@ -64,6 +64,8 @@ pub struct LongRun {
     /// Subagents started per session (SUB-4 fan-out).
     pub(crate) subagents: Mutex<HashMap<SessionId, u32>>,
     pub(crate) owed: Mutex<crate::subagent::Owed>,
+    /// Subagents that are just being opened to work for their parent.
+    pub(crate) coming: Mutex<std::collections::HashSet<SessionId>>,
     /// Subagents that work on something their parent gave them.
     pub(crate) working: Mutex<HashMap<SessionId, Arc<crate::subagent::Work>>>,
     /// Sessions waiting for an answer from another one.

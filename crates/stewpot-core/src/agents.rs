@@ -291,6 +291,15 @@ pub(crate) fn reach(rt: &Runtime, m: &SessionMeta) -> (Option<Vec<String>>, Opti
     (both(peers, m.params.peers), both(hears, m.params.hears))
 }
 
+/// Whether a session takes what one of that name says (MSG-6). Of one that is gone nobody can tell.
+pub(crate) fn hears(rt: &Runtime, to: &SessionMeta, from: &str) -> bool {
+    let Some(hears) = reach(rt, to).1 else { return true };
+    from == name_of(rt, &top(rt, to)) || crate::messaging::resolve(rt, &to.owner, from).is_some_and(|m| {
+        let m = top(rt, &m);
+        names(&hears, &[name_of(rt, &m), m.name.clone().unwrap_or_default(), m.session_id.0.clone()])
+    })
+}
+
 /// Check that a session may write to another: that it may send to that one, and that one takes messages from it (MSG-6).
 /// Subagents keep to what counts for the session that started them.
 pub(crate) fn may_reach(rt: &Runtime, from: &SessionMeta, to: &SessionMeta) -> Result<(), String> {

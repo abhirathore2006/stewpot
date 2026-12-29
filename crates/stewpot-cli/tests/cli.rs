@@ -537,7 +537,8 @@ fn login_can_open_the_browser_itself() {
     assert!(o.status.success());
     assert!(!String::from_utf8_lossy(&o.stdout).contains("code="), "the code is not printed");
     let mut url = String::new();
-    for _ in 0..100 {
+    // A busy Mac takes seconds to look at a new program before it starts.
+    for _ in 0..600 {
         url = std::fs::read_to_string(&opened).unwrap_or_default();
         if url.ends_with('\n') {
             break;

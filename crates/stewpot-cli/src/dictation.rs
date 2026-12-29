@@ -535,6 +535,10 @@ mod tests {
             std::fs::write(&p, format!("#!/bin/sh\n{}\n", text.replace("DESK", &self.at("").display().to_string()))).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        /// It is there before anything is in it.
+        fn wrote(&self, name: &str) -> bool {
+            std::fs::read_to_string(self.at(name)).is_ok_and(|t| t.ends_with('\n'))
+        }
         fn recorder(&self, text: &str, args: &[&str], gives: Gives) -> Recorder {
             self.script("rec", text);
             Recorder { program: self.at("rec").display().to_string(), args: args.iter().map(|a| a.to_string()).collect(), gives, path: "/usr/bin:/bin".into() }
@@ -544,7 +548,8 @@ mod tests {
     const ON: &str = "trap 'exit 0' INT; echo $$ > DESK/pid; while :; do sleep 0.05; done";
 
     async fn until(mut what: impl FnMut() -> bool) {
-        for _ in 0..400 {
+        // A busy Mac takes seconds to look at a new program before it starts.
+        for _ in 0..3000 {
             if what() {
                 return;
             }
@@ -568,7 +573,7 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(d.at("pid"));
             let mut r = Recording::start(&d.recorder(&format!("{text}\n{ON}"), args, gives), &d.at("data")).unwrap();
-            until(|| d.at("pid").exists()).await;
+            until(|| d.wrote("pid")).await;
             assert!(!r.over());
             let pid = std::fs::read_to_string(d.at("pid")).unwrap();
             let s = r.stop().await.unwrap();
@@ -583,7 +588,7 @@ mod tests {
         let d = Desk::new();
         // It does not listen when it is asked to end.
         let r = Recording::start(&d.recorder("trap '' INT TERM; cp DESK/tone.wav \"$1\"; echo \"$1\" > DESK/where; sleep 60 & echo $! > DESK/child; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav), &d.at("data")).unwrap();
-        until(|| d.at("pid").exists()).await;
+        until(|| d.wrote("pid")).await;
         let (pid, file) = (std::fs::read_to_string(d.at("pid")).unwrap(), std::fs::read_to_string(d.at("where")).unwrap());
         drop(r);
         until(|| !alive(&pid)).await;
@@ -598,7 +603,7 @@ mod tests {
     async fn stopping_ends_all_that_the_recorder_started() {
         let d = Desk::new();
         let r = Recording::start(&d.recorder("sleep 30 & echo $! > DESK/child\n(trap '' INT; while :; do sleep 0.05; [ -e DESK/end ] && exit; done) & \ntrap 'sleep 0.3; cp DESK/tone.wav \"$1\"; exit 0' INT; echo $$ > DESK/pid; while :; do sleep 0.05; done", &["{file}"], Gives::Wav), &d.at("data")).unwrap();
-        until(|| d.at("pid").exists()).await;
+        until(|| d.wrote("pid")).await;
         // Its own end is waited for: the file is only whole then.
         let s = r.stop().await;
         let child = std::fs::read_to_string(d.at("child")).unwrap();
@@ -615,7 +620,7 @@ mod tests {
         for seen in [true, false] {
             let _ = std::fs::remove_file(d.at("pid"));
             let mut r = Recording::start(&d.recorder(text, &["{file}"], Gives::Wav), &d.at("data")).unwrap();
-            until(|| d.at("pid").exists()).await;
+            until(|| d.wrote("pid")).await;
             let all = [d.at("pid"), d.at("child")].map(|p| std::fs::read_to_string(p).unwrap());
             assert!(!r.over());
             // SAFETY: the guard is ours and not waited for.

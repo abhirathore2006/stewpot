@@ -30,14 +30,39 @@ fn real(folder: String) -> String {
     crate::paths::normalize(std::path::Path::new(&folder)).display().to_string()
 }
 
-/// Dispatch one authorised request.
+/// What a client that is limited to some sessions may not do. What comes out of some of these is not among the sessions
+/// that it may see, and the others are about more than sessions.
+fn is_wider(method: &str) -> bool {
+    const METHODS: [&str; 25] = [
+        "session/create", "session/fork", "session/replay", "session/rewind", "agent/create", "attempt/start", "copy/apply",
+        "copy/discard", "settings/list", "change/list", "plugin/list", "telemetry/get", "theme/list", "theme/get",
+        "shared_task/list", "shared_task/add", "shared_task/release", "shared_task/remove", "board/list", "board/get",
+        "board/set", "board/move_task", "board/edit_task", "untrusted/list", "untrusted/forget",
+    ];
+    const GROUPS: [&str; 4] = ["schedule/", "notification/", "artifact/", "memory/"];
+    METHODS.contains(&method) || GROUPS.iter().any(|g| method.starts_with(g))
+}
+
+/// Dispatch one authorised request. Each group is a function of its own: one for all takes so much of the stack that a
+/// program with small threads could not have Stewpot inside.
 pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
-    match method {
+    if client.sessions.is_some() && is_wider(method) {
+        return Err(RpcError::forbidden("this client is limited to some sessions"));
+    }
+    match method.split('/').next().unwrap_or_default() {
         "initialize" => Err(RpcError::new(ErrorCode::InvalidRequest, "initialize is handled by the transport")),
-        // What comes out of these is not among the sessions this client may see.
-        "session/create" | "session/fork" | "session/replay" | "session/rewind" | "agent/create" | "attempt/start" if client.sessions.is_some() => {
-            Err(RpcError::forbidden("this client is limited to some sessions"))
-        }
+        "session" => Box::pin(of_sessions(rt, client, method, p)).await,
+        "turn" | "attempt" | "review" | "copy" | "events" | "attachment" | "approval" | "question" | "message" | "task" => Box::pin(of_work(rt, client, method, p)).await,
+        "tool" | "hook" | "panel" | "program" | "mode" | "policy" | "mcp" | "guardrails" | "masking" | "untrusted" | "file" | "scratch" => Box::pin(of_tools(rt, client, method, p)).await,
+        "config" | "settings" | "change" | "plugin" | "telemetry" | "flags" | "command" | "theme" | "dictation" | "model" | "context" | "usage" | "external_agent" => Box::pin(of_setup(rt, client, method, p)).await,
+        "timer" | "schedule" | "inbox" | "notification" | "agent" | "shared_task" | "board" | "artifact" | "memory" => Box::pin(of_agents(rt, client, method, p)).await,
+        _ => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {method}"))),
+    }
+}
+
+/// What a session is, from its start to its end.
+async fn of_sessions(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    match method {
         "session/create" => ok(session_create(rt, client, params(p)?, None).await?),
         "session/resume" => ok(session_resume(rt, client, params(p)?).await?),
         "session/fork" => ok(session_fork(rt, client, params(p)?).await?),
@@ -82,7 +107,24 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::subagent::hold_below(rt, &s, below).await;
             ok(s.info())
         }
-        "copy/apply" | "copy/discard" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
+        "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
+        "session/ask" => ok(crate::aside::ask(rt, client, params(p)?).await?),
+        "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
+        "session/trace" => {
+            let Some(trace) = rt.cfg.trace else { return Err(RpcError::new(ErrorCode::Unavailable, "this Stewpot writes no traces")) };
+            let id = params::<SessionRef>(p)?.session_id;
+            let (rt, client) = (rt.clone(), client.clone());
+            // Reads the whole log.
+            let events = tokio::task::spawn_blocking(move || crate::engine::with_subagents(&rt, &client, &id)).await.map_err(|e| RpcError::internal(e.to_string()))??;
+            ok(SessionTraceResult { trace: trace(&events) })
+        }
+        other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
+    }
+}
+
+/// What sessions do, and what the user says to that.
+async fn of_work(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    match method {
         "copy/list" => ok(CopyListResult { copies: crate::copies::copies(rt, client, params::<CopyListParams>(p)?.workspace).await? }),
         "copy/diff" => {
             let r: CopyDiffParams = params(p)?;
@@ -105,19 +147,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(Empty {})
         }
         "review/send" => ok(crate::review::send(rt, client, params(p)?).await?),
-        "session/replay" => ok(session_replay(rt, client, params(p)?).await?),
-        "session/ask" => ok(crate::aside::ask(rt, client, params(p)?).await?),
-        "dictation/get" => ok(crate::dictation::get(rt)),
-        "dictation/transcribe" => ok(crate::dictation::transcribe(rt, client, params(p)?).await?),
-        "session/rewind" => ok(session_rewind(rt, client, params(p)?).await?),
-        "session/trace" => {
-            let Some(trace) = rt.cfg.trace else { return Err(RpcError::new(ErrorCode::Unavailable, "this Stewpot writes no traces")) };
-            let id = params::<SessionRef>(p)?.session_id;
-            let (rt, client) = (rt.clone(), client.clone());
-            // Reads the whole log.
-            let events = tokio::task::spawn_blocking(move || crate::engine::with_subagents(&rt, &client, &id)).await.map_err(|e| RpcError::internal(e.to_string()))??;
-            ok(SessionTraceResult { trace: trace(&events) })
-        }
         "turn/send" => ok(turn_send(rt, client, params(p)?).await?),
         "turn/interrupt" => {
             let r: SessionRef = params(p)?;
@@ -190,6 +219,31 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             })?;
             ok(Empty {})
         }
+        "task/list" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            ok(TaskListResult { tasks: crate::tasks::list(rt, &s) })
+        }
+        "task/get" => {
+            let r: TaskRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            let t = crate::tasks::get(rt, &s, &r.task_id).ok_or_else(|| RpcError::not_found("no such task"))?;
+            ok(t)
+        }
+        "task/cancel" => {
+            let r: TaskRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            crate::extras::cancel_task(rt, &s, &r.task_id).await?;
+            ok(Empty {})
+        }
+        "message/send" => ok(message_send(rt, client, params(p)?).await?),
+        other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
+    }
+}
+
+/// What sessions may use, and what holds for that.
+async fn of_tools(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    match method {
         "tool/register" => {
             let r: ToolRegisterParams = params(p)?;
             let s = live_session(rt, client, &r.session_id).await?;
@@ -289,70 +343,9 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             })
         }
         "policy/explain" => ok(policy_explain(rt, client, params(p)?).await?),
-        "config/get" => {
-            let r: SessionRef = params(p)?;
-            ok(config_of(&*live_session(rt, client, &r.session_id).await?))
-        }
-        "config/explain" => {
-            let r: SessionRef = params(p)?;
-            let s = live_session(rt, client, &r.session_id).await?;
-            ok(ConfigExplainResult { items: s.cfg.items.clone(), skipped: s.cfg.skipped.clone() })
-        }
-        "settings/list" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "settings/list" => {
-            let r: SettingsListParams = params(p)?;
-            let rt = rt.clone();
-            ok(tokio::task::spawn_blocking(move || crate::settings::list(&rt, r)).await.map_err(|e| RpcError::internal(e.to_string()))?)
-        }
-        "change/list" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "change/list" => {
-            let r: ChangeListParams = params(p)?;
-            let dir = rt.cfg.data_dir.clone();
-            ok(tokio::task::spawn_blocking(move || crate::changes::list(&dir, &r)).await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| RpcError::internal(format!("the record of changes cannot be read: {e}")))?)
-        }
-        "plugin/list" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "plugin/list" => {
-            let rt = rt.clone();
-            // It reads every file of every plugin.
-            let plugins = tokio::task::spawn_blocking(move || crate::plugins::infos(&rt.cfg)).await.map_err(|e| RpcError::internal(e.to_string()))?;
-            ok(PluginListResult { plugins: plugins.map_err(|e| RpcError::internal(e.0))? })
-        }
-        "telemetry/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
-        "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
-        "command/list" => ok(command_list(rt, client, params(p)?).await?),
-        "theme/list" | "theme/get" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "theme/list" => {
-            let rt = rt.clone();
-            ok(tokio::task::spawn_blocking(move || crate::themes::list(&rt.cfg.data_dir, &rt.cfg.admin)).await.map_err(|e| RpcError::internal(e.to_string()))?)
-        }
-        "theme/get" => {
-            let (id, rt) = (params::<ThemeGetParams>(p)?.id, rt.clone());
-            let found = tokio::task::spawn_blocking(move || crate::themes::get(&rt.cfg.data_dir, &rt.cfg.admin, &id)).await.map_err(|e| RpcError::internal(e.to_string()))?;
-            ok(found.map_err(|e| if e.gone() { RpcError::not_found(e.to_string()) } else { RpcError::conflict(e.to_string()) })?.result())
-        }
-        "task/list" => {
-            let r: SessionRef = params(p)?;
-            let s = live_session(rt, client, &r.session_id).await?;
-            ok(TaskListResult { tasks: crate::tasks::list(rt, &s) })
-        }
-        "task/get" => {
-            let r: TaskRef = params(p)?;
-            let s = live_session(rt, client, &r.session_id).await?;
-            let t = crate::tasks::get(rt, &s, &r.task_id).ok_or_else(|| RpcError::not_found("no such task"))?;
-            ok(t)
-        }
-        "task/cancel" => {
-            let r: TaskRef = params(p)?;
-            let s = live_session(rt, client, &r.session_id).await?;
-            crate::extras::cancel_task(rt, &s, &r.task_id).await?;
-            ok(Empty {})
-        }
-        "message/send" => ok(message_send(rt, client, params(p)?).await?),
         "file/list" => ok(crate::files::list(rt, client, params(p)?).await?),
         "file/read" => ok(crate::files::read(rt, client, params(p)?).await?),
         "file/find" => ok(crate::files::find(rt, client, params(p)?).await?),
-        "model/list" => ok(crate::models::list(rt).await),
         "scratch/list" => {
             let r: SessionRef = params(p)?;
             let root = rt.scratch_of(&check_visible(rt, client, &r.session_id)?);
@@ -379,6 +372,82 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let bytes = bytes.map_err(|_| RpcError::not_found("no such scratch file"))?;
             ok(ScratchReadResult { content: String::from_utf8_lossy(&bytes).into_owned() })
         }
+        "untrusted/list" => {
+            let r: UntrustedListParams = params(p)?;
+            let ws = r.workspace.map(|w| crate::paths::normalize(std::path::Path::new(&w)));
+            ok(UntrustedListResult { files: crate::untrusted::list(rt, &client.owner, ws.as_deref()) })
+        }
+        "untrusted/forget" => {
+            let r: UntrustedForgetParams = params(p)?;
+            let ws = std::path::Path::new(&r.workspace);
+            if !ws.is_absolute() {
+                return Err(RpcError::invalid_params("the workspace must be an absolute path"));
+            }
+            let gone = crate::untrusted::forget(rt, &client.owner, &crate::paths::normalize(ws), &r.files);
+            ok(UntrustedListResult { files: gone.map_err(|e| RpcError::internal(e.to_string()))? })
+        }
+        "guardrails/try" => ok(guardrails_try(rt, client, params(p)?).await?),
+        "masking/try" => ok(masking_try(rt, client, params(p)?)?),
+        "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner, client.sessions.as_deref().or(client.agent.as_ref().map(|_| &[][..])))).unwrap_or_default() }),
+        "mcp/page" => ok(Box::pin(crate::mcp_pages::page(rt, client, params(p)?)).await?),
+        "mcp/page_call" => ok(Box::pin(crate::mcp_pages::call(rt, client, params(p)?)).await?),
+        other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
+    }
+}
+
+/// What is set, and what there is to choose from.
+async fn of_setup(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    match method {
+        "dictation/get" => ok(crate::dictation::get(rt)),
+        "dictation/transcribe" => ok(crate::dictation::transcribe(rt, client, params(p)?).await?),
+        "config/get" => {
+            let r: SessionRef = params(p)?;
+            ok(config_of(&*live_session(rt, client, &r.session_id).await?))
+        }
+        "config/explain" => {
+            let r: SessionRef = params(p)?;
+            let s = live_session(rt, client, &r.session_id).await?;
+            ok(ConfigExplainResult { items: s.cfg.items.clone(), skipped: s.cfg.skipped.clone() })
+        }
+        "settings/list" => {
+            let r: SettingsListParams = params(p)?;
+            let rt = rt.clone();
+            ok(tokio::task::spawn_blocking(move || crate::settings::list(&rt, r)).await.map_err(|e| RpcError::internal(e.to_string()))?)
+        }
+        "change/list" => {
+            let r: ChangeListParams = params(p)?;
+            let dir = rt.cfg.data_dir.clone();
+            ok(tokio::task::spawn_blocking(move || crate::changes::list(&dir, &r)).await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| RpcError::internal(format!("the record of changes cannot be read: {e}")))?)
+        }
+        "plugin/list" => {
+            let rt = rt.clone();
+            // It reads every file of every plugin.
+            let plugins = tokio::task::spawn_blocking(move || crate::plugins::infos(&rt.cfg)).await.map_err(|e| RpcError::internal(e.to_string()))?;
+            ok(PluginListResult { plugins: plugins.map_err(|e| RpcError::internal(e.0))? })
+        }
+        "telemetry/get" => ok(TelemetryGetResult { to: rt.cfg.telemetry.iter().filter_map(|t| t.target()).collect() }),
+        "flags/list" => ok(FlagsListResult { flags: flags::registry() }),
+        "command/list" => ok(command_list(rt, client, params(p)?).await?),
+        "theme/list" => {
+            let rt = rt.clone();
+            ok(tokio::task::spawn_blocking(move || crate::themes::list(&rt.cfg.data_dir, &rt.cfg.admin)).await.map_err(|e| RpcError::internal(e.to_string()))?)
+        }
+        "theme/get" => {
+            let (id, rt) = (params::<ThemeGetParams>(p)?.id, rt.clone());
+            let found = tokio::task::spawn_blocking(move || crate::themes::get(&rt.cfg.data_dir, &rt.cfg.admin, &id)).await.map_err(|e| RpcError::internal(e.to_string()))?;
+            ok(found.map_err(|e| if e.gone() { RpcError::not_found(e.to_string()) } else { RpcError::conflict(e.to_string()) })?.result())
+        }
+        "model/list" => ok(crate::models::list(rt).await),
+        "usage/get" => ok(crate::usage::get(rt, client, params(p)?).await?),
+        "context/get" => ok(crate::usage::context(rt, client, &params::<SessionRef>(p)?.session_id)?),
+        "external_agent/list" => ok(ExternalListResult { agents: crate::external_agents::list(rt).map_err(RpcError::conflict)? }),
+        other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
+    }
+}
+
+/// Agents, and what goes on without the user.
+async fn of_agents(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Value) -> Result<Value, RpcError> {
+    match method {
         "timer/list" => {
             let r: SessionRef = params(p)?;
             check_visible(rt, client, &r.session_id)?;
@@ -390,7 +459,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::extras::cancel_timer(rt, &r.session_id, &r.timer_id)?;
             ok(Empty {})
         }
-        m if m.starts_with("schedule/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "schedule/create" | "schedule/update" => ok(crate::extras::schedule_put(rt, client, params(p)?, method == "schedule/create")?),
         "schedule/list" => ok(crate::extras::schedule_list(rt, client)),
         "schedule/preview" => ok(crate::schedule::preview(&params(p)?)?),
@@ -407,9 +475,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             let r: ScheduleRef = params(p)?;
             ok(crate::extras::schedule_run_now(rt, client, &r.name).await?)
         }
-        m if m.starts_with("notification/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "usage/get" => ok(crate::usage::get(rt, client, params(p)?).await?),
-        "context/get" => ok(crate::usage::context(rt, client, &params::<SessionRef>(p)?.session_id)?),
         "inbox/list" => ok(crate::inbox::list(rt, client)),
         "inbox/seen" => {
             crate::inbox::seen(rt, client, params(p)?)?;
@@ -437,10 +502,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             ok(crate::agents::lead(rt, client, &r.name, r.lead)?)
         }
         "agent/set_limits" => ok(crate::agents::set_limits(rt, client, params(p)?)?),
-        "shared_task/list" | "shared_task/add" | "shared_task/release" | "shared_task/remove" | "board/list" | "board/get" | "board/set" | "board/move_task" | "board/edit_task" if client.sessions.is_some() => {
-            Err(RpcError::forbidden("this client is limited to some sessions"))
-        }
-        m if m.starts_with("artifact/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "artifact/list" => {
             let r: ArtifactListParams = params(p)?;
             ok(ArtifactListResult { artifacts: crate::artifacts::list(rt, &client.owner, r.workspace.map(real).as_deref())? })
@@ -460,7 +521,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::artifacts::delete(rt, &client.owner, &params::<ArtifactRef>(p)?.id)?;
             ok(Empty {})
         }
-        m if m.starts_with("memory/") && client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
         "memory/list" => ok(memory_list(rt, &client.owner, params(p)?).await?),
         "memory/add" => ok(memory_add(rt, &client.owner, params(p)?, "user").await?),
         "memory/erase" | "memory/undo" => {
@@ -473,23 +533,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
                 Err(e) => Err(RpcError::invalid_params(e.to_string())),
             }
         }
-        "untrusted/list" | "untrusted/forget" if client.sessions.is_some() => Err(RpcError::forbidden("this client is limited to some sessions")),
-        "untrusted/list" => {
-            let r: UntrustedListParams = params(p)?;
-            let ws = r.workspace.map(|w| crate::paths::normalize(std::path::Path::new(&w)));
-            ok(UntrustedListResult { files: crate::untrusted::list(rt, &client.owner, ws.as_deref()) })
-        }
-        "untrusted/forget" => {
-            let r: UntrustedForgetParams = params(p)?;
-            let ws = std::path::Path::new(&r.workspace);
-            if !ws.is_absolute() {
-                return Err(RpcError::invalid_params("the workspace must be an absolute path"));
-            }
-            let gone = crate::untrusted::forget(rt, &client.owner, &crate::paths::normalize(ws), &r.files);
-            ok(UntrustedListResult { files: gone.map_err(|e| RpcError::internal(e.to_string()))? })
-        }
-        "guardrails/try" => ok(guardrails_try(rt, client, params(p)?).await?),
-        "masking/try" => ok(masking_try(rt, client, params(p)?)?),
         "shared_task/list" => {
             let r: SharedTaskListParams = params(p)?;
             ok(SharedTaskListResult { tasks: crate::board::listed(rt, &client.owner, r.workspace.map(real).as_deref()) })
@@ -534,10 +577,6 @@ pub async fn dispatch(rt: &Arc<Runtime>, client: &ClientCtx, method: &str, p: Va
             crate::agents::delete(rt, client, &params::<AgentRef>(p)?.name).await?;
             ok(Empty {})
         }
-        "external_agent/list" => ok(ExternalListResult { agents: crate::external_agents::list(rt).map_err(RpcError::conflict)? }),
-        "mcp/list" => ok(McpListResult { servers: rt.cfg.mcp.as_ref().map(|m| m.list(&client.owner, client.sessions.as_deref().or(client.agent.as_ref().map(|_| &[][..])))).unwrap_or_default() }),
-        "mcp/page" => ok(Box::pin(crate::mcp_pages::page(rt, client, params(p)?)).await?),
-        "mcp/page_call" => ok(Box::pin(crate::mcp_pages::call(rt, client, params(p)?)).await?),
         other => Err(RpcError::new(ErrorCode::MethodNotFound, format!("no method {other}"))),
     }
 }

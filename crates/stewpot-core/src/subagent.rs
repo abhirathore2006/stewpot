@@ -74,6 +74,23 @@ struct Started {
     name: String,
     /// It has a copy of its own, about which the parent is told at the end.
     copy: Option<InCopy>,
+    /// Until its work is known.
+    coming: Option<Coming>,
+}
+
+/// Nobody else opens this subagent to have it work, as long as this is held.
+struct Coming(Arc<Runtime>, SessionId);
+
+impl Coming {
+    fn new(rt: &Arc<Runtime>, id: &SessionId) -> Option<Coming> {
+        lock(&rt.longrun.coming).insert(id.clone()).then(|| Coming(rt.clone(), id.clone()))
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        lock(&self.0.longrun.coming).remove(&self.1);
+    }
 }
 
 // ------------------------------------------------------------------ limits
@@ -584,7 +601,7 @@ fn begin(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, task: String, c
 }
 
 /// The same for a turn that begins in another way, with what goes on `below` it.
-fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, first: (String, TurnOrigin), below: Vec<Back>, call: Option<EventMeta>, leads: bool) -> Arc<Work> {
+fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, mut sub: Started, first: (String, TurnOrigin), below: Vec<Back>, call: Option<EventMeta>, leads: bool) -> Arc<Work> {
     let cancel = CancellationToken::new();
     let work = Arc::new(Work {
         id: sub.session.id.clone(),
@@ -601,6 +618,7 @@ fn work_on(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: Started, first: (Strin
     }
     // Of two calls at once for the same one, the first has it. The other hears that it is busy.
     lock(&rt.longrun.working).entry(work.id.clone()).or_insert_with(|| work.clone());
+    sub.coming = None;
     // In its own task, so an interrupt of the parent still lets the subagent stop cleanly, report and close.
     let (rt, above, w) = (rt.clone(), parent.clone(), work.clone());
     let told = tokio::spawn(async move {
@@ -834,7 +852,7 @@ async fn start(rt: &Arc<Runtime>, parent: &Arc<Session>, input: &Value, shared: 
     sub.inherit(parent);
     sub.save_meta();
     crate::untrusted::enter(rt, &sub);
-    Ok(Started { session: sub, name, copy: own })
+    Ok(Started { session: sub, name, copy: own, coming: None })
 }
 
 /// The subagents of a session that a stop of Stewpot cut short.
@@ -875,65 +893,97 @@ pub(crate) async fn reopen(rt: &Arc<Runtime>, parent: &Arc<Session>) -> Vec<Back
     let mut all = vec![];
     let client = crate::extras::system_client(&lock(&parent.meta).owner.clone(), DONE, vec![Scope::SendTurns]);
     for m in cut_short(rt, &parent.id).into_iter().filter(|m| goes_on(rt, m)) {
-        // Started since Stewpot runs again.
-        if working(rt, &m.session_id).is_some() || rt.live(&m.session_id).is_some_and(|s| lock(&s.turn).is_some()) {
-            continue;
-        }
-        let name = m.agent.clone().unwrap_or_else(|| "subagent".into());
-        let id = m.session_id.clone();
+        let what = format!("Subagent {} (session {})", m.agent.as_deref().unwrap_or("subagent"), m.session_id);
         let dangerous = lock(&parent.live).policy.mode() == stewpot_policy::Mode::Dangerous;
-        let gives_up = |why: String| {
-            tracing::error!(session = %id, "a subagent does not go on after the restart: {why}");
-            parent.queue(format!("[Stewpot restarted. Subagent {name} (session {id}) does not go on: {why}]"), Provenance::Tool, None);
-        };
-        let sub = match crate::dispatch::resume_inner(rt, &client, m.clone(), dangerous).await {
-            Ok(s) => s,
-            Err(e) if e.message == crate::session::ELSEWHERE => {
-                parent.queue(format!("[Stewpot restarted. Subagent {name} (session {id}) is open in another process, where the user can go on with it. You do not hear of it by itself.]"), Provenance::Tool, None);
-                continue;
-            }
-            Err(e) => {
-                end(rt, &client, &id).await;
-                gives_up(e.message);
-                continue;
-            }
-        };
-        tighten(rt, &sub);
-        let crashes = {
-            let mut m = lock(&sub.meta);
-            m.crashes += 1;
-            m.unfinished = m.crashes < crate::schedule::MAX_CRASHES;
-            m.goes_on = true;
-            m.crashes
-        };
-        sub.save_meta();
-        if crashes >= crate::schedule::MAX_CRASHES {
-            end(rt, &client, &id).await;
-            gives_up(format!("Stewpot stopped {crashes} times in a row while it worked."));
-            continue;
-        }
+        let tell = |why: String| parent.queue(format!("[Stewpot restarted. {what} {why}]"), Provenance::Tool, None);
+        let Some(mut back) = again(rt, &client, m, dangerous, &tell).await else { continue };
         *lock(&rt.longrun.subagents).entry(parent.id.clone()).or_insert(0) += 1;
-        let below = Box::pin(reopen(rt, &sub)).await;
-        let events = sub.log.read_from(1).unwrap_or_default();
-        let first = match crate::context::waiting_calls(&events).iter().any(|c| c.waiting) {
-            true => (String::new(), TurnOrigin::caused(Provenance::System, crate::context::WAITED.into())),
-            false => (crate::schedule::GO_ON.into(), TurnOrigin::caused(Provenance::System, "restart".into())),
-        };
-        let last = events.iter().rfind(|e| matches!(e.kind, EventKind::TurnStarted { .. }) && !e.cause.as_deref().is_some_and(|c| c.starts_with("restart")));
-        let by_user = last.is_some_and(|e| e.provenance == Provenance::User);
-        if !by_user {
-            parent.queue_passing(format!("[Stewpot restarted. Subagent {name} (session {id}) was not done, and goes on as a background task. You hear its answer when it has one, so do not give its work to another.]"), Provenance::System);
+        if !back.by_user {
+            parent.queue_passing(format!("[Stewpot restarted. {what} was not done, and goes on as a background task. You hear its answer when it has one, so do not give its work to another.]"), Provenance::System);
         }
         let theirs = lock(&parent.meta).copy.clone().map(|c| c.id);
-        let copy = lock(&sub.meta).copy.clone().filter(|c| Some(&c.id) != theirs.as_ref());
-        all.push(Back { sub: Started { session: sub, name, copy }, first, below, by_user });
+        back.sub.copy = lock(&back.sub.session.meta).copy.clone().filter(|c| Some(&c.id) != theirs.as_ref());
+        all.push(back);
     }
     all
+}
+
+/// Open one that goes on, and those below it that do. `tell` is given why it does not.
+async fn again(rt: &Arc<Runtime>, client: &crate::ClientCtx, m: SessionMeta, dangerous: bool, tell: &(dyn Fn(String) + Send + Sync)) -> Option<Back> {
+    let (id, name) = (m.session_id.clone(), m.agent.clone().unwrap_or_else(|| "subagent".into()));
+    let coming = Coming::new(rt, &id)?;
+    // Started since Stewpot runs again.
+    if working(rt, &id).is_some() || rt.live(&id).is_some_and(|s| lock(&s.turn).is_some()) {
+        return None;
+    }
+    let sub = match crate::dispatch::resume_inner(rt, client, m, dangerous).await {
+        Ok(s) => s,
+        Err(e) if e.message == crate::session::ELSEWHERE => {
+            tell("is open in another process, where the user can go on with it. You do not hear of it by itself.".into());
+            return None;
+        }
+        Err(e) => {
+            tracing::error!(session = %id, "a subagent does not go on after the restart: {}", e.message);
+            end(rt, client, &id).await;
+            tell(format!("does not go on: {}", e.message));
+            return None;
+        }
+    };
+    tighten(rt, &sub);
+    let crashes = {
+        let mut m = lock(&sub.meta);
+        m.crashes += 1;
+        m.unfinished = m.crashes < crate::schedule::MAX_CRASHES;
+        m.goes_on = true;
+        m.crashes
+    };
+    sub.save_meta();
+    if crashes >= crate::schedule::MAX_CRASHES {
+        tracing::error!(session = %id, "a subagent is given up on after {crashes} crashes");
+        end(rt, client, &id).await;
+        tell(format!("does not go on: Stewpot stopped {crashes} times in a row while it worked."));
+        return None;
+    }
+    let below = Box::pin(reopen(rt, &sub)).await;
+    let events = sub.log.read_from(1).unwrap_or_default();
+    let first = match crate::context::waiting_calls(&events).iter().any(|c| c.waiting) {
+        true => (String::new(), TurnOrigin::caused(Provenance::System, crate::context::WAITED.into())),
+        false => (crate::schedule::GO_ON.into(), TurnOrigin::caused(Provenance::System, "restart".into())),
+    };
+    Some(Back { by_user: is_by_user(&events), sub: Started { session: sub, name, copy: None, coming: Some(coming) }, first, below })
+}
+
+/// Whether the user had a subagent do what it did last, and not whoever started it.
+fn is_by_user(events: &[stewpot_protocol::Event]) -> bool {
+    let last = events.iter().rfind(|e| matches!(e.kind, EventKind::TurnStarted { .. }) && !e.cause.as_deref().is_some_and(|c| c.starts_with("restart")));
+    last.is_some_and(|e| e.provenance == Provenance::User)
+}
+
+/// One that goes on although the session that started it is closed: for the user, if they had it work. Otherwise nobody
+/// waits for it.
+pub(crate) async fn go_on_alone(rt: &Arc<Runtime>, m: SessionMeta) {
+    let client = crate::extras::system_client(&m.owner, DONE, vec![Scope::SendTurns]);
+    if !is_by_user(&rt.events(&m.session_id).unwrap_or_default()) {
+        return end(rt, &client, &m.session_id).await;
+    }
+    if let Some(b) = again(rt, &client, m, false, &|_| ()).await {
+        by_itself(rt, b);
+    }
+}
+
+/// Let one work for the user, and those below it for that one.
+fn by_itself(rt: &Arc<Runtime>, b: Back) {
+    crate::extras::wake(rt, &b.sub.session, b.first.1.cause.unwrap_or_default(), b.first.0);
+    let_work(rt, &b.sub.session, b.below);
 }
 
 /// Close a subagent that does not go on, and before it all below it, which nobody would open again.
 async fn end(rt: &Arc<Runtime>, client: &crate::ClientCtx, id: &SessionId) {
     for id in crate::dispatch::with_subagents(&rt.all_meta(), id).into_iter().rev() {
+        // The user goes on with that one, here or in another process.
+        if rt.live(&id).map_or_else(|| rt.store.log_is_held(&id).unwrap_or(true), |s| lock(&s.turn).is_some()) {
+            continue;
+        }
         if let Err(e) = crate::extras::call(rt, client, "session/close", json!({"session_id": id})).await {
             tracing::error!(session = %id, "could not close a subagent: {}", e.message);
         }
@@ -944,8 +994,7 @@ async fn end(rt: &Arc<Runtime>, client: &crate::ClientCtx, id: &SessionId) {
 pub(crate) fn let_work(rt: &Arc<Runtime>, parent: &Arc<Session>, backs: Vec<Back>) {
     for b in backs {
         if b.by_user {
-            crate::extras::wake(rt, &b.sub.session, b.first.1.cause.unwrap_or_default(), b.first.0);
-            let_work(rt, &b.sub.session, b.below);
+            by_itself(rt, b);
         } else {
             work_on(rt, parent, b.sub, b.first, b.below, None, may_answer(parent));
         }
@@ -974,6 +1023,8 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
     let mine = |m: &SessionMeta| m.owner == owner && m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent && p.session_id == parent.id);
     let meta = rt.meta(&SessionId(id.into())).filter(mine).ok_or_else(|| format!("This session started no subagent {id}. Start a new one without resume."))?;
     let client = crate::extras::system_client(&owner, DONE, vec![Scope::SendTurns]);
+    // Before looking whether it works, so that it cannot begin to in between.
+    let coming = Coming::new(rt, &meta.session_id);
     if let Some(work) = working(rt, &meta.session_id) {
         const JUST: &str = "The subagent has just finished. Go on with it when you have its answer.";
         // It is closed already, and what is reported about it is still being made.
@@ -987,6 +1038,7 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
         crate::extras::deliver_message(rt, &sub, &new_id("msg"), &parent.id.0, task, hops, parent.has_untrusted());
         return Ok(More::Reads(format!("Subagent {} still works and reads this at its next step. Its answer comes as it would have.", work.name)));
     }
+    let coming = coming.ok_or("The subagent is just being opened, and goes on. Write to it when it works.")?;
     // What the user closed stays closed, until they open it. Before it was written down, only the log said so.
     let closed_by = rt.events(&meta.session_id).unwrap_or_default().into_iter().rev().find(|e| matches!(e.kind, EventKind::SessionClosed {})).and_then(|e| e.client_id);
     if meta.closed && (meta.kept_closed || closed_by.is_some_and(|c| c != client.client_id)) {
@@ -1013,7 +1065,7 @@ async fn go_on(rt: &Arc<Runtime>, parent: &Arc<Session>, id: &str, task: &str) -
     sub.save_meta();
     let theirs = lock(&parent.meta).copy.clone().map(|c| c.id);
     let copy = lock(&sub.meta).copy.clone().filter(|c| Some(&c.id) != theirs.as_ref());
-    Ok(More::Again(Started { session: sub, name, copy }))
+    Ok(More::Again(Started { session: sub, name, copy, coming: Some(coming) }))
 }
 
 /// A subagent stays open and goes on after the restart, so it has not finished.
@@ -1084,6 +1136,8 @@ async fn run(rt: &Arc<Runtime>, parent: &Arc<Session>, sub: &Started, first: (St
             next = Some((crate::extras::MESSAGES_KEPT.into(), TurnOrigin::caused(Provenance::System, "message:kept".into())));
         }
     }
+    // What its parent was promised is over.
+    lock(&c.meta).goes_on = false;
     let events = c.log.read_from(from).unwrap_or_default();
     let (reason, result) = ended.unwrap_or_else(|| ("busy".into(), Some("This subagent is busy with something else now, for you or the user. Go on with it later.".into())));
     let ok = reason == "end_turn";

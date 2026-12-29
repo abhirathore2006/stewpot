@@ -863,10 +863,15 @@ pub(crate) const GO_ON: &str = "[Stewpot restarted while you were working. Conti
 /// waited for the user: for the others, their parent starts new ones if it still needs them.
 async fn continue_turns(rt: &Arc<Runtime>) {
     let all = rt.all_meta();
-    let above: std::collections::HashSet<_> = all.iter().filter(|m| crate::subagent::goes_on(rt, m)).filter_map(|m| Some(m.parent.as_ref()?.session_id.clone())).collect();
-    let cut_short = |m: &crate::session::SessionMeta| {
-        !m.closed && m.parent.as_ref().is_none_or(|p| p.kind != ParentKind::Subagent) && (m.unfinished || above.contains(&m.session_id))
+    let going: Vec<_> = all.iter().filter(|m| crate::subagent::goes_on(rt, m) && !crate::agents::held(rt, m)).cloned().collect();
+    let above: std::collections::HashSet<_> = going.iter().filter_map(|m| Some(m.parent.as_ref()?.session_id.clone())).collect();
+    // A subagent that goes on is opened by the session above it. One that does not can still have those below it that do.
+    let cut_short = |m: &crate::session::SessionMeta| match m.parent.as_ref().is_some_and(|p| p.kind == ParentKind::Subagent) {
+        _ if m.closed => false,
+        true => above.contains(&m.session_id) && !going.iter().any(|g| g.session_id == m.session_id),
+        false => m.unfinished || above.contains(&m.session_id),
     };
+    let open: std::collections::HashSet<_> = all.iter().filter(|m| !m.closed).map(|m| m.session_id.clone()).collect();
     for m in all.into_iter().filter(cut_short).filter(|m| !crate::agents::held(rt, m)) {
         let client = crate::extras::system_client(&m.owner, "restart", vec![Scope::SendTurns]);
         let s = match crate::dispatch::live_session(rt, &client, &m.session_id).await {
@@ -877,6 +882,9 @@ async fn continue_turns(rt: &Arc<Runtime>) {
             }
         };
         continue_turn(rt, &s).await;
+    }
+    for m in going.into_iter().filter(|m| m.parent.as_ref().is_some_and(|p| !open.contains(&p.session_id))) {
+        crate::subagent::go_on_alone(rt, m).await;
     }
 }
 

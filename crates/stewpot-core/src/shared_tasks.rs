@@ -358,8 +358,12 @@ pub(crate) fn all_of(rt: &Runtime, s: &Session, owner: &str, t: &SharedTask) -> 
     if untrusted(rt, owner, &t.workspace, |id| t.id == id || t.after.iter().any(|a| a == id)) {
         s.mark(UntrustedKind::Session, &format!("behind task {}", t.id));
     }
-    let results: Vec<String> =
-        list(rt, owner, Some(&t.workspace)).into_iter().filter(|x| t.after.contains(&x.id)).map(|x| format!("{} gave: {}", x.id, x.result.unwrap_or_default())).collect();
+    let me = lock(&s.meta).clone();
+    let gave = |x: SharedTask| match x.claimed_by.as_deref().is_none_or(|by| crate::agents::hears(rt, &me, by)) {
+        true => format!("{} gave: {}", x.id, x.result.unwrap_or_default()),
+        false => format!("{} is done by one that you do not hear. Its result is on the task list only.", x.id),
+    };
+    let results: Vec<String> = list(rt, owner, Some(&t.workspace)).into_iter().filter(|x| t.after.contains(&x.id)).map(gave).collect();
     format!("{}\n{}\n{}", t.title, t.details, results.join("\n"))
 }
 

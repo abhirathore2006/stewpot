@@ -1197,7 +1197,8 @@ fn stubborn(dir: &tempfile::TempDir, config: &str) {
 }
 
 fn records(t: &Term, n: usize) -> (Vec<i32>, std::path::PathBuf) {
-    let until = Instant::now() + Duration::from_secs(10);
+    // A busy Mac takes seconds to look at a new program before it starts.
+    let until = Instant::now() + Duration::from_secs(40);
     while recorders(t).len() < n {
         assert!(Instant::now() < until, "nothing records");
         std::thread::sleep(Duration::from_millis(20));

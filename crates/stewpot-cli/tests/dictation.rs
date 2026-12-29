@@ -160,7 +160,9 @@ fn the_guard_of_a_recorder_does_not_wait_forever() {
         let c = Computer::new("");
         std::fs::create_dir_all(c.at("made")).unwrap();
         std::fs::write(c.at("made.lock"), "").unwrap();
-        c.script("trap '' INT TERM; echo $$; while :; do sleep 0.05; done");
+        c.script("[ -z \"$WARM\" ] || exit 0; trap '' INT TERM; echo $$; while :; do sleep 0.05; done");
+        // A busy Mac takes seconds to look at a new program before it starts the first time.
+        Command::new(c.at("bin/whisper")).env("WARM", "1").status().unwrap();
         let mut g = Command::new(env!("CARGO_BIN_EXE_stewpot")).args(["recorder-guard", most]).arg(c.at("made")).arg(c.at("bin/whisper")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut out = std::io::BufReader::new(g.stdout.take().unwrap());
         let mut pid = String::new();
