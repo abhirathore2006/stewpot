@@ -41,7 +41,3 @@ The first version. It is a pre-release: the protocol is `0.1` and will change, s
 Automatic tests cover these against stand-ins, but nobody has used them with the real thing yet: a ChatGPT plan, Codex and Gemini CLI as
 external agents, a published A2A agent, a telemetry collector or proxy of a company, S3 and managed Postgres of a provider, a speech
 service, notifications on a phone, Safari and Firefox, a screen reader, pushing and pull requests on GitHub, and an Intel Mac.
-
-### If you used a version built from source
-
-Plugins that have programs and were installed before 28 December 2026 do not start. Install them again.

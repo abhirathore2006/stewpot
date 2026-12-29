@@ -441,7 +441,7 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | --- | --- | --- |
 | `review`, `--file`, `comment`, `send`; a line that is not there | Ran them in a Git folder with a scripted model | Output as shown |
 | `commit`, `push`, `pr`, `checks` refuse without a terminal | Ran them | Messages as shown |
-| Only a person commits; nothing of the repository runs; a commit holds what was shown; states of a repository | Read `commit::only_a_person_for_all_sessions_can_commit`, `commit::nothing_that_the_repository_names_runs`, `commit::what_changed_since_it_was_shown_is_refused`; looked up `commit::states_of_a_repository_that_work`, `commit::states_of_a_repository_that_are_refused` by name | As written. The table of states was **not compared row by row** |
+| Only a person commits; nothing of the repository runs; a commit holds what was shown; states of a repository | Read `commit::only_a_person_for_all_sessions_can_commit`, `commit::nothing_that_the_repository_names_runs`, `commit::what_changed_since_it_was_shown_is_refused`; looked up `commit::states_of_a_repository_that_work`, `commit::states_of_a_repository_that_are_refused` by name | As written. Each row of the table of states has a state in these tests, except damaged `packed-refs`, for which the check in `review/commit/repo.rs` was read |
 | Never by force, never to a branch others start from, no program that a project names, turning off | Read `push::nothing_is_pushed_by_force`, `push::the_branch_others_start_from_is_never_pushed_to`, `push::a_project_does_not_choose_what_a_push_runs_or_where_it_goes`, `push::programs_are_the_users_and_get_no_token`, `push::it_can_be_turned_off` | As written |
 | Limits | Read the constants in `review.rs` and `review/share` | 200 comments, 500 commits, 100,000 files, 1 GiB, 90 s, 15 s, 5 failed checks |
 | A commit at a terminal, a push to a real server, a pull request | **Not tried** | |
@@ -516,7 +516,7 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | --- | --- | --- |
 | `--preview`, a replay, the report, `--mode dangerous`, a model that is not there | Ran them with a scripted model | Output as shown |
 | Nothing leaves the copy; from the record alone; limits | Read `replay::a_replay_runs_in_a_copy_and_reaches_nothing`, `replay::from_the_record_alone_nothing_runs`, `replay::it_says_what_it_may_cost_and_stops_there` | As written |
-| What starts from where, untrusted content | Taken over from the earlier page, **not compared line by line** with `replay.rs` | |
+| What starts from where, untrusted content | Compared line by line with `replay.rs` and `session_replay` in `dispatch.rs`, on 30 December 2026 | As written, after one correction: what is confined to the copy is allowed only for a recording in manual or dangerous mode |
 | Real models, the web app's pages | **Not tried** | |
 
 ## evaluation.md
@@ -587,7 +587,6 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Statement | How | Result |
 | --- | --- | --- |
 | Features that it lists | Each has a page that was checked; what was not tried is in the rows of that page | As written |
-| Plugins installed before 28 December 2026 do not start | **Not checked** | |
 
 ## contributing.md
 

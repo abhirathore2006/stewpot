@@ -71,9 +71,9 @@ A call gets the recorded result when tool and input are the same. When the recor
 - **Requests:** all requests of the session in their order, with what was added while a turn ran. `--request` replaces
   the first. The later ones are sent as they are, even where they no longer fit the new answers.
 - **Rules:** the deny rules of now hold. Clients can add more with `deny`.
-- **Mode:** if you name none, calls that were allowed then are allowed now, and so is everything that is confined to the copy. If you
-  name one, its policy decides as it would for a new session. Dangerous mode is refused, and a session that was in it is replayed in
-  manual mode.
+- **Mode:** if you name none, the replay has the mode of the recorded session, and calls that were allowed then are allowed now. When that
+  was manual or dangerous mode, the replay is in manual mode, and everything that is confined to the copy is allowed too. If you name a
+  mode, its policy decides as it would for a new session. Dangerous mode is refused.
 - **Nobody is asked.** A call that needs a person is refused and counted, unless a person allowed the same call in the record.
 - **Untrusted content** counts [as it did](untrusted-content.md) in the recorded session, from the same place on.
 
