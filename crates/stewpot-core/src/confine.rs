@@ -612,6 +612,11 @@ pub(crate) struct Made<'a> {
     pub cwd: &'a Path,
 }
 
+/// The folder a session works in, and when that is a copy also the project it is of: what is a link in one is in both.
+fn projects(env: &crate::tool::PlanEnv) -> impl Iterator<Item = PathBuf> {
+    [env.workspace.clone()].into_iter().chain(env.project.clone())
+}
+
 /// Where a tool made of a command can write: each place as it is written, and where that is. An error if a link that
 /// the agent or the project can make leads out of a folder of theirs.
 pub(crate) fn writes(env: &crate::tool::PlanEnv, opened: &[PathBuf], scopes: &[String]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -621,7 +626,7 @@ pub(crate) fn writes(env: &crate::tool::PlanEnv, opened: &[PathBuf], scopes: &[S
         _ => None,
     }).collect();
     let own = named.iter().map(|(_, p)| p.clone());
-    let ground = Ground::new(&env.home, [env.workspace.clone()].into_iter().chain(env.scratchpads()).chain(opened.iter().cloned()).chain(own));
+    let ground = Ground::new(&env.home, projects(env).chain(env.scratchpads()).chain(opened.iter().cloned()).chain(own));
     named.into_iter().map(|(s, p)| ground.real(&p).map(|real| (p, real)).ok_or_else(|| leads_out(s))).collect()
 }
 
@@ -632,7 +637,7 @@ pub(crate) fn not_led_away<'a>(env: &crate::tool::PlanEnv, opened: Vec<PathBuf>,
         Ok(crate::tool::Named::At(p)) => Some(p),
         _ => None,
     });
-    let ground = Ground::new(&env.home, [env.workspace.clone()].into_iter().chain(env.scratchpads()).chain(opened.iter().cloned()).chain(tools));
+    let ground = Ground::new(&env.home, projects(env).chain(env.scratchpads()).chain(opened.iter().cloned()).chain(tools));
     opened.iter().filter_map(|p| ground.real(p)).collect()
 }
 
@@ -681,7 +686,7 @@ fn leads_out(scope: &str) -> String {
 pub(crate) fn reads(env: &crate::tool::PlanEnv, opened: &[PathBuf], decl: &stewpot_protocol::CapabilityDecl, written: &[(PathBuf, PathBuf)], t: &Made) -> Result<Option<Reads>, String> {
     let own: Vec<PathBuf> = t.projects.then(|| crate::paths::normalize(&env.workspace)).into_iter().collect();
     // Others can write in all of these, so a link there opens nothing that is elsewhere.
-    let theirs = || [env.workspace.clone()].into_iter().chain(env.scratchpads());
+    let theirs = || projects(env).chain(env.scratchpads());
     let ground = Ground::new(&env.home, theirs().chain(opened.iter().cloned()).chain(written.iter().map(|w| w.1.clone())));
     let mut asked: Vec<PathBuf> = written.iter().map(|w| w.1.clone()).collect();
     for s in &decl.fs_read {
@@ -1217,6 +1222,7 @@ pub(crate) fn widened(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, 
     let (mut p, astray) = profile(around, grant, own, vec![], &ground);
     p.read_roots.clear();
     p.write_roots.extend(command.write_roots);
+    p.fixed.extend(command.fixed);
     crate::copies::protect(&mut p, around.deny);
     p.network = match (p.network, command.network) {
         (NetworkAccess::Any, _) | (_, NetworkAccess::Any) => NetworkAccess::Any,
@@ -1795,7 +1801,9 @@ mod tests {
             s.spec.sandbox = None;
             let c = server(&around, &[], &s).sandbox.unwrap();
             assert_eq!((opens(&c.profile, &data(id)), opens(&c.profile, &auth), c.astray.is_empty()), (ok, false, ok), "a server, {id}");
-            let hook = widened(&around, &Default::default(), vec![(data(id), true)], c.profile.clone());
+            let held = SandboxProfile { fixed: vec![data("real")], ..c.profile.clone() };
+            let hook = widened(&around, &Default::default(), vec![(data(id), true)], held);
+            assert_eq!(hook.0.fixed, [data("real")], "what a command is held to holds for a hook");
             assert_eq!((opens(&hook.0, &auth), hook.1.is_empty()), (false, ok), "a hook, {id}");
         }
         // Nor the home of a program.
@@ -1893,6 +1901,11 @@ mod tests {
             let mut roots = vec![PathBuf::from("/")];
             assert_eq!(settle(&mut roots, &writes(&env, &[], &[scope.into()]).unwrap(), &[], &[scope.into()]).map(|_| roots), Ok(vec!["/".into()]), "{scope}");
         }
+        // A project can be at the top, as in some containers.
+        let top = crate::tool::PlanEnv { workspace: "/".into(), ..env.clone() };
+        let mut roots = vec![PathBuf::from("/")];
+        assert_eq!(settle(&mut roots, &writes(&top, &[], &["workspace".into()]).unwrap(), &[], &["workspace".into()]), Ok(()));
+        assert!(crate::tool::named_by("/*.md", &env).is_err());
         // Each place that was followed is held to what was found: what it writes and reads, its program and the files it is given.
         h.put("proj/check.sh", "");
         let decl = stewpot_protocol::CapabilityDecl { fs_read: vec!["workspace/in".into()], fs_write: vec!["workspace/out".into()], ..crate::tool::Tool::spec(&crate::tools::ReadTool).capabilities };
@@ -1926,6 +1939,14 @@ mod tests {
             for w in [&full, "~/proj/out", "workspace/out"].iter().filter(|_| f == "proj/out") {
                 let cfg = crate::config::LoadedConfig { write_roots: vec![w.to_string(), at("way").display().to_string()], ..Default::default() };
                 assert_eq!(crate::session::opened_for_commands(&cfg, &env), [at("far")], "{w}");
+            }
+            if f == "proj/out" {
+                // A copy of the project is elsewhere, and the link is still the project's.
+                let copy = crate::tool::PlanEnv { workspace: at("copy"), project: Some(at("proj")), ..env.clone() };
+                assert_eq!(not_led_away(&copy, vec![at(f)], [].iter()), Vec::<PathBuf>::new());
+                assert!(writes(&copy, &[], &["~/proj/out".into()]).is_err());
+                let decl = stewpot_protocol::CapabilityDecl { fs_read: vec!["~/proj/out".into()], ..crate::tool::Tool::spec(&crate::tools::ReadTool).capabilities };
+                assert!(reads(&copy, &[], &decl, &[], &Made { command: &["true".to_string()], mine: true, projects: false, cwd: &at("copy") }).is_err());
             }
             std::fs::remove_file(at(f)).unwrap();
             std::fs::rename(at("before"), at(f)).unwrap();
