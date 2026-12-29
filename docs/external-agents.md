@@ -326,7 +326,7 @@ extension is refused. **No published agent has been tried**: the tests use a mad
 | `command`, `args` | The program, by name or whole path. For a known agent, `command` only says where it is |
 | `env` | Variables for it |
 | `key_file`, `key_env` | A file with a key, and the variable to give it in |
-| `sandbox` | `network`, `read`, `write` and `off`, as for [MCP servers](mcp.md#what-a-server-on-this-computer-may-use) |
+| `sandbox` | `network`, `read`, `write` and `off`, as for [MCP servers](mcp.md#what-a-server-may-use) |
 | `tools` | Which of [Stewpot's tools](#stewpots-tools) it gets. Usually all; `[]` is none |
 | `user_memory` | `true` lets it read your memory for all projects |
 | `own_copy` | `false` lets it work in the project itself |

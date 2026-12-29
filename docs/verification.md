@@ -302,6 +302,19 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | What is proved | Read `proofs.rs` and the CI job. **Not run here** |
 | Read only, no test found | That an external agent does not start without a sandbox: `external_agents.rs`. Marked on the page |
 
+## mcp.md
+
+| Statement | How | Result |
+| --- | --- | --- |
+| Listing, a call that asks, a rule for the server, the note about untrusted content, a refused host and a refused file with the lines to add, the host after it was allowed | Ran with a small server of our own | Output as shown. That a rule without `after_untrusted` stops counting after the first answer was missing on the page |
+| Approving a server of another tool, a changed file, an entry with a variable, revoking, `stewpot changes` | Ran with a made-up `.mcp.json` | As written |
+| Signing in | Ran only the refusal without a terminal. Read `sign_in::signs_in_uses_the_token_and_signs_out`, `sign_in::a_missing_permission_is_asked_for_at_the_next_sign_in` | **Not tried** with a real service |
+| Files and folders of own and other servers; keys only by name | Read `confined::arguments_open_folders_only_for_the_users_own_servers`, `confined::folders_are_opened_by_name_and_what_the_user_closed_stays_closed` | As written |
+| `trust` | Read `client::wrapped_tools_map_annotations_by_trust` | As written |
+| Questions, long work, skills, pages | Read `longrun::only_the_user_answers_a_question`, `longrun::work_at_a_server_goes_on_after_a_restart`, `longrun::a_servers_skill_needs_the_user_and_again_when_it_changed`, `mcp_pages::a_result_comes_with_its_page_and_the_page_can_ask_for_calls` | **Not seen** in a browser |
+| Times | Read `BrokerConfig` in `broker.rs`, `client.rs`, `tasks.rs` | 60 s, 30 s, 3 min, 5 times, 10 min, 1 h |
+| `npx`, `uvx`, Docker, the keychain, versions of Node and Safari | **Not tried.** The versions were taken off the page | |
+
 ## Pages that did not have this check
 
 Their names of commands, options, settings, features and methods are checked at each build, and their links. **Their statements, defaults, messages and examples are not**: they come from the earlier
@@ -312,7 +325,7 @@ documentation. Most are not yet in the form of the others either: purpose, steps
 | Use Stewpot | desktop, remote, attachments, dictation, themes |
 | Check and undo changes | review, copies, attempts, language-servers |
 | Agents and automation | work-board, webhooks, notifications, artifacts, replay, evaluation |
-| Extend and connect | mcp, external-agents, mcp-server, hooks, plugins, write-plugins |
+| Extend and connect | external-agents, mcp-server, hooks, plugins, write-plugins |
 | SDKs | sdks (its examples are compared with programs that tests run), repeating-calls. `sdk-reference` is generated |
 | Administer | deploy, storage, approved, telemetry |
 | Reference | standards (versions were compared with the source, the rest was not), release-notes, contributing |

@@ -33,7 +33,7 @@ For both, installing copies the folder and records a hash of it. If the copy cha
 the plugin is not loaded. A plugin cannot add allow rules, change the mode or widen the sandbox. Its MCP servers are untrusted,
 whatever it says, so their calls go through the usual checks. They are called `plugin_<plugin>_<server>`, so that no rule for a server
 of yours fits them. Its [hooks](hooks.md#what-a-hook-may-do) and
-[MCP servers](mcp.md#what-a-server-on-this-computer-may-use) run in the sandbox, with the plugin's own two folders added. A
+[MCP servers](mcp.md#what-a-server-may-use) run in the sandbox, with the plugin's own two folders added. A
 server has no network, except the hosts that a `stewpot-plugin.toml` declares, and does not see your files. **A hook does see them**, and a
 program the plugin names, such as `npx`, can download others. Only install what you trust.
 
