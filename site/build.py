@@ -10,6 +10,7 @@ Needs mdbook. Every file in docs/ is either in PAGES, in the place where readers
 """
 import collections
 import functools
+import html
 import html.parser
 import json
 import pathlib
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import typing
 
 import names
 
@@ -26,90 +28,107 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "site"
 REPO = "https://github.com/abhirathore2006/stewpot/blob/main/"
 
-# What the reader wants to do, and the pages for it: the file in docs/ and the title in the navigation.
+class Section(typing.NamedTuple):
+    """Pages that fold away in the sidebar. Its own page lists them, and is made here."""
+    name: str
+    title: str
+    about: str
+    pages: list
+
+
+# Labels are short names of things, not sentences: the sidebar is there to be scanned.
+# Each page is the file in docs/ and its label.
 PAGES = [
     ("Get started", [
-        ("install.md", "Install Stewpot"),
-        ("models.md", "Connect a model"),
-        ("quick-start.md", "Run your first session"),
+        ("install.md", "Installation"),
+        ("quick-start.md", "Quickstart"),
+        ("models.md", "Models"),
     ]),
     ("Use Stewpot", [
-        ("terminal.md", "Use the terminal interface"),
-        ("web.md", "Use the web app"),
-        ("desktop.md", "Use the desktop app"),
-        ("remote.md", "Use Stewpot on another computer"),
-        ("sessions.md", "Resume and manage sessions"),
-        ("instructions.md", "Give agents instructions and skills"),
-        ("commands.md", "Make your own commands"),
-        ("attachments.md", "Add pictures and PDFs"),
-        ("dictation.md", "Dictate"),
-        ("themes.md", "Choose and make themes"),
-        ("usage.md", "See usage, context and inbox"),
+        Section("interfaces", "Interfaces", "Where you work with your agents.", [
+            ("terminal.md", "Terminal"),
+            ("web.md", "Web app"),
+            ("desktop.md", "Desktop app"),
+            ("remote.md", "Remote access"),
+            ("dictation.md", "Dictation"),
+            ("themes.md", "Themes"),
+        ]),
+        Section("working", "Sessions", "Each conversation with an agent is a session, which you can leave and take up again.", [
+            ("sessions.md", "Manage sessions"),
+            ("instructions.md", "Instructions and skills"),
+            ("attachments.md", "Pictures and PDFs"),
+            ("memory.md", "Memory"),
+            ("usage.md", "Usage and context"),
+            ("artifacts.md", "Artifacts"),
+            ("replay.md", "Replay"),
+        ]),
+        Section("changes", "Code changes", "See what an agent changed, check it, commit it or take it back.", [
+            ("review.md", "Review and commit"),
+            ("checks.md", "Project checks"),
+            ("language-servers.md", "Language servers"),
+            ("rewind.md", "Rewind"),
+            ("snapshots.md", "Snapshots"),
+            ("copies.md", "Separate copies"),
+            ("attempts.md", "Parallel attempts"),
+        ]),
+        Section("automation", "Agents and automation", "Have several agents work, also while you are away.", [
+            ("agents.md", "Named agents"),
+            ("subagents.md", "Subagents"),
+            ("external-agents.md", "External agents"),
+            ("work-board.md", "Work board"),
+            ("schedules.md", "Schedules"),
+            ("webhooks.md", "Webhooks"),
+            ("notifications.md", "Notifications"),
+            ("evaluation.md", "Evaluation"),
+        ]),
+        Section("extending", "Extensions", "Add tools, commands and other parts of your own.", [
+            ("mcp.md", "MCP servers"),
+            ("plugins.md", "Plugins"),
+            ("write-plugins.md", "Plugin development"),
+            ("hooks.md", "Hooks"),
+            ("commands.md", "Custom commands"),
+            # Comes with docs/command-tools.md, from the branch that writes it:
+            # ("command-tools.md", "Command tools"),
+            ("mcp-server.md", "Stewpot as MCP server"),
+        ]),
     ]),
-    ("Check and undo changes", [
-        ("review.md", "Review and commit changes"),
-        ("rewind.md", "Restore earlier files"),
-        ("snapshots.md", "Keep snapshots of a project"),
-        ("copies.md", "Work in a separate copy"),
-        ("attempts.md", "Compare several attempts"),
-        ("checks.md", "Run project checks"),
-        ("language-servers.md", "Use language servers"),
+    ("Operate", [
+        Section("security", "Security", "What agents may do, and what keeps them to it.", [
+            ("permissions.md", "Modes and permissions"),
+            ("auto-mode.md", "Auto mode"),
+            ("sandbox.md", "Sandbox"),
+            ("credentials.md", "Credentials"),
+            ("masking.md", "Data masking"),
+            ("guardrails.md", "Guardrails"),
+            ("untrusted-content.md", "Untrusted content"),
+            ("limits.md", "Resource limits"),
+            ("threat-model.md", "Threat model"),
+            ("known-limits.md", "Known limitations"),
+        ]),
+        Section("administration", "Administration", "Run Stewpot on a server or for several users.", [
+            ("deploy.md", "Server deployment"),
+            ("administrator.md", "Managed settings"),
+            ("approved.md", "Approved sources"),
+            ("network.md", "Network access"),
+            ("storage.md", "Storage"),
+            ("backup.md", "Backup and restore"),
+            ("telemetry.md", "Telemetry"),
+        ]),
     ]),
-    ("Agents and automation", [
-        ("agents.md", "Create named agents"),
-        ("subagents.md", "Work with subagents"),
-        ("work-board.md", "Queue tasks on the work board"),
-        ("schedules.md", "Schedule work"),
-        ("webhooks.md", "Start work from webhooks"),
-        ("notifications.md", "Get notifications"),
-        ("memory.md", "Manage memory"),
-        ("artifacts.md", "Keep and publish artifacts"),
-        ("replay.md", "Run a session again"),
-        ("evaluation.md", "Measure agents"),
-    ]),
-    ("Extend and connect", [
-        ("mcp.md", "Connect MCP servers"),
-        ("external-agents.md", "Use external agents"),
-        ("mcp-server.md", "Use Stewpot from another agent"),
-        # Comes with docs/command-tools.md, from the branch that writes it:
-        # ("command-tools.md", "Make a tool of a command"),
-        ("hooks.md", "Run hooks"),
-        ("plugins.md", "Install and manage plugins"),
-        ("write-plugins.md", "Write a plugin"),
-    ]),
-    ("Build with the SDKs", [
-        ("sdks.md", "Use the SDKs"),
-        ("repeating-calls.md", "Send a call again safely"),
-        ("sdk-reference.md", "SDK reference"),
-    ]),
-    ("Control what agents may do", [
-        ("permissions.md", "Set modes and rules"),
-        ("auto-mode.md", "Use auto mode"),
-        ("untrusted-content.md", "Handle untrusted content"),
-        ("guardrails.md", "Add guardrails"),
-        ("masking.md", "Hide sensitive information"),
-        ("credentials.md", "Lend credentials to agents"),
-        ("limits.md", "Limit commands and sessions"),
-        ("sandbox.md", "Use another sandbox"),
-        ("threat-model.md", "Threat model"),
-        ("known-limits.md", "Known security limits"),
-    ]),
-    ("Administer", [
-        ("deploy.md", "Run Stewpot on a server"),
-        ("backup.md", "Back up, restore and export"),
-        ("storage.md", "Store data in Postgres or S3"),
-        ("administrator.md", "Set rules for all users"),
-        ("approved.md", "Approve models, servers and plugins"),
-        ("network.md", "Control network access"),
-        ("telemetry.md", "Send telemetry"),
-    ]),
-    ("Reference", [
-        ("command-reference.md", "Commands and options"),
-        ("settings.md", "Settings files"),
-        ("settings-reference.md", "All settings"),
-        ("standards.md", "Supported standards"),
-        ("release-notes.md", "Release notes"),
-        ("contributing.md", "Contribute"),
+    ("Resources", [
+        Section("developers", "SDKs", "Use Stewpot from your own programs in TypeScript, Python and Rust.", [
+            ("sdks.md", "SDK guide"),
+            ("repeating-calls.md", "Safe retries"),
+            ("sdk-reference.md", "API reference"),
+        ]),
+        Section("reference", "Reference", "Every command and setting, and facts about the project.", [
+            ("command-reference.md", "Commands"),
+            ("settings.md", "Configuration files"),
+            ("settings-reference.md", "Settings"),
+            ("standards.md", "Supported standards"),
+            ("release-notes.md", "Release notes"),
+            ("contributing.md", "Contributing"),
+        ]),
     ]),
 ]
 # These are made from the source, and are not in docs/.
@@ -206,9 +225,15 @@ def check_capabilities():
 
 def headings_of(text):
     """What a link may name after its `#`: a second heading of the same name has `-1` after it."""
-    found = []
-    outside_code(text, lambda l: (found.append(slug(re.sub(r"\]\([^)]*\)", "", l.lstrip("#")))) if re.match(r"#+ ", l) else None, l)[1])
-    return {f"{s}-{found[:n].count(s)}" if s in found[:n] else s for n, s in enumerate(found)}
+    return {anchor for _, anchor in anchors(text)}
+
+
+def anchors(text):
+    """Each heading line, and what a link to it names."""
+    lines = []
+    outside_code(text, lambda l: (lines.append(l) if re.match(r"#+ ", l) else None, l)[1])
+    found = [slug(re.sub(r"\]\([^)]*\)", "", l.lstrip("#"))) for l in lines]
+    return [(l, f"{s}-{found[:n].count(s)}" if s in found[:n] else s) for n, (l, s) in enumerate(zip(lines, found))]
 
 
 def without_ids(text):
@@ -445,10 +470,38 @@ def check_names(files):
     print(f"{len(files)} pages name only what exists")
 
 
+def first_sentence(text):
+    """What a page says about itself first, as plain text."""
+    text = re.sub(r"<!--.*?-->|^#[^\n]*", "", text, flags=re.S | re.M).strip().split("\n\n")[0]
+    if text.startswith("```"):
+        return ""
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)|[`*]", lambda m: m[1] or "", " ".join(text.split()))
+    return re.split(r"(?<=[.:?]) (?=[A-Z])|(?<=\.) (?=[a-z])", text)[0].rstrip(":")
+
+
+def name_neighbours(book, titles):
+    """The links to the page before and after say where they lead, and not only show an arrow."""
+    for f in book.glob("*.html"):
+        def link(m):
+            to = re.search(r'href="([a-z0-9-]+)\.html"', m[0])[1]
+            said = f"<small>{'Next' if 'mobile-nav-chapters next' in m[0] else 'Previous'}</small> {html.escape(titles[to])}"
+            return re.sub(r"<span class=.?fa-svg.*?</span>", said, re.sub(r' (?:title|aria-label)="[^"]*"', "", m[0]), flags=re.S)
+        f.write_text(re.sub(r'<a [^>]*class="mobile-nav-chapters.*?</a>', link, f.read_text(), flags=re.S))
+
+
+def with_contents(text):
+    """Put the list of the headings in front, for wide windows, where it stands beside the text."""
+    found = [(html.escape(re.sub("[`*]", "", l[3:].strip()), quote=False), anchor) for l, anchor in anchors(text) if l.startswith("## ")]
+    if len(found) < 2:
+        return text
+    items = "".join(f'<li><a href="#{anchor}">{title}</a></li>' for title, anchor in found)
+    return f'<nav class="contents" aria-label="On this page"><p>On this page</p><ul>{items}</ul></nav>\n\n' + text
+
+
 def main():
     check_capabilities()
     docs = ROOT / "docs"
-    every = [(src, title) for _, items in PAGES for src, title in items]
+    every = [page for _, items in PAGES for i in items for page in (i.pages if isinstance(i, Section) else [i])]
     shown = {src for src, _ in every} - set(GENERATED)
     there = {f.name for f in docs.glob("*.md")}
     if (wrong := there ^ (shown | REPOSITORY_ONLY)) or (wrong := shown & REPOSITORY_ONLY):
@@ -490,20 +543,33 @@ def main():
     shutil.rmtree(OUT, ignore_errors=True)
     src_dir = OUT / "src"
     src_dir.mkdir(parents=True)
-    summary = ["# Summary", "", "[Stewpot](index.md)", ""]
+
+    def write(src):
+        """Write the page as it is on the site, and return its first sentence."""
+        text = fix_links(made_here[f"docs/{src}"] if src in GENERATED else (docs / src).read_text(), f"docs/{src}")
+        text = re.sub(r"^ *<!-- .*-->\n", "", text, flags=re.M)
+        # A quote that begins with Warning or Caution gets a colour of its own.
+        text = re.sub(r"^((?:> ?.*\n)+)", lambda m: m[0] if not (k := re.match(r"> \*\*(Warning|Caution)", m[0])) else f'<div class="{k[1].lower()}-box">\n\n' + m[0] + "\n</div>\n", text, flags=re.M)
+        text = without_ids(text) if src == "sdk-reference.md" else text
+        inside = sorted(set(re.findall(r"\b(?:" + "|".join(prefixes()) + r")-\d+\b|`[a-z0-9-]+::[a-z0-9_]{12,}`", text)))
+        if inside:
+            sys.exit(f"docs/{src}: requirements and tests are nothing for readers of the site: {', '.join(inside)}")
+        (src_dir / src).write_text(with_contents(text))
+        return first_sentence(text)
+
+    summary = ["# Summary", "", "[Overview](index.md)", ""]
     for part, items in PAGES:
         summary += [f"# {part}", ""]
-        for src, title in items:
-            text = fix_links(made_here[f"docs/{src}"] if src in GENERATED else (docs / src).read_text(), f"docs/{src}")
-            text = re.sub(r"^ *<!-- .*-->\n", "", text, flags=re.M)
-            # A quote that begins with Warning or Caution gets a colour of its own.
-            text = re.sub(r"^((?:> ?.*\n)+)", lambda m: m[0] if not (k := re.match(r"> \*\*(Warning|Caution)", m[0])) else f'<div class="{k[1].lower()}-box">\n\n' + m[0] + "\n</div>\n", text, flags=re.M)
-            text = without_ids(text) if src == "sdk-reference.md" else text
-            inside = sorted(set(re.findall(r"\b(?:" + "|".join(prefixes()) + r")-\d+\b|`[a-z0-9-]+::[a-z0-9_]{12,}`", text)))
-            if inside:
-                sys.exit(f"docs/{src}: requirements and tests are nothing for readers of the site: {', '.join(inside)}")
-            (src_dir / src).write_text(text)
-            summary.append(f"- [{title}]({src})")
+        for i in items:
+            if not isinstance(i, Section):
+                write(i[0])
+                summary.append(f"- [{i[1]}]({i[0]})")
+                continue
+            listed = "".join(f"<dt><a href=\"{src.removesuffix('.md')}.html\">{title}</a></dt>\n<dd>{html.escape(write(src), quote=False)}</dd>\n" for src, title in i.pages)
+            if (src_dir / f"about-{i.name}.md").exists():
+                sys.exit(f"site/build.py: two pages are called about-{i.name}")
+            (src_dir / f"about-{i.name}.md").write_text(f"# {i.title}\n\n{i.about}\n\n<dl class=\"does\">\n{listed}</dl>\n")
+            summary += [f"- [{i.title}](about-{i.name}.md)"] + [f"  - [{title}]({src})" for src, title in i.pages]
         summary.append("")
     (src_dir / "SUMMARY.md").write_text("\n".join(summary))
     index = (ROOT / "site" / "index.md").read_text()
@@ -517,6 +583,7 @@ def main():
     if "--check" in sys.argv:
         return
     subprocess.run(["mdbook", "build", str(OUT)], check=True)
+    name_neighbours(OUT / "book", {"index": "Overview", **{src.removesuffix(".md"): title for src, title in every}, **{f"about-{i.name}": i.title for _, items in PAGES for i in items if isinstance(i, Section)}})
     check_links(OUT / "book")
     if "--serve" in sys.argv:
         subprocess.run([sys.executable, "-m", "http.server", "3000", "--bind", "127.0.0.1", "-d", str(OUT / "book")])

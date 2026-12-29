@@ -12,6 +12,12 @@ default-theme = "light"
 preferred-dark-theme = "navy"
 smart-punctuation = false
 no-section-label = true
+# The headings of a page stand beside its text, and not in the sidebar.
+sidebar-header-nav = false
+
+[output.html.fold]
+enable = true
+level = 0
 
 [output.html.search]
 limit-results = 20
