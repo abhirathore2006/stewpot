@@ -49,6 +49,9 @@ pub enum SnapshotsCmd {
     Delete {
         /// Snapshot ID, or a name that only one has.
         snapshot: String,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -140,8 +143,12 @@ pub async fn snapshots(common: &Common, cmd: Option<SnapshotsCmd>) -> Result<Exi
                 println!("Undo this with: stewpot snapshots restore {u}");
             }
         }
-        SnapshotsCmd::Delete { snapshot } => {
+        SnapshotsCmd::Delete { snapshot, yes } => {
             let id = b.one(snapshot).await?;
+            println!("This deletes the snapshot {} for good. The folder stays as it is.", clean(&id));
+            if !crate::copies::go_ahead(yes)? {
+                return Ok(ExitCode::SUCCESS);
+            }
             b.call("snapshot/delete", json!({"snapshot_id": id})).await?;
             println!("deleted {}", clean(&id));
         }

@@ -232,7 +232,7 @@ fn said(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("{}", tui::text::reveal(&e.to_string()))
 }
 
-pub fn new(engine: &Engine, a: &NewArgs) -> Result<()> {
+pub async fn new(engine: &Engine, a: &NewArgs) -> Result<()> {
     // It is a part of paths and of the manifest before Stewpot reads that.
     let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
     ensure!(!a.name.is_empty() && a.name.len() <= 64 && a.name.chars().all(fine), "a plugin's name has small letters, digits, hyphens and underscores, and at most 64 of them");
@@ -242,7 +242,9 @@ pub fn new(engine: &Engine, a: &NewArgs) -> Result<()> {
     }
     let all = files(&a.name, &a.kinds);
     stewpot_core::plugins::write_new(a.place.as_deref().unwrap_or(Path::new(".")), &a.name, &all).with_context(|| dir.display().to_string())?;
-    engine.plugin_check(&dir).map_err(said)?;
+    // In a Git folder this asks Git, which waits and so needs a thread of its own.
+    let (e, at) = (engine.clone(), dir.clone());
+    tokio::task::spawn_blocking(move || e.plugin_check(&at)).await?.map_err(said)?;
     let shown = tui::text::reveal(&dir.display().to_string());
     println!("{shown} has:");
     all.iter().for_each(|(at, ..)| println!("  {at}"));

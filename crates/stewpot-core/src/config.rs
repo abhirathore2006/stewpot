@@ -977,7 +977,8 @@ pub struct Trust {
 fn read_list(path: &Path) -> std::io::Result<Vec<String>> {
     use std::io::{Error, ErrorKind::{InvalidData, NotFound}};
     match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::new(InvalidData, format!("{} is damaged: {e}", path.display()))),
+        // An empty name is no folder, and would stand for all of them. `stewpot trust .` once wrote it.
+        Ok(b) => serde_json::from_slice(&b).map(|l: Vec<String>| l.into_iter().filter(|t| !t.is_empty()).collect()).map_err(|e| Error::new(InvalidData, format!("{} is damaged: {e}", path.display()))),
         Err(e) if e.kind() == NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
@@ -1455,7 +1456,13 @@ impl Loader<'_> {
         }
         if !weak {
             out.network.extend(cfg.sandbox.network);
-            out.write_roots.extend(cfg.sandbox.write);
+            for w in cfg.sandbox.write {
+                // A sandbox opens folders. One that opened only what fits now would surprise later.
+                match w.contains(['*', '?']) && !w.starts_with(r"\\?\") {
+                    true => out.skipped.push(item("sandbox", "write", origin, Some(format!("{w:?} is a pattern; name the folder")))),
+                    false => out.write_roots.push(w),
+                }
+            }
             for a in cfg.sandbox.allow {
                 match a.problem() {
                     Some(why) => out.skipped.push(item("sandbox", "allow", origin, Some(why.into()))),

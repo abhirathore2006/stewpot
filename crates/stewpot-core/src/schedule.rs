@@ -468,7 +468,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut 
         return Err(RpcError::invalid_params("name must be 1-64 letters, digits, '-', '_' or '.'"));
     }
     if spec.prompt.trim().is_empty() {
-        return Err(RpcError::invalid_params("prompt is empty; it must be a complete instruction (SCH-4)"));
+        return Err(RpcError::invalid_params("prompt is empty; it must be a complete instruction"));
     }
     let when = parse_when(&spec.when).map_err(RpcError::invalid_params)?;
     let tz = parse_tz(&spec.time_zone).map_err(RpcError::invalid_params)?;
@@ -489,7 +489,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut 
     }
     may_store_rules(c, &spec)?;
     if matches!(spec.mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() {
-        return Err(RpcError::new(ErrorCode::Conflict, "unattended auto or dangerous runs need an active sandbox (AON-6)"));
+        return Err(RpcError::new(ErrorCode::Conflict, "unattended auto or dangerous runs need an active sandbox"));
     }
     let now_t = OffsetDateTime::now_utc();
     let next = when.next_after(now_t, &tz, now_t);

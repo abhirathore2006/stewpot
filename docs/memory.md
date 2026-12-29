@@ -20,7 +20,7 @@ project/mem_01a2c35afe3475fbbf92585e49c84214  2026-12-29, until 2027-01-12
     The old API is still up
 ```
 
-> **Warning: loss of data.** `stewpot memory forget ID` deletes an entry for good, with its older version. It does not ask. The logs of sessions that used the entry still
+> **Warning: loss of data.** `stewpot memory forget ID` deletes an entry for good, with its older version. It asks first. Where nobody can answer, such as in a script, it changes nothing unless you add `--yes`. The logs of sessions that used the entry still
 > hold its text.
 
 The same is in the web app under **Memory**.

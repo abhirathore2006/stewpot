@@ -21,7 +21,7 @@ use crate::runtime::Runtime;
 use crate::store::{self, Store};
 use crate::sandbox::{NetworkAccess, ResourceLimits, SandboxProfile};
 use crate::copies::InCopy;
-use crate::tool::{expand_path_scope, PlanEnv, Tool};
+use crate::tool::{PlanEnv, Tool};
 
 /// Largest notes file copied into the store.
 const MAX_SAVED_NOTES: usize = 256 * 1024;
@@ -242,8 +242,8 @@ pub struct OpenApproval {
     pub action: policy::Action,
     /// Its effect.
     pub effect: stewpot_protocol::Effect,
-    /// What the tool declares it may do.
-    pub capabilities: stewpot_protocol::CapabilityDecl,
+    /// The tool, with what it declares it may do.
+    pub spec: ToolSpec,
     /// What it could do with untrusted content, if anything (SEC-5).
     pub risk: Option<String>,
     /// It is for the user, and no other agent may allow it.
@@ -548,6 +548,17 @@ impl Session {
         Some((std::time::Duration::from_secs(max.saturating_sub(age(&meta).unwrap_or(max))), max))
     }
 
+    /// What a tool declares, as the policy checks it. The agent's commands can also write in the folders that the user
+    /// opened for them, as in their sandbox. A tool that somebody made of a command says itself where it writes.
+    pub(crate) fn capabilities(&self, spec: &ToolSpec) -> policy::Capabilities {
+        let decl = &spec.capabilities;
+        let mut may = crate::tool::policy_capabilities(decl, &self.env);
+        if spec.kind == ToolKind::Builtin && decl.exec.allowed && decl.fs_write.iter().any(|s| s == "workspace") {
+            may.fs_write.extend(opened_for_commands(&self.cfg, &self.env).iter().map(|p| policy::PathPattern::Under(crate::paths::to_policy_path(p))));
+        }
+        may
+    }
+
     /// Sandbox profile for one call, narrowed to the tool's declaration (SBX-3, SBX-4). Without the call, no shared
     /// scratchpad is open to a program.
     pub fn profile_for(&self, spec: &ToolSpec) -> SandboxProfile {
@@ -850,21 +861,34 @@ pub fn origin_to_policy(o: Origin) -> policy::Origin {
     }
 }
 
+/// The folders of `[sandbox] write`, where they really are, as the paths of a call are written too. One that is a link
+/// made by the agent, by the project or by a tool of the settings opens nothing.
+pub(crate) fn opened_for_commands(cfg: &LoadedConfig, env: &PlanEnv) -> Vec<PathBuf> {
+    // As they are written: whoever follows a link first cannot see any more that there was one.
+    let at = |w: &String| match crate::tool::named_by(&crate::tool::unverbatim(w), env) {
+        Ok(crate::tool::Named::At(p)) => Some(p),
+        Ok(crate::tool::Named::All) => Some("/".into()),
+        _ => None,
+    };
+    let all: Vec<PathBuf> = cfg.write_roots.iter().filter_map(at).collect();
+    if all.is_empty() {
+        return all;
+    }
+    crate::confine::not_led_away(env, all, cfg.command_tools.iter().flat_map(|t| &t.def.capabilities.fs_write))
+}
+
 /// The sandbox of one call, narrowed to the tool's declaration (SBX-3, SBX-4).
 pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::Rule], pads: Vec<crate::scratch::Pad>, spec: &ToolSpec) -> SandboxProfile {
     let decl = &spec.capabilities;
-    let mut write_roots: Vec<PathBuf> = vec![];
+    let (mut write_roots, mut fixed): (Vec<PathBuf>, Vec<PathBuf>) = (vec![], vec![]);
     for s in crate::tool::scopes(&decl.fs_write, env) {
         if let policy::PathPattern::Under(p) = s {
             write_roots.push(PathBuf::from(p));
         }
     }
-    for extra in &cfg.write_roots {
-        if let policy::PathPattern::Under(p) = expand_path_scope(extra, env) {
-            if decl.fs_write.iter().any(|s| s == "workspace") {
-                write_roots.push(PathBuf::from(p));
-            }
-        }
+    if spec.kind == ToolKind::Builtin && decl.fs_write.iter().any(|s| s == "workspace") {
+        fixed = opened_for_commands(cfg, env);
+        write_roots.extend(fixed.iter().cloned());
     }
     // The name of a shared scratchpad that this session does not have is no folder.
     write_roots.retain(|w| w.is_absolute());
@@ -882,8 +906,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         .network
         .iter()
         .filter(|h| {
-            cfg.network.iter().any(|a| a == "*" || *a == **h)
-                || spec.kind == ToolKind::Mcp
+            crate::plugins::host_within(h, &cfg.network) || spec.kind == ToolKind::Mcp
         })
         .cloned()
         .collect();
@@ -916,6 +939,7 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
     let mut profile = SandboxProfile {
         read_roots: vec![],
         write_roots,
+        fixed,
         deny_paths,
         denied: crate::denied::Denied::new(deny_rules),
         network,
@@ -1695,6 +1719,10 @@ mod tests {
         assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["scratch"], &[], false), ("/scratch".into(), NetworkAccess::None));
         assert_eq!(of(&cfg, &["workspace"], &[], false).0, "/ws /more");
+        let shell = profile(&cfg, &env, &[], vec![], &crate::tool::Tool::spec(&crate::tools::ShellTool));
+        assert_eq!(shell.fixed, opened_for_commands(&cfg, &env), "and has to be where it was when it was looked at");
+        assert_eq!(shell.fixed.len(), 1);
+        assert_eq!(of_kind(ToolKind::Command, &cfg, &["workspace"], &[], true).0, "/ws", "what the user opened is for the agent's commands");
         // Of the hosts it names, those that the settings open. A command can reach all of these.
         assert_eq!(of(&cfg, &[], &["a.example", "c.example"], false).1, hosts(&["a.example"]));
         assert_eq!(of(&cfg, &[], &[], true).1, hosts(&["a.example", "b.example"]));
@@ -1704,6 +1732,8 @@ mod tests {
             assert_eq!(of_kind(ToolKind::Command, cfg, &[], &[], true).1, NetworkAccess::None, "a tool made of a command says what it needs");
         }
         assert_eq!(of_kind(ToolKind::Command, &cfg, &[], &["a.example", "c.example"], true).1, hosts(&["a.example"]), "and the settings open it");
+        let below = LoadedConfig { network: vec!["*.example".into()], ..Default::default() };
+        assert_eq!(of_kind(ToolKind::Command, &below, &[], &["a.example", "a.test"], true).1, hosts(&["a.example"]), "also with others of its domain");
         assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), ("/ws".into(), hosts(&[])));
     }
 }

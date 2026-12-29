@@ -219,7 +219,8 @@ pub async fn main(common: &Common, a: PanelArgs) -> Result<()> {
         all.iter().filter(|_| !a.json).for_each(|i| println!("{}.{}  {}", clean(&i.plugin), clean(&i.name), clean(&i.title)));
         return Ok(());
     };
-    let i = named(&all, name).map_err(anyhow::Error::msg)?;
+    let beside = if a.session.is_some() { "" } else { " by itself. One beside a session needs --session ID" };
+    let i = named(&all, name).map_err(|e| anyhow::anyhow!("{e}{beside}"))?;
     let at = json!({"plugin": i.plugin, "name": i.name, "session_id": a.session});
     let mut said: Value = call("panel/show", at.clone()).await?;
     if let Some(act) = &a.act {

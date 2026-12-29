@@ -87,8 +87,7 @@ PAGES = [
             ("write-plugins.md", "Plugin development"),
             ("hooks.md", "Hooks"),
             ("commands.md", "Custom commands"),
-            # Comes with docs/command-tools.md, from the branch that writes it:
-            # ("command-tools.md", "Command tools"),
+            ("command-tools.md", "Command tools"),
             ("mcp-server.md", "Stewpot as MCP server"),
         ]),
     ]),

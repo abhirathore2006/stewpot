@@ -37,7 +37,7 @@ conversation, [go back in the session](rewind.md).
 
 ## Delete a snapshot
 
-> **Caution:** this does not ask, and cannot be undone.
+> **Caution:** this cannot be undone. It asks first. Where nobody can answer, such as in a script, it changes nothing unless you add `--yes`.
 
 ```sh
 stewpot snapshots delete "before the move"

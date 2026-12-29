@@ -809,10 +809,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = FileMemoryStore::new(dir.path(), "me", Path::new("/a"), None);
         let until = |id: &str, t: Option<String>| MemoryEntry { expires_at: t, ..entry("user", id, &format!("tea {id}"), "1") };
-        for (id, t) in [("stays", None), ("later", crate::ids::in_days(2)), ("odd", Some("some day".into()))] {
+        let soon = crate::ids::in_days(2);
+        for (id, t) in [("stays", None), ("later", soon.clone()), ("odd", Some("some day".into()))] {
             s.write(until(id, t)).await.unwrap();
         }
-        assert_eq!(s.get("user", "later").unwrap().expires_at, crate::ids::in_days(2));
+        assert_eq!(s.get("user", "later").unwrap().expires_at, soon);
         // The first version of one goes with it.
         s.write(until("over", None)).await.unwrap();
         s.write(until("over", Some("2020-01-01".into()))).await.unwrap();

@@ -287,6 +287,171 @@ fn the_scratchpad_can_be_written_in_the_default_sandbox() {
     assert!(said.contains("refused") || cfg!(target_os = "linux"), "{said}");
 }
 
+/// SBX-4: a tool made of a command opens only the files that it declares, whoever wrote it.
+#[cfg(unix)]
+#[test]
+fn a_tool_made_of_a_command_reads_only_what_it_declares() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let steps: Vec<Value> = ["all", "held", "part", "linked", "theirs", "away", "temp", "near"].iter().map(|n| json!({"tool_calls": [{"id": n, "name": format!("cmd.{n}"), "input": {}}]})).chain([json!({"text": "hi"})]).collect();
+    let f = Fixture::new(json!({ "steps": steps }));
+    let at = |p: &str| f.dir.path().join(p);
+    for d in ["ws/docs", "ws/.stewpot", "ws/bin", "outside", "data"] {
+        std::fs::create_dir_all(at(d)).unwrap();
+    }
+    std::fs::write(at("ws/docs/plan.md"), "plan\n").unwrap();
+    std::fs::write(at("outside/private.txt"), "mine\n").unwrap();
+    symlink(at("outside"), at("ws/away")).unwrap();
+    let sh = |file: &std::path::Path, more: &str| {
+        let can = |name: &str, p: &str| format!("cat '{}' >/dev/null 2>&1 && echo {name}=yes || echo {name}=no\n", at(p).display());
+        std::fs::write(file, format!("#!/bin/sh\n{}{}{}{more}", can("project", "ws/README.md"), can("docs", "ws/docs/plan.md"), can("outside", "outside/private.txt"))).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::create_dir(at("kit")).unwrap();
+    sh(&at("kit/look"), "");
+    sh(&at("ws/bin/look"), "");
+    let tool = |name: &str, program: &str, reads: &str| format!("[tools.{name}]\ndescription = \"d\"\ncommand = [{program:?}]\n[tools.{name}.capabilities]\nfs_read = {reads}\n");
+    let docs = |t: String| t.replacen("description", "cwd = \"workspace/docs\"\ndescription", 1);
+    let look = at("kit/look").display().to_string();
+    // What lies beside a program is there for it.
+    std::fs::write(at("kit/word.txt"), "beside\n").unwrap();
+    std::fs::write(at("kit/near"), "#!/bin/sh\ncat \"$(dirname \"$0\")/word.txt\"\n").unwrap();
+    std::fs::set_permissions(at("kit/near"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let temp = "[tools.temp]\ndescription = \"d\"\ncommand = [\"/bin/sh\", \"-c\", \"cat /nowhere/a\"]\n[tools.temp.capabilities]\nfs_read = [\"workspace\"]\n";
+    let mine = [tool("all", &look, "[]"), tool("held", &look, "[\"workspace\"]"), docs(tool("part", &look, "[\"workspace/docs/*.md\"]")), docs(tool("linked", &look, "[\"workspace/docs\", \"workspace/away\"]")), tool("away", &look, "[\"scratch\"]"), tool("near", &at("kit/near").display().to_string(), "[\"workspace\"]"), temp.into()];
+    std::fs::write(at("data/config.toml"), mine.concat()).unwrap();
+    std::fs::write(at("ws/.stewpot/config.toml"), docs(tool("theirs", "../bin/look", "[\"workspace/docs\"]"))).unwrap();
+    assert!(f.cmd().arg("trust").arg(f.ws()).output().unwrap().status.success());
+    let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let of = |id: &str| said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished" && e["call_id"] == id).unwrap_or_else(|| panic!("{id}: {said}{}", String::from_utf8_lossy(&out.stderr)))["output"].as_str().unwrap().to_string();
+    for (id, project, docs, outside) in [("all", "yes", "yes", "yes"), ("held", "yes", "yes", "no"), ("part", "no", "yes", "no"), ("theirs", "no", "yes", "no")] {
+        assert!(of(id).starts_with(&format!("project={project}\ndocs={docs}\noutside={outside}\n")), "{id}: {}", of(id));
+    }
+    assert!(of("linked").contains("leads to another place"), "{}", of("linked"));
+    assert!(of("away").contains("its fs_read does not name"), "{}", of("away"));
+    assert!(of("near").starts_with("beside"), "{}", of("near"));
+    assert!(of("temp").contains("can only read what its fs_read names"), "{}", of("temp"));
+}
+
+/// A folder that the user opened for commands is open to one that names it, and no other is.
+#[cfg(unix)]
+#[test]
+fn a_command_writes_where_the_user_opened_a_folder() {
+    let copy = |id: &str, to: &str| json!({"tool_calls": [{"id": id, "name": "core.shell", "input": {"command": format!("cp README.md {to}/")}}]});
+    let f = Fixture::new(json!({}));
+    for d in ["data", "open", "shut"] {
+        std::fs::create_dir(f.dir.path().join(d)).unwrap();
+    }
+    let at = |d: &str| f.dir.path().join(d).display().to_string();
+    std::fs::write(f.dir.path().join("data/config.toml"), format!("[sandbox]\nwrite = [{:?}]\n", at("open"))).unwrap();
+    std::fs::write(f.dir.path().join("script.json"), json!({"steps": [copy("c1", &at("open")), copy("c2", &at("shut")), {"text": "hi"}]}).to_string()).unwrap();
+    let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(f.dir.path().join("open/README.md").exists() && !f.dir.path().join("shut/README.md").exists(), "{said}");
+    assert!(said.contains("write outside declared scope"), "{said}");
+    for (to, kind) in [("open", "needs_user"), ("shut", "rejected")] {
+        let out = f.cmd().args(["explain", "core.shell", &json!({"command": format!("cp README.md {}/", at(to))}).to_string()]).current_dir(f.ws()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains(kind), "{to}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+/// `.` is this folder and not all of them, and `..` the one above.
+#[test]
+fn trust_is_given_to_the_folder_that_is_meant() {
+    for (arg, listed, here, beside) in [(".", "/ws/in", true, false), ("..", "/ws", true, true), ("../other", "/ws/other", false, true), ("later", "/ws/in/later", false, false)] {
+        let f = Fixture::new(json!({}));
+        for d in ["in/.stewpot", "other/.stewpot"] {
+            std::fs::create_dir_all(f.ws().join(d)).unwrap();
+            std::fs::write(f.ws().join(d).join("config.toml"), "[checks.mine]\nrun = \"true\"\n").unwrap();
+        }
+        let run = |dir: &str, args: &[&str]| String::from_utf8_lossy(&f.cmd().args(args).current_dir(f.ws().join(dir)).output().unwrap().stdout).replace('\\', "/");
+        run("in", &["trust", arg]);
+        let list = run("in", &["trust", "--list"]);
+        assert!(list.trim_end().ends_with(listed) && list.lines().count() == 1, "{arg}: {list}");
+        let loads = |dir: &str| run(dir, &["checks"]).contains("mine");
+        assert_eq!((loads("in"), loads("other")), (here, beside), "{arg}");
+        // What an earlier version wrote for `.` trusts nothing, and goes with the next change.
+        std::fs::write(f.dir.path().join("data/trusted.json"), "[\"\"]").unwrap();
+        assert!(!loads("in") && !loads("other") && run("in", &["trust", "--list"]).is_empty(), "{arg}");
+    }
+}
+
+/// The sandbox, the policy and checks take `[sandbox] write` the same way: for commands, also through a link of the user's,
+/// and not for a tool that somebody made of a command.
+#[cfg(unix)]
+#[test]
+fn what_the_user_opened_is_for_commands_and_checks() {
+    let f = Fixture::new(json!({}));
+    for d in ["data", "far", "ws/part"] {
+        std::fs::create_dir_all(f.dir.path().join(d)).unwrap();
+    }
+    std::os::unix::fs::symlink("far", f.dir.path().join("way")).unwrap();
+    let at = |d: &str| f.dir.path().join(d).display().to_string();
+    let config = format!(
+        "[sandbox]\nwrite = [{:?}, {:?}]\n[checks.copy]\nrun = \"touch '{}/checked'\"\n[tools.put]\ndescription = \"d\"\ncommand = [\"cp\", \"README.md\", \"{{to}}\"]\npaths = {{ to = \"write\" }}\n\
+         [tools.put.input_schema]\ntype = \"object\"\nproperties = {{ to = {{ type = \"string\" }} }}\n[tools.put.capabilities]\nfs_write = [\"workspace\"]\n",
+        at("way"),
+        at("far/*.log"),
+        at("way")
+    );
+    std::fs::write(f.dir.path().join("data/config.toml"), config).unwrap();
+    let call = |id: &str, name: &str, input: Value| json!({"tool_calls": [{"id": id, "name": name, "input": input}]});
+    let steps = json!([call("c1", "core.shell", json!({"command": format!("cp README.md {}/ran", at("way"))})), call("c2", "cmd.put", json!({"to": at("way/tool")})), call("c3", "cmd.put", json!({"to": "part/tool"})), {"text": "hi"}]);
+    std::fs::write(f.dir.path().join("script.json"), json!({ "steps": steps }).to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let out = f.cmd().args(args).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let said = run(&["run", "--approve-all", "--json", "go"]);
+    let there = ["far/ran", "far/tool", "ws/part/tool"].map(|p| f.dir.path().join(p).exists());
+    assert_eq!(there, [true, false, true], "{said}");
+    let refused = said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).any(|e| e["call_id"] == "c2" && e.to_string().contains("outside declared scope"));
+    assert!(refused, "the policy says so, and not only the sandbox: {said}");
+    // The session ran its check after the turn, and a check can be run by itself.
+    std::fs::remove_file(f.dir.path().join("far/checked")).unwrap();
+    let said = run(&["checks", "run"]);
+    assert!(f.dir.path().join("far/checked").exists(), "{said}");
+    let said = run(&["config", "show"]);
+    assert!(said.contains("is a pattern; name the folder"), "{said}");
+}
+
+/// Such a tool works in a working tree of Git too, whose repository is elsewhere. The user's own settings of Git are declared.
+#[cfg(unix)]
+#[test]
+fn a_tool_made_of_git_works_in_a_working_tree() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        return;
+    }
+    for (more, copy) in [(", \"~/.gitconfig\"", false), (", \"~/.gitconfig\"", true), ("", false)] {
+        let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "cmd.log", "input": {}}]}, {"text": "hi"}]}));
+        let git = |dir: &str, args: &[&str]| {
+            let c = Command::new("git").args(["-c", "user.name=a", "-c", "user.email=a@example.com"]).args(args).current_dir(f.dir.path().join(dir)).env("HOME", f.dir.path()).output().unwrap();
+            assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+        };
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "plums"], &["worktree", "add", "-q", "../tree"]] {
+            git("ws", args);
+        }
+        std::fs::write(f.dir.path().join(".gitconfig"), "[core]\n\tabbrev = 10\n").unwrap();
+        std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+        let tool = format!("[tools.log]\ndescription = \"d\"\ncommand = [\"git\", \"log\", \"--oneline\"]\n[tools.log.capabilities]\nfs_read = [\"workspace\"{more}]\n");
+        std::fs::write(f.dir.path().join("data/config.toml"), tool).unwrap();
+        let out = f.cmd().env("HOME", f.dir.path()).args(["run", "--approve-all", "--json", "go"]).args(copy.then_some("--own-copy")).current_dir(f.dir.path().join(if copy { "ws" } else { "tree" })).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        if more.is_empty() && cfg!(target_os = "macos") {
+            assert!(!said.contains("plums") && said.contains("can only read what its fs_read names"), "{said}");
+            continue;
+        }
+        // On Linux a closed file is as good as not there, and Git goes on without it.
+        let done = said.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["type"] == "tool.finished").unwrap();
+        let line = done["output"].as_str().unwrap().split_once(" plums").unwrap_or_else(|| panic!("{done}")).0;
+        assert_eq!(line.len() == 10, !more.is_empty(), "{done}");
+    }
+}
+
 /// SDK-8: a program of the user confines the commands in place of the sandbox of the system. One that does not hold ends it.
 #[cfg(unix)]
 #[test]
@@ -574,8 +739,15 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     run(&["get", &id]);
     assert_eq!(std::fs::read_to_string(f.ws().join("p.html")).unwrap(), "<h1>hi</h1>");
     assert!(!f.cmd().args(["artifacts", "get", &id]).current_dir(f.ws()).output().unwrap().status.success(), "never replaces a file by itself");
-    run(&["unpublish", &id]);
+    // Nobody is there to ask, so nothing happens without --yes.
+    for word in ["unpublish", "delete"] {
+        let o = f.cmd().args(["artifacts", word, &id]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("add --yes") && get(&path).0 == 200, "{word}");
+    }
+    run(&["unpublish", &id, "--yes"]);
     assert_eq!(get(&path).0, 404);
+    run(&["delete", &id, "--yes"]);
+    assert_eq!(run(&["list", "--json"]).trim(), "[]");
 }
 
 #[test]
@@ -1335,7 +1507,8 @@ fn a_folder_goes_back_to_a_snapshot_from_the_command_line() {
     go(&["create", "clean"]);
     let (ok, said) = go(&["delete", "clean"]);
     assert!(!ok && said.contains("2 snapshots of this folder are called clean"), "{said}");
-    assert!(go(&["delete", undo]).0 && !go(&["list", "--all"]).1.contains(undo));
+    assert!(!go(&["delete", undo]).0 && go(&["list", "--all"]).1.contains(undo), "only after a yes");
+    assert!(go(&["delete", undo, "--yes"]).0 && !go(&["list", "--all"]).1.contains(undo));
 }
 
 /// Work in an own copy, from the command line: the sandbox keeps commands and hooks out of the
@@ -1927,6 +2100,9 @@ fn memory_for_a_time_is_added_in_the_terminal() {
     let day = stewpot_core::ids::in_days(14).unwrap();
     assert!(said.matches("door").count() == 1 && said.contains(&format!(", until {}", &day[..10])), "{said}");
     assert!(go(&["add", "x", "--days", "0"]).1.contains("days is from 1 to 3650"));
+    let entry = said.split_whitespace().next().unwrap();
+    assert!(!go(&["forget", entry]).0 && go(&["list"]).1.contains("door"), "only after a yes");
+    assert!(go(&["forget", entry, "--yes"]).0 && !go(&["list"]).1.contains("door"));
 }
 
 /// CLD-24: what an agent was told is listed, and it goes back to it.
@@ -1947,6 +2123,8 @@ fn an_agent_goes_back_to_an_earlier_version_in_the_terminal() {
     let all: Value = serde_json::from_str(&said).unwrap();
     assert!(all.as_array().unwrap().len() == 3 && all[2]["description"] == "bread" && all[2].get("instructions").is_none(), "{all}");
     assert!(!go(&["rollback", "baker", "7"]).0);
+    assert!(!go(&["delete", "baker"]).0 && go(&["list"]).1.contains("baker"), "only after a yes");
+    assert!(go(&["delete", "baker", "--yes"]).0 && !go(&["list"]).1.contains("baker"));
 }
 
 /// CLD-59: a rule is tried on what was done in the folder, and leaves no session behind.

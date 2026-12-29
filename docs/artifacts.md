@@ -48,7 +48,7 @@ An agent saves an artifact with the tool `core.artifact`, when you ask for one. 
    version 1 is published: https://pages.example.com/a/5c0a6e1ff37c454f8ff0651fe9af964cc46e8f3d56d1e134
    ```
 
-4. Take it offline. The link then answers with `404`, and never works again.
+4. Take it offline. Stewpot asks first. The link then answers with `404`, and never works again.
 
    ```sh
    stewpot artifacts unpublish art_01a2c38790b3713d84597d27dd53d3a0
@@ -56,7 +56,7 @@ An agent saves an artifact with the tool `core.artifact`, when you ask for one. 
 
 Visitors see the version that you published, whatever agents save later. Publishing again keeps the link and shows the latest version.
 
-> **Warning: loss of data.** `stewpot artifacts delete ID` deletes all versions, without a question.
+> **Warning: loss of data.** `stewpot artifacts delete ID` deletes all versions for good. It asks first. Where nobody can answer, such as in a script, it changes nothing unless you add `--yes`. The same holds for `unpublish`.
 
 ## Limits
 

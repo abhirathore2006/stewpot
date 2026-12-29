@@ -557,7 +557,7 @@ impl Ground {
     /// Where a path really leads. `None` if a link that others control takes it out of their folder.
     fn real(&self, p: &Path) -> Option<PathBuf> {
         let mut todo: Vec<std::ffi::OsString> = parts(p);
-        let (mut at, mut bounds, mut links) = (PathBuf::from("/"), vec![], 0);
+        let (mut at, mut bounds, mut links) = (root(p), vec![], 0);
         while let Some(part) = todo.pop() {
             if part == ".." {
                 at.pop();
@@ -572,7 +572,7 @@ impl Ground {
                     }
                     bounds.extend(self.holding(&next).cloned());
                     if to.is_absolute() {
-                        at = PathBuf::from("/");
+                        at = root(&to);
                     }
                     todo.extend(parts(&to));
                 }
@@ -580,7 +580,7 @@ impl Ground {
             }
         }
         // As the system spells it, where capitals do not matter.
-        let at = std::fs::canonicalize(&at).unwrap_or(at);
+        let at = crate::paths::normalize(&at);
         bounds.iter().all(|b| at.starts_with(b)).then_some(at)
     }
 
@@ -601,11 +601,162 @@ impl Ground {
     }
 }
 
+/// A tool that somebody made of a command, and where it runs.
+pub(crate) struct Made<'a> {
+    /// The program and what stands in its definition after it.
+    pub command: &'a [String],
+    /// The user or the administrator wrote it.
+    pub mine: bool,
+    /// The project did.
+    pub projects: bool,
+    pub cwd: &'a Path,
+}
+
+/// The folder a session works in, and when that is a copy also the project it is of: what is a link in one is in both.
+fn projects(env: &crate::tool::PlanEnv) -> impl Iterator<Item = PathBuf> {
+    [env.workspace.clone()].into_iter().chain(env.project.clone())
+}
+
+/// Where a tool made of a command can write: each place as it is written, and where that is. An error if a link that
+/// the agent or the project can make leads out of a folder of theirs.
+pub(crate) fn writes(env: &crate::tool::PlanEnv, opened: &[PathBuf], scopes: &[String]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    // What begins nowhere opens nothing for writing.
+    let named: Vec<_> = scopes.iter().filter_map(|s| match crate::tool::named_by(s, env) {
+        Ok(crate::tool::Named::At(p)) => Some((s, p)),
+        _ => None,
+    }).collect();
+    let own = named.iter().map(|(_, p)| p.clone());
+    let ground = Ground::new(&env.home, projects(env).chain(env.scratchpads()).chain(opened.iter().cloned()).chain(own));
+    named.into_iter().map(|(s, p)| ground.real(&p).map(|real| (p, real)).ok_or_else(|| leads_out(s))).collect()
+}
+
+/// Of the folders that the user opened, where each is, without those that a link leads out of a place where others write.
+pub(crate) fn not_led_away<'a>(env: &crate::tool::PlanEnv, opened: Vec<PathBuf>, tools: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
+    // A pattern opens nothing for writing.
+    let tools = tools.filter(|s| !s.contains(['*', '?'])).filter_map(|s| match crate::tool::named_by(s, env) {
+        Ok(crate::tool::Named::At(p)) => Some(p),
+        _ => None,
+    });
+    let ground = Ground::new(&env.home, projects(env).chain(env.scratchpads()).chain(opened.iter().cloned()).chain(tools));
+    opened.iter().filter_map(|p| ground.real(p)).collect()
+}
+
+/// What a sandbox opens for a call of a tool made of a command, found out just before it starts.
+pub(crate) fn narrow(profile: &mut SandboxProfile, env: &crate::tool::PlanEnv, opened: &[PathBuf], decl: &stewpot_protocol::CapabilityDecl, made: &Made) -> Result<(), String> {
+    let written = writes(env, opened, &decl.fs_write)?;
+    settle(&mut profile.write_roots, &written, &env.scratchpads(), &decl.fs_write)?;
+    profile.fixed = written.iter().map(|w| w.1.clone()).collect();
+    if !decl.fs_read.is_empty() {
+        if let Some(r) = reads(env, opened, decl, &written, made)? {
+            profile.read_roots = r.open;
+            profile.fixed.extend(r.fixed);
+        }
+    }
+    Ok(())
+}
+
+/// What a tool with `fs_read` can open.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Reads {
+    open: Vec<PathBuf>,
+    /// Those of them that were followed to where they lead, which must still be there when the program starts.
+    fixed: Vec<PathBuf>,
+}
+
+/// Have the sandbox open the places that [`writes`] found just now. An error if the policy was asked about another one:
+/// somebody put a link there since.
+pub(crate) fn settle(roots: &mut [PathBuf], written: &[(PathBuf, PathBuf)], pads: &[PathBuf], scopes: &[String]) -> Result<(), String> {
+    let everything = scopes.iter().any(|s| s == "/" || s == "*");
+    for w in roots {
+        match written.iter().find(|(p, real)| p == w || crate::paths::normalize(real) == *w) {
+            Some((_, real)) => *w = real.clone(),
+            None if everything || pads.contains(w) => {}
+            None => return Err(format!("{} leads somewhere else than when the call was allowed, so nothing was run", w.display())),
+        }
+    }
+    Ok(())
+}
+
+fn leads_out(scope: &str) -> String {
+    format!("{scope} is a link, or behind one, that leads to another place; name that place itself")
+}
+
+/// The files that a tool with `fs_read` can open (SBX-4): what it names there and in `fs_write`, its program with what
+/// belongs to it, and what the system has. `None`: it asks for everything that no rule closes.
+pub(crate) fn reads(env: &crate::tool::PlanEnv, opened: &[PathBuf], decl: &stewpot_protocol::CapabilityDecl, written: &[(PathBuf, PathBuf)], t: &Made) -> Result<Option<Reads>, String> {
+    let own: Vec<PathBuf> = t.projects.then(|| crate::paths::normalize(&env.workspace)).into_iter().collect();
+    // Others can write in all of these, so a link there opens nothing that is elsewhere.
+    let theirs = || projects(env).chain(env.scratchpads());
+    let ground = Ground::new(&env.home, theirs().chain(opened.iter().cloned()).chain(written.iter().map(|w| w.1.clone())));
+    let mut asked: Vec<PathBuf> = written.iter().map(|w| w.1.clone()).collect();
+    for s in &decl.fs_read {
+        match crate::tool::named_by(s, env)? {
+            crate::tool::Named::All => return Ok(None),
+            crate::tool::Named::Nothing => {}
+            crate::tool::Named::At(p) => asked.push(ground.real(&p).ok_or_else(|| leads_out(s))?),
+        }
+    }
+    if decl.fs_write.iter().any(|s| s == "/" || s == "*") {
+        return Ok(None);
+    }
+    let mut fixed = asked.clone();
+    if decl.fs_read.iter().chain(&decl.fs_write).any(|s| s == "scratch") {
+        asked.extend(env.shared.joined.iter().map(|s| s.1.clone()));
+    }
+    // Most programs fail in odd ways in a folder that they cannot read.
+    if !asked.iter().any(|p| t.cwd.starts_with(p)) {
+        return Err(format!("it starts in {}, which its fs_read does not name; name it there, or set cwd", t.cwd.display()));
+    }
+    // Its temporary files. This is also why the list is never empty, which would open everything.
+    let temp = env.scratch.join("tmp");
+    let temp = ground.real(&temp).ok_or_else(|| leads_out("the folder for temporary files"))?;
+    fixed.push(temp.clone());
+    let mut open = BTreeSet::from([temp]);
+    if asked.iter().any(|p| env.workspace.starts_with(p)) {
+        // Of a working tree, the repository is somewhere else, and a copy has the older objects where it is from.
+        open.extend(crate::copies::git::place(&env.workspace).map(|(_, common)| common));
+        open.extend(env.project.as_deref().and_then(crate::copies::git::lent));
+    }
+    open.extend(asked);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let folders = std::env::split_paths(&path).filter(|d| d.is_absolute()).filter_map(|d| ground.real(&d));
+    open.extend(folders.filter(|d| d.exists() && !too_wide(d, &ground.home)));
+    if let Some(c) = t.command.first() {
+        let file = ground.real(&t.cwd.join(c)).filter(|f| f.is_file());
+        // A program that lies in the project does not open the project, only the folder it is in if that is another one.
+        let fits = |p: &PathBuf| theirs().all(|t| !t.starts_with(p) && (!p.starts_with(&t) || file.as_ref().is_some_and(|f| f.starts_with(p))));
+        open.extend(installed(c, t.mine, &path, t.cwd, &own, &ground).open.into_iter().filter(fits));
+        let file = file.filter(|_| t.mine || t.projects);
+        fixed.extend(file.clone());
+        open.extend(file);
+    }
+    if t.mine {
+        for a in t.command.iter().skip(1) {
+            // Of the project, the file alone and not all that is around it.
+            let file = ground.real(value(a)).filter(|f| value(a).is_absolute() && f.is_file() && theirs().any(|t| f.starts_with(t)));
+            let it = file.or_else(|| named(a, &ground));
+            fixed.extend(it.clone());
+            open.extend(it);
+        }
+    }
+    if cfg!(target_os = "linux") {
+        // Often a link to a place that is not shown otherwise.
+        open.extend(std::fs::canonicalize("/etc/resolv.conf"));
+    }
+    Ok(Some(Reads { open: open.into_iter().collect(), fixed }))
+}
+
 /// What a program's folder holds beside `bin`.
 const INSTALLED: &[&str] = &[
     "bin", "sbin", "lib", "lib32", "lib64", "libexec", "share", "include", "etc", "ssl", "conf", "jmods", "modules", "Frameworks", "Resources", "pyvenv.cfg",
     "VERSION", "go.env", "release",
 ];
+
+/// Where a path begins, on Windows with its drive.
+fn root(p: &Path) -> PathBuf {
+    let r: PathBuf = p.components().take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir)).collect();
+    if r.has_root() { r } else { "/".into() }
+}
 
 /// The parts of a path, the last one first.
 fn parts(p: &Path) -> Vec<std::ffi::OsString> {
@@ -692,10 +843,15 @@ fn first_line(file: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(text.split(|c| *c == b'\n').next()?).into_owned())
 }
 
+/// The path in an argument, which can stand behind an option as in `--config=/a/b`.
+fn value(arg: &str) -> &Path {
+    Path::new(arg.split_once('=').filter(|(k, _)| k.starts_with('-')).map_or(arg, |(_, v)| v))
+}
+
 /// What a path among the arguments of the user's own server opens for reading: a folder, or a file
 /// with the project around it, as `node ~/x/dist/index.js` needs `~/x/node_modules`.
 fn named(arg: &str, ground: &Ground) -> Option<PathBuf> {
-    let p = Path::new(arg.split_once('=').filter(|(k, _)| k.starts_with('-')).map_or(arg, |(_, v)| v));
+    let p = value(arg);
     let p = ground.real(p.is_absolute().then_some(p)?).filter(|p| p.exists())?;
     if p.is_dir() {
         return Some(p);
@@ -1066,6 +1222,7 @@ pub(crate) fn widened(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, 
     let (mut p, astray) = profile(around, grant, own, vec![], &ground);
     p.read_roots.clear();
     p.write_roots.extend(command.write_roots);
+    p.fixed.extend(command.fixed);
     crate::copies::protect(&mut p, around.deny);
     p.network = match (p.network, command.network) {
         (NetworkAccess::Any, _) | (_, NetworkAccess::Any) => NetworkAccess::Any,
@@ -1117,6 +1274,7 @@ fn profile(around: &Around, grant: &SandboxGrant, mut own: Vec<(PathBuf, bool)>,
         n => NetworkAccess::Hosts(n.clone()),
     };
     let mut profile = SandboxProfile {
+        fixed: vec![],
         read_roots,
         write_roots,
         deny_paths: deny.into_iter().map(|d| d.0).collect(),
@@ -1643,7 +1801,9 @@ mod tests {
             s.spec.sandbox = None;
             let c = server(&around, &[], &s).sandbox.unwrap();
             assert_eq!((opens(&c.profile, &data(id)), opens(&c.profile, &auth), c.astray.is_empty()), (ok, false, ok), "a server, {id}");
-            let hook = widened(&around, &Default::default(), vec![(data(id), true)], c.profile.clone());
+            let held = SandboxProfile { fixed: vec![data("real")], ..c.profile.clone() };
+            let hook = widened(&around, &Default::default(), vec![(data(id), true)], held);
+            assert_eq!(hook.0.fixed, [data("real")], "what a command is held to holds for a hook");
             assert_eq!((opens(&hook.0, &auth), hook.1.is_empty()), (false, ok), "a hook, {id}");
         }
         // Nor the home of a program.
@@ -1716,5 +1876,148 @@ mod tests {
         assert!(!hook(Whose::Folder("/work/x".into()), "651a4c54e7a8"), "a project cannot name its hook after an ID");
         assert!(toml("server = 'x'").problem().is_some() && toml("from = 'x'").problem().is_some() && allow.iter().all(|a| a.problem().is_none()));
         assert!(toml::from_str::<AllowToml>("server = 'x'\nnetwrok = []").is_err(), "a mistake is not passed over");
+    }
+
+    /// SBX-4: neither a link that the agent makes, nor a pattern, nor where a program lies opens more than is declared.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_comes_after_the_answer_of_the_policy_opens_nothing() {
+        let h = Home::new();
+        ["proj/out/x", "secret/x", "pad/x"].iter().for_each(|f| h.put(f, ""));
+        let at = |p: &str| h.root.join(p);
+        let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared: Default::default(), home: h.root.clone(), project: None };
+        let settled = |scope: &str, allowed: &str| {
+            let mut roots = vec![at(allowed), at("pad")];
+            settle(&mut roots, &writes(&env, &[], &[scope.to_string()])?, &[at("pad")], &[scope.to_string()]).map(|_| roots)
+        };
+        let full = at("proj/out").display().to_string();
+        for scope in ["workspace/out", &full] {
+            assert_eq!(settled(scope, "proj/out"), Ok(vec![at("proj/out"), at("pad")]), "{scope}");
+            // It was a link when the policy was asked, and is a folder again.
+            assert!(settled(scope, "/").is_err(), "{scope}");
+            assert!(settled(scope, "secret").unwrap_err().contains("when the call was allowed"), "{scope}");
+        }
+        for scope in ["/", "*"] {
+            let mut roots = vec![PathBuf::from("/")];
+            assert_eq!(settle(&mut roots, &writes(&env, &[], &[scope.into()]).unwrap(), &[], &[scope.into()]).map(|_| roots), Ok(vec!["/".into()]), "{scope}");
+        }
+        // A project can be at the top, as in some containers.
+        let top = crate::tool::PlanEnv { workspace: "/".into(), ..env.clone() };
+        let mut roots = vec![PathBuf::from("/")];
+        assert_eq!(settle(&mut roots, &writes(&top, &[], &["workspace".into()]).unwrap(), &[], &["workspace".into()]), Ok(()));
+        assert!(crate::tool::named_by("/*.md", &env).is_err());
+        // Each place that was followed is held to what was found: what it writes and reads, its program and the files it is given.
+        h.put("proj/check.sh", "");
+        let decl = stewpot_protocol::CapabilityDecl { fs_read: vec!["workspace/in".into()], fs_write: vec!["workspace/out".into()], ..crate::tool::Tool::spec(&crate::tools::ReadTool).capabilities };
+        h.put("proj/in/x", "");
+        let command = [at("proj/out/x").display().to_string(), at("proj/check.sh").display().to_string()];
+        let mut p = SandboxProfile { fixed: vec![], read_roots: vec![], write_roots: vec![at("proj/out")], deny_paths: vec![], denied: Default::default(), exceptions: vec![], network: crate::sandbox::NetworkAccess::None, credentials: None, refused: None, reached: None, limits: Default::default() };
+        narrow(&mut p, &env, &[], &decl, &Made { command: &command, mine: true, projects: false, cwd: &at("proj/in") }).unwrap();
+        for f in ["proj/out", "proj/in", "scratch/tmp", "proj/out/x", "proj/check.sh"] {
+            assert!(p.fixed.contains(&at(f)), "{f}: {:?}", p.fixed);
+        }
+        assert!(p.read_roots.contains(&at("proj/in")) && !p.read_roots.contains(&at("proj")), "{:?}", p.read_roots);
+    }
+
+    /// Whoever can write above an opened folder could otherwise choose what the agent's commands write in.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_an_opened_folder_opens_nothing() {
+        let h = Home::new();
+        ["proj/out/x", "secret/x", "work/cache/x", "far/x"].iter().for_each(|f| h.put(f, ""));
+        let at = |p: &str| h.root.join(p);
+        h.link("far", "way");
+        let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared: Default::default(), home: h.root.clone(), project: None };
+        let all = || not_led_away(&env, ["proj/out", "work/cache", "way"].map(at).to_vec(), ["~/work".to_string(), "~/*.log".to_string()].iter());
+        assert_eq!(all(), [at("proj/out"), at("work/cache"), at("far")], "a link of the user's own is followed");
+        h.put("logs/x", "");
+        h.link("../far", "logs/way");
+        let by_pattern = not_led_away(&env, vec![at("logs/way")], ["~/logs/*.log".to_string()].iter());
+        assert_eq!(by_pattern, [at("far")], "a pattern of a tool opens nothing for writing, so nobody made this link with it");
+        for f in ["proj/out", "work/cache"] {
+            std::fs::rename(at(f), at("before")).unwrap();
+            h.link(&at("secret").display().to_string(), f);
+            assert!(!all().contains(&at("secret")) && all().len() == 2, "{f}: {:?}", all());
+            // In each way that settings can name it.
+            let full = at(f).display().to_string();
+            for w in [&full, "~/proj/out", "workspace/out"].iter().filter(|_| f == "proj/out") {
+                let cfg = crate::config::LoadedConfig { write_roots: vec![w.to_string(), at("way").display().to_string()], ..Default::default() };
+                assert_eq!(crate::session::opened_for_commands(&cfg, &env), [at("far")], "{w}");
+            }
+            if f == "proj/out" {
+                // A copy of the project is elsewhere, and the link is still the project's.
+                let copy = crate::tool::PlanEnv { workspace: at("copy"), project: Some(at("proj")), ..env.clone() };
+                assert_eq!(not_led_away(&copy, vec![at(f)], [].iter()), Vec::<PathBuf>::new());
+                assert!(writes(&copy, &[], &["~/proj/out".into()]).is_err());
+                let decl = stewpot_protocol::CapabilityDecl { fs_read: vec!["~/proj/out".into()], ..crate::tool::Tool::spec(&crate::tools::ReadTool).capabilities };
+                assert!(reads(&copy, &[], &decl, &[], &Made { command: &["true".to_string()], mine: true, projects: false, cwd: &at("copy") }).is_err());
+            }
+            std::fs::remove_file(at(f)).unwrap();
+            std::fs::rename(at("before"), at(f)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_tool_with_declared_files_opens_no_others() {
+        let h = Home::new();
+        for f in ["proj/README.md", "proj/docs/plan.md", "proj/check.sh", "proj/tools/run.sh", "proj/tools/lib/x", "proj/package.json", "scratch/tmp/x", "pad/x", "out/x", "open/in/x", "secret/x"] {
+            h.put(f, "");
+        }
+        let at = |p: &str| h.root.join(p);
+        let shared = crate::scratch::SharedPads { joined: vec![("team".into(), at("pad"))], all: None };
+        let env = crate::tool::PlanEnv { workspace: at("proj"), scratch: at("scratch"), shared, home: h.root.clone(), project: None };
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let look = |read: &[&str], write: &[&str], command: &[&str], cwd: &str, projects: bool| {
+            let (read, write, command, cwd) = (list(read), list(write), list(command), at(cwd));
+            let decl = stewpot_protocol::CapabilityDecl { fs_read: read, fs_write: write, ..crate::tool::Tool::spec(&crate::tools::ReadTool).capabilities };
+            let written = writes(&env, &[at("open")], &decl.fs_write)?;
+            reads(&env, &[at("open")], &decl, &written, &Made { command: &command, mine: !projects, projects, cwd: &cwd })
+        };
+        let opens = |r: &Result<Option<Reads>, String>, p: &str| r.as_ref().unwrap().as_ref().unwrap().open.iter().any(|o| at(p).starts_with(o));
+        let (docs, full) = (["workspace/docs"], at("proj/docs").display().to_string());
+        let forms = ["workspace/docs", "workspace/docs/*.md", &full, &format!("{full}/*.md")];
+        for form in forms {
+            let r = look(&[form], &[], &["/bin/echo"], "proj/docs", false);
+            assert_eq!(["proj/docs/plan.md", "proj/README.md", "secret/x", "scratch/tmp/x"].map(|p| opens(&r, p)), [true, false, false, true], "{form}");
+        }
+        assert_eq!(look(&["/"], &[], &["/bin/echo"], "proj", false), Ok(None));
+        for form in ["*.md", "**/*.md", "docs", "/*/x"] {
+            assert!(look(&["workspace", form], &[], &["/bin/echo"], "proj", false).unwrap_err().contains("which folder"), "{form}");
+        }
+        // A program in the project opens itself and its own folder, but never all of the project.
+        for projects in [true, false] {
+            let r = look(&docs, &[], &["../check.sh"], "proj/docs", projects);
+            assert_eq!(["proj/check.sh", "proj/README.md"].map(|p| opens(&r, p)), [true, false]);
+            let r = look(&docs, &[], &["/bin/sh", &at("proj/check.sh").display().to_string()], "proj/docs", projects);
+            assert_eq!(["proj/check.sh", "proj/README.md"].map(|p| opens(&r, p)), [!projects, false]);
+            let r = look(&docs, &[], &["/bin/sh", &format!("--rcfile={}", at("proj/check.sh").display())], "proj/docs", projects);
+            assert_eq!(["proj/check.sh", "proj/README.md"].map(|p| opens(&r, p)), [!projects, false]);
+        }
+        let r = look(&["workspace", "shared:team"], &["~/out"], &["/bin/echo"], "proj", false);
+        assert_eq!(["pad/x", "out/x", "secret/x"].map(|p| opens(&r, p)), [true, true, false]);
+        // Links that lead out, each in a place where somebody else can make one.
+        #[cfg(unix)]
+        {
+            std::fs::rename(at("proj/docs"), at("proj/before")).unwrap();
+            h.link("../secret", "proj/docs");
+            h.link("../secret", "pad/data");
+            h.link("../secret", "out/data");
+            for form in forms.iter().copied().chain(["shared:team/data"]) {
+                assert!(look(&["workspace", form], &[], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"), "{form}");
+            }
+            assert!(look(&["workspace", "~/out/data"], &["~/out"], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"));
+            assert!(look(&["workspace"], &["~/out", "~/out/data"], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"));
+            // The agent's commands can make links in what the user opened for them.
+            assert!(look(&["workspace", "~/open/in"], &["~/open/in"], &["/bin/echo"], "proj", false).is_ok());
+            std::fs::rename(at("open/in"), at("open/before")).unwrap();
+            h.link("../secret", "open/in");
+            for (read, write) in [("~/open/in", "scratch"), ("workspace", "~/open/in")] {
+                assert!(look(&["workspace", read], &[write], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"), "{read} {write}");
+            }
+            assert!(look(&[], &["workspace/docs"], &["/bin/echo"], "proj", false).unwrap_err().contains("another place"));
+            std::fs::rename(at("scratch/tmp"), at("scratch/before")).unwrap();
+            h.link("../secret", "scratch/tmp");
+            assert!(look(&["workspace"], &[], &["/bin/echo"], "proj", false).unwrap_err().contains("temporary files"));
+        }
     }
 }

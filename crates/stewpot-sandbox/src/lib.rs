@@ -142,7 +142,7 @@ pub fn availability_report() -> String {
     } else {
         lines.push("  windows: no backend exists yet (not relevant on this OS)".into());
     }
-    lines.push("  container: with an image that you name (see docs/sandbox.md)\n  remote: not implemented".into());
+    lines.push("  container: with an image that you name (see https://abhirathore2006.github.io/stewpot/sandbox.html)".into());
     if cfg!(target_os = "linux") && bubblewrap::find_program("nsenter").is_none() {
         lines.push("  note: `nsenter` (util-linux) is missing, so commands limited to certain hosts cannot run".into());
     }

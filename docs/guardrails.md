@@ -180,7 +180,7 @@ looked at by the others: one that refuses withholds that text, and the work goes
 
 ## Questions to a model
 
-> **Caution:** Each question costs tokens of the model it goes to. `max_cost_usd` works only for models whose price Stewpot knows.
+> **Caution:** Each question costs tokens of the model it goes to. `max_cost_usd` works only for models whose price Stewpot knows. For another one the session says so once, and the limit in tokens still holds.
 > For all others, `max_tokens` is the limit; it is 200,000 for each session when you do not set it.
 
 The model gets the question and the text, marked as data by a code that the text cannot know. It must answer with one line of JSON;

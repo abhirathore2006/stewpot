@@ -7,7 +7,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use stewpot_core::sandbox::SandboxError;
+use stewpot_core::sandbox::{SandboxError, SandboxProfile};
 
 /// Resolve `path` as far as the file system allows.
 ///
@@ -45,6 +45,15 @@ pub fn canonicalize_lossy(path: &Path) -> Result<PathBuf, SandboxError> {
             }
             None => return Ok(path.to_path_buf()),
         }
+    }
+}
+
+/// Where a root of `profile` is. An error if it was checked before and leads elsewhere by now.
+pub(crate) fn place(profile: &SandboxProfile, root: &Path) -> Result<PathBuf, SandboxError> {
+    let at = canonicalize_lossy(root)?;
+    match at != root && profile.fixed.iter().any(|f| f == root) {
+        true => Err(SandboxError(format!("{} leads somewhere else than when it was checked, so nothing was run", root.display()))),
+        false => Ok(at),
     }
 }
 

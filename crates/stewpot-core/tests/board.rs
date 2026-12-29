@@ -390,6 +390,10 @@ async fn a_board_has_a_budget_and_no_more_rights_than_a_session() {
         p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
         assert_eq!(h.call("board/set", p).await.unwrap_err().kind(), ErrorCode::InvalidParams, "{bad}");
     }
+    // A client does not know in which folder the service runs.
+    for (at, method) in [(".", "board/set"), ("", "board/get"), ("..", "shared_task/add"), (".", "shared_task/list")] {
+        assert_eq!(h.call(method, json!({"workspace": at, "title": "x"})).await.unwrap_err().kind(), ErrorCode::InvalidParams, "{method} {at:?}");
+    }
     let (a, b) = (h.task("a", "", json!({"budgets": {"max_turns": 3}})).await, h.task("b", "", json!({})).await);
     let set = h.set(json!({"on": true, "slots": 1, "review_limit": 9, "day_tokens": 100, "budgets": {"max_cost_usd": 2.0}})).await;
     assert_eq!((set.budgets.max_tokens, set.budgets.max_cost_usd), (Some(5_000_000), Some(2.0)));

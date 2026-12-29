@@ -44,8 +44,9 @@ A key is a text of 1 to 200 bytes. Use a new random UUID for each call. `initial
 | `artifact/unpublish`, `session/close`, `session/resume`, `turn/interrupt` | No: the second finds it done. A repeat of `turn/interrupt` stops a turn that began in between | Safe |
 | `hook/result` | No: a question is answered once, and a repeat says "not found" | Safe. A restarted service asks again |
 | `hook/unregister`, `review/uncomment`, `inbox/seen` | No: the second finds it done | Safe |
-| `mode/set`, `session/set_model`, `session/set_reviewer`, `session/set_limits`, `context/set`, `agent/update`, `agent/set_lead`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register`, `hook/register` | No: they set something to a value | Safe |
+| `mode/set`, `session/set_model`, `session/set_reviewer`, `session/set_limits`, `context/set`, `agent/set_lead`, `agent/set_limits`, `agent/pause`, `agent/resume`, `agent/stop`, `agent/pause_all`, `tool/register`, `hook/register` | No: they set something to a value | Safe |
 | `notification/set` | No, and it is not repeated: each call makes a new signing secret, which is not kept in a second place | Look with `stewpot notifications show` |
+| `agent/update` | No, and it is not repeated: each call makes a version, and a second one could undo what somebody changed in between | Look with `agent/versions` |
 | `notification/test` | No, and it is not repeated: it would send a second test | — |
 | `panel/act`, `mcp/page_call` | No, and they are not repeated: what they do is up to a plugin or a server | Look at what the panel or page shows |
 | `session/ask` | No, and it is not repeated: it would ask, and cost, a second time | Ask again |

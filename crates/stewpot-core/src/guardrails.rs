@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use stewpot_policy::{HookOutcome, HookVerdict};
 use stewpot_protocol::{
-    ApprovalDecision, CapabilityDecl, ContentBlock, EventKind, GuardAction, GuardInfo, GuardMoment, GuardOutcome, GuardResult, GuardTried, GuardrailRule, GuardrailsSpec, MaskPlace, Message, StopReason,
+    ApprovalDecision, CapabilityDecl, ContentBlock, ErrorCode, EventKind, GuardAction, GuardInfo, GuardMoment, GuardOutcome, GuardResult, GuardTried, GuardrailRule, GuardrailsSpec, MaskPlace, Message, StopReason,
     ToolKind, ToolSpec, Usage,
 };
 use tokio_util::sync::CancellationToken;
@@ -649,7 +649,17 @@ impl Live<'_> {
                 live.usage.add(&resp.usage);
                 live.usage
             };
-            lock(&s.guard_usage).add(&resp.usage);
+            let first = {
+                let mut used = lock(&s.guard_usage);
+                let first = used.total_tokens() == 0;
+                used.add(&resp.usage);
+                first
+            };
+            // Without a price the cost limit never sees these calls, so the person is told once.
+            if first && guards.cost.is_some() && crate::agents::unpriced(&resp.usage) {
+                let tokens = guards.tokens.unwrap_or(DEFAULT_TOKENS);
+                s.emit(EventKind::Error { code: ErrorCode::Conflict, message: format!("the model that answers the questions of guardrails has no known price, so their cost limit cannot hold. The limit of {tokens} tokens does."), retryable: false }, self.meta.clone());
+            }
             crate::agents::charge(rt, &session, &resp.usage, crate::agents::unpriced(&resp.usage));
             s.emit(EventKind::UsageUpdated { call: resp.usage, total, cache_broken: false, model_call: Some(clock.info(CallPurpose::Guardrail, chain.asked(), took)), subagent: None }, self.meta.clone());
             match (resp.stop_reason, found(&resp.message.text())) {

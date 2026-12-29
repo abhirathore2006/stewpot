@@ -48,11 +48,17 @@ pub enum ArtifactCmd {
     Unpublish {
         /// Artifact ID.
         id: String,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Delete an artifact with all its versions.
     Delete {
         /// Artifact ID.
         id: String,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -101,11 +107,19 @@ pub async fn main(common: &Common, cmd: ArtifactCmd) -> Result<()> {
                 println!("Start `stewpot service --artifacts <ADDRESS>` to make it reachable.");
             }
         }
-        ArtifactCmd::Unpublish { id } => {
+        ArtifactCmd::Unpublish { id, yes } => {
+            println!("This takes the artifact offline. Its link never works again, also for those who have it.");
+            if !crate::copies::go_ahead(yes)? {
+                return Ok(());
+            }
             call("artifact/unpublish", json!({"id": id})).await?;
             println!("offline");
         }
-        ArtifactCmd::Delete { id } => {
+        ArtifactCmd::Delete { id, yes } => {
+            println!("This deletes the artifact and all its versions for good.");
+            if !crate::copies::go_ahead(yes)? {
+                return Ok(());
+            }
             call("artifact/delete", json!({"id": id})).await?;
             println!("deleted");
         }

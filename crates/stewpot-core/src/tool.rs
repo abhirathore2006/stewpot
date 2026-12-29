@@ -242,6 +242,8 @@ pub struct ToolContext {
     pub shown: Option<(String, Value)>,
     /// How its programs start, for a part of a plugin that says what it may use, or why they cannot.
     pub confined: Option<Result<crate::confine::PartRun, String>>,
+    /// The folders that the user opened for the agent's commands, which can therefore make links there.
+    pub opened: Vec<PathBuf>,
 }
 
 /// Whether a call may read or write `p` at all, whatever was approved.
@@ -396,14 +398,18 @@ impl ToolContext {
     }
 }
 
-/// Expand one path scope from a declaration into policy patterns.
-pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
-    // Windows verbatim paths (`\\?\C:\x`, `\\?\UNC\host\share`) are not globs, whatever the `?` says.
-    let unverbatim = match scope.strip_prefix(r"\\?\UNC\") {
+/// Windows verbatim paths (`\\?\C:\x`, `\\?\UNC\host\share`) are not globs, whatever the `?` says.
+pub(crate) fn unverbatim(scope: &str) -> String {
+    match scope.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
         None => scope.strip_prefix(r"\\?\").unwrap_or(scope).to_string(),
-    };
-    let scope = unverbatim.as_str();
+    }
+}
+
+/// Expand one path scope from a declaration into policy patterns.
+pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
+    let plain = unverbatim(scope);
+    let scope = plain.as_str();
     let ws = to_policy_path(&env.workspace);
     let scratch = to_policy_path(&env.scratch);
     let home = to_policy_path(&env.home);
@@ -438,6 +444,47 @@ pub fn expand_path_scope(scope: &str, env: &PlanEnv) -> policy::PathPattern {
         glob(&joined)
     } else {
         policy::PathPattern::Under(joined.trim_end_matches('/').into())
+    }
+}
+
+/// The folder or file that a scope names, as it is written: a link in it is not followed yet. Of a pattern, the folder
+/// that it begins in.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Named {
+    All,
+    At(PathBuf),
+    /// A shared scratchpad that this session does not have.
+    Nothing,
+}
+
+/// See [`Named`]. An error for what begins nowhere, such as `*.md`.
+pub(crate) fn named_by(scope: &str, env: &PlanEnv) -> Result<Named, String> {
+    let (base, rest) = match scope {
+        "/" | "*" => return Ok(Named::All),
+        "workspace" => (env.workspace.clone(), ""),
+        "scratch" => (env.scratch.clone(), ""),
+        s => match (s.strip_prefix("workspace/"), s.strip_prefix("scratch/"), s.strip_prefix("~/")) {
+            (Some(r), ..) => (env.workspace.clone(), r),
+            (_, Some(r), _) => (env.scratch.clone(), r),
+            (.., Some(r)) => (env.home.clone(), r),
+            _ if s.starts_with("shared:") => match env.in_shared(s) {
+                Some((at, _)) => (at.to_path_buf(), s.split_once('/').map_or("", |r| r.1)),
+                None => return Ok(Named::Nothing),
+            },
+            _ => (PathBuf::new(), s),
+        },
+    };
+    let mut at = base.clone();
+    for part in Path::new(rest).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?'])) {
+        // `workspace//etc` is a folder of the project too.
+        if base.as_os_str().is_empty() || !matches!(part, std::path::Component::RootDir) {
+            at.push(part);
+        }
+    }
+    // A whole drive, or a project at `/`, is a place. The beginning of a pattern such as `/*.md` is too much for one.
+    match at.is_absolute() && (at.parent().is_some() || !scope.contains(['*', '?'])) {
+        true => Ok(Named::At(at)),
+        false => Err(format!("{scope:?} does not say which folder it is in; begin it with workspace/, scratch/, ~/ or a full path")),
     }
 }
 

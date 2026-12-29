@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 fn profile(write_roots: Vec<PathBuf>, network: NetworkAccess) -> SandboxProfile {
     SandboxProfile {
+        fixed: vec![],
         credentials: None,
         exceptions: vec![],
         refused: None,

@@ -127,7 +127,7 @@ Returns `TeamListResult`: `members`.
 - `credentials`, list of text, may be left out: All credentials its shell commands may use, by name, in place of the earlier ones. Naming one it did not have needs the administer scope.
 - `description`, text, may be left out: What it is for. The agent sees this too.
 - `instructions`, text, may be left out: Its own instructions, in place of the earlier ones. Empty: none.
-- `version`, integer, may be left out: Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says.
+- `version`, integer, may be left out: Go back to this version, see `agent/versions`. What is given besides counts instead of what the version says.
 
 Returns `AgentInfo`: `spec`, `state`, `session_id`, `working`, `usage`, `today`, `created_at`, `team_today`.
 
@@ -1386,19 +1386,19 @@ client.schedules().delete("nightly").await?;
 
 - `name`, text: Name.
 - `when`, text: `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.
-- `prompt`, text: Complete instruction sent as the turn (SCH-4).
+- `prompt`, text: Complete instruction sent as the turn.
 - `workspace`, text: Workspace for new sessions.
-- `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
+- `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content; what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
 - `allow`, list of `RuleSpec`, may be left out: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals in advance. What the administrator and the user deny when a run starts still wins.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules for runs, besides those of the administrator and the user.
-- `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).
-- `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's (SCH-7). One of `plan`, `manual`, `auto`, `dangerous`.
+- `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all`.
+- `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's. One of `plan`, `manual`, `auto`, `dangerous`.
 - `model`, text, may be left out: Model for runs.
 - `overlap`, text, may be left out: Overlap policy: `skip`, `queue` or `replace`.
 - `resume`, text, may be left out: Resume this named session instead of starting a fresh one.
 - `review_all`, boolean, may be left out: In auto mode, send every call to the reviewer.
 - `time_zone`, text, may be left out: Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset such as `+05:30`. A time the clock skips runs right after; one that comes twice runs once, unless the hour field starts with `*`.
-- `tools`, list of text, may be left out: Built-in tools runs may use; all when absent (SCH-7).
+- `tools`, list of text, may be left out: Built-in tools runs may use; all when absent.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at`, `untrusted`.
@@ -1446,19 +1446,19 @@ Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `cre
 
 - `name`, text: Name.
 - `when`, text: `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.
-- `prompt`, text: Complete instruction sent as the turn (SCH-4).
+- `prompt`, text: Complete instruction sent as the turn.
 - `workspace`, text: Workspace for new sessions.
-- `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
+- `after_untrusted`, `AfterUntrusted`, may be left out: How strict runs are after untrusted content; what the user set when absent. Anything but `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is. One of `off`, `review`, `ask`.
 - `allow`, list of `RuleSpec`, may be left out: Allow rules for runs. Storing them needs the `answer_approvals` scope: they answer approvals in advance. What the administrator and the user deny when a run starts still wins.
 - `deny`, list of `RuleSpec`, may be left out: Deny rules for runs, besides those of the administrator and the user.
-- `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).
-- `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's (SCH-7). One of `plan`, `manual`, `auto`, `dangerous`.
+- `missed`, text, may be left out: Missed-run policy: `skip`, `run_once` or `run_all`.
+- `mode`, `Mode`, may be left out: Mode for runs; never looser than its creator's. One of `plan`, `manual`, `auto`, `dangerous`.
 - `model`, text, may be left out: Model for runs.
 - `overlap`, text, may be left out: Overlap policy: `skip`, `queue` or `replace`.
 - `resume`, text, may be left out: Resume this named session instead of starting a fresh one.
 - `review_all`, boolean, may be left out: In auto mode, send every call to the reviewer.
 - `time_zone`, text, may be left out: Time zone of a cron expression: an IANA name such as `Europe/Berlin`, `UTC`, or an offset such as `+05:30`. A time the clock skips runs right after; one that comes twice runs once, unless the hour field starts with `*`.
-- `tools`, list of text, may be left out: Built-in tools runs may use; all when absent (SCH-7).
+- `tools`, list of text, may be left out: Built-in tools runs may use; all when absent.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `ScheduleInfo`: `spec`, `created_by`, `history`, `next_fire`, `paused_at`, `untrusted`.
@@ -1545,33 +1545,33 @@ Returns nothing.
 **`client.sessions.create`**: Start a session in a folder. Needs `send_turns`.
 
 - `workspace`, text: Workspace root, absolute.
-- `acknowledge_no_sandbox`, boolean, may be left out: Acknowledge that no sandbox backend is available (SBX-7).
-- `after_untrusted`, `AfterUntrusted`, may be left out: What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured one. Anything but `ask` needs the change_mode scope, and nothing goes below what the administrator set. One of `off`, `review`, `ask`.
+- `acknowledge_no_sandbox`, boolean, may be left out: Acknowledge that no sandbox backend is available.
+- `after_untrusted`, `AfterUntrusted`, may be left out: What happens to risky calls after untrusted content is read. Defaults to the configured one. Anything but `ask` needs the change_mode scope, and nothing goes below what the administrator set. One of `off`, `review`, `ask`.
 - `agent`, text, may be left out: Agent this session belongs to.
 - `allow`, list of `RuleSpec`, may be left out: Extra allow rules. They need the answer_approvals scope.
 - `budgets`, `Budgets`, may be left out: Budgets.
-- `config_sources`, list of `ConfigSource`, may be left out: Configuration sources to load. Empty means none (SDK-15).
+- `config_sources`, list of `ConfigSource`, may be left out: Configuration sources to load. Empty means none.
 - `credentials`, list of text, may be left out: Names of credentials the user stored that shell commands of this session may use without having them. Needs the administer scope and a sandbox. None by default.
 - `deny`, list of `RuleSpec`, may be left out: Extra deny rules.
 - `depth`, integer, may be left out: How many agents called each other before this session. Counts like nesting of subagents, so that agents cannot start each other without an end.
 - `flags`, list of `FlagSetting`, may be left out: Flag settings (SDK session option).
-- `guardrails`, `GuardrailsSpec`, may be left out: Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
+- `guardrails`, `GuardrailsSpec`, may be left out: Guardrails for this session, besides those of the configuration. It cannot name programs.
 - `hears`, list of text, may be left out: Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's. The user can always write to it.
-- `masking`, `MaskingSpec`, may be left out: What is hidden of sensitive information (MSK-4), instead of what the configuration says. Nothing goes below what the administrator set, and hiding less than the defaults needs the change_mode scope.
+- `masking`, `MaskingSpec`, may be left out: What is hidden of sensitive information, instead of what the configuration says. Nothing goes below what the administrator set, and hiding less than the defaults needs the change_mode scope.
 - `mcp_servers`, list of `McpServerSpec`, may be left out: MCP servers to connect besides those of the loaded configuration. Needs the administer scope: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
-- `memory`, text, may be left out: Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
-- `mode`, `Mode`, may be left out: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). One of `plan`, `manual`, `auto`, `dangerous`.
+- `memory`, text, may be left out: Memory that a connected program serves with `program/serve`, by its name, instead of the usual one.
+- `mode`, `Mode`, may be left out: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope. One of `plan`, `manual`, `auto`, `dangerous`.
 - `model`, text, may be left out: Model, as `provider/model` or a bare model name for the default provider.
 - `name`, text, may be left out: Human-readable name.
 - `own_copy`, boolean, may be left out: Work in an own copy of the workspace, which `copy/apply` brings back. Without it the configuration decides, and by default the session works in the workspace itself.
 - `peers`, list of text, may be left out: Sessions and agents it may write to or give tasks to, by name or session ID; `*` stands for all. Absent: all of its owner's. Its subagents keep to the same.
 - `review_all`, boolean, may be left out: In auto mode, send every call to the reviewer, including read-only calls and calls an allow rule matches. Configuration can also turn this on; a session cannot turn that off.
-- `reviewer`, text, may be left out: A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model. Needs the change_mode scope (SDK-8).
+- `reviewer`, text, may be left out: A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model. Needs the change_mode scope.
 - `reviewer_guidance`, text, may be left out: The user's own guidance for the reviewer, added to any from configuration.
-- `reviewer_model`, text, may be left out: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then to the session's model.
-- `shared_scratch`, list of text, may be left out: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is not there yet is made. Needs the answer_approvals scope (SCR-8).
-- `skip_checks`, list of text, may be left out: Names of the project's checks that this session does without, or `*` for all (CHK-1).
-- `summarizer`, text, may be left out: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does not, the model does (CTX-2).
+- `reviewer_model`, text, may be left out: Model that reviews calls in auto mode. Defaults to the configured reviewer, then to the session's model.
+- `shared_scratch`, list of text, may be left out: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is not there yet is made. Needs the answer_approvals scope.
+- `skip_checks`, list of text, may be left out: Names of the project's checks that this session does without, or `*` for all.
+- `summarizer`, text, may be left out: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does not, the model does.
 - `system_prompt`, text, may be left out: Extra system prompt text appended to the built-in one.
 - `tools`, list of text, may be left out: Built-in tools to enable, by name. Defaults to all four roles.
 - `untrusted_input`, boolean, may be left out: Somebody other than the user writes the turns, such as another company's agent. The session then counts as having read untrusted content from its start.
@@ -1631,8 +1631,8 @@ Returns `SessionReplayResult`: `session`, `turns`, `recorded`, `budgets`, `left_
 
 **`client.sessions.resume`**: Go on with a session, by its ID or name. Needs `send_turns`.
 
-- `confirm_dangerous`, boolean, may be left out: Confirm dangerous mode again (SID-11). Needs the change_mode scope.
-- `name`, text, may be left out: Or a name that resolves to it (SID-12).
+- `confirm_dangerous`, boolean, may be left out: Confirm dangerous mode again. Needs the change_mode scope.
+- `name`, text, may be left out: Or a name that resolves to it.
 - `session_id`, `SessionId`, may be left out: Session ID.
 
 Returns `SessionInfo`: `session_id`, `workspace`, `mode`, `model`, `state`, `created_at`, `last_seq`, `active_at`, `agent`, `attempt`, `copy`, `external_agent`, `name`, `parent`, `reviewer_model`, `title`, `untrusted`. In the SDKs it is a session to work with, and this is its `info`.
@@ -1688,9 +1688,9 @@ Returns nothing.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `text`, text: User message.
-- `attachments`, list of `AttachmentInput`, may be left out: Pictures and PDFs that go with it (ATT-1).
-- `command`, text, may be left out: Start this command of `command/list` (PLG-13). `text` is then what goes after its name.
-- `output_schema`, any JSON, may be left out: JSON Schema the final answer must match (SDK-7).
+- `attachments`, list of `AttachmentInput`, may be left out: Pictures and PDFs that go with it.
+- `command`, text, may be left out: Start this command of `command/list`. `text` is then what goes after its name.
+- `output_schema`, any JSON, may be left out: JSON Schema the final answer must match.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns `TurnSendResult`: `turn_id`.
@@ -1699,7 +1699,7 @@ Returns `TurnSendResult`: `turn_id`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `text`, text: Message queued for the next step boundary. If the turn ends before it is read, or none is running, it starts the next turn.
-- `attachments`, list of `AttachmentInput`, may be left out: Pictures and PDFs that go with it (ATT-1).
+- `attachments`, list of `AttachmentInput`, may be left out: Pictures and PDFs that go with it.
 - `idempotency_key`, text, may be left out: The same call with the same key happens once.
 
 Returns nothing.

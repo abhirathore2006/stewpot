@@ -596,6 +596,16 @@ not run, as cargo was not used. CI runs them on macOS and Linux.
 | Names of folders, commands, versions, what the check before a commit refuses, what `build.py --check` prints | Compared with the repository, `.githooks/pre-commit`, `xtask`, `package.json`; ran `build.py` | As written |
 | `cargo test`, `cargo clippy`, `cargo xtask`, `npm test` | **Not run** for this check | |
 
+## After the change of 30 December 2026
+
+| What | How it was checked |
+| --- | --- |
+| `snapshots delete`, `memory forget`, `agents delete`, with and without `--yes` | Ran without a terminal in a test home: refused with "add --yes", then done |
+| `artifacts delete`, `artifacts unpublish` | Ran without `--yes`: refused. With it: the test `cli::published_artifacts_are_served_sandboxed_until_taken_offline` |
+| `max_cost_usd` for a model without a price | The test `guardrails::questions_have_a_limit_of_their_own` |
+| `agent/update` is sent once | The test `what_makes_something_new_is_not_sent_twice` in the Rust SDK, and the lists of safe calls of the other two |
+| `command-tools.md` | Written from the code and its tests. Its two settings examples were checked with `stewpot config check`, and the tool ran with both of them in a test home |
+
 ## Pages that did not have this check
 
 `sdk-reference.md` is generated from the schema. For every other page, the rows with "Not tried", "Not run" or "Not checked" above say what is still open.

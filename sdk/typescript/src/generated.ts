@@ -11,7 +11,7 @@ export type Activity =
   | "waiting"; // Its turn waits for an approval, an answer or another agent.
 
 /**
- * What happens to risky calls once untrusted content is in a session's context (SEC-5). The later
+ * What happens to risky calls once untrusted content is in a session's context. The later
  * ones are stricter.
  */
 export type AfterUntrusted =
@@ -134,7 +134,7 @@ export interface AgentUpdateParams {
   description?: string | null;
   /** Its own instructions, in place of the earlier ones. Empty: none. */
   instructions?: string | null;
-  /** Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says. */
+  /** Go back to this version, see `agent/versions`. What is given besides counts instead of what the version says. */
   version?: number | null;
 }
 
@@ -164,7 +164,7 @@ export interface AgentVersionsResult {
   versions: AgentVersion[];
 }
 
-/** An answer to an approval request (POL-9). */
+/** An answer to an approval request. */
 export type ApprovalDecision =
   | "allow_once" // Allow this call only.
   | "allow_session" // Allow matching calls for the rest of the session.
@@ -232,7 +232,7 @@ export interface ApprovalPreviewResult {
   problem?: string | null;
 }
 
-/** `approval/respond` parameters (CSEC-8). */
+/** `approval/respond` parameters. */
 export interface ApprovalRespondParams {
   /** Session. */
   session_id: SessionId;
@@ -564,7 +564,7 @@ export interface BoardGetParams {
   workspace: string;
 }
 
-/** The work board of a project (WBD-1). */
+/** The work board of a project. */
 export interface BoardInfo {
   /** Workspace. */
   workspace: string;
@@ -666,7 +666,7 @@ export interface BoardSummary {
   paused?: string | null;
 }
 
-/** Hard limits for a session or subagent (CTX-5). `None` means no limit. */
+/** Hard limits for a session or subagent. `None` means no limit. */
 export interface Budgets {
   /** Seconds after its creation when the session ends its work, time spent waiting included. */
   max_age_secs?: number | null;
@@ -688,7 +688,7 @@ export interface Budgets {
 }
 
 /**
- * A tool's capability declaration. The core and the sandbox enforce it (P-7).
+ * A tool's capability declaration. The core and the sandbox enforce it.
  *
  * Path scopes are strings: `workspace`, `scratch`, `workspace/<glob>`, an absolute
  * path, an absolute glob, or `~/<path>`. Host scopes are a host name, `*.domain`,
@@ -876,7 +876,7 @@ export interface CommandListResult {
   commands: CommandInfo[];
 }
 
-/** `config/explain` result (TOOL-14, XH-12). */
+/** `config/explain` result. */
 export interface ConfigExplainResult {
   /** Each loaded item and its origin. */
   items: ConfigItem[];
@@ -884,7 +884,7 @@ export interface ConfigExplainResult {
   skipped: ConfigItem[];
 }
 
-/** `config/get` result: the caller's own configuration only (SDK-17). */
+/** `config/get` result: the caller's own configuration only. */
 export interface ConfigGetResult {
   /** Sources the session loaded. */
   sources: ConfigSource[];
@@ -943,7 +943,7 @@ export interface ConfigSourceFolder {
   path: string;
 }
 
-/** Another harness's files found in the workspace (XH-1). */
+/** Another harness's files found in the workspace. */
 export interface ConfigSourceImport {
   kind: "import";
   /** Ecosystem: `agents`, `claude`, `codex` or `cursor`. */
@@ -952,7 +952,7 @@ export interface ConfigSourceImport {
 
 /**
  * An installed plugin, also without the rest of the user's configuration. One that the user turned
- * off, or a project does, stays off (PLG-4).
+ * off, or a project does, stays off.
  */
 export interface ConfigSourcePlugin {
   kind: "plugin";
@@ -969,7 +969,7 @@ export interface ConfigSourceWithoutPlugin {
 
 /**
  * A configuration source a session may load. SDK sessions load none unless
- * named (SDK-15).
+ * named.
  */
 export type ConfigSource =
   | ConfigSourceUser
@@ -1295,7 +1295,7 @@ export type DecisionKind =
   | "needs_user" // Waiting for the user.
   | "needs_review"; // Waiting for the reviewer model.
 
-/** What decided a call (POL-19). */
+/** What decided a call. */
 export type DecisionSource =
   | "deny_rule" // A deny rule.
   | "capability_check" // The capability check.
@@ -1319,7 +1319,7 @@ export type DictationBy =
   | "nobody" // Nobody: it is not set up, or the administrator forbids it.
   | "program" // A program on the computer that runs Stewpot.
   | "server" // A server that the user named.
-  | "plugin"; // The program of a plugin (PLG-16).
+  | "plugin"; // The program of a plugin.
 
 /** `dictation/get` result. */
 export interface DictationGetResult {
@@ -1659,7 +1659,7 @@ export interface EventBase {
    * `task:<id>` or `session:<parent>`. Set on the events of the turn it started.
    */
   cause?: string | null;
-  /** Client whose call caused it (CSEC-14). */
+  /** Client whose call caused it. */
   client_id?: string | null;
   /** True for events that are streamed but not stored (model deltas). */
   ephemeral?: boolean;
@@ -1668,7 +1668,7 @@ export interface EventBase {
    * the session is opened again. 0 in logs from before this field existed.
    */
   epoch?: number;
-  /** SHA-256 chaining this event to the previous one (SEC-9). Durable events only. */
+  /** SHA-256 chaining this event to the previous one. Durable events only. */
   hash?: string | null;
   /** OpenTelemetry span ID. */
   span_id?: string | null;
@@ -1691,11 +1691,11 @@ export interface EventSessionStarted extends EventBase {
   system_prompt: string;
   /** Tools available to the model. */
   tools: ToolSpec[];
-  /** Resolved feature flags (FLG-7). */
+  /** Resolved feature flags. */
   flags: FlagState[];
   /** Budgets. */
   budgets: Budgets;
-  /** Name of the active sandbox backend, or `none` (SBX-7). */
+  /** Name of the active sandbox backend, or `none`. */
   sandbox: string;
   /**
    * What happens to risky calls after untrusted content is read. Absent in logs written before
@@ -1712,7 +1712,7 @@ export interface EventSessionStarted extends EventBase {
   parent?: ParentRef | null;
   /** True when this event records a resume rather than a creation. */
   resumed?: boolean;
-  /** The administrator has telemetry of this session sent (TEL-10). */
+  /** The administrator has telemetry of this session sent. */
   telemetry?: ManagedTelemetry | null;
 }
 
@@ -1721,14 +1721,14 @@ export interface EventTurnStarted extends EventBase {
   type: "turn.started";
   /** The message text. */
   text: string;
-  /** Pictures and PDFs that go with it (ATT-1). */
+  /** Pictures and PDFs that go with it. */
   attachments?: Attachment[];
   /**
    * The key the client sent the turn with, so that it is recognised if it is sent again,
-   * also after a restart (PROTO-12).
+   * also after a restart.
    */
   idempotency_key?: string | null;
-  /** JSON Schema the final answer must match (SDK-7). */
+  /** JSON Schema the final answer must match. */
   output_schema?: unknown;
 }
 
@@ -1740,7 +1740,7 @@ export interface EventInputAdded extends EventBase {
   type: "input.added";
   /** The text, as shown to the model. */
   text: string;
-  /** Pictures and PDFs that go with it (ATT-1). */
+  /** Pictures and PDFs that go with it. */
   attachments?: Attachment[];
 }
 
@@ -1763,7 +1763,7 @@ export interface EventSessionClosed extends EventBase {
   type: "session.closed";
 }
 
-/** An error that did not end the session (STB-8). */
+/** An error that did not end the session. */
 export interface EventError extends EventBase {
   type: "error";
   /** Stable code. */
@@ -1803,7 +1803,7 @@ export interface EventUsageUpdated extends EventBase {
   total: Usage;
   /**
    * The provider read much less from its cache than the last call left there, though that was
-   * minutes ago, so the start of the request must have changed (MDL-5). Never set for what a
+   * minutes ago, so the start of the request must have changed. Never set for what a
    * reviewer or a subagent used, or for providers that do not report cache use.
    */
   cache_broken?: boolean;
@@ -1823,7 +1823,7 @@ export interface EventToolRequested extends EventBase {
   tool: string;
   /** Input. */
   input: unknown;
-  /** True when the tool runs in a client (SDK-4): the client must answer with tool/result. */
+  /** True when the tool runs in a client: the client must answer with tool/result. */
   client_side?: boolean;
 }
 
@@ -1852,7 +1852,7 @@ export interface EventToolFinished extends EventBase {
   output: string;
   /** Duration in milliseconds. */
   duration_ms: number;
-  /** Pointer to the full output when it was truncated (TOOL-11). */
+  /** Pointer to the full output when it was truncated. */
   output_ref?: string | null;
   /** The MCP server brings a page for this result: `mcp/page`. */
   page?: boolean;
@@ -1860,14 +1860,14 @@ export interface EventToolFinished extends EventBase {
   task_id?: string | null;
 }
 
-/** A file changed (TOOL-4). */
+/** A file changed. */
 export interface EventFileChanged extends EventBase {
   type: "file.changed";
   /** The change. */
   change: FileChange;
 }
 
-/** The pipeline decided a call (POL-19). */
+/** The pipeline decided a call. */
 export interface EventPolicyDecided extends EventBase {
   type: "policy.decided";
   /** Tool name. */
@@ -1882,13 +1882,13 @@ export interface EventPolicyDecided extends EventBase {
   mode: Mode;
   /** Declared effect. */
   effect: Effect;
-  /** True in dangerous mode, so every audit record marks it (POL-17). */
+  /** True in dangerous mode, so every audit record marks it. */
   dangerous?: boolean;
   /** Rule or hook name, when one decided. */
   rule?: string | null;
 }
 
-/** The core asks a client to approve a call (PROTO-9, POL-9). */
+/** The core asks a client to approve a call. */
 export interface EventApprovalRequested extends EventBase {
   type: "approval.requested";
   /** Request ID to answer with approval/respond. */
@@ -1974,7 +1974,7 @@ export interface EventCredentialUsed extends EventBase {
   path: string;
 }
 
-/** The mode changed (PROTO-10). */
+/** The mode changed. */
 export interface EventModeChanged extends EventBase {
   type: "mode.changed";
   /** Previous mode. */
@@ -1985,7 +1985,7 @@ export interface EventModeChanged extends EventBase {
   origin: Origin;
 }
 
-/** Policy or configuration changed (PROTO-10). */
+/** Policy or configuration changed. */
 export interface EventConfigChanged extends EventBase {
   type: "config.changed";
   /** What changed. */
@@ -1994,20 +1994,20 @@ export interface EventConfigChanged extends EventBase {
   origin: Origin;
 }
 
-/** A configuration source was loaded (TEL-5). */
+/** A configuration source was loaded. */
 export interface EventConfigLoaded extends EventBase {
   type: "config.loaded";
   /** Source name. */
   source: string;
   /** Items loaded. */
   items: string[];
-  /** An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then. */
+  /** An MCP server of the running session that ended or runs again. The lists are about it then. */
   server?: ServerChange | null;
-  /** Items skipped, each with its reason (XH-12). */
+  /** Items skipped, each with its reason. */
   skipped?: string[];
 }
 
-/** A hook ran (HOOK-5). */
+/** A hook ran. */
 export interface EventHookRan extends EventBase {
   type: "hook.ran";
   /** Hook name. */
@@ -2026,7 +2026,7 @@ export interface EventHookRan extends EventBase {
 }
 
 /**
- * A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of
+ * A hook that runs in a client is asked before a tool call, or told after it. It is in the log of
  * the session with the hook, for the calls of its subagents too. The client answers one from before a
  * call with `hook/result`.
  */
@@ -2054,7 +2054,7 @@ export interface EventHookRequested extends EventBase {
   timeout_ms?: number | null;
 }
 
-/** A skill body was loaded (SKL-2). Only while the feature `skills` is on. */
+/** A skill body was loaded. Only while the feature `skills` is on. */
 export interface EventSkillLoaded extends EventBase {
   type: "skill.loaded";
   /** Skill name. */
@@ -2065,7 +2065,7 @@ export interface EventSkillLoaded extends EventBase {
   content_hash: string;
 }
 
-/** The context was compacted (CTX-2). Only while the feature `context.compaction` is on. */
+/** The context was compacted. Only while the feature `context.compaction` is on. */
 export interface EventContextCompacted extends EventBase {
   type: "context.compacted";
   /** Estimated tokens before. */
@@ -2082,7 +2082,7 @@ export interface EventContextCompacted extends EventBase {
   problem?: string | null;
 }
 
-/** The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on. */
+/** The user pinned parts of the context, left them out, or took that back. It counts from the next request on. */
 export interface EventContextChanged extends EventBase {
   type: "context.changed";
   /** The events that brought the parts. */
@@ -2092,7 +2092,7 @@ export interface EventContextChanged extends EventBase {
 }
 
 /**
- * The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
+ * The files a call changes, as they were before it, are kept for a rewind. For a tool
  * that names its files this comes before the change; for a command, a hook or a server's tool
  * it comes after, with what turned out to have changed. Only while the feature `checkpoints` is on.
  */
@@ -2121,7 +2121,7 @@ export interface EventCheckpointRestored extends EventBase {
   undo?: string | null;
 }
 
-/** Two sessions, or a session and something outside Stewpot, changed the same file (STB-7). */
+/** Two sessions, or a session and something outside Stewpot, changed the same file. */
 export interface EventWorkspaceConflict extends EventBase {
   type: "workspace.conflict";
   /** The file. */
@@ -2137,10 +2137,7 @@ export interface EventWorkspaceConflict extends EventBase {
   other?: SessionId | null;
 }
 
-/**
- * Untrusted content is about to enter the context. From here on risky calls are stricter
- * (SEC-5). Each source is written once, and nothing takes it back.
- */
+/** Untrusted content is about to enter the context. From here on risky calls are stricter. Each source is written once, and nothing takes it back. */
 export interface EventContextUntrusted extends EventBase {
   type: "context.untrusted";
   /** Where it comes from. */
@@ -2149,7 +2146,7 @@ export interface EventContextUntrusted extends EventBase {
   after_untrusted?: AfterUntrusted;
 }
 
-/** A command asked for a host that it may not reach (NET-5). */
+/** A command asked for a host that it may not reach. */
 export interface EventNetworkRefused extends EventBase {
   type: "network.refused";
   /** The host. */
@@ -2159,7 +2156,7 @@ export interface EventNetworkRefused extends EventBase {
 }
 
 /**
- * Something sensitive was found in a text that came in (MSK-6). It follows the event with that
+ * Something sensitive was found in a text that came in. It follows the event with that
  * text, and says how often and what was done, never what it was.
  */
 export interface EventSensitiveFound extends EventBase {
@@ -2169,7 +2166,7 @@ export interface EventSensitiveFound extends EventBase {
 }
 
 /**
- * Guardrails looked at something (GRD-5). It comes before the event with that text, or before
+ * Guardrails looked at something. It comes before the event with that text, or before
  * the policy decides about that call.
  */
 export interface EventGuardrailChecked extends EventBase {
@@ -2184,7 +2181,7 @@ export interface EventGuardrailChecked extends EventBase {
   usage?: Usage | null;
 }
 
-/** A language server reports errors in files that the agent changed, or could not say anything (LSP-1). */
+/** A language server reports errors in files that the agent changed, or could not say anything. */
 export interface EventLspDiagnostics extends EventBase {
   type: "lsp.diagnostics";
   /** Its name in the configuration. */
@@ -2201,7 +2198,7 @@ export interface EventLspDiagnostics extends EventBase {
 
 /**
  * The agent came to a folder of the project that has instructions of its own, and has them from here
- * on (CTX-7).
+ * on.
  */
 export interface EventInstructionsLoaded extends EventBase {
   type: "instructions.loaded";
@@ -2216,7 +2213,7 @@ export interface EventInstructionsLoaded extends EventBase {
 }
 
 /**
- * The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+ * The user asked something on the side. It is no part of the conversation: the agent never
  * sees it.
  */
 export interface EventSideQuestionAnswered extends EventBase {
@@ -2229,7 +2226,7 @@ export interface EventSideQuestionAnswered extends EventBase {
   problem?: string | null;
 }
 
-/** Checks of the project start to run (CHK-4). */
+/** Checks of the project start to run. */
 export interface EventChecksStarted extends EventBase {
   type: "checks.started";
   /** Why now. */
@@ -2239,7 +2236,7 @@ export interface EventChecksStarted extends EventBase {
 }
 
 /**
- * Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`
+ * Checks of the project ended, or files changed and none ran. The last one with `done`
  * in a turn says what is known about the files as the agent left them.
  */
 export interface EventChecksFinished extends EventBase {
@@ -2256,7 +2253,7 @@ export interface EventChecksFinished extends EventBase {
   results?: CheckResult[];
 }
 
-/** The commands that prepare the session's new copy start to run (CPS-4). */
+/** The commands that prepare the session's new copy start to run. */
 export interface EventSetupStarted extends EventBase {
   type: "setup.started";
   /** Their names. */
@@ -2265,7 +2262,7 @@ export interface EventSetupStarted extends EventBase {
 
 /**
  * The commands that prepare the session's new copy ended. The agent starts after this, also
- * when one failed (CPS-4).
+ * when one failed.
  */
 export interface EventSetupFinished extends EventBase {
   type: "setup.finished";
@@ -2277,7 +2274,7 @@ export interface EventSetupFinished extends EventBase {
   changed_more?: number;
 }
 
-/** The session works in an own copy of its workspace (SUB-5). */
+/** The session works in an own copy of its workspace. */
 export interface EventCopyCreated extends EventBase {
   type: "copy.created";
   /** Copy ID. */
@@ -2310,7 +2307,7 @@ export interface EventCopyDiscarded extends EventBase {
   unmerged: boolean;
 }
 
-/** The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`. */
+/** The user pushed commits of the project's branch from Stewpot. The client is in `client_id`. */
 export interface EventBranchPushed extends EventBase {
   type: "branch.pushed";
   /** The server. */
@@ -2327,7 +2324,7 @@ export interface EventBranchPushed extends EventBase {
   before?: string | null;
 }
 
-/** The user opened a pull request from Stewpot (REV-11). The client is in `client_id`. */
+/** The user opened a pull request from Stewpot. The client is in `client_id`. */
 export interface EventPullRequestOpened extends EventBase {
   type: "pull_request.opened";
   /** The server. */
@@ -2344,7 +2341,7 @@ export interface EventPullRequestOpened extends EventBase {
   draft: boolean;
 }
 
-/** A budget was reached (CTX-5). */
+/** A budget was reached. */
 export interface EventBudgetExceeded extends EventBase {
   type: "budget.exceeded";
   /** Which budget. */
@@ -2355,7 +2352,7 @@ export interface EventBudgetExceeded extends EventBase {
   value: number;
 }
 
-/** A replay is over (TEL-7). It is in the log of the new session. */
+/** A replay is over. It is in the log of the new session. */
 export interface EventReplayFinished extends EventBase {
   type: "replay.finished";
   /** How the two runs differ. */
@@ -2369,16 +2366,16 @@ export interface EventTaskUpdated extends EventBase {
   task: TaskInfo;
 }
 
-/** A message arrived from another session (MSG-1). */
+/** A message arrived from another session. */
 export interface EventMessageReceived extends EventBase {
   type: "message.received";
-  /** Message ID, for de-duplication (MSG-3). */
+  /** Message ID, for de-duplication. */
   message_id: string;
   /** Sender address. */
   from: string;
   /** Text. */
   text: string;
-  /** Hop count (MSG-7). */
+  /** Hop count. */
   hops: number;
 }
 
@@ -2404,7 +2401,7 @@ export interface EventSubagentFinished extends EventBase {
   ok: boolean;
 }
 
-/** A timer fired (TMR-5). Only while the feature `timers` is on. */
+/** A timer fired. Only while the feature `timers` is on. */
 export interface EventTimerFired extends EventBase {
   type: "timer.fired";
   /** Timer ID. */
@@ -2424,7 +2421,7 @@ export interface EventTimerSet extends EventBase {
   note: string;
 }
 
-/** A typed UI payload such as A2UI or MCP Apps content (ADP-7). */
+/** A typed UI payload such as A2UI or MCP Apps content. */
 export interface EventUiBlock extends EventBase {
   type: "ui.block";
   /**
@@ -2523,7 +2520,7 @@ export interface EventsReadResult {
   events: Event[];
 }
 
-/** `events/subscribe` parameters (PROTO-7). */
+/** `events/subscribe` parameters. */
 export interface EventsSubscribeParams {
   /** Session. */
   session_id: SessionId;
@@ -2579,7 +2576,7 @@ export interface ExternalAgentRef {
   protocol: string;
   /**
    * It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
-   * what it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.
+   * what it does by itself. False: nothing holds that, or it is not on this computer.
    */
   sandboxed: boolean;
 }
@@ -2599,7 +2596,7 @@ export type FieldKind =
   | "choice" // One of `options`.
   | "choices"; // Any of `options`, as a list.
 
-/** One file a tool changed (TOOL-4). */
+/** One file a tool changed. */
 export interface FileChange {
   /** Absolute path. */
   path: string;
@@ -2705,15 +2702,15 @@ export type FlagSource =
   | "system" // System config.
   | "user" // User config.
   | "imported" // Imported config: may only turn flags off.
-  | "project" // Project config: may only turn flags off (FLG-4), also one that the user turned on.
+  | "project" // Project config: may only turn flags off, also one that the user turned on.
   | "env" // Environment variable.
   | "cli" // CLI option.
   | "session"; // SDK session option.
 
 /** Release stage of a flag. */
 export type FlagStage =
-  | "experimental" // Off by default. Project and imported config cannot turn it on (FLG-4).
-  | "beta" // Tested in both states in CI (FLG-10).
+  | "experimental" // Off by default. Project and imported config cannot turn it on.
+  | "beta" // Tested in both states in CI.
   | "stable" // On; the flag is removed within two releases.
   | "deprecated"; // Going away.
 
@@ -2880,7 +2877,7 @@ export interface GuardrailsSpec {
   use?: string[];
 }
 
-/** `guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails. */
+/** `guardrails/try` parameters. Without a text and a session it only lists the guardrails. */
 export interface GuardrailsTryParams {
   /** The moment the text is for; `request` when absent. */
   at?: GuardMoment | null;
@@ -3087,7 +3084,7 @@ export type HookInput =
   | HookInputInterrupt
   | HookInputNotification;
 
-/** When a hook of a client is told of a tool call (SDK-5). */
+/** When a hook of a client is told of a tool call. */
 export type HookMoment =
   | "pre_tool" // Before it is decided on. The call waits for `hook/result`.
   | "post_tool"; // After it ended. Nobody waits for an answer.
@@ -3136,7 +3133,7 @@ export type HookPermissionMode =
   | "bypassPermissions"; // Dangerous mode.
 
 /**
- * `hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
+ * `hook/register` parameters: a hook that runs in a client. It stays with the session, also when
  * the client is gone: calls it wants to see are then refused.
  */
 export interface HookRegisterParams {
@@ -3243,7 +3240,7 @@ export interface InboxSeenParams {
   sessions: SessionId[];
 }
 
-/** `initialize` parameters (PROTO-3). */
+/** `initialize` parameters. */
 export interface InitializeParams {
   /** Protocol version the client speaks. */
   protocol_version: string;
@@ -3263,7 +3260,7 @@ export interface InitializeResult {
   server: ServerInfo;
   /** Scopes this client holds. */
   scopes: Scope[];
-  /** Feature flags and their default values (FLG-8). */
+  /** Feature flags and their default values. */
   flags: FlagState[];
   /** Methods available to this client. */
   methods: string[];
@@ -3402,7 +3399,7 @@ export interface MaskingSpec {
   where?: MaskPlace[] | null;
 }
 
-/** `masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are. */
+/** `masking/try` parameters. Without a text and a session it only says what the rules are. */
 export interface MaskingTryParams {
   /** Rules to try instead of the configured ones. */
   masking?: MaskingSpec | null;
@@ -3480,7 +3477,7 @@ export interface McpPageResult {
   result: unknown;
 }
 
-/** One MCP server, as `mcp/list` shows it (MCP-33). */
+/** One MCP server, as `mcp/list` shows it. */
 export interface McpServerInfo {
   /** Name. */
   name: string;
@@ -3494,7 +3491,7 @@ export interface McpServerInfo {
   sessions: number;
 }
 
-/** An MCP server definition (MCP-10). */
+/** An MCP server definition. */
 export interface McpServerSpec {
   /** Name used in tool names and rules. */
   name: string;
@@ -3513,9 +3510,9 @@ export interface McpServerSpec {
   env?: { [key: string]: string };
   /** Headers sent to `url`. Those that HTTP and MCP need win over them. */
   headers?: { [key: string]: string };
-  /** `shared` or `per_session` (MCP-22). */
+  /** `shared` or `per_session`. */
   instance?: string;
-  /** What a stdio server may use besides its own folder (TOOL-6). */
+  /** What a stdio server may use besides its own folder. */
   sandbox?: SandboxGrant | null;
   /**
    * Offer the skills that the server publishes to the agent. The user is asked before one is first used,
@@ -3598,7 +3595,7 @@ export interface Message {
   content: ContentBlock[];
 }
 
-/** `message/send` parameters (MSG-1). */
+/** `message/send` parameters. */
 export interface MessageSendParams {
   /** Recipient session. */
   to: SessionId;
@@ -3651,7 +3648,7 @@ export type ModelCallPurpose =
   | "compaction" // Summarising the conversation.
   | "review" // Judging a tool call in auto mode.
   | "guardrail" // A question of a guardrail.
-  | "side_question"; // A side question of the user (SID-13).
+  | "side_question"; // A side question of the user.
 
 /** A model that can be chosen. */
 export interface ModelInfo {
@@ -3673,7 +3670,7 @@ export interface ModelListResult {
   unlisted?: UnlistedProvider[];
 }
 
-/** A way to be notified that a plugin brings (PLG-16). */
+/** A way to be notified that a plugin brings. */
 export interface NotificationChannel {
   /** `PLUGIN.NAME`. */
   name: string;
@@ -4139,7 +4136,7 @@ export interface PanelView {
 export type ParentKind =
   | "fork" // Forked from an earlier event.
   | "subagent" // Started as a subagent.
-  | "replay"; // Runs the parent again with changes (TEL-7).
+  | "replay"; // Runs the parent again with changes.
 
 /** A link to the session and event this one came from. */
 export interface ParentRef {
@@ -4217,7 +4214,7 @@ export interface PluginOrigin {
   stray?: boolean;
 }
 
-/** A setting that a plugin has (PLG-17). */
+/** A setting that a plugin has. */
 export interface PluginSetting {
   /** Its name. */
   name: string;
@@ -4246,7 +4243,7 @@ export type PluginSettingKind =
   | "host" // Name of a server. Who sets it lets the plugin contact it.
   | "secret"; // A key. Stewpot adds it to requests to certain hosts, and the plugin does not get it.
 
-/** A hypothetical call for `policy/explain` (POL-20). */
+/** A hypothetical call for `policy/explain`. */
 export interface PolicyExplainParams {
   /** Session whose policy to use. */
   session_id: SessionId;
@@ -4284,7 +4281,7 @@ export interface PolicyGetResult {
   after_untrusted?: AfterUntrusted;
 }
 
-/** `policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules. */
+/** `policy/simulate` parameters: what calls of earlier sessions would have met with other rules. */
 export interface PolicySimulateParams {
   /** Session whose rules, tools and folder are used. They stay as they are. */
   session_id: SessionId;
@@ -4376,7 +4373,7 @@ export type ProgramPart =
   | "summary"; // Who sums up a conversation that has become long, from a connected program only. The input has the `system` prompt,
 
 /**
- * `program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
+ * `program/serve` parameters. A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
  * and `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
  */
 export interface ProgramServeParams {
@@ -4394,14 +4391,14 @@ export interface ProgramStreamParams {
   thinking?: string | null;
 }
 
-/** Where a piece of content came from (SEC-4). Only `user` and `system` carry authority. */
+/** Where a piece of content came from. Only `user` and `system` carry authority. */
 export type Provenance =
   | "user" // The human user, or the client acting for them.
   | "system" // The harness itself.
   | "tool" // Output of a tool.
   | "web" // Fetched from the web.
   | "mcp_server" // Returned by an MCP server.
-  | "client_tool" // Returned by a client-side tool (CSEC-13).
+  | "client_tool" // Returned by a client-side tool.
   | "other_session" // A message from another session or agent.
   | "imported_config" // Configuration imported from another harness.
   | "hook" // Added by a hook.
@@ -4480,7 +4477,7 @@ export interface ReplayReport {
   not_in_record?: string[];
 }
 
-/** Where a replay gets the results of tool calls from (TEL-7). */
+/** Where a replay gets the results of tool calls from. */
 export type ReplayTools =
   | "copy" // Reading, searching, editing and commands run again, in an own copy of the project and without
   | "record"; // Nothing runs: every call is answered from the record.
@@ -4662,7 +4659,7 @@ export interface RuleSpecBase {
   id: string;
   /**
    * For an allow rule: it also counts for risky calls after untrusted content was read, unless the
-   * setting is `ask` (SEC-5). A project's rule cannot say this.
+   * setting is `ask`. A project's rule cannot say this.
    */
   after_untrusted?: boolean;
 }
@@ -4830,7 +4827,7 @@ export interface SandboxRequest {
   processes?: number | null;
 }
 
-/** A schedule and its state (SCH-9). */
+/** A schedule and its state. */
 export interface ScheduleInfo {
   /** Definition. */
   spec: ScheduleSpec;
@@ -4885,18 +4882,18 @@ export interface ScheduleRun {
   outcome: string;
 }
 
-/** A schedule (SCH-1). */
+/** A schedule. */
 export interface ScheduleSpec {
   /** Name. */
   name: string;
   /** `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`. */
   when: string;
-  /** Complete instruction sent as the turn (SCH-4). */
+  /** Complete instruction sent as the turn. */
   prompt: string;
   /** Workspace for new sessions. */
   workspace: string;
   /**
-   * How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but
+   * How strict runs are after untrusted content; what the user set when absent. Anything but
    * `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
    */
   after_untrusted?: AfterUntrusted | null;
@@ -4907,9 +4904,9 @@ export interface ScheduleSpec {
   allow?: RuleSpec[];
   /** Deny rules for runs, besides those of the administrator and the user. */
   deny?: RuleSpec[];
-  /** Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3). */
+  /** Missed-run policy: `skip`, `run_once` or `run_all`. */
   missed?: string;
-  /** Mode for runs; never looser than its creator's (SCH-7). */
+  /** Mode for runs; never looser than its creator's. */
   mode?: Mode;
   /** Model for runs. */
   model?: string | null;
@@ -4925,16 +4922,16 @@ export interface ScheduleSpec {
    * unless the hour field starts with `*`.
    */
   time_zone?: string;
-  /** Built-in tools runs may use; all when absent (SCH-7). */
+  /** Built-in tools runs may use; all when absent. */
   tools?: string[] | null;
 }
 
-/** What a client token may do. Tokens default to least privilege (CSEC-7). */
+/** What a client token may do. Tokens default to least privilege. */
 export type Scope =
   | "read_events" // Read sessions, events, tasks and scratchpads.
   | "send_turns" // Create sessions, send turns, interrupt, steer, and switch to a stricter mode.
-  | "answer_approvals" // Answer approval requests and questions (CSEC-8).
-  | "change_mode" // Switch a session to a less strict mode (CSEC-9). Automation tokens lack it by default.
+  | "answer_approvals" // Answer approval requests and questions.
+  | "change_mode" // Switch a session to a less strict mode. Automation tokens lack it by default.
   | "manage_config" // Read and change configuration and tool registrations.
   | "manage_schedules" // Create, change and delete schedules and timers.
   | "administer"; // Everything, including issuing and revoking tokens.
@@ -5018,11 +5015,11 @@ export interface ServerInfo {
   name: string;
   /** Version. */
   version: string;
-  /** Release channel: `stable`, `beta` or `nightly` (FLG-11). */
+  /** Release channel: `stable`, `beta` or `nightly`. */
   channel: string;
 }
 
-/** `session/ask` parameters: a side question (SID-13). */
+/** `session/ask` parameters: a side question. */
 export interface SessionAskParams {
   /** Session. */
   session_id: SessionId;
@@ -5043,10 +5040,10 @@ export interface SessionAskResult {
 export interface SessionCreateParams {
   /** Workspace root, absolute. */
   workspace: string;
-  /** Acknowledge that no sandbox backend is available (SBX-7). */
+  /** Acknowledge that no sandbox backend is available. */
   acknowledge_no_sandbox?: boolean;
   /**
-   * What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured
+   * What happens to risky calls after untrusted content is read. Defaults to the configured
    * one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
    * administrator set.
    */
@@ -5057,7 +5054,7 @@ export interface SessionCreateParams {
   allow?: RuleSpec[];
   /** Budgets. */
   budgets?: Budgets;
-  /** Configuration sources to load. Empty means none (SDK-15). */
+  /** Configuration sources to load. Empty means none. */
   config_sources?: ConfigSource[];
   /**
    * Names of credentials the user stored that shell commands of this session may use without
@@ -5073,17 +5070,17 @@ export interface SessionCreateParams {
   depth?: number;
   /** Flag settings (SDK session option). */
   flags?: FlagSetting[];
-  /** Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs. */
+  /** Guardrails for this session, besides those of the configuration. It cannot name programs. */
   guardrails?: GuardrailsSpec | null;
   /**
    * Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.
    * The user can always write to it.
    */
   hears?: string[] | null;
-  /** Idempotency key (PROTO-12): creating again with the same key returns the first session. */
+  /** Idempotency key: creating again with the same key returns the first session. */
   idempotency_key?: string | null;
   /**
-   * What is hidden of sensitive information (MSK-4), instead of what the configuration says.
+   * What is hidden of sensitive information, instead of what the configuration says.
    * Nothing goes below what the administrator set, and hiding less than the defaults needs the
    * change_mode scope.
    */
@@ -5093,9 +5090,9 @@ export interface SessionCreateParams {
    * one with a command is a program on this computer, and its entry says what the sandbox lets it do.
    */
   mcp_servers?: McpServerSpec[];
-  /** Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8). */
+  /** Memory that a connected program serves with `program/serve`, by its name, instead of the usual one. */
   memory?: string | null;
-  /** Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16). */
+  /** Mode. Defaults to `manual`. `dangerous` needs the change_mode scope. */
   mode?: Mode | null;
   /** Model, as `provider/model` or a bare model name for the default provider. */
   model?: string | null;
@@ -5118,26 +5115,26 @@ export interface SessionCreateParams {
   review_all?: boolean;
   /**
    * A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.
-   * Needs the change_mode scope (SDK-8).
+   * Needs the change_mode scope.
    */
   reviewer?: string | null;
   /** The user's own guidance for the reviewer, added to any from configuration. */
   reviewer_guidance?: string | null;
   /**
-   * Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then
+   * Model that reviews calls in auto mode. Defaults to the configured reviewer, then
    * to the session's model.
    */
   reviewer_model?: string | null;
   /**
    * Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is
-   * not there yet is made. Needs the answer_approvals scope (SCR-8).
+   * not there yet is made. Needs the answer_approvals scope.
    */
   shared_scratch?: string[];
-  /** Names of the project's checks that this session does without, or `*` for all (CHK-1). */
+  /** Names of the project's checks that this session does without, or `*` for all. */
   skip_checks?: string[];
   /**
    * Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does
-   * not, the model does (CTX-2).
+   * not, the model does.
    */
   summarizer?: string | null;
   /** Extra system prompt text appended to the built-in one. */
@@ -5175,10 +5172,10 @@ export interface SessionForkParams {
 }
 
 /**
- * A session's universal ID: a UUIDv7 in canonical hyphenated form (SID-1).
+ * A session's universal ID: a UUIDv7 in canonical hyphenated form.
  *
- * The same ID is used by every client, adapter, log and scratchpad (SID-2). It is
- * an identifier, not a credential: knowing it grants nothing (SID-7).
+ * The same ID is used by every client, adapter, log and scratchpad. It is
+ * an identifier, not a credential: knowing it grants nothing.
  */
 export type SessionId = string;
 
@@ -5206,21 +5203,21 @@ export interface SessionInfo {
   attempt?: AttemptRef | null;
   /** The own copy of the workspace it works in, if it has one. */
   copy?: CopyRef | null;
-  /** The program that does the work of this session, when that is not a model but another agent (ADP-11). */
+  /** The program that does the work of this session, when that is not a model but another agent. */
   external_agent?: ExternalAgentRef | null;
-  /** Optional human-readable name (SID-12). */
+  /** Optional human-readable name. */
   name?: string | null;
-  /** Parent session, for forks and subagents (SID-6). */
+  /** Parent session, for forks and subagents. */
   parent?: ParentRef | null;
   /** The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`. */
   reviewer_model?: string | null;
   /** The first line of the first thing it was asked, cut short. A model or somebody else can have written it. */
   title?: string | null;
-  /** Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5). */
+  /** Where untrusted content in its context came from. When there is any, risky calls get stricter. */
   untrusted?: UntrustedSource[];
 }
 
-/** `session/list` parameters (SID-12). */
+/** `session/list` parameters. */
 export interface SessionListParams {
   /** Only sessions of this agent. */
   agent?: string | null;
@@ -5244,7 +5241,7 @@ export interface SessionRef {
   session_id: SessionId;
 }
 
-/** `session/replay` parameters (TEL-7). What is left out stays as it was recorded. */
+/** `session/replay` parameters. What is left out stays as it was recorded. */
 export interface SessionReplayParams {
   /** The recorded session. It is only read. */
   session_id: SessionId;
@@ -5288,15 +5285,15 @@ export interface SessionReplayResult {
 
 /** `session/resume` parameters. */
 export interface SessionResumeParams {
-  /** Confirm dangerous mode again (SID-11). Needs the change_mode scope. */
+  /** Confirm dangerous mode again. Needs the change_mode scope. */
   confirm_dangerous?: boolean;
-  /** Or a name that resolves to it (SID-12). */
+  /** Or a name that resolves to it. */
   name?: string | null;
   /** Session ID. */
   session_id?: SessionId | null;
 }
 
-/** `session/rewind` parameters (STB-3). */
+/** `session/rewind` parameters. */
 export interface SessionRewindParams {
   /** Session. */
   session_id: SessionId;
@@ -5332,7 +5329,7 @@ export interface SessionRewindResult {
 }
 
 /**
- * `session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
+ * `session/set_limits` parameters: other budgets and rules for a session that exists. What is
  * given replaces all the session has of it; what is left out stays. Those of the settings and of the
  * administrator stay too.
  */
@@ -5366,7 +5363,7 @@ export interface SessionSetModelParams {
   model: string;
 }
 
-/** `session/set_reviewer` parameters (CLD-52). */
+/** `session/set_reviewer` parameters. */
 export interface SessionSetReviewerParams {
   /** Session. */
   session_id: SessionId;
@@ -5388,7 +5385,7 @@ export type SessionState =
 export interface SessionTraceResult {
   /**
    * The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
-   * which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+   * which Jaeger and others can read. It has names, times, counts and cost, and no content.
    */
   trace: unknown;
 }
@@ -5453,7 +5450,7 @@ export interface SettingsListParams {
 }
 
 /**
- * `settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.
+ * `settings/list` result. It holds names of rules and never words, patterns, commands or keys.
  *
  * No method changes a setting: the web app has an address of its own for that, which a person opens
  * with a code from the computer that runs Stewpot.
@@ -5502,7 +5499,7 @@ export interface SetupResult {
   output?: string;
 }
 
-/** A scratchpad that several sessions share (SCR-8). */
+/** A scratchpad that several sessions share. */
 export interface SharedScratch {
   /** Its name. Tools and `scratch/read` find a file in it as `shared:NAME/PATH`. */
   name: string;
@@ -5746,7 +5743,7 @@ export interface TaskCheck {
 }
 
 /**
- * Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session
+ * Where a task stands on the work board. Except for ideas, the queue and done, it follows from what its session
  * or agent does.
  */
 export type TaskColumn =
@@ -5779,7 +5776,7 @@ export interface TaskInfo {
   summary?: string | null;
 }
 
-/** Kind of background task (TASK-1). */
+/** Kind of background task. */
 export type TaskKind =
   | "mcp" // An MCP task.
   | "shell" // A long shell command.
@@ -5822,14 +5819,14 @@ export interface TaskStartTeamParams {
   rounds?: number | null;
 }
 
-/** State of a task (TASK-2). */
+/** State of a task. */
 export type TaskState =
   | "working" // Running.
   | "input_required" // Waiting for input.
   | "completed" // Finished.
   | "failed" // Failed.
   | "cancelled" // Cancelled.
-  | "lost"; // Lost across a restart (TASK-3).
+  | "lost"; // Lost across a restart.
 
 /** `agent/team` result. */
 export interface TeamListResult {
@@ -6012,10 +6009,10 @@ export interface TimerListResult {
 /** Where a tool runs. */
 export type ToolKind =
   | "builtin" // Built into the core.
-  | "client" // Implemented by a client and called back over the protocol (SDK-4).
+  | "client" // Implemented by a client and called back over the protocol.
   | "command" // A declarative command template run in a sandboxed subprocess.
   | "mcp" // Provided by an MCP server.
-  | "program" // Served by the program of a plugin, which runs beside Stewpot (PLG-15).
+  | "program" // Served by the program of a plugin, which runs beside Stewpot.
   | "wasm"; // A WASM component.
 
 /** `tool/list` result. */
@@ -6028,13 +6025,13 @@ export interface ToolListResult {
 export type ToolOutcome =
   | "ok" // Finished.
   | "error" // The tool reported an error.
-  | "timeout" // The timeout passed; the process tree was killed (TMR-2).
+  | "timeout" // The timeout passed; the process tree was killed.
   | "rejected" // Policy rejected the call.
   | "cancelled" // Cancelled by an interrupt.
-  | "unknown" // A crash interrupted it; it may or may not have run (STB-2).
+  | "unknown" // A crash interrupted it; it may or may not have run.
   | "task"; // Long-running: a task handle was returned.
 
-/** `tool/register` parameters: a client-side tool (SDK-4). */
+/** `tool/register` parameters: a client-side tool. */
 export interface ToolRegisterParams {
   /** Session the tool belongs to. */
   session_id: SessionId;
@@ -6058,15 +6055,15 @@ export interface ToolResultParams {
 
 /**
  * The four roles a built-in tool fills. A custom tool may claim one and replace
- * the built-in for it (TOOL-2, TOOL-3).
+ * the built-in for it.
  */
 export type ToolRole =
   | "read" // Read a file.
   | "search" // Search files.
-  | "edit" // Edit files; must return a list of file changes (TOOL-4).
+  | "edit" // Edit files; must return a list of file changes.
   | "shell"; // Run shell commands.
 
-/** A tool as clients and the model see it (TOOL-1). */
+/** A tool as clients and the model see it. */
 export interface ToolSpec {
   /** Namespaced name, such as `core.read` or `mcp.github.create_issue`. */
   name: string;
@@ -6090,13 +6087,13 @@ export interface TurnSendParams {
   session_id: SessionId;
   /** User message. */
   text: string;
-  /** Pictures and PDFs that go with it (ATT-1). */
+  /** Pictures and PDFs that go with it. */
   attachments?: AttachmentInput[];
-  /** Start this command of `command/list` (PLG-13). `text` is then what goes after its name. */
+  /** Start this command of `command/list`. `text` is then what goes after its name. */
   command?: string | null;
-  /** Idempotency key (PROTO-12). */
+  /** Idempotency key. */
   idempotency_key?: string | null;
-  /** JSON Schema the final answer must match (SDK-7). */
+  /** JSON Schema the final answer must match. */
   output_schema?: unknown;
 }
 
@@ -6106,7 +6103,7 @@ export interface TurnSendResult {
   turn_id: string;
 }
 
-/** `turn/steer` parameters (PROTO-6). */
+/** `turn/steer` parameters. */
 export interface TurnSteerParams {
   /** Session. */
   session_id: SessionId;
@@ -6115,11 +6112,11 @@ export interface TurnSteerParams {
    * running, it starts the next turn.
    */
   text: string;
-  /** Pictures and PDFs that go with it (ATT-1). */
+  /** Pictures and PDFs that go with it. */
   attachments?: AttachmentInput[];
 }
 
-/** Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`. */
+/** Something to show with the result of a tool. Clients get it as `ui.block`. */
 export interface UiContent {
   /**
    * What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
@@ -6148,7 +6145,7 @@ export interface UntrustedForgetParams {
   files?: string[];
 }
 
-/** How untrusted content came into a session (SEC-5). */
+/** How untrusted content came into a session. */
 export type UntrustedKind =
   | "command" // Output of a command that reached the network, or may have.
   | "mcp_server" // A result of an MCP server's tool.
@@ -6178,7 +6175,7 @@ export interface UntrustedListResult {
   /**
    * Files, and folders as a whole, last changed by a session that had read untrusted content: those
    * there are, or those that no longer count as such. A session that reads one counts as having
-   * read untrusted content too (SEC-5).
+   * read untrusted content too.
    */
   files: string[];
 }

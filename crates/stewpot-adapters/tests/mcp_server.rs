@@ -61,6 +61,24 @@ async fn serve(steps: Vec<Message>) -> Srv {
     serve_with(env(Scripted::new(steps)), |_| {}).await
 }
 
+/// CSEC-10: who asks too often gets an error that a client of the protocol can read, and is told when to come back.
+#[tokio::test]
+async fn too_many_requests_are_refused_in_the_words_of_the_protocol() {
+    let env = env(Scripted::new(vec![]));
+    let issuer = Arc::new(TokenIssuer::open(&env.data).unwrap());
+    let (token, _) = issuer.issue("tester", &presets::interactive(), None, None, None).unwrap();
+    let cfg = HttpAdapterConfig { bind: "127.0.0.1:0".parse().unwrap(), mcp: Some(McpServeOptions { folders: vec![env.ws.clone()], ..Default::default() }), rate_burst: 1, rate_per_sec: 0.001, ..Default::default() };
+    let server = AdapterHttpServer::bind(env.engine.clone(), issuer, cfg).await.unwrap();
+    let url = format!("{}/mcp", server.base_url());
+    tokio::spawn(server.serve());
+    let ask = || reqwest::Client::new().post(&url).bearer_auth(&token).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).send();
+    assert_ne!(ask().await.unwrap().status().as_u16(), 429);
+    let r = ask().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.headers()["retry-after"].to_str().unwrap()), (429, "1"));
+    let v: Value = r.json().await.unwrap();
+    assert!(v["error"]["code"] == -32000 && v["jsonrpc"] == "2.0" && v["error"]["message"].as_str().unwrap().contains("too many requests"), "{v}");
+}
+
 /// A request of the revision without a handshake, with its headers.
 fn modern(method: &str, mut params: Value, tasks: bool) -> Value {
     let caps = if tasks { json!({"extensions": {TASKS_NAME: {}}}) } else { json!({}) };

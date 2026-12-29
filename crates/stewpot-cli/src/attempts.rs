@@ -49,7 +49,7 @@ pub struct AttemptsArgs {
     /// Answer every approval request with "allow once". The deny list still applies.
     #[arg(long)]
     approve_all: bool,
-    /// Accept running auto or dangerous mode without a sandbox (SBX-7).
+    /// Accept running auto or dangerous mode without a sandbox.
     #[arg(long)]
     acknowledge_no_sandbox: bool,
     /// Start them on the computer that --remote names, and leave.

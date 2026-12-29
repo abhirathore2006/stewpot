@@ -270,6 +270,15 @@ pub enum Patience {
     Waiting,
 }
 
+/// What the other Stewpot is called, also when `--remote` gave no name and there is only one.
+pub fn name_of(common: &Common, given: &str) -> String {
+    let all = engine_config(common).ok().and_then(|c| stewpot_auth::remotes(&c.data_dir).ok()).unwrap_or_default();
+    match all.keys().next() {
+        Some(one) if given == "default" && all.len() == 1 => one.clone(),
+        _ => given.to_string(),
+    }
+}
+
 impl Backend {
     /// The backend the options name.
     pub async fn open(common: &Common, patience: Patience) -> Result<(Backend, mpsc::UnboundedReceiver<Notification>)> {

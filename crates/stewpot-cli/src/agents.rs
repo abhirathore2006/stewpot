@@ -151,6 +151,9 @@ pub enum AgentCmd {
     Delete {
         /// Agent.
         name: String,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -265,7 +268,13 @@ pub async fn main(common: &Common, cmd: AgentCmd) -> Result<()> {
         AgentCmd::Pause { name: None, .. } => ("agent/pause_all", json!({})),
         AgentCmd::Resume { name, team } => ("agent/resume", json!({"name": name, "team": team})),
         AgentCmd::Stop { name, team } => ("agent/stop", json!({"name": name, "team": team})),
-        AgentCmd::Delete { name } => ("agent/delete", json!({"name": name})),
+        AgentCmd::Delete { name, yes } => {
+            println!("This removes the agent {}. Its session's history is kept.", crate::tui::clean(&name));
+            if !crate::copies::go_ahead(yes)? {
+                return Ok(());
+            }
+            ("agent/delete", json!({"name": name}))
+        }
     };
     let r: Value = backend.call(method, params).await.map_err(|e| anyhow::anyhow!(e.message))?;
     if method == "agent/team" {

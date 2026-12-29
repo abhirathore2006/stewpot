@@ -27,7 +27,7 @@ use crate::runtime::Runtime;
 use crate::guardrails;
 use crate::masking::{has_mark_in, Stream};
 use crate::session::{lock, IntoProtocol, Session};
-use crate::tool::{policy_capabilities, to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
+use crate::tool::{to_action, validate_input, CallPlan, PlanEnv, Tool, ToolContext, ToolError, ToolResult};
 
 /// Default output token limit per model call.
 pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
@@ -1575,7 +1575,7 @@ pub(crate) async fn call_of(rt: &Arc<Runtime>, s: &Arc<Session>, turn: &EventMet
         }
         verdicts.push(v);
     }
-    let caps = policy_capabilities(&spec.capabilities, &s.env);
+    let caps = s.capabilities(&spec);
     // Guardrails come last of those that can only refuse or ask (GRD-3). What is refused anyway is
     // not shown to a model or a program.
     if !s.cfg.guardrails.is_empty() {
@@ -1932,7 +1932,7 @@ pub(crate) async fn ask_user(
         None => (crate::ids::new_id("req"), timeout),
     };
     let (tx, rx) = oneshot::channel();
-    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, capabilities: spec.capabilities.clone(), risk, only_person, call: tool.map(|t| (t.clone(), input.clone())) };
+    let open = crate::session::OpenApproval { answer: tx, action: action.clone(), effect, spec: spec.clone(), risk, only_person, call: tool.map(|t| (t.clone(), input.clone())) };
     lock(&s.approvals).insert(request_id.clone(), open);
     waits(s);
     // A hook that asks wants the user, not the agent that leads this one. After untrusted content, too.
@@ -2164,6 +2164,7 @@ async fn execute(
         mask: Some(s.mask.clone()),
         shown: shown.map(|s| (s, input.clone())),
         confined,
+        opened: crate::session::opened_for_commands(&s.cfg, &s.env),
     };
     s.emit(EventKind::ToolStarted { tool: spec.name.clone() }, meta.clone());
     ctx.traceparent = s.telemetry.iter().find_map(|t| t.traceparent(&s.id, &ctx.call_id));

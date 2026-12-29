@@ -17,7 +17,7 @@ Activity = Literal[
 ]
 
 
-# What happens to risky calls once untrusted content is in a session's context (SEC-5). The later
+# What happens to risky calls once untrusted content is in a session's context. The later
 # ones are stricter.
 AfterUntrusted = Literal[
     "off",  # Nothing changes. The log still says what was read.
@@ -177,7 +177,7 @@ class _AgentUpdateParamsOptional(TypedDict, total=False):
     #: Its own instructions, in place of the earlier ones. Empty: none.
     instructions: Optional[str]
 
-    #: Go back to this version, see `agent/versions` (CLD-24). What is given besides counts instead of what the version says.
+    #: Go back to this version, see `agent/versions`. What is given besides counts instead of what the version says.
     version: Optional[int]
 
 
@@ -225,7 +225,7 @@ class AgentVersionsResult(TypedDict):
     versions: List[AgentVersion]
 
 
-# An answer to an approval request (POL-9).
+# An answer to an approval request.
 ApprovalDecision = Literal[
     "allow_once",  # Allow this call only.
     "allow_session",  # Allow matching calls for the rest of the session.
@@ -324,7 +324,7 @@ class _ApprovalRespondParamsOptional(TypedDict, total=False):
 
 
 class ApprovalRespondParams(_ApprovalRespondParamsOptional):
-    """`approval/respond` parameters (CSEC-8)."""
+    """`approval/respond` parameters."""
 
     #: Session.
     session_id: SessionId
@@ -799,7 +799,7 @@ class _BoardInfoOptional(TypedDict, total=False):
 
 
 class BoardInfo(_BoardInfoOptional):
-    """The work board of a project (WBD-1)."""
+    """The work board of a project."""
 
     #: Workspace.
     workspace: str
@@ -926,7 +926,7 @@ class BoardSummary(_BoardSummaryOptional):
 
 
 class Budgets(TypedDict, total=False):
-    """Hard limits for a session or subagent (CTX-5). `None` means no limit."""
+    """Hard limits for a session or subagent. `None` means no limit."""
 
     #: Seconds after its creation when the session ends its work, time spent waiting included.
     max_age_secs: Optional[int]
@@ -984,7 +984,7 @@ class _CapabilityDeclOptional(TypedDict, total=False):
 
 
 class CapabilityDecl(_CapabilityDeclOptional):
-    """A tool's capability declaration. The core and the sandbox enforce it (P-7).
+    """A tool's capability declaration. The core and the sandbox enforce it.
 
     Path scopes are strings: `workspace`, `scratch`, `workspace/<glob>`, an absolute
     path, an absolute glob, or `~/<path>`. Host scopes are a host name, `*.domain`,
@@ -1209,7 +1209,7 @@ class CommandListResult(TypedDict):
 
 
 class ConfigExplainResult(TypedDict):
-    """`config/explain` result (TOOL-14, XH-12)."""
+    """`config/explain` result."""
 
     #: Each loaded item and its origin.
     items: List[ConfigItem]
@@ -1239,7 +1239,7 @@ class _ConfigGetResultOptional(TypedDict, total=False):
 
 
 class ConfigGetResult(_ConfigGetResultOptional):
-    """`config/get` result: the caller's own configuration only (SDK-17)."""
+    """`config/get` result: the caller's own configuration only."""
 
     #: Sources the session loaded.
     sources: List[ConfigSource]
@@ -1299,7 +1299,7 @@ class ConfigSourceFolder(TypedDict):
 
 
 class ConfigSourceImport(TypedDict):
-    """Another harness's files found in the workspace (XH-1)."""
+    """Another harness's files found in the workspace."""
 
     kind: Literal["import"]
 
@@ -1309,7 +1309,7 @@ class ConfigSourceImport(TypedDict):
 
 class ConfigSourcePlugin(TypedDict):
     """An installed plugin, also without the rest of the user's configuration. One that the user turned
-    off, or a project does, stays off (PLG-4).
+    off, or a project does, stays off.
     """
 
     kind: Literal["plugin"]
@@ -1328,7 +1328,7 @@ class ConfigSourceWithoutPlugin(TypedDict):
 
 
 # A configuration source a session may load. SDK sessions load none unless
-# named (SDK-15).
+# named.
 ConfigSource = Union[
     "ConfigSourceUser",
     "ConfigSourceUserLimits",
@@ -1768,7 +1768,7 @@ DecisionKind = Literal[
 ]
 
 
-# What decided a call (POL-19).
+# What decided a call.
 DecisionSource = Literal[
     "deny_rule",  # A deny rule.
     "capability_check",  # The capability check.
@@ -1796,7 +1796,7 @@ DictationBy = Literal[
     "nobody",  # Nobody: it is not set up, or the administrator forbids it.
     "program",  # A program on the computer that runs Stewpot.
     "server",  # A server that the user named.
-    "plugin",  # The program of a plugin (PLG-16).
+    "plugin",  # The program of a plugin.
 ]
 
 
@@ -2240,7 +2240,7 @@ class _EventBaseOptional(TypedDict, total=False):
     #: `task:<id>` or `session:<parent>`. Set on the events of the turn it started.
     cause: Optional[str]
 
-    #: Client whose call caused it (CSEC-14).
+    #: Client whose call caused it.
     client_id: Optional[str]
 
     #: True for events that are streamed but not stored (model deltas).
@@ -2250,7 +2250,7 @@ class _EventBaseOptional(TypedDict, total=False):
     #: the session is opened again. 0 in logs from before this field existed.
     epoch: int
 
-    #: SHA-256 chaining this event to the previous one (SEC-9). Durable events only.
+    #: SHA-256 chaining this event to the previous one. Durable events only.
     hash: Optional[str]
 
     #: OpenTelemetry span ID.
@@ -2300,7 +2300,7 @@ class _EventSessionStartedOptional(TypedDict, total=False):
     #: True when this event records a resume rather than a creation.
     resumed: bool
 
-    #: The administrator has telemetry of this session sent (TEL-10).
+    #: The administrator has telemetry of this session sent.
     telemetry: Optional[ManagedTelemetry]
 
 
@@ -2324,25 +2324,25 @@ class EventSessionStarted(EventBase, _EventSessionStartedOptional):
     #: Tools available to the model.
     tools: List[ToolSpec]
 
-    #: Resolved feature flags (FLG-7).
+    #: Resolved feature flags.
     flags: List[FlagState]
 
     #: Budgets.
     budgets: Budgets
 
-    #: Name of the active sandbox backend, or `none` (SBX-7).
+    #: Name of the active sandbox backend, or `none`.
     sandbox: str
 
 
 class _EventTurnStartedOptional(TypedDict, total=False):
-    #: Pictures and PDFs that go with it (ATT-1).
+    #: Pictures and PDFs that go with it.
     attachments: List[Attachment]
 
     #: The key the client sent the turn with, so that it is recognised if it is sent again,
-    #: also after a restart (PROTO-12).
+    #: also after a restart.
     idempotency_key: Optional[str]
 
-    #: JSON Schema the final answer must match (SDK-7).
+    #: JSON Schema the final answer must match.
     output_schema: Any
 
 
@@ -2356,7 +2356,7 @@ class EventTurnStarted(EventBase, _EventTurnStartedOptional):
 
 
 class _EventInputAddedOptional(TypedDict, total=False):
-    #: Pictures and PDFs that go with it (ATT-1).
+    #: Pictures and PDFs that go with it.
     attachments: List[Attachment]
 
 
@@ -2396,7 +2396,7 @@ class EventSessionClosed(EventBase):
 
 
 class EventError(EventBase):
-    """An error that did not end the session (STB-8)."""
+    """An error that did not end the session."""
 
     type: Literal["error"]
 
@@ -2441,7 +2441,7 @@ class EventModelMessage(EventBase):
 
 class _EventUsageUpdatedOptional(TypedDict, total=False):
     #: The provider read much less from its cache than the last call left there, though that was
-    #: minutes ago, so the start of the request must have changed (MDL-5). Never set for what a
+    #: minutes ago, so the start of the request must have changed. Never set for what a
     #: reviewer or a subagent used, or for providers that do not report cache use.
     cache_broken: bool
 
@@ -2466,7 +2466,7 @@ class EventUsageUpdated(EventBase, _EventUsageUpdatedOptional):
 
 
 class _EventToolRequestedOptional(TypedDict, total=False):
-    #: True when the tool runs in a client (SDK-4): the client must answer with tool/result.
+    #: True when the tool runs in a client: the client must answer with tool/result.
     client_side: bool
 
 
@@ -2501,7 +2501,7 @@ class EventToolOutput(EventBase):
 
 
 class _EventToolFinishedOptional(TypedDict, total=False):
-    #: Pointer to the full output when it was truncated (TOOL-11).
+    #: Pointer to the full output when it was truncated.
     output_ref: Optional[str]
 
     #: The MCP server brings a page for this result: `mcp/page`.
@@ -2530,7 +2530,7 @@ class EventToolFinished(EventBase, _EventToolFinishedOptional):
 
 
 class EventFileChanged(EventBase):
-    """A file changed (TOOL-4)."""
+    """A file changed."""
 
     type: Literal["file.changed"]
 
@@ -2539,7 +2539,7 @@ class EventFileChanged(EventBase):
 
 
 class _EventPolicyDecidedOptional(TypedDict, total=False):
-    #: True in dangerous mode, so every audit record marks it (POL-17).
+    #: True in dangerous mode, so every audit record marks it.
     dangerous: bool
 
     #: Rule or hook name, when one decided.
@@ -2547,7 +2547,7 @@ class _EventPolicyDecidedOptional(TypedDict, total=False):
 
 
 class EventPolicyDecided(EventBase, _EventPolicyDecidedOptional):
-    """The pipeline decided a call (POL-19)."""
+    """The pipeline decided a call."""
 
     type: Literal["policy.decided"]
 
@@ -2576,7 +2576,7 @@ class _EventApprovalRequestedOptional(TypedDict, total=False):
 
 
 class EventApprovalRequested(EventBase, _EventApprovalRequestedOptional):
-    """The core asks a client to approve a call (PROTO-9, POL-9)."""
+    """The core asks a client to approve a call."""
 
     type: Literal["approval.requested"]
 
@@ -2705,11 +2705,11 @@ _EventModeChangedRequired = TypedDict(
 
 
 class EventModeChanged(EventBase, _EventModeChangedRequired):
-    """The mode changed (PROTO-10)."""
+    """The mode changed."""
 
 
 class EventConfigChanged(EventBase):
-    """Policy or configuration changed (PROTO-10)."""
+    """Policy or configuration changed."""
 
     type: Literal["config.changed"]
 
@@ -2721,15 +2721,15 @@ class EventConfigChanged(EventBase):
 
 
 class _EventConfigLoadedOptional(TypedDict, total=False):
-    #: An MCP server of the running session that ended or runs again (MCP-30). The lists are about it then.
+    #: An MCP server of the running session that ended or runs again. The lists are about it then.
     server: Optional[ServerChange]
 
-    #: Items skipped, each with its reason (XH-12).
+    #: Items skipped, each with its reason.
     skipped: List[str]
 
 
 class EventConfigLoaded(EventBase, _EventConfigLoadedOptional):
-    """A configuration source was loaded (TEL-5)."""
+    """A configuration source was loaded."""
 
     type: Literal["config.loaded"]
 
@@ -2746,7 +2746,7 @@ class _EventHookRanOptional(TypedDict, total=False):
 
 
 class EventHookRan(EventBase, _EventHookRanOptional):
-    """A hook ran (HOOK-5)."""
+    """A hook ran."""
 
     type: Literal["hook.ran"]
 
@@ -2776,7 +2776,7 @@ class _EventHookRequestedOptional(TypedDict, total=False):
 
 
 class EventHookRequested(EventBase, _EventHookRequestedOptional):
-    """A hook that runs in a client is asked before a tool call, or told after it (SDK-5). It is in the log of
+    """A hook that runs in a client is asked before a tool call, or told after it. It is in the log of
     the session with the hook, for the calls of its subagents too. The client answers one from before a
     call with `hook/result`.
     """
@@ -2806,7 +2806,7 @@ class EventHookRequested(EventBase, _EventHookRequestedOptional):
 
 
 class EventSkillLoaded(EventBase):
-    """A skill body was loaded (SKL-2). Only while the feature `skills` is on."""
+    """A skill body was loaded. Only while the feature `skills` is on."""
 
     type: Literal["skill.loaded"]
 
@@ -2829,7 +2829,7 @@ class _EventContextCompactedOptional(TypedDict, total=False):
 
 
 class EventContextCompacted(EventBase, _EventContextCompactedOptional):
-    """The context was compacted (CTX-2). Only while the feature `context.compaction` is on."""
+    """The context was compacted. Only while the feature `context.compaction` is on."""
 
     type: Literal["context.compacted"]
 
@@ -2847,7 +2847,7 @@ class EventContextCompacted(EventBase, _EventContextCompactedOptional):
 
 
 class EventContextChanged(EventBase):
-    """The user pinned parts of the context, left them out, or took that back (CTX-1). It counts from the next request on."""
+    """The user pinned parts of the context, left them out, or took that back. It counts from the next request on."""
 
     type: Literal["context.changed"]
 
@@ -2867,7 +2867,7 @@ class _EventCheckpointCreatedOptional(TypedDict, total=False):
 
 
 class EventCheckpointCreated(EventBase, _EventCheckpointCreatedOptional):
-    """The files a call changes, as they were before it, are kept for a rewind (STB-3). For a tool
+    """The files a call changes, as they were before it, are kept for a rewind. For a tool
     that names its files this comes before the change; for a command, a hook or a server's tool
     it comes after, with what turned out to have changed. Only while the feature `checkpoints` is on.
     """
@@ -2907,7 +2907,7 @@ class _EventWorkspaceConflictOptional(TypedDict, total=False):
 
 
 class EventWorkspaceConflict(EventBase, _EventWorkspaceConflictOptional):
-    """Two sessions, or a session and something outside Stewpot, changed the same file (STB-7)."""
+    """Two sessions, or a session and something outside Stewpot, changed the same file."""
 
     type: Literal["workspace.conflict"]
 
@@ -2928,9 +2928,7 @@ class _EventContextUntrustedOptional(TypedDict, total=False):
 
 
 class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
-    """Untrusted content is about to enter the context. From here on risky calls are stricter
-    (SEC-5). Each source is written once, and nothing takes it back.
-    """
+    """Untrusted content is about to enter the context. From here on risky calls are stricter. Each source is written once, and nothing takes it back."""
 
     type: Literal["context.untrusted"]
 
@@ -2939,7 +2937,7 @@ class EventContextUntrusted(EventBase, _EventContextUntrustedOptional):
 
 
 class EventNetworkRefused(EventBase):
-    """A command asked for a host that it may not reach (NET-5)."""
+    """A command asked for a host that it may not reach."""
 
     type: Literal["network.refused"]
 
@@ -2951,7 +2949,7 @@ class EventNetworkRefused(EventBase):
 
 
 class EventSensitiveFound(EventBase):
-    """Something sensitive was found in a text that came in (MSK-6). It follows the event with that
+    """Something sensitive was found in a text that came in. It follows the event with that
     text, and says how often and what was done, never what it was.
     """
 
@@ -2970,7 +2968,7 @@ class _EventGuardrailCheckedOptional(TypedDict, total=False):
 
 
 class EventGuardrailChecked(EventBase, _EventGuardrailCheckedOptional):
-    """Guardrails looked at something (GRD-5). It comes before the event with that text, or before
+    """Guardrails looked at something. It comes before the event with that text, or before
     the policy decides about that call.
     """
 
@@ -2998,7 +2996,7 @@ class _EventLspDiagnosticsOptional(TypedDict, total=False):
 
 
 class EventLspDiagnostics(EventBase, _EventLspDiagnosticsOptional):
-    """A language server reports errors in files that the agent changed, or could not say anything (LSP-1)."""
+    """A language server reports errors in files that the agent changed, or could not say anything."""
 
     type: Literal["lsp.diagnostics"]
 
@@ -3016,7 +3014,7 @@ class _EventInstructionsLoadedOptional(TypedDict, total=False):
 
 class EventInstructionsLoaded(EventBase, _EventInstructionsLoadedOptional):
     """The agent came to a folder of the project that has instructions of its own, and has them from here
-    on (CTX-7).
+    on.
     """
 
     type: Literal["instructions.loaded"]
@@ -3037,7 +3035,7 @@ class _EventSideQuestionAnsweredOptional(TypedDict, total=False):
 
 
 class EventSideQuestionAnswered(EventBase, _EventSideQuestionAnsweredOptional):
-    """The user asked something on the side (SID-13). It is no part of the conversation: the agent never
+    """The user asked something on the side. It is no part of the conversation: the agent never
     sees it.
     """
 
@@ -3048,7 +3046,7 @@ class EventSideQuestionAnswered(EventBase, _EventSideQuestionAnsweredOptional):
 
 
 class EventChecksStarted(EventBase):
-    """Checks of the project start to run (CHK-4)."""
+    """Checks of the project start to run."""
 
     type: Literal["checks.started"]
 
@@ -3074,7 +3072,7 @@ class _EventChecksFinishedOptional(TypedDict, total=False):
 
 
 class EventChecksFinished(EventBase, _EventChecksFinishedOptional):
-    """Checks of the project ended, or files changed and none ran (CHK-4). The last one with `done`
+    """Checks of the project ended, or files changed and none ran. The last one with `done`
     in a turn says what is known about the files as the agent left them.
     """
 
@@ -3085,7 +3083,7 @@ class EventChecksFinished(EventBase, _EventChecksFinishedOptional):
 
 
 class EventSetupStarted(EventBase):
-    """The commands that prepare the session's new copy start to run (CPS-4)."""
+    """The commands that prepare the session's new copy start to run."""
 
     type: Literal["setup.started"]
 
@@ -3103,7 +3101,7 @@ class _EventSetupFinishedOptional(TypedDict, total=False):
 
 class EventSetupFinished(EventBase, _EventSetupFinishedOptional):
     """The commands that prepare the session's new copy ended. The agent starts after this, also
-    when one failed (CPS-4).
+    when one failed.
     """
 
     type: Literal["setup.finished"]
@@ -3118,7 +3116,7 @@ class _EventCopyCreatedOptional(TypedDict, total=False):
 
 
 class EventCopyCreated(EventBase, _EventCopyCreatedOptional):
-    """The session works in an own copy of its workspace (SUB-5)."""
+    """The session works in an own copy of its workspace."""
 
     type: Literal["copy.created"]
 
@@ -3167,7 +3165,7 @@ class _EventBranchPushedOptional(TypedDict, total=False):
 
 
 class EventBranchPushed(EventBase, _EventBranchPushedOptional):
-    """The user pushed commits of the project's branch from Stewpot (REV-11). The client is in `client_id`."""
+    """The user pushed commits of the project's branch from Stewpot. The client is in `client_id`."""
 
     type: Literal["branch.pushed"]
 
@@ -3188,7 +3186,7 @@ class EventBranchPushed(EventBase, _EventBranchPushedOptional):
 
 
 class EventPullRequestOpened(EventBase):
-    """The user opened a pull request from Stewpot (REV-11). The client is in `client_id`."""
+    """The user opened a pull request from Stewpot. The client is in `client_id`."""
 
     type: Literal["pull_request.opened"]
 
@@ -3212,7 +3210,7 @@ class EventPullRequestOpened(EventBase):
 
 
 class EventBudgetExceeded(EventBase):
-    """A budget was reached (CTX-5)."""
+    """A budget was reached."""
 
     type: Literal["budget.exceeded"]
 
@@ -3227,7 +3225,7 @@ class EventBudgetExceeded(EventBase):
 
 
 class EventReplayFinished(EventBase):
-    """A replay is over (TEL-7). It is in the log of the new session."""
+    """A replay is over. It is in the log of the new session."""
 
     type: Literal["replay.finished"]
 
@@ -3248,20 +3246,20 @@ _EventMessageReceivedRequired = TypedDict(
     "_EventMessageReceivedRequired",
     {
         "type": "Literal[\"message.received\"]",
-        # Message ID, for de-duplication (MSG-3).
+        # Message ID, for de-duplication.
         "message_id": "str",
         # Sender address.
         "from": "str",
         # Text.
         "text": "str",
-        # Hop count (MSG-7).
+        # Hop count.
         "hops": "int",
     },
 )
 
 
 class EventMessageReceived(EventBase, _EventMessageReceivedRequired):
-    """A message arrived from another session (MSG-1)."""
+    """A message arrived from another session."""
 
 
 class EventSubagentStarted(EventBase):
@@ -3295,7 +3293,7 @@ class EventSubagentFinished(EventBase):
 
 
 class EventTimerFired(EventBase):
-    """A timer fired (TMR-5). Only while the feature `timers` is on."""
+    """A timer fired. Only while the feature `timers` is on."""
 
     type: Literal["timer.fired"]
 
@@ -3327,7 +3325,7 @@ class _EventUiBlockOptional(TypedDict, total=False):
 
 
 class EventUiBlock(EventBase, _EventUiBlockOptional):
-    """A typed UI payload such as A2UI or MCP Apps content (ADP-7)."""
+    """A typed UI payload such as A2UI or MCP Apps content."""
 
     type: Literal["ui.block"]
 
@@ -3441,7 +3439,7 @@ class _EventsSubscribeParamsOptional(TypedDict, total=False):
 
 
 class EventsSubscribeParams(_EventsSubscribeParamsOptional):
-    """`events/subscribe` parameters (PROTO-7)."""
+    """`events/subscribe` parameters."""
 
     #: Session.
     session_id: SessionId
@@ -3513,7 +3511,7 @@ class ExternalAgentRef(TypedDict):
     protocol: str
 
     #: It runs in Stewpot's sandbox. Rules and approvals only see what it asks for; the sandbox holds
-    #: what it does by itself (ADP-12). False: nothing holds that, or it is not on this computer.
+    #: what it does by itself. False: nothing holds that, or it is not on this computer.
     sandboxed: bool
 
 
@@ -3544,7 +3542,7 @@ class _FileChangeOptional(TypedDict, total=False):
 
 
 class FileChange(_FileChangeOptional):
-    """One file a tool changed (TOOL-4)."""
+    """One file a tool changed."""
 
     #: Absolute path.
     path: str
@@ -3680,7 +3678,7 @@ FlagSource = Literal[
     "system",  # System config.
     "user",  # User config.
     "imported",  # Imported config: may only turn flags off.
-    "project",  # Project config: may only turn flags off (FLG-4), also one that the user turned on.
+    "project",  # Project config: may only turn flags off, also one that the user turned on.
     "env",  # Environment variable.
     "cli",  # CLI option.
     "session",  # SDK session option.
@@ -3689,8 +3687,8 @@ FlagSource = Literal[
 
 # Release stage of a flag.
 FlagStage = Literal[
-    "experimental",  # Off by default. Project and imported config cannot turn it on (FLG-4).
-    "beta",  # Tested in both states in CI (FLG-10).
+    "experimental",  # Off by default. Project and imported config cannot turn it on.
+    "beta",  # Tested in both states in CI.
     "stable",  # On; the flag is removed within two releases.
     "deprecated",  # Going away.
 ]
@@ -3919,7 +3917,7 @@ class GuardrailsSpec(TypedDict, total=False):
 
 
 class GuardrailsTryParams(TypedDict, total=False):
-    """`guardrails/try` parameters (GRD-5). Without a text and a session it only lists the guardrails."""
+    """`guardrails/try` parameters. Without a text and a session it only lists the guardrails."""
 
     #: The moment the text is for; `request` when absent.
     at: Optional[GuardMoment]
@@ -4201,7 +4199,7 @@ HookInput = Union[
 ]
 
 
-# When a hook of a client is told of a tool call (SDK-5).
+# When a hook of a client is told of a tool call.
 HookMoment = Literal[
     "pre_tool",  # Before it is decided on. The call waits for `hook/result`.
     "post_tool",  # After it ended. Nobody waits for an answer.
@@ -4275,7 +4273,7 @@ class _HookRegisterParamsOptional(TypedDict, total=False):
 
 
 class HookRegisterParams(_HookRegisterParamsOptional):
-    """`hook/register` parameters: a hook that runs in a client (SDK-5). It stays with the session, also when
+    """`hook/register` parameters: a hook that runs in a client. It stays with the session, also when
     the client is gone: calls it wants to see are then refused.
     """
 
@@ -4414,7 +4412,7 @@ class _InitializeParamsOptional(TypedDict, total=False):
 
 
 class InitializeParams(_InitializeParamsOptional):
-    """`initialize` parameters (PROTO-3)."""
+    """`initialize` parameters."""
 
     #: Protocol version the client speaks.
     protocol_version: str
@@ -4445,7 +4443,7 @@ class InitializeResult(_InitializeResultOptional):
     #: Scopes this client holds.
     scopes: List[Scope]
 
-    #: Feature flags and their default values (FLG-8).
+    #: Feature flags and their default values.
     flags: List[FlagState]
 
     #: Methods available to this client.
@@ -4616,7 +4614,7 @@ class MaskingSpec(TypedDict, total=False):
 
 
 class MaskingTryParams(TypedDict, total=False):
-    """`masking/try` parameters (MSK-6). Without a text and a session it only says what the rules are."""
+    """`masking/try` parameters. Without a text and a session it only says what the rules are."""
 
     #: Rules to try instead of the configured ones.
     masking: Optional[MaskingSpec]
@@ -4718,7 +4716,7 @@ class McpPageResult(TypedDict):
 
 
 class McpServerInfo(TypedDict):
-    """One MCP server, as `mcp/list` shows it (MCP-33)."""
+    """One MCP server, as `mcp/list` shows it."""
 
     #: Name.
     name: str
@@ -4756,10 +4754,10 @@ class _McpServerSpecOptional(TypedDict, total=False):
     #: Headers sent to `url`. Those that HTTP and MCP need win over them.
     headers: Dict[str, str]
 
-    #: `shared` or `per_session` (MCP-22).
+    #: `shared` or `per_session`.
     instance: str
 
-    #: What a stdio server may use besides its own folder (TOOL-6).
+    #: What a stdio server may use besides its own folder.
     sandbox: Optional[SandboxGrant]
 
     #: Offer the skills that the server publishes to the agent. The user is asked before one is first used,
@@ -4774,7 +4772,7 @@ class _McpServerSpecOptional(TypedDict, total=False):
 
 
 class McpServerSpec(_McpServerSpecOptional):
-    """An MCP server definition (MCP-10)."""
+    """An MCP server definition."""
 
     #: Name used in tool names and rules.
     name: str
@@ -4896,7 +4894,7 @@ _MessageSendParamsOptional = TypedDict(
 
 
 class MessageSendParams(_MessageSendParamsOptional):
-    """`message/send` parameters (MSG-1)."""
+    """`message/send` parameters."""
 
     #: Recipient session.
     to: SessionId
@@ -4956,7 +4954,7 @@ ModelCallPurpose = Literal[
     "compaction",  # Summarising the conversation.
     "review",  # Judging a tool call in auto mode.
     "guardrail",  # A question of a guardrail.
-    "side_question",  # A side question of the user (SID-13).
+    "side_question",  # A side question of the user.
 ]
 
 
@@ -4999,7 +4997,7 @@ class _NotificationChannelOptional(TypedDict, total=False):
 
 
 class NotificationChannel(_NotificationChannelOptional):
-    """A way to be notified that a plugin brings (PLG-16)."""
+    """A way to be notified that a plugin brings."""
 
     #: `PLUGIN.NAME`.
     name: str
@@ -5611,7 +5609,7 @@ class PanelView(TypedDict, total=False):
 ParentKind = Literal[
     "fork",  # Forked from an earlier event.
     "subagent",  # Started as a subagent.
-    "replay",  # Runs the parent again with changes (TEL-7).
+    "replay",  # Runs the parent again with changes.
 ]
 
 
@@ -5739,7 +5737,7 @@ class _PluginSettingOptional(TypedDict, total=False):
 
 
 class PluginSetting(_PluginSettingOptional):
-    """A setting that a plugin has (PLG-17)."""
+    """A setting that a plugin has."""
 
     #: Its name.
     name: str
@@ -5769,7 +5767,7 @@ PluginSettingKind = Literal[
 
 
 class PolicyExplainParams(TypedDict):
-    """A hypothetical call for `policy/explain` (POL-20)."""
+    """A hypothetical call for `policy/explain`."""
 
     #: Session whose policy to use.
     session_id: SessionId
@@ -5841,7 +5839,7 @@ class _PolicySimulateParamsOptional(TypedDict, total=False):
 
 
 class PolicySimulateParams(_PolicySimulateParamsOptional):
-    """`policy/simulate` parameters (CLD-59): what calls of earlier sessions would have met with other rules."""
+    """`policy/simulate` parameters: what calls of earlier sessions would have met with other rules."""
 
     #: Session whose rules, tools and folder are used. They stay as they are.
     session_id: SessionId
@@ -5951,7 +5949,7 @@ ProgramPart = Literal[
 
 
 class ProgramServeParams(TypedDict):
-    """`program/serve` parameters (SDK-8). A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
+    """`program/serve` parameters. A session gets a part by its name: the model `client.NAME/MODEL`, or `memory`, `reviewer`
     and `summarizer` of `session/create`. It is there for sessions of the same user, for as long as the connection lasts.
     """
 
@@ -5974,14 +5972,14 @@ class ProgramStreamParams(_ProgramStreamParamsOptional):
     id: str
 
 
-# Where a piece of content came from (SEC-4). Only `user` and `system` carry authority.
+# Where a piece of content came from. Only `user` and `system` carry authority.
 Provenance = Literal[
     "user",  # The human user, or the client acting for them.
     "system",  # The harness itself.
     "tool",  # Output of a tool.
     "web",  # Fetched from the web.
     "mcp_server",  # Returned by an MCP server.
-    "client_tool",  # Returned by a client-side tool (CSEC-13).
+    "client_tool",  # Returned by a client-side tool.
     "other_session",  # A message from another session or agent.
     "imported_config",  # Configuration imported from another harness.
     "hook",  # Added by a hook.
@@ -6097,7 +6095,7 @@ class ReplayReport(_ReplayReportOptional):
     needed_person: int
 
 
-# Where a replay gets the results of tool calls from (TEL-7).
+# Where a replay gets the results of tool calls from.
 ReplayTools = Literal[
     "copy",  # Reading, searching, editing and commands run again, in an own copy of the project and without
     "record",  # Nothing runs: every call is answered from the record.
@@ -6340,7 +6338,7 @@ class RpcError(TypedDict):
 
 class _RuleSpecBaseOptional(TypedDict, total=False):
     #: For an allow rule: it also counts for risky calls after untrusted content was read, unless the
-    #: setting is `ask` (SEC-5). A project's rule cannot say this.
+    #: setting is `ask`. A project's rule cannot say this.
     after_untrusted: bool
 
 
@@ -6580,7 +6578,7 @@ class _ScheduleInfoOptional(TypedDict, total=False):
 
 
 class ScheduleInfo(_ScheduleInfoOptional):
-    """A schedule and its state (SCH-9)."""
+    """A schedule and its state."""
 
     #: Definition.
     spec: ScheduleSpec
@@ -6634,7 +6632,7 @@ class ScheduleRun(TypedDict):
 
 
 class _ScheduleSpecOptional(TypedDict, total=False):
-    #: How strict runs are after untrusted content (SEC-5); what the user set when absent. Anything but
+    #: How strict runs are after untrusted content; what the user set when absent. Anything but
     #: `ask` needs the `change_mode` scope. An update cannot lower it; without it, it stays as it is.
     after_untrusted: Optional[AfterUntrusted]
 
@@ -6645,10 +6643,10 @@ class _ScheduleSpecOptional(TypedDict, total=False):
     #: Deny rules for runs, besides those of the administrator and the user.
     deny: List[RuleSpec]
 
-    #: Missed-run policy: `skip`, `run_once` or `run_all` (SCH-3).
+    #: Missed-run policy: `skip`, `run_once` or `run_all`.
     missed: str
 
-    #: Mode for runs; never looser than its creator's (SCH-7).
+    #: Mode for runs; never looser than its creator's.
     mode: Mode
 
     #: Model for runs.
@@ -6668,12 +6666,12 @@ class _ScheduleSpecOptional(TypedDict, total=False):
     #: unless the hour field starts with `*`.
     time_zone: str
 
-    #: Built-in tools runs may use; all when absent (SCH-7).
+    #: Built-in tools runs may use; all when absent.
     tools: Optional[List[str]]
 
 
 class ScheduleSpec(_ScheduleSpecOptional):
-    """A schedule (SCH-1)."""
+    """A schedule."""
 
     #: Name.
     name: str
@@ -6681,19 +6679,19 @@ class ScheduleSpec(_ScheduleSpecOptional):
     #: `once:<RFC 3339>`, `every:<seconds>` or `cron:<expression>`.
     when: str
 
-    #: Complete instruction sent as the turn (SCH-4).
+    #: Complete instruction sent as the turn.
     prompt: str
 
     #: Workspace for new sessions.
     workspace: str
 
 
-# What a client token may do. Tokens default to least privilege (CSEC-7).
+# What a client token may do. Tokens default to least privilege.
 Scope = Literal[
     "read_events",  # Read sessions, events, tasks and scratchpads.
     "send_turns",  # Create sessions, send turns, interrupt, steer, and switch to a stricter mode.
-    "answer_approvals",  # Answer approval requests and questions (CSEC-8).
-    "change_mode",  # Switch a session to a less strict mode (CSEC-9). Automation tokens lack it by default.
+    "answer_approvals",  # Answer approval requests and questions.
+    "change_mode",  # Switch a session to a less strict mode. Automation tokens lack it by default.
     "manage_config",  # Read and change configuration and tool registrations.
     "manage_schedules",  # Create, change and delete schedules and timers.
     "administer",  # Everything, including issuing and revoking tokens.
@@ -6814,12 +6812,12 @@ class ServerInfo(TypedDict):
     #: Version.
     version: str
 
-    #: Release channel: `stable`, `beta` or `nightly` (FLG-11).
+    #: Release channel: `stable`, `beta` or `nightly`.
     channel: str
 
 
 class SessionAskParams(TypedDict):
-    """`session/ask` parameters: a side question (SID-13)."""
+    """`session/ask` parameters: a side question."""
 
     #: Session.
     session_id: SessionId
@@ -6837,10 +6835,10 @@ class SessionAskResult(TypedDict):
 
 
 class _SessionCreateParamsOptional(TypedDict, total=False):
-    #: Acknowledge that no sandbox backend is available (SBX-7).
+    #: Acknowledge that no sandbox backend is available.
     acknowledge_no_sandbox: bool
 
-    #: What happens to risky calls after untrusted content is read (SEC-5). Defaults to the configured
+    #: What happens to risky calls after untrusted content is read. Defaults to the configured
     #: one. Anything but `ask` needs the change_mode scope, and nothing goes below what the
     #: administrator set.
     after_untrusted: Optional[AfterUntrusted]
@@ -6854,7 +6852,7 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Budgets.
     budgets: Budgets
 
-    #: Configuration sources to load. Empty means none (SDK-15).
+    #: Configuration sources to load. Empty means none.
     config_sources: List[ConfigSource]
 
     #: Names of credentials the user stored that shell commands of this session may use without
@@ -6871,17 +6869,17 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: Flag settings (SDK session option).
     flags: List[FlagSetting]
 
-    #: Guardrails for this session, besides those of the configuration (GRD-1). It cannot name programs.
+    #: Guardrails for this session, besides those of the configuration. It cannot name programs.
     guardrails: Optional[GuardrailsSpec]
 
     #: Sessions and agents it takes messages and tasks from, by name or session ID; `*` stands for all. Absent: all of its owner's.
     #: The user can always write to it.
     hears: Optional[List[str]]
 
-    #: Idempotency key (PROTO-12): creating again with the same key returns the first session.
+    #: Idempotency key: creating again with the same key returns the first session.
     idempotency_key: Optional[str]
 
-    #: What is hidden of sensitive information (MSK-4), instead of what the configuration says.
+    #: What is hidden of sensitive information, instead of what the configuration says.
     #: Nothing goes below what the administrator set, and hiding less than the defaults needs the
     #: change_mode scope.
     masking: Optional[MaskingSpec]
@@ -6890,10 +6888,10 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     #: one with a command is a program on this computer, and its entry says what the sandbox lets it do.
     mcp_servers: List[McpServerSpec]
 
-    #: Memory that a connected program serves with `program/serve`, by its name, instead of the usual one (SDK-8).
+    #: Memory that a connected program serves with `program/serve`, by its name, instead of the usual one.
     memory: Optional[str]
 
-    #: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope (POL-16).
+    #: Mode. Defaults to `manual`. `dangerous` needs the change_mode scope.
     mode: Optional[Mode]
 
     #: Model, as `provider/model` or a bare model name for the default provider.
@@ -6915,25 +6913,25 @@ class _SessionCreateParamsOptional(TypedDict, total=False):
     review_all: bool
 
     #: A reviewer that a connected program serves with `program/serve`, by its name. It is asked instead of a model.
-    #: Needs the change_mode scope (SDK-8).
+    #: Needs the change_mode scope.
     reviewer: Optional[str]
 
     #: The user's own guidance for the reviewer, added to any from configuration.
     reviewer_guidance: Optional[str]
 
-    #: Model that reviews calls in auto mode (MDL-2). Defaults to the configured reviewer, then
+    #: Model that reviews calls in auto mode. Defaults to the configured reviewer, then
     #: to the session's model.
     reviewer_model: Optional[str]
 
     #: Names of scratchpads that this session shares with others of the user: letters, digits, `-` and `_`. One that is
-    #: not there yet is made. Needs the answer_approvals scope (SCR-8).
+    #: not there yet is made. Needs the answer_approvals scope.
     shared_scratch: List[str]
 
-    #: Names of the project's checks that this session does without, or `*` for all (CHK-1).
+    #: Names of the project's checks that this session does without, or `*` for all.
     skip_checks: List[str]
 
     #: Who sums up a long conversation: a part that a connected program serves with `program/serve`, by its name. If it does
-    #: not, the model does (CTX-2).
+    #: not, the model does.
     summarizer: Optional[str]
 
     #: Extra system prompt text appended to the built-in one.
@@ -6978,10 +6976,10 @@ class SessionForkParams(_SessionForkParamsOptional):
     session_id: SessionId
 
 
-# A session's universal ID: a UUIDv7 in canonical hyphenated form (SID-1).
+# A session's universal ID: a UUIDv7 in canonical hyphenated form.
 #
-# The same ID is used by every client, adapter, log and scratchpad (SID-2). It is
-# an identifier, not a credential: knowing it grants nothing (SID-7).
+# The same ID is used by every client, adapter, log and scratchpad. It is
+# an identifier, not a credential: knowing it grants nothing.
 SessionId = str
 
 
@@ -6998,13 +6996,13 @@ class _SessionInfoOptional(TypedDict, total=False):
     #: The own copy of the workspace it works in, if it has one.
     copy: Optional[CopyRef]
 
-    #: The program that does the work of this session, when that is not a model but another agent (ADP-11).
+    #: The program that does the work of this session, when that is not a model but another agent.
     external_agent: Optional[ExternalAgentRef]
 
-    #: Optional human-readable name (SID-12).
+    #: Optional human-readable name.
     name: Optional[str]
 
-    #: Parent session, for forks and subagents (SID-6).
+    #: Parent session, for forks and subagents.
     parent: Optional[ParentRef]
 
     #: The model chosen for this session to review calls in auto mode. Without one, that of the settings, or else `model`.
@@ -7013,7 +7011,7 @@ class _SessionInfoOptional(TypedDict, total=False):
     #: The first line of the first thing it was asked, cut short. A model or somebody else can have written it.
     title: Optional[str]
 
-    #: Where untrusted content in its context came from. When there is any, risky calls get stricter (SEC-5).
+    #: Where untrusted content in its context came from. When there is any, risky calls get stricter.
     untrusted: List[UntrustedSource]
 
 
@@ -7043,7 +7041,7 @@ class SessionInfo(_SessionInfoOptional):
 
 
 class SessionListParams(TypedDict, total=False):
-    """`session/list` parameters (SID-12)."""
+    """`session/list` parameters."""
 
     #: Only sessions of this agent.
     agent: Optional[str]
@@ -7105,7 +7103,7 @@ class _SessionReplayParamsOptional(TypedDict, total=False):
 
 
 class SessionReplayParams(_SessionReplayParamsOptional):
-    """`session/replay` parameters (TEL-7). What is left out stays as it was recorded."""
+    """`session/replay` parameters. What is left out stays as it was recorded."""
 
     #: The recorded session. It is only read.
     session_id: SessionId
@@ -7138,10 +7136,10 @@ class SessionReplayResult(_SessionReplayResultOptional):
 class SessionResumeParams(TypedDict, total=False):
     """`session/resume` parameters."""
 
-    #: Confirm dangerous mode again (SID-11). Needs the change_mode scope.
+    #: Confirm dangerous mode again. Needs the change_mode scope.
     confirm_dangerous: bool
 
-    #: Or a name that resolves to it (SID-12).
+    #: Or a name that resolves to it.
     name: Optional[str]
 
     #: Session ID.
@@ -7158,7 +7156,7 @@ class _SessionRewindParamsOptional(TypedDict, total=False):
 
 
 class SessionRewindParams(_SessionRewindParamsOptional):
-    """`session/rewind` parameters (STB-3)."""
+    """`session/rewind` parameters."""
 
     #: Session.
     session_id: SessionId
@@ -7212,7 +7210,7 @@ class _SessionSetLimitsParamsOptional(TypedDict, total=False):
 
 
 class SessionSetLimitsParams(_SessionSetLimitsParamsOptional):
-    """`session/set_limits` parameters: other budgets and rules for a session that exists (PROTO-10). What is
+    """`session/set_limits` parameters: other budgets and rules for a session that exists. What is
     given replaces all the session has of it; what is left out stays. Those of the settings and of the
     administrator stay too.
     """
@@ -7238,7 +7236,7 @@ class _SessionSetReviewerParamsOptional(TypedDict, total=False):
 
 
 class SessionSetReviewerParams(_SessionSetReviewerParamsOptional):
-    """`session/set_reviewer` parameters (CLD-52)."""
+    """`session/set_reviewer` parameters."""
 
     #: Session.
     session_id: SessionId
@@ -7257,7 +7255,7 @@ class SessionTraceResult(TypedDict):
     """`session/trace` result."""
 
     #: The turns, model calls and tool calls of the session and its subagents, as one OTLP request in JSON,
-    #: which Jaeger and others can read. It has names, times, counts and cost, and no content (WEB-3).
+    #: which Jaeger and others can read. It has names, times, counts and cost, and no content.
     trace: Any
 
 
@@ -7346,7 +7344,7 @@ class _SettingsListResultOptional(TypedDict, total=False):
 
 
 class SettingsListResult(_SettingsListResultOptional):
-    """`settings/list` result (CFG-10). It holds names of rules and never words, patterns, commands or keys.
+    """`settings/list` result. It holds names of rules and never words, patterns, commands or keys.
 
     No method changes a setting: the web app has an address of its own for that, which a person opens
     with a code from the computer that runs Stewpot.
@@ -7407,7 +7405,7 @@ class SetupResult(_SetupResultOptional):
 
 
 class SharedScratch(TypedDict):
-    """A scratchpad that several sessions share (SCR-8)."""
+    """A scratchpad that several sessions share."""
 
     #: Its name. Tools and `scratch/read` find a file in it as `shared:NAME/PATH`.
     name: str
@@ -7749,7 +7747,7 @@ class TaskCheck(TypedDict):
     passed: bool
 
 
-# Where a task stands on the work board (WBD-1). Except for ideas, the queue and done, it follows from what its session
+# Where a task stands on the work board. Except for ideas, the queue and done, it follows from what its session
 # or agent does.
 TaskColumn = Literal[
     "ideas",  # Suggested, or not ready. Nothing starts it.
@@ -7794,7 +7792,7 @@ class TaskInfo(_TaskInfoOptional):
     title: str
 
 
-# Kind of background task (TASK-1).
+# Kind of background task.
 TaskKind = Literal[
     "mcp",  # An MCP task.
     "shell",  # A long shell command.
@@ -7853,14 +7851,14 @@ class TaskStartTeamParams(_TaskStartTeamParamsOptional):
     tasks: List[str]
 
 
-# State of a task (TASK-2).
+# State of a task.
 TaskState = Literal[
     "working",  # Running.
     "input_required",  # Waiting for input.
     "completed",  # Finished.
     "failed",  # Failed.
     "cancelled",  # Cancelled.
-    "lost",  # Lost across a restart (TASK-3).
+    "lost",  # Lost across a restart.
 ]
 
 
@@ -8108,10 +8106,10 @@ class TimerListResult(TypedDict):
 # Where a tool runs.
 ToolKind = Literal[
     "builtin",  # Built into the core.
-    "client",  # Implemented by a client and called back over the protocol (SDK-4).
+    "client",  # Implemented by a client and called back over the protocol.
     "command",  # A declarative command template run in a sandboxed subprocess.
     "mcp",  # Provided by an MCP server.
-    "program",  # Served by the program of a plugin, which runs beside Stewpot (PLG-15).
+    "program",  # Served by the program of a plugin, which runs beside Stewpot.
     "wasm",  # A WASM component.
 ]
 
@@ -8127,16 +8125,16 @@ class ToolListResult(TypedDict):
 ToolOutcome = Literal[
     "ok",  # Finished.
     "error",  # The tool reported an error.
-    "timeout",  # The timeout passed; the process tree was killed (TMR-2).
+    "timeout",  # The timeout passed; the process tree was killed.
     "rejected",  # Policy rejected the call.
     "cancelled",  # Cancelled by an interrupt.
-    "unknown",  # A crash interrupted it; it may or may not have run (STB-2).
+    "unknown",  # A crash interrupted it; it may or may not have run.
     "task",  # Long-running: a task handle was returned.
 ]
 
 
 class ToolRegisterParams(TypedDict):
-    """`tool/register` parameters: a client-side tool (SDK-4)."""
+    """`tool/register` parameters: a client-side tool."""
 
     #: Session the tool belongs to.
     session_id: SessionId
@@ -8167,11 +8165,11 @@ class ToolResultParams(_ToolResultParamsOptional):
 
 
 # The four roles a built-in tool fills. A custom tool may claim one and replace
-# the built-in for it (TOOL-2, TOOL-3).
+# the built-in for it.
 ToolRole = Literal[
     "read",  # Read a file.
     "search",  # Search files.
-    "edit",  # Edit files; must return a list of file changes (TOOL-4).
+    "edit",  # Edit files; must return a list of file changes.
     "shell",  # Run shell commands.
 ]
 
@@ -8185,7 +8183,7 @@ class _ToolSpecOptional(TypedDict, total=False):
 
 
 class ToolSpec(_ToolSpecOptional):
-    """A tool as clients and the model see it (TOOL-1)."""
+    """A tool as clients and the model see it."""
 
     #: Namespaced name, such as `core.read` or `mcp.github.create_issue`.
     name: str
@@ -8204,16 +8202,16 @@ class ToolSpec(_ToolSpecOptional):
 
 
 class _TurnSendParamsOptional(TypedDict, total=False):
-    #: Pictures and PDFs that go with it (ATT-1).
+    #: Pictures and PDFs that go with it.
     attachments: List[AttachmentInput]
 
-    #: Start this command of `command/list` (PLG-13). `text` is then what goes after its name.
+    #: Start this command of `command/list`. `text` is then what goes after its name.
     command: Optional[str]
 
-    #: Idempotency key (PROTO-12).
+    #: Idempotency key.
     idempotency_key: Optional[str]
 
-    #: JSON Schema the final answer must match (SDK-7).
+    #: JSON Schema the final answer must match.
     output_schema: Any
 
 
@@ -8235,12 +8233,12 @@ class TurnSendResult(TypedDict):
 
 
 class _TurnSteerParamsOptional(TypedDict, total=False):
-    #: Pictures and PDFs that go with it (ATT-1).
+    #: Pictures and PDFs that go with it.
     attachments: List[AttachmentInput]
 
 
 class TurnSteerParams(_TurnSteerParamsOptional):
-    """`turn/steer` parameters (PROTO-6)."""
+    """`turn/steer` parameters."""
 
     #: Session.
     session_id: SessionId
@@ -8256,7 +8254,7 @@ class _UiContentOptional(TypedDict, total=False):
 
 
 class UiContent(_UiContentOptional):
-    """Something to show with the result of a tool (ADP-7). Clients get it as `ui.block`."""
+    """Something to show with the result of a tool. Clients get it as `ui.block`."""
 
     #: What `payload` is: `stewpot.blocks` for `{"blocks": [...]}` with the parts of a panel, except buttons and forms, or
     #: another format that some client knows, such as `a2ui`.
@@ -8288,7 +8286,7 @@ class UntrustedForgetParams(_UntrustedForgetParamsOptional):
     workspace: str
 
 
-# How untrusted content came into a session (SEC-5).
+# How untrusted content came into a session.
 UntrustedKind = Literal[
     "command",  # Output of a command that reached the network, or may have.
     "mcp_server",  # A result of an MCP server's tool.
@@ -8321,7 +8319,7 @@ class UntrustedListResult(TypedDict):
 
     #: Files, and folders as a whole, last changed by a session that had read untrusted content: those
     #: there are, or those that no longer count as such. A session that reads one counts as having
-    #: read untrusted content too (SEC-5).
+    #: read untrusted content too.
     files: List[str]
 
 

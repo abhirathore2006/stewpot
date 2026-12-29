@@ -37,7 +37,7 @@ A named agent has a job, a session that goes on, and a mode, model, rules and li
 | `stewpot agents versions builder`, `stewpot agents rollback builder 1` | Shows what it was told before, and goes back to it. Going back makes a new version |
 | `stewpot agents pause builder`, `stewpot agents resume builder` | Stops its work, and lets it go on. Messages are kept. With `--all`, `pause` stops every agent |
 | `stewpot agents stop builder` | Pauses it and closes its session |
-| `stewpot agents delete builder` | Removes it, without asking. The history of its session stays |
+| `stewpot agents delete builder` | Asks, then removes it. `--yes` answers for you. The history of its session stays |
 | `stewpot agents team`, or `/team` | Shows who does what, who waits for whom, and what it costs |
 
 Pausing reaches agents in other Stewpot programs too, at their next step. A paused agent answers `this agent is paused; resume it first`.

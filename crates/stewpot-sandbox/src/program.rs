@@ -14,7 +14,7 @@ use stewpot_core::sandbox::{allowlisted_env, CommandSpec, ResourceLimits, Sandbo
 use stewpot_protocol::{SandboxNetwork, SandboxRequest, SANDBOX_ENV};
 
 use crate::bubblewrap::{matches, path_string};
-use crate::paths::canonicalize_lossy;
+use crate::paths::{canonicalize_lossy, place};
 use crate::proxy::ProxyPool;
 use crate::search::Budget;
 use crate::seatbelt::make_parents;
@@ -55,7 +55,8 @@ impl Places {
                 *open.entry(p).or_insert(false) |= *w;
             }
         }
-        Ok(Places { read: real(&profile.read_roots)?, write: real(&profile.write_roots)?, closed, open, matches: matches(profile, Budget::default())?.into_iter().collect() })
+        let roots = |all: &[PathBuf]| all.iter().map(|p| place(profile, p)).collect::<Result<BTreeSet<_>, _>>();
+        Ok(Places { read: roots(&profile.read_roots)?, write: roots(&profile.write_roots)?, closed, open, matches: matches(profile, Budget::default())?.into_iter().collect() })
     }
 
     /// What holds for one file.
@@ -180,6 +181,7 @@ pub(crate) fn try_out(sb: &dyn Sandbox) -> Result<(), String> {
     let command = |script: &str| CommandSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into(), "sh".into(), port.to_string()], cwd: at("in"), env: allowlisted_env(&[]), stdin: None, after_kill: None };
     let denied = stewpot_core::denied::Denied { paths: vec![stewpot_core::denied::ClosedPattern { glob: path_string(&at("in/fixed")).map_err(|e| e.0)?, only_writing: true }], ..Default::default() };
     let mut profile = SandboxProfile {
+        fixed: vec![],
         read_roots: vec![],
         write_roots: vec![at("in")],
         deny_paths: vec![at("in/deep/shut")],

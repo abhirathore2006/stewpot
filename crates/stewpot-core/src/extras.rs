@@ -292,7 +292,7 @@ pub fn cancel_timer(rt: &Arc<Runtime>, id: &SessionId, timer: &str) -> Result<()
 }
 
 pub(crate) fn no_service() -> RpcError {
-    RpcError::new(ErrorCode::Unavailable, "schedules need the service: start it with `stewpot service` (SCH-8)")
+    RpcError::new(ErrorCode::Unavailable, "schedules need the service: start it with `stewpot service`")
 }
 
 /// Create or update a schedule.

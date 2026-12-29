@@ -40,6 +40,7 @@ async fn sandbox() -> Option<Arc<dyn Sandbox>> {
 
 fn profile(write: &[&Path], globs: &[(String, bool)]) -> SandboxProfile {
     SandboxProfile {
+        fixed: vec![],
         credentials: None,
         exceptions: vec![],
         refused: None,

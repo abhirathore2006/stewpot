@@ -133,6 +133,7 @@ impl Judge<'_> {
             env.insert(k.into(), tmp.display().to_string());
         }
         let profile = SandboxProfile {
+            fixed: vec![],
             read_roots: vec![],
             write_roots: vec![work.to_path_buf(), tmp.to_path_buf()],
             deny_paths: self.closed.clone(),

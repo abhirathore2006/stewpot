@@ -59,6 +59,7 @@ pub fn ctx() -> ToolContext {
         },
         sandbox: Arc::new(NoSandbox),
         profile: SandboxProfile {
+            fixed: vec![],
             credentials: None,
             exceptions: vec![],
             refused: None,
@@ -80,6 +81,7 @@ pub fn ctx() -> ToolContext {
         mask: None,
         shown: None,
         confined: None,
+        opened: vec![],
     }
 }
 

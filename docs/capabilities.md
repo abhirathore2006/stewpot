@@ -16,7 +16,7 @@ code and its tests on 27 December 2026.
 | [SDKs](#sdks) | 18 | 0 | 2 | 0 |
 | [Tools](#tools) | 14 | 0 | 0 | 0 |
 | [Permissions, modes and policy](#permissions-modes-and-policy) | 19 | 0 | 1 | 0 |
-| [Sandbox and security](#sandbox-and-security) | 13 | 0 | 3 | 0 |
+| [Sandbox and security](#sandbox-and-security) | 14 | 0 | 2 | 0 |
 | [Client security](#client-security) | 14 | 2 | 2 | 0 |
 | [Hooks, plugins and skills](#hooks-plugins-and-skills) | 32 | 0 | 1 | 0 |
 | [MCP](#mcp) | 32 | 0 | 0 | 1 |
@@ -53,7 +53,7 @@ code and its tests on 27 December 2026.
 | [Access and control (cloud)](#access-and-control-cloud) | 4 | 0 | 3 | 0 |
 | [More reach (cloud, stage 2)](#more-reach-cloud-stage-2) | 6 | 0 | 3 | 2 |
 | [Suggested later (cloud)](#suggested-later-cloud) | 6 | 0 | 0 | 0 |
-| **All 527** | **494** | **2** | **26** | **5** |
+| **All 527** | **495** | **2** | **25** | **5** |
 
 `engine::budgets_stop_the_turn` means the test `budgets_stop_the_turn` in the file that [the list at the end](#test-files)
 calls `engine`. `site/build.py --check` runs in CI. It fails when a requirement is not here exactly once, a named test does
@@ -237,7 +237,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SBX-1 | Partial | None, OS-native, [containers](sandbox.md): `sandbox-container::a_command_gets_a_container_with_its_places`, `cli::a_container_that_does_not_hold_is_not_used`, `real-container::a_real_container_confines_commands`, microVMs with Kata as the runtime of the container, and a program of the user. None on other computers, which is out of the plan |
 | SBX-2 | Built | macOS: `seatbelt::writes_only_inside_write_roots`, and none of these places can be replaced by a link: `seatbelt::what_may_be_written_cannot_be_moved_away`. Linux: `bubblewrap::writes_only_inside_write_roots`. Windows: none |
 | SBX-3 | Built | `seatbelt::no_network_blocks_curl`, `bubblewrap::no_network_blocks_curl` |
-| SBX-4 | Partial | What it may write and which hosts it reaches: `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox`. What it may read is not narrowed: the program of a tool that declares only the workspace can read everything that no deny rule closes. Tools of plugins that name what they use are held to it: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else` |
+| SBX-4 | Built | What it may write and which hosts it reaches: `session-profile::a_call_gets_no_more_than_its_tool_declares`, `ecosystem::project_tools_cannot_widen_the_sandbox`, `cli::what_the_user_opened_is_for_commands_and_checks`. What it may read: `cli::a_tool_made_of_a_command_reads_only_what_it_declares`, `cli::a_tool_made_of_git_works_in_a_working_tree`, `confine::a_tool_with_declared_files_opens_no_others`, `confine::a_link_that_comes_after_the_answer_of_the_policy_opens_nothing`, `confine::a_link_in_place_of_an_opened_folder_opens_nothing`; one that names nothing reads what the agent's commands can. Tools of plugins that name what they use: `cli-plugins::a_part_gets_what_it_declares_and_nothing_else` |
 | SBX-5 | Built | `seatbelt::hosts_network_goes_only_through_the_filtering_proxy`, `bubblewrap::hosts_network_goes_only_through_the_filtering_proxy` |
 | SBX-6 | Partial | Of commands and hooks, with all they start: `command-limits::memory_is_counted_over_all_the_command_started`, `command-limits::processes_and_processor_time_are_limited`, `seatbelt::a_sandboxed_command_over_its_limits_is_ended`, `bubblewrap::a_sandboxed_command_over_its_limits_is_ended`, `engine::a_command_over_its_limits_is_ended_and_says_why`, `sandbox::timeout_kills_tree`, `sandbox::caps_output`. Local MCP servers, on memory and processes: `confined::a_server_that_uses_too_much_is_ended_and_time_is_not_counted`. They have none on processor time. On Windows only time and output are limited |
 | SBX-7 | Built | `engine::no_sandbox_needs_acknowledgement_for_auto`, `cli::without_a_sandbox_the_image_refuses_and_the_service_warns` |
@@ -246,7 +246,7 @@ What each asks for: [requirements.md](requirements.md#sandboxing-and-security).
 | SEC-3 | Built | `sandbox::environment_is_not_inherited`, `confined::a_server_reaches_nothing_it_was_not_given`, `mcp-client::stdio_environment_is_allowlisted` |
 | SEC-4 | Built | `types::untrusted_labels`, `engine::script_results_keep_the_untrusted_label` |
 | SEC-5 | Built | `untrusted::an_allow_rule_does_not_cover_a_risky_call_after_untrusted_content`, `untrusted::subagents_get_it_and_give_it_back`, `untrusted::files_pass_it_on_until_the_user_forgets_them`, `untrusted::it_survives_a_restart_and_a_fork_but_not_going_back_before_it`, `untrusted::a_call_that_takes_a_listed_file_is_decided_with_that_in_mind`, `untrusted::what_changes_during_a_wait_is_asked_about_again`, `untrusted::a_schedule_remembers_that_untrusted_content_may_be_behind_it`, `config::nobody_goes_below_what_the_administrator_set_for_untrusted_content`, `untrusted::what_an_earlier_version_kept_still_counts`. Files are followed by name, and a cloned repository does not count: [untrusted-content.md](untrusted-content.md#limits) |
-| SEC-6 | Built | `config::untrusted_projects_load_nothing`, `cli::trust_is_taken_back`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
+| SEC-6 | Built | `config::untrusted_projects_load_nothing`, `cli::trust_is_given_to_the_folder_that_is_meant`, `cli::trust_is_taken_back`, `ecosystem::hooks_of_a_project_run_after_trust_and_approval` |
 | SEC-7 | Built | `plugins::install_load_tamper_disable`, `cli::hooks_of_a_project_are_approved_by_hand`. No signing |
 | SEC-8 | Built | `invariants::default_deny_holds_in_dangerous_mode`, `longrun::moved_state_folders_are_still_off_limits` |
 | SEC-9 | Built | `eventlog::every_edit_breaks_the_chain` |
@@ -266,7 +266,7 @@ What each asks for: [requirements.md](requirements.md#client-security).
 | CSEC-7 | Built | `token::expiry_and_future_iat`, `connection::revocation_takes_effect_on_open_connections`, `connection::session_binding_and_owner_come_from_token`, `longrun::a_token_for_one_agent_reaches_nothing_of_the_others`, `a2a::a_token_for_one_agent_works_with_that_agent_only` |
 | CSEC-8 | Built | `engine::approvals_are_single_use`, `engine::approval_scope_is_required`, `engine::a_change_is_not_made_to_a_file_that_changed_since_it_was_shown`, `engine::a_preview_opens_no_file` |
 | CSEC-9 | Built | `presets::automation_never_changes_mode`, `authz::token_matrix` |
-| CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection` |
+| CSEC-10 | Built | `connection::oversized_and_deep_frames_are_refused`, `connection::rate_limit_applies_per_connection`, `mcp_server::too_many_requests_are_refused_in_the_words_of_the_protocol` |
 | CSEC-11 | Built | `masking-rules::events_are_cleaned_where_they_tell_something`, `cli::a_stored_key_is_used_and_never_shown` |
 | CSEC-12 | Built | `engine::other_owners_cannot_see_sessions`, `connection::session_binding_and_owner_come_from_token` |
 | CSEC-13 | Built | `engine::client_side_tools_round_trip` |

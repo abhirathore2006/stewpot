@@ -24,7 +24,9 @@
 //! is set, so input cannot smuggle in options. Fields listed in `paths` are
 //! resolved and checked by the policy pipeline as reads or writes. Every call runs
 //! through [`ToolContext::run`], so the deny list, the mode, the capability check
-//! and the sandbox all apply.
+//! and the sandbox all apply. With `fs_read`, the program can open nothing else but
+//! itself and the files of the system (SBX-4); without it, what the commands of the
+//! agent can.
 
 use std::collections::BTreeMap;
 
@@ -243,7 +245,7 @@ pub fn collect(out: &mut LoadedConfig, tools: BTreeMap<String, CommandToolToml>,
                 continue;
             }
             let any = out.network.iter().any(|h| h == "*");
-            if let Some(h) = def.capabilities.network.iter().find(|h| !any && !out.network.contains(h)) {
+            if let Some(h) = def.capabilities.network.iter().find(|h| !any && !crate::plugins::host_within(h, &out.network)) {
                 let note = format!("project config cannot widen the sandbox: host {h} is not on the user's allowlist");
                 out.skipped.push(ConfigItem { kind: "tool".into(), name, origin: origin.into(), note: Some(note) });
                 continue;
@@ -276,6 +278,10 @@ pub struct CommandTool {
     seal: Option<std::sync::Arc<crate::plugins::Seal>>,
     /// It starts in a folder of its own, and not in the project.
     own_place: bool,
+    /// The user or the administrator wrote it.
+    mine: bool,
+    /// The project did.
+    projects: bool,
 }
 
 impl CommandTool {
@@ -284,7 +290,7 @@ impl CommandTool {
         let key = d.name.rsplit('.').next().unwrap_or_default();
         validate(key, &d.def)?;
         let template = d.def.command[1..].iter().map(|a| parse_arg(a)).collect::<Result<Vec<_>, _>>()?;
-        Ok(CommandTool { name: d.name.clone(), def: d.def.clone(), template, seal: d.seal.clone(), own_place: d.part.is_some() })
+        Ok(CommandTool { name: d.name.clone(), def: d.def.clone(), template, seal: d.seal.clone(), own_place: d.part.is_some(), mine: matches!(d.origin.as_str(), "user" | "system"), projects: d.origin == "project" })
     }
 
     fn scalar(v: &Value) -> Option<String> {
@@ -438,13 +444,20 @@ impl Tool for CommandTool {
         Ok(plan)
     }
 
-    async fn run(&self, input: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+    async fn run(&self, input: Value, mut ctx: ToolContext) -> Result<ToolResult, ToolError> {
         if let Some(s) = &self.seal {
             s.check().map_err(ToolError::Denied)?;
         }
         let mut argv = self.argv(&*self.with_paths(&input, &ctx.env)?)?;
         let program = argv.remove(0);
-        let spec = CommandSpec { program, args: argv, cwd: self.cwd(&ctx.env), env: Default::default(), stdin: None, after_kill: None };
+        let cwd = self.cwd(&ctx.env);
+        // One of a plugin that says itself what it may use has a sandbox of its own.
+        if !self.own_place {
+            let made = crate::confine::Made { command: &self.def.command, mine: self.mine, projects: self.projects, cwd: &cwd };
+            crate::confine::narrow(&mut ctx.profile, &ctx.env, &ctx.opened, &self.spec().capabilities, &made).map_err(ToolError::Failed)?;
+        }
+        let closed = !ctx.profile.read_roots.is_empty() && ctx.sandbox.is_enforcing();
+        let spec = CommandSpec { program, args: argv, cwd, env: Default::default(), stdin: None, after_kill: None };
         let out = ctx.run(spec).await?;
         if out.timed_out {
             return Err(ToolError::Timeout);
@@ -461,7 +474,12 @@ impl Tool for CommandTool {
         if let Some(over) = out.over {
             return Ok(ToolResult::error(format!("{body}\n[{over}]")));
         }
-        Ok(ToolResult { output: format!("{body}\n[exit {code}]"), is_error: out.status != Some(0), ..Default::default() })
+        // What it reads besides the declared files is mostly its own settings, and its message does not say why it cannot.
+        let why = match closed && out.status != Some(0) && ["not permitted", "ermission denied", "No such file"].iter().any(|m| body.contains(m)) {
+            true => "\n[Stewpot: this tool can only read what its fs_read names, its own program and the files of the system]",
+            false => "",
+        };
+        Ok(ToolResult { output: format!("{body}\n[exit {code}]{why}"), is_error: out.status != Some(0), ..Default::default() })
     }
 }
 

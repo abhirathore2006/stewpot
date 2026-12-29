@@ -153,7 +153,11 @@ def free():
 def a2a(folder, at):
     """Run the A2A kit, and return the tests that failed and how many passed."""
     python = pathlib.Path(folder).resolve() / ".venv/bin/python"
-    done = subprocess.run([python, "run_tck.py", "--sut-host", at, "--transport", "jsonrpc"], cwd=folder, capture_output=True, text=True, timeout=600)
+    with tempfile.TemporaryDirectory() as tmp:
+        # A fast computer would send more than the 20 requests a second that Stewpot takes from one client.
+        pathlib.Path(tmp, "stewpot_pace.py").write_text("import time\n\ndef pytest_runtest_teardown():\n    time.sleep(0.2)\n")
+        env = {**os.environ, "PYTHONPATH": tmp, "PYTEST_ADDOPTS": "-p stewpot_pace"}
+        done = subprocess.run([python, "run_tck.py", "--sut-host", at, "--transport", "jsonrpc"], cwd=folder, env=env, capture_output=True, text=True, timeout=600)
     text = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
     total = re.search(r"(\d+) passed", text)
     if not total:

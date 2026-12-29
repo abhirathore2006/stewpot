@@ -162,7 +162,8 @@ pub(super) fn ready(rt: &Runtime, client: &ClientCtx, id: &SessionId) -> Result<
     if m.copy.is_some() {
         return Err(RpcError::conflict("this session works in its own copy; bring its changes back into the project first, and commit them there with Git"));
     }
-    if rt.live(&m.session_id).is_some_and(|s| lock(&s.turn).is_some()) {
+    // A turn whose end is only being written down changes no file any more.
+    if rt.live(&m.session_id).is_some_and(|s| lock(&s.turn).as_ref().is_some_and(|t| !t.over)) {
         return Err(RpcError::conflict("the agent is at work; wait until it is done, or stop it"));
     }
     let rules = match rt.live(&m.session_id) {
