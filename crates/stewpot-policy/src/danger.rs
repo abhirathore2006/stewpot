@@ -155,7 +155,7 @@ pub fn default_deny(home: &str, stewpot_dir: &str) -> Vec<Rule> {
 
 /// Where the desktop app and what draws its pages keep files, on macOS and Linux. Started without its bundle on a Mac, it
 /// goes by the name of its file there.
-const DESKTOP: [&str; 9] = [
+const DESKTOP: [&str; 12] = [
     "Library/WebKit/io.github.abhirathore2006.stewpot",
     "Library/HTTPStorages/io.github.abhirathore2006.stewpot",
     "Library/HTTPStorages/io.github.abhirathore2006.stewpot.binarycookies",
@@ -163,6 +163,9 @@ const DESKTOP: [&str; 9] = [
     "Library/WebKit/stewpot-desktop",
     "Library/HTTPStorages/stewpot-desktop",
     "Library/HTTPStorages/stewpot-desktop.binarycookies",
+    "Library/Cookies",
+    "Library/Caches/io.github.abhirathore2006.stewpot",
+    ".cache/io.github.abhirathore2006.stewpot",
     ".local/share/io.github.abhirathore2006.stewpot",
     ".config/io.github.abhirathore2006.stewpot",
 ];

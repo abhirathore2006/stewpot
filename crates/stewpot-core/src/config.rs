@@ -1057,21 +1057,14 @@ impl Trust {
         Ok(out)
     }
 
-    /// Trust a directory, and its settings as they are now.
+    /// Trust a directory, and its settings as they are now. Whoever has a user to ask shows them [`Self::settings`] first.
     pub fn trust(&self, dir: &Path) -> std::io::Result<()> {
         self.trust_as(dir, self.settings(dir).as_deref())
     }
 
     /// The settings of a folder.
-    fn settings(&self, dir: &Path) -> Option<String> {
+    pub fn settings(&self, dir: &Path) -> Option<String> {
         crate::instructions::text_of(dir, PROJECT_FILE).ok().flatten().map(|(t, _)| t)
-    }
-
-    /// The settings of a folder that are not those the user trusted before. Whoever trusts them again should see them, as
-    /// an agent may have written them.
-    pub fn changed(&self, dir: &Path) -> Option<String> {
-        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
-        self.load().contains(&d).then(|| self.settings(dir)).flatten().filter(|t| !self.knows(dir, t))
     }
 
     /// Trust a directory with these settings, which the user has seen. If others are there by now, those do not count.
@@ -1091,7 +1084,7 @@ impl Trust {
 
     /// Whether the user trusted this folder with these settings. A folder below a trusted one has to be trusted
     /// itself for that.
-    fn knows(&self, dir: &Path, text: &str) -> bool {
+    pub fn knows(&self, dir: &Path, text: &str) -> bool {
         let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
         self.seen().is_ok_and(|s| s.get(&d).is_some_and(|h| *h == crate::ids::sha256_hex(text.as_bytes())))
     }
@@ -1685,11 +1678,10 @@ mod tests {
         trust.trust(&e.workspace).unwrap();
         let c = load(&e);
         assert!(c.allow.len() == 1 && c.skipped.is_empty(), "{:?}", c.skipped);
-        assert_eq!(trust.changed(&e.workspace), None);
+        assert!(trust.knows(&e.workspace, mine) && !trust.knows(&e.workspace, theirs));
         std::fs::write(&file, theirs).unwrap();
         held(&load(&e));
         // Only what the user has seen counts.
-        assert_eq!(trust.changed(&e.workspace).as_deref(), Some(theirs));
         trust.trust_as(&e.workspace, Some(mine)).unwrap();
         held(&load(&e));
         trust.trust(&e.workspace).unwrap();

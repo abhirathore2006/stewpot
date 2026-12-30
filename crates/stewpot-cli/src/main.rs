@@ -969,22 +969,26 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                     return Ok(if gone { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
                 }
                 std::fs::create_dir_all(&cfg.data_dir)?;
-                if let Some(text) = trust.changed(&p) {
-                    println!("The settings in .stewpot/config.toml changed since you trusted this folder. They are now:\n");
+                // Read once: what is shown is what counts.
+                let settings = trust.settings(&p);
+                if let Some(text) = settings.as_ref().filter(|t| !trust.knows(&p, t)) {
+                    println!("The settings in .stewpot/config.toml, which you have not trusted before:\n");
                     for line in text.lines() {
                         println!("  {}", team::one_line(line));
                     }
-                    if !yes && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                        anyhow::bail!("not trusted: nobody to ask; add --yes to take these settings");
+                    println!();
+                    // Somebody who works there already may not expect new ones: an agent could have written them.
+                    if trust.is_trusted(&p) {
+                        if !yes && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                            anyhow::bail!("not trusted: nobody to ask; add --yes to take these settings");
+                        }
+                        if !plugin_from::agreed("Trust them?", yes)? {
+                            println!("not trusted; of the changed settings, only what makes them stricter counts");
+                            return Ok(std::process::ExitCode::FAILURE);
+                        }
                     }
-                    if !plugin_from::agreed("Trust them?", yes)? {
-                        println!("not trusted; of the changed settings, only what makes them stricter counts");
-                        return Ok(std::process::ExitCode::FAILURE);
-                    }
-                    trust.trust_as(&p, Some(&text))?;
-                } else {
-                    trust.trust(&p)?;
                 }
+                trust.trust_as(&p, settings.as_deref())?;
                 println!("trusted {}", stewpot_core::paths::normalize(&p).display());
                 println!("Project config, hooks and instructions under this folder will load in new sessions.");
                 settings_now(&cfg, &p);

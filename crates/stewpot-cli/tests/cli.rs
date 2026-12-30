@@ -383,6 +383,28 @@ fn trust_is_given_to_the_folder_that_is_meant() {
     }
 }
 
+/// A hook can run what the agent wrote, so the same holds for it. In a working tree, `.git` is a file that names the rest.
+#[cfg(unix)]
+#[test]
+fn hooks_leave_nothing_for_git_to_start() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo hi; echo x > .git"}}]}, {"text": "ok"}]}));
+    let git = f.ws().join(".git");
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[[hooks]]\nname = \"h\"\nevent = \"pre_tool\"\ncommand = \"cat > /dev/null; echo x > ran; echo x > .git/commondir; echo x > .git; sleep 1\"\n").unwrap();
+    let run = || String::from_utf8_lossy(&f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    std::fs::create_dir(&git).unwrap();
+    let said = run();
+    assert!(f.ws().join("ran").exists() && git.is_dir() && !git.join("commondir").exists(), "{said}");
+    std::fs::remove_dir_all(&git).unwrap();
+    std::fs::write(&git, "gitdir: /elsewhere\n").unwrap();
+    let said = run();
+    assert_eq!(std::fs::read_to_string(&git).unwrap(), "gitdir: /elsewhere\n", "{said}");
+}
+
 /// Git starts hooks, and what its settings name, when the user works with the project later, and then nothing holds them.
 #[cfg(unix)]
 #[test]
@@ -998,7 +1020,12 @@ fn without_a_sandbox_the_image_refuses_and_the_service_warns() {
         let own = f.cmd();
         let mut c = Command::new("bwrap");
         c.args(["--dev-bind", "/", "/", "--proc", "/proc", "--unshare-user", "--disable-userns", "--die-with-parent"]).arg(own.get_program()).args(own.get_args());
-        own.get_envs().for_each(|(k, v)| _ = v.map_or_else(|| c.env_remove(k), |v| c.env(k, v)));
+        for (k, v) in own.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
         c
     };
     let run = |args: &[&str], required: &str| {
@@ -1345,7 +1372,7 @@ fn hooks_run_in_the_sandbox_and_only_the_user_opens_it() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("changed since you approved it") && !String::from_utf8_lossy(&o.stderr).contains("theirs"), "{o:?}");
     // They are shown first, and somebody has to say yes.
     let o = f.cmd().arg("trust").current_dir(&ws).stdin(Stdio::null()).output().unwrap();
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("off = true") && String::from_utf8_lossy(&o.stderr).contains("--yes"), "{o:?}");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("off = true") && String::from_utf8_lossy(&o.stderr).contains("not trusted: nobody to ask"), "{o:?}");
     let shown = f.cmd().args(["trust", "--yes"]).current_dir(&ws).output().unwrap().stdout;
     assert!(String::from_utf8_lossy(&shown).contains("\n  hook theirs\n"), "{}", String::from_utf8_lossy(&shown));
     std::fs::write(data.join("config.toml"), hook("mine", &format!("echo x > {}", out("mine")), "")).unwrap();

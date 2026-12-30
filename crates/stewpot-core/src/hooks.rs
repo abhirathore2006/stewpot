@@ -521,7 +521,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
     }
     let own = !SHARED_EVENTS.contains(&event);
     let wall = time_limit(hook, event);
-    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..how.limits.clone() };
+    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, absent: how.sandbox.iter().flat_map(|(c, _)| c.profile.limits.absent.clone()).collect(), ..how.limits.clone() };
     let (mut stdout, mut stderr) = (vec![], vec![]);
     let start = Instant::now();
     let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), &|| std::time::Duration::ZERO, |is_err, bytes| {

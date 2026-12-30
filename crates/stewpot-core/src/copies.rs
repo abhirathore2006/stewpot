@@ -288,6 +288,9 @@ pub(crate) fn protect(p: &mut SandboxProfile, rules: &[policy::Rule]) {
 /// and `commondir`, which says that both are elsewhere. No program changes these, unless the user's settings open a place
 /// in `.git` by name.
 fn keep_git(p: &mut SandboxProfile) {
+    // In a working tree or a submodule it is a file, which says where the rest is. On a Mac a link can be closed itself.
+    let files = p.write_roots.iter().map(|r| r.join(".git")).filter(|g| g.symlink_metadata().is_ok_and(|m| m.is_file() || cfg!(target_os = "macos") && m.is_symlink()));
+    p.denied.paths.extend(files.map(|g| ClosedPattern { glob: g.display().to_string(), only_writing: true }));
     for root in p.write_roots.iter().filter(|r| r.join(".git").is_dir()) {
         let git = root.join(".git");
         if p.fixed.iter().chain(&p.write_roots).any(|f| f.starts_with(&git)) {
