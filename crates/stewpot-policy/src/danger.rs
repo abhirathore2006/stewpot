@@ -85,7 +85,8 @@ pub fn static_danger(a: &Action, workspace: &str) -> Option<&'static str> {
         if PROFILES.contains(&name) && !is_under(workspace, p) {
             return Some("writes to a shell startup file");
         }
-        if p.contains("/.stewpot/") {
+        // On a Mac and on Windows, other capitals are the same folder.
+        if p.to_lowercase().contains("/.stewpot/") {
             return Some("writes to Stewpot's own configuration");
         }
     }

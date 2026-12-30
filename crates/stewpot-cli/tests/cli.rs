@@ -363,7 +363,7 @@ fn a_command_writes_where_the_user_opened_a_folder() {
 #[test]
 fn trust_is_given_to_the_folder_that_is_meant() {
     for (arg, listed, here, beside) in [(".", "/ws/in", true, false), ("..", "/ws", true, true), ("../other", "/ws/other", false, true), ("later", "/ws/in/later", false, false)] {
-        let f = Fixture::new(json!({}));
+        let f = Fixture::new(json!({"steps": []}));
         for d in ["in/.stewpot", "other/.stewpot"] {
             std::fs::create_dir_all(f.ws().join(d)).unwrap();
             std::fs::write(f.ws().join(d).join("config.toml"), "[checks.mine]\nrun = \"true\"\n").unwrap();
@@ -373,7 +373,10 @@ fn trust_is_given_to_the_folder_that_is_meant() {
         let list = run("in", &["trust", "--list"]);
         assert!(list.trim_end().ends_with(listed) && list.lines().count() == 1, "{arg}: {list}");
         let loads = |dir: &str| run(dir, &["checks"]).contains("mine");
-        assert_eq!((loads("in"), loads("other")), (here, beside), "{arg}");
+        let trusted = |dir: &str| run(dir, &["doctor"]).lines().any(|l| l.starts_with("cwd trust") && !l.contains("not trusted"));
+        assert_eq!((trusted("in"), trusted("other")), (here, beside), "{arg}");
+        // Settings that nobody was shown: only the folder that is named has its own looked at.
+        assert_eq!((loads("in"), loads("other")), (here && arg != "..", beside && arg != ".."), "{arg}");
         // What an earlier version wrote for `.` trusts nothing, and goes with the next change.
         std::fs::write(f.dir.path().join("data/trusted.json"), "[\"\"]").unwrap();
         assert!(!loads("in") && !loads("other") && run("in", &["trust", "--list"]).is_empty(), "{arg}");
@@ -1297,6 +1300,11 @@ fn hooks_run_in_the_sandbox_and_only_the_user_opens_it() {
         hook("theirs", &theirs, "sandbox = { off = true }")
     );
     std::fs::write(ws.join(".stewpot/config.toml"), project).unwrap();
+    // Until the user looks at them, its settings run nothing, and that is said.
+    let o = f.cmd().args(["run", "--approve-all", "go"]).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("changed since you approved it") && !String::from_utf8_lossy(&o.stderr).contains("theirs"), "{o:?}");
+    let shown = f.cmd().arg("trust").current_dir(&ws).output().unwrap().stdout;
+    assert!(String::from_utf8_lossy(&shown).contains("\n  hook theirs\n"), "{}", String::from_utf8_lossy(&shown));
     std::fs::write(data.join("config.toml"), hook("mine", &format!("echo x > {}", out("mine")), "")).unwrap();
     let (a, b) = run();
     let said = |e: &Value| e["message"].as_str().unwrap_or_default().to_string();

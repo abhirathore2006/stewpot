@@ -508,6 +508,9 @@ async fn a_project_needs_trust_and_cannot_open_anything() {
         let mut h = harness_in("", true, trusted);
         let mine = toy("toy", &[&h.papers()], "sandbox = { network = [\"*\"], write = [\"~/\"] }");
         h.put(".stewpot/config.toml", &mine.replace("@log", &h.at("log").display().to_string()));
+        if trusted {
+            stewpot_core::config::Trust::new(&h.at("data")).trust(&h.at("ws")).unwrap();
+        }
         let id = h.open(json!({})).await;
         let e = h.turn(&id, vec![write("a.toy", "BAD")]).await;
         assert_eq!((h.starts(), told(&e).len()), if trusted { (1, 1) } else { (0, 0) });

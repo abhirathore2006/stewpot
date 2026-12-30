@@ -27,7 +27,7 @@ const FORMAT: u32 = 1;
 const MANIFEST: &str = "manifest.json";
 const LOG: &str = "events.jsonl";
 /// In the data folder, besides the store and memory.
-const FILES: [&str; 6] = ["config.toml", "trusted.json", "skills", "themes", "commands", "plugins"];
+const FILES: [&str; 7] = ["config.toml", "trusted.json", "trusted-settings.json", "skills", "themes", "commands", "plugins"];
 /// Access tokens, signed-in browsers and model keys; the ChatGPT sign-in; the key for stand-ins.
 const SECRETS: [&str; 4] = ["auth", "chatgpt.json", "chatgpt-host", "masking.key"];
 

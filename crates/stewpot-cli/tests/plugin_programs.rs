@@ -1297,6 +1297,7 @@ fn a_plugin_has_flags_of_its_own() {
     assert_eq!((fast, kind), (true, true));
     // One that the user turned on is off again in a project that wants it so, and there only.
     config("ws/.stewpot/config.toml", "[flags]\n\"plugin.acme.fast\" = false\n");
+    assert!(p.cli(&["trust", &p.at("ws").display().to_string()]).0);
     assert!(!here(&mut c, both.clone(), json!([])).0);
     // What starts with the user's limits alone has all that is off for them, and not what they turned on.
     let limits = json!([{"kind": "user_limits"}, {"kind": "plugin", "name": "acme"}]);

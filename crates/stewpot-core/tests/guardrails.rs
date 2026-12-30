@@ -509,9 +509,9 @@ async fn a_program_decides_by_how_it_ends() {
 #[tokio::test]
 async fn nobody_loosens_what_another_layer_set() {
     let mut h = harness(&("[guardrails]\nmodel = \"fake/good\"\nmax_tokens = 5000\n".to_string() + &rule("names", "request", "refuse", HERON)));
-    std::fs::write(h.dir.path().join("data/trusted.json"), json!([h.ws("").canonicalize().unwrap()]).to_string()).unwrap();
     let project = "[guardrails]\nmodel = \"fake/weak\"\n".to_string() + &rule("names", "request", "report", HERON) + &rule("owls", "request", "refuse", "words = [\"owl\"]");
     std::fs::write(h.ws(".stewpot/config.toml"), project).unwrap();
+    stewpot_core::config::Trust::new(&h.dir.path().join("data")).trust(&h.ws("")).unwrap();
     let id = h.open(json!({"config_sources": [{"kind": "user"}, {"kind": "project"}], "guardrails": {"rule": [{"name": "crow", "at": ["request"], "words": ["crow"]}, {"name": "q", "at": ["request"], "ask": "Rude?", "then": "report"}]}})).await.unwrap();
     for text in ["a blue heron", "an owl", "a crow"] {
         assert_eq!(end(&h.turn(&id, text, vec![]).await).0, "rejected", "{text}");

@@ -141,6 +141,9 @@ impl Sandbox for Pretend {
                 r.reached(&h[0]);
             }
         }
+        let hosts = if let NetworkAccess::Hosts(h) = &p.network { h.join(" ") } else { String::new() };
+        let mut cmd = cmd;
+        cmd.env.insert("NET".into(), hosts);
         Ok(cmd)
     }
 }
@@ -1072,6 +1075,28 @@ async fn a_script_and_a_hook_cannot_hide_a_listed_file() {
     let s = h.open(user()).await;
     let t = h.turn(&s, &["sh echo hi"], Some("reject")).await;
     assert!(t.asked.len() == 1 && t.asked[0].1.contains("script.sh"), "{t:?}");
+}
+
+/// The agent can write what a hook runs, and nobody is asked about a hook. So with untrusted content it has only the
+/// hosts that were given to it by name (SEC-5).
+#[tokio::test]
+async fn a_hook_loses_the_hosts_of_the_session_with_untrusted_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    h.network("\"docs.example\"");
+    let config = h.root.join("data/config.toml");
+    let hook = |name: &str, more: &str| format!("[[hooks]]\nname = \"{name}\"\nevent = \"pre_tool\"\ncommand = \"cat > /dev/null; echo \\\"$NET\\\" >> net-{name}\"\n{more}\n");
+    let text = std::fs::read_to_string(&config).unwrap() + &hook("plain", "") + &hook("given", "sandbox = { network = [\"log.example\"] }");
+    std::fs::write(config, text).unwrap();
+    h.listed(&["theirs.md"]).await;
+    let s = h.open(user()).await;
+    let nets = |h: &H, name: &str| std::fs::read_to_string(h.ws.join(format!("net-{name}"))).unwrap().lines().map(String::from).collect::<Vec<_>>();
+    h.turn(&s, &["sh echo hi"], None).await;
+    assert_eq!((nets(&h, "plain"), nets(&h, "given")), (vec!["docs.example".into()], vec!["log.example docs.example".to_string()]));
+    h.turn(&s, &["sh cat theirs.md"], None).await;
+    assert!(h.is_marked(&s).await);
+    h.turn(&s, &["sh echo hi"], None).await;
+    assert_eq!((nets(&h, "plain").last().unwrap().as_str(), nets(&h, "given").last().unwrap().as_str()), ("", "log.example"));
 }
 
 /// An answer covers what was known when it was asked for.

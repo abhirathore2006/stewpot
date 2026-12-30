@@ -485,7 +485,7 @@ pub fn find_hooks(ecosystem: &str, ws: &Path, home: &Path) -> (Vec<FoundHook>, V
             let env: std::collections::BTreeMap<String, String> = if cursor { [("CURSOR_PROJECT_DIR".to_string(), ws.display().to_string())].into() } else { Default::default() };
             for def in if cursor { crate::cursor_hooks::parse(v, &mut not) } else { parse_hooks(hooks, &mut not) } {
                 let pinned = files_run(&def, cwd.as_deref().unwrap_or(ws), ws, home);
-                let def = HookDef { extra: HookExtra { origin: format!("import:{ecosystem}"), pinned, cwd: cwd.clone(), env: env.clone(), ..def.extra.clone() }, ..def };
+                let def = HookDef { extra: HookExtra { origin: format!("import:{ecosystem}"), pinned, looked_in: Some((ws.into(), home.into())), cwd: cwd.clone(), env: env.clone(), ..def.extra.clone() }, ..def };
                 let id = hook_id(&def, ws, file);
                 // The script is what tells hooks apart in a log.
                 let script = def.extra.pinned.first().and_then(|(f, _)| f.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -507,7 +507,7 @@ fn hook_id(h: &HookDef, ws: &Path, file: &Path) -> String {
 }
 
 /// The files in the project or the user's folder that a hook's command names, with their hashes. `at` is where it starts.
-fn files_run(h: &HookDef, at: &Path, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
+pub(crate) fn files_run(h: &HookDef, at: &Path, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
     let mut words: Vec<String> = h.args.clone().unwrap_or_default();
     words.push(h.command.clone());
     if h.args.is_none() {
@@ -516,31 +516,42 @@ fn files_run(h: &HookDef, at: &Path, ws: &Path, home: &Path) -> Vec<(PathBuf, St
     files_of(words, at, ws, home)
 }
 
-/// The words of a command line, as a shell takes it apart and as it looks.
+/// The words of a command line, as a shell takes it apart and as it looks. A file that it only writes, such as a log, is
+/// none that it runs.
 fn words_in(line: &str) -> Vec<String> {
-    let mut words: Vec<String> = crate::shellparse::parse(line).pipelines.into_iter().flatten().flatten().collect();
-    words.extend(line.split(|c: char| c.is_whitespace() || ";|&()<>=,:".contains(c)).map(|w| w.replace(['"', '\''], "")));
+    let parsed = crate::shellparse::parse(line);
+    let mut words: Vec<String> = parsed.pipelines.into_iter().flatten().flatten().collect();
+    let written: Vec<String> = parsed.redirect_writes.into_iter().filter(|w| !parsed.opaque && !words.contains(w)).collect();
+    words.extend(line.split(|c: char| c.is_whitespace() || ";|&()<>=,:".contains(c)).map(|w| w.replace(['"', '\''], "")).filter(|w| !written.contains(w)));
     words
 }
 
 /// Those of the words that are files in the project or the user's folder, with their hashes. `at` is where the
-/// command starts.
+/// command starts. After `cd scripts`, a file is one below there, so every folder among the words is such a place too.
 fn files_of(words: Vec<String>, at: &Path, ws: &Path, home: &Path) -> Vec<(PathBuf, String)> {
     let (project, user) = (ws.display().to_string(), home.display().to_string());
     let mut out: Vec<(PathBuf, String)> = vec![];
-    for w in words {
-        let w = w.replace("${CLAUDE_PROJECT_DIR}", &project).replace("$CLAUDE_PROJECT_DIR", &project).replace("${CURSOR_PROJECT_DIR}", &project).replace("$CURSOR_PROJECT_DIR", &project).replace("${HOME}", &user).replace("$HOME", &user);
-        let p = crate::paths::normalize(&match w.strip_prefix("~/") {
-            Some(rest) => home.join(rest),
-            None => at.join(&w),
-        });
-        if out.iter().any(|(q, _)| *q == p) || !p.is_file() {
-            continue;
-        }
-        let known = |d: &Path| p.starts_with(crate::paths::normalize(d));
-        if known(ws) || known(home) {
-            if let Ok(b) = std::fs::read(&p) {
-                out.push((p, sha256_hex(&b)));
+    let known = |p: &Path| [ws, home].iter().any(|d| p.starts_with(crate::paths::normalize(d)));
+    let mut places = vec![at.to_path_buf()];
+    let words: Vec<String> = words.iter().map(|w| w.replace("${CLAUDE_PROJECT_DIR}", &project).replace("$CLAUDE_PROJECT_DIR", &project).replace("${CURSOR_PROJECT_DIR}", &project).replace("$CURSOR_PROJECT_DIR", &project).replace("${HOME}", &user).replace("$HOME", &user)).collect();
+    // Twice, for `cd a && cd b`.
+    for _ in 0..2 {
+        for w in &words {
+            for from in places.clone() {
+                let p = crate::paths::normalize(&match w.strip_prefix("~/") {
+                    Some(rest) => home.join(rest),
+                    None => from.join(w),
+                });
+                if !known(&p) || out.iter().any(|(q, _)| *q == p) {
+                    continue;
+                }
+                if p.is_dir() && !w.is_empty() && places.len() < 8 && !places.contains(&p) {
+                    places.push(p);
+                } else if p.is_file() {
+                    if let Ok(b) = std::fs::read(&p) {
+                        out.push((p, sha256_hex(&b)));
+                    }
+                }
             }
         }
     }
@@ -710,6 +721,16 @@ mod tests {
         assert!(load().hooks.is_empty());
         std::fs::write(ws.join(".claude/hooks/check.sh"), "exit 0").unwrap();
         assert_eq!(load().hooks.len(), 1);
+        // Also the one it finds after `cd`.
+        let hook = |command: &str| HookDef { command: command.into(), ..Default::default() };
+        let of = |command: &str| files_run(&hook(command), ws, ws, &env.home).into_iter().map(|f| f.0).collect::<Vec<_>>();
+        for command in ["cd .claude/hooks && ./check.sh", "cd .claude; cd hooks; sh check.sh", "(cd \"$CLAUDE_PROJECT_DIR/.claude/hooks\" && ./check.sh)"] {
+            assert_eq!(of(command), [crate::paths::normalize(&ws.join(".claude/hooks/check.sh"))], "{command}");
+        }
+        // A file that it writes changes all the time.
+        std::fs::write(ws.join("log"), "x").unwrap();
+        assert!(of("cat >> log; date > log").is_empty());
+        assert_eq!((of("echo x > log; sh log").len(), of("echo $(date) > log").len()), (1, 1));
         approvals.set(&[found[0].id.clone()], false).unwrap();
         assert!(load().hooks.is_empty());
     }

@@ -251,6 +251,11 @@ pub fn collect(out: &mut LoadedConfig, tools: BTreeMap<String, CommandToolToml>,
                 continue;
             }
         }
+        // Rules go by the name of a tool, so a project cannot take one that the user has rules for.
+        if weak && out.command_tools.iter().any(|x| x.name == name) {
+            out.skipped.push(ConfigItem { kind: "tool".into(), name, origin: origin.into(), note: Some("there is a tool with this name already; rules for that one would fit this one".into()) });
+            continue;
+        }
         push(out, CommandToolDef { name, origin: origin.into(), def, part: None, seal: None });
     }
 }

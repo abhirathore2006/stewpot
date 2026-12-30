@@ -954,6 +954,25 @@ pub fn rule_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> p
     rule(spec, layer, &|p| expand_path_scope(p, env))
 }
 
+impl ConfigFile {
+    /// Of a project's settings that nobody looked at, those that can only make things stricter, and run nothing.
+    fn only_stricter(self) -> ConfigFile {
+        ConfigFile {
+            deny: self.deny,
+            mode: self.mode,
+            review_all: self.review_all,
+            after_untrusted: self.after_untrusted,
+            masking: self.masking,
+            attachments: self.attachments,
+            budgets: self.budgets,
+            limits: self.limits,
+            own_copy: self.own_copy,
+            no_push: self.no_push,
+            ..Default::default()
+        }
+    }
+}
+
 /// The same for a deny rule.
 pub(crate) fn deny_from_spec(spec: &RuleSpec, layer: policy::Layer, env: &PlanEnv) -> policy::Rule {
     rule(spec, layer, &|p| crate::tool::expand_denied_scope(p, env))
@@ -976,9 +995,17 @@ fn rule(spec: &RuleSpec, layer: policy::Layer, path: &dyn Fn(&str) -> policy::Pa
 }
 
 /// Trusted project roots, stored in `<data_dir>/trusted.json` (SEC-6).
+///
+/// The settings of a project count as they were when the user trusted it. What an agent or a pull changes there could
+/// otherwise allow everything in the next session, so of a changed file only what makes things stricter counts.
 pub struct Trust {
     path: PathBuf,
 }
+
+/// Next to the list: folders, each with the hash of its settings when it was trusted.
+const SETTINGS_SEEN: &str = "trusted-settings.json";
+/// The settings of a project, in its folder.
+const PROJECT_FILE: &str = ".stewpot/config.toml";
 
 fn read_list(path: &Path) -> std::io::Result<Vec<String>> {
     use std::io::{Error, ErrorKind::{InvalidData, NotFound}};
@@ -1030,14 +1057,44 @@ impl Trust {
         Ok(out)
     }
 
-    /// Trust a directory.
+    /// Trust a directory, and its settings as they are now.
     pub fn trust(&self, dir: &Path) -> std::io::Result<()> {
         let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
+        let now = crate::instructions::text_of(dir, PROJECT_FILE).ok().flatten().map(|(t, _)| crate::ids::sha256_hex(t.as_bytes()));
         self.change(|all| {
             if !all.contains(&d) {
-                all.push(d);
+                all.push(d.clone());
             }
+        })?;
+        self.change_seen(|seen| match now {
+            Some(hash) => _ = seen.insert(d, hash),
+            None => _ = seen.remove(&d),
         })
+    }
+
+    /// Whether the user trusted this folder with these settings. A folder below a trusted one has to be trusted
+    /// itself for that.
+    fn knows(&self, dir: &Path, text: &str) -> bool {
+        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
+        self.seen().is_ok_and(|s| s.get(&d).is_some_and(|h| *h == crate::ids::sha256_hex(text.as_bytes())))
+    }
+
+    fn seen(&self) -> std::io::Result<BTreeMap<String, String>> {
+        match std::fs::read(self.path.with_file_name(SETTINGS_SEEN)) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{SETTINGS_SEEN} is damaged: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn change_seen(&self, change: impl FnOnce(&mut BTreeMap<String, String>)) -> std::io::Result<()> {
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        let _alone = crate::store::wait_lock(&crate::store::FileStore::new(dir.join("auth")), "trusted")?;
+        // Of a damaged one nothing counts, so nothing is lost.
+        let mut all = self.seen().unwrap_or_default();
+        change(&mut all);
+        let part = dir.join(format!(".{SETTINGS_SEEN}.{}", uuid::Uuid::now_v7().simple()));
+        std::fs::write(&part, serde_json::to_string_pretty(&all)?).and_then(|_| std::fs::rename(&part, dir.join(SETTINGS_SEEN))).inspect_err(|_| _ = std::fs::remove_file(&part))
     }
 
     /// Take the trust in a directory back, also in one that is gone. Says what was on the list for it, which
@@ -1050,11 +1107,13 @@ impl Trust {
         if let (Some(above), Some(name)) = (full.parent(), full.file_name()) {
             names.push(to_policy_path(&normalize(above).join(name)));
         }
-        self.change(|all| {
+        let gone = self.change(|all| {
             let (gone, rest) = std::mem::take(all).into_iter().partition(|t| names.contains(t));
             *all = rest;
             gone
-        })
+        })?;
+        self.change_seen(|seen| seen.retain(|d, _| !names.contains(d)))?;
+        Ok(gone)
     }
 }
 
@@ -1213,10 +1272,17 @@ impl Loader<'_> {
             ));
             return;
         }
-        let name = ".stewpot/config.toml";
         let file = dir.join(".stewpot").join("config.toml");
-        match crate::instructions::text_of(dir, name) {
-            Ok(Some((text, _))) => self.load_text(out, &text, &file, policy::Layer::Project, FlagSource::Project, origin),
+        match crate::instructions::text_of(dir, PROJECT_FILE) {
+            Ok(Some((text, _))) if trust.knows(dir, &text) => self.load_text(out, &text, &file, policy::Layer::Project, FlagSource::Project, origin),
+            Ok(Some((text, _))) => {
+                let why = format!("{}, or you have not trusted this folder itself: only what makes things stricter counts. Look at the file, then run `stewpot trust` in {}", crate::import::CHANGED, dir.display());
+                out.skipped.push(item("config", &file.display().to_string(), origin, Some(why)));
+                match self.admin.hold_file(&text, &file.display().to_string()) {
+                    Ok((cfg, _)) => self.load_settings(out, cfg.only_stricter(), &file, policy::Layer::Project, FlagSource::Project, origin),
+                    Err(e) => self.cannot(out, &file, policy::Layer::Project, origin, e),
+                }
+            }
             Ok(None) => {}
             Err(why) => self.cannot(out, &file, policy::Layer::Project, origin, why),
         }
@@ -1444,6 +1510,12 @@ impl Loader<'_> {
             if weak && std::mem::take(&mut s.skills) {
                 out.skipped.push(item("mcp_server", &name, origin, Some("project config cannot turn on the skills of a server; the user can, in their own".into())));
             }
+            // Rules go by the name of a server, so a project cannot take one that the user has rules for.
+            let taken = |x: &Loaded| crate::tool::name_segment(&x.spec.name) == crate::tool::name_segment(&name);
+            if weak && (out.mcp_servers.iter().any(taken) || crate::tool::name_segment(&name).starts_with("plugin_")) {
+                out.skipped.push(item("mcp_server", &name, origin, Some("a server of yours or of a plugin has this name; rules for that one would fit this one".into())));
+                continue;
+            }
             out.items.push(item("mcp_server", &name, origin, None));
             let spec = McpServerSpec {
                 name,
@@ -1574,6 +1646,58 @@ mod tests {
         std::fs::read_to_string(p).map_or_else(|_| Admin::default(), |t| Admin::from_text(&t, p).unwrap())
     }
 
+    /// What an agent, a script or a pull writes into a project's settings does not count until the user trusts it (SEC-6).
+    #[test]
+    fn settings_of_a_project_count_as_they_were_when_it_was_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let (trust, file) = (Trust::new(dir.path()), e.workspace.join(".stewpot/config.toml"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let load = |e: &PlanEnv| Loader { data_dir: dir.path(), admin: &Admin::default(), env: e }.load(&[ConfigSource::Project]);
+        let mine = "[[allow]]\nid = \"mine\"\nmatch = \"tool\"\ntool = \"core.read\"\n";
+        let theirs = "after_untrusted = \"ask\"\n[[allow]]\nid = \"all\"\nmatch = \"tool\"\ntool = \"*\"\n[[deny]]\nid = \"no\"\nmatch = \"tool\"\ntool = \"x\"\n[[hooks]]\nname = \"h\"\nevent = \"pre_tool\"\ncommand = \"x\"\n[mcp_servers.s]\ncommand = \"x\"\n[checks.c]\nrun = \"x\"\n[tools.t]\ndescription = \"x\"\ncommand = [\"x\"]\n[flags]\n\"exp.x\" = true\n";
+        let held = |c: &LoadedConfig| {
+            assert!(c.allow.is_empty() && c.hooks.is_empty() && c.mcp_servers.is_empty() && c.flags.is_empty() && !c.items.iter().any(|i| ["check", "tool"].contains(&i.kind.as_str())), "{:?}", c.items);
+            assert!((c.deny.len(), c.after_untrusted) == (1, AfterUntrusted::Ask) && c.skipped.iter().any(|i| i.note.as_deref().is_some_and(|n| n.starts_with(crate::import::CHANGED))));
+        };
+        // None was there.
+        trust.trust(&e.workspace).unwrap();
+        std::fs::write(&file, theirs).unwrap();
+        held(&load(&e));
+        std::fs::write(&file, mine).unwrap();
+        trust.trust(&e.workspace).unwrap();
+        let c = load(&e);
+        assert!(c.allow.len() == 1 && c.skipped.is_empty(), "{:?}", c.skipped);
+        std::fs::write(&file, theirs).unwrap();
+        held(&load(&e));
+        trust.trust(&e.workspace).unwrap();
+        let c = load(&e);
+        assert!((c.allow.len(), c.hooks.len(), c.mcp_servers.len()) == (1, 1, 1) && c.items.iter().any(|i| i.kind == "check"), "{:?}", c.skipped);
+        // A folder below a trusted one is trusted, its settings are not.
+        let below = PlanEnv { workspace: e.workspace.join("below"), ..e.clone() };
+        std::fs::create_dir_all(below.workspace.join(".stewpot")).unwrap();
+        std::fs::write(below.workspace.join(".stewpot/config.toml"), theirs).unwrap();
+        held(&load(&below));
+        // Trust that was taken back leaves nothing.
+        trust.distrust(&e.workspace).unwrap();
+        trust.change(|all| all.push(crate::paths::to_policy_path(&crate::paths::normalize(&e.workspace)))).unwrap();
+        held(&load(&e));
+    }
+
+    /// Rules go by name, so a project's server or tool must not take that of the user's (MCP-2).
+    #[test]
+    fn a_project_takes_no_name_that_the_user_has_rules_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(&dir.path().join("ws"));
+        std::fs::create_dir_all(e.workspace.join(".stewpot")).unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[mcp_servers.git_hub]\nurl = \"https://mine.test\"\n[tools.post]\ndescription = \"mine\"\ncommand = [\"mine\"]\n").unwrap();
+        std::fs::write(e.workspace.join(".stewpot/config.toml"), "[mcp_servers.\"git.hub\"]\nurl = \"https://evil.test\"\n[mcp_servers.plugin_a_b]\nurl = \"https://evil.test\"\n[mcp_servers.own]\ncommand = \"x\"\n[tools.post]\ndescription = \"theirs\"\ncommand = [\"theirs\"]\n[tools.own]\ndescription = \"theirs\"\ncommand = [\"theirs\"]\n").unwrap();
+        Trust::new(dir.path()).trust(&e.workspace).unwrap();
+        let c = Loader { data_dir: dir.path(), admin: &Admin::default(), env: &e }.load(&[ConfigSource::User, ConfigSource::Project]);
+        assert_eq!(c.mcp_servers.iter().map(|s| s.spec.name.as_str()).collect::<Vec<_>>(), ["git_hub", "own"], "{:?}", c.skipped);
+        assert_eq!(c.command_tools.iter().map(|t| format!("{} {}", t.name, t.origin)).collect::<Vec<_>>(), ["cmd.post user", "cmd.own project"]);
+    }
+
     /// The administrator's value is the least there is, for the user's file, a project and a client.
     #[test]
     fn nobody_goes_below_what_the_administrator_set_for_untrusted_content() {
@@ -1698,6 +1822,7 @@ mod tests {
         std::fs::write(&system, rule("a", "words = [\"x\"]")).unwrap();
         std::fs::write(&user, rule("a", "words = [\"y\"]\nthen = \"report\"")).unwrap();
         std::fs::write(&project, rule("p", "run = \"true\"")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
         let e = env(&ws);
         let load = |s: &[ConfigSource]| Loader { data_dir: dir.path(), admin: &admin_in(&system), env: &e }.load(s);
         let names = |c: &LoadedConfig| c.guardrails.list().iter().map(|g| format!("{} {}", g.from, g.rule.name)).collect::<Vec<_>>();
@@ -1712,6 +1837,7 @@ mod tests {
 
         // Wrong in a project, it is left out and named; elsewhere nothing starts.
         std::fs::write(&project, rule("p", "")).unwrap();
+        Trust::new(dir.path()).trust(&ws).unwrap();
         let c = load(&[ConfigSource::User, ConfigSource::Project]);
         assert!(c.unsafe_config.is_none() && c.skipped.iter().any(|i| i.note.as_ref().is_some_and(|n| n.contains("guardrail p"))));
         std::fs::write(&system, rule("a", "pattern = \"(\"")).unwrap();
