@@ -42,6 +42,8 @@ $('form').addEventListener('submit', async (e) => {
   const button = e.target.querySelector('button');
   button.disabled = true;
   let key;
+  // Some browsers forget the key of a page that nobody opens for a week, unless it asks them not to.
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   try { key = await PageKey.make(); } catch (e) { $('problem').textContent = e.message; button.disabled = false; return; }
   try {
     const r = await fetch('/auth/sign-in', {

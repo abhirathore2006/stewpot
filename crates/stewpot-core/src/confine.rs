@@ -1236,7 +1236,7 @@ pub(crate) fn widened(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, 
     };
     // Starting a proxy for every run of a hook would take longer than most hooks.
     p.refused = None;
-    p.limits = command.limits;
+    p.limits = ResourceLimits { absent: std::mem::take(&mut p.limits.absent), ..command.limits };
     (p, astray)
 }
 

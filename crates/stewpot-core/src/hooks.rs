@@ -319,7 +319,14 @@ fn how(rt: &Arc<Runtime>, s: &Arc<Session>, h: &HookDef) -> How {
     let mut command = s.profile_for(&crate::tools::ShellTool.spec());
     // The agent may have written what it runs, with untrusted content behind it, and nobody is asked. So it has only the
     // hosts that somebody gave this hook by name (SEC-5).
-    if s.has_untrusted() && s.cfg.after_untrusted != stewpot_protocol::AfterUntrusted::Off {
+    // The same goes for a script that an earlier session wrote that way.
+    let written = || {
+        let at = h.extra.cwd.as_deref().unwrap_or(&s.env.workspace);
+        let known = crate::untrusted::Files::load(&*rt.store);
+        crate::import::files_run(h, at, &s.env.workspace, &s.env.home).iter().any(|(f, _)| known.cover(f))
+    };
+    let off = command.network == crate::sandbox::NetworkAccess::None || s.cfg.after_untrusted == stewpot_protocol::AfterUntrusted::Off;
+    if !off && (s.has_untrusted() || written()) {
         command.network = crate::sandbox::NetworkAccess::None;
     }
     let tmp = s.env.scratch.join("tmp");

@@ -950,20 +950,11 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         limits,
     };
     crate::copies::protect(&mut profile, deny_rules);
-    keep_git(&mut profile);
+    // An approved hook is checked before it starts. One that may do more than a command must not change in between.
+    let more = |h: &crate::config::HookDef| matches!(&h.extra.from, crate::confine::Whose::Approved(id) if cfg.sandbox_allow.iter().any(|a| a.hook.as_deref().is_some_and(|n| n.len() >= 12 && id.starts_with(n))));
+    let files = cfg.hooks.iter().filter(|h| more(h)).flat_map(|h| &h.extra.pinned);
+    profile.denied.paths.extend(files.map(|(f, _)| crate::denied::ClosedPattern { glob: f.display().to_string(), only_writing: true }));
     profile
-}
-
-/// What Git starts later, outside any sandbox, when the user works with the project: a hook, or a program that its
-/// settings name. No command changes these, unless the user's settings open a place in `.git` by name.
-fn keep_git(p: &mut SandboxProfile) {
-    for root in p.write_roots.iter().filter(|r| r.join(".git").is_dir()) {
-        let git = root.join(".git");
-        if p.fixed.iter().any(|f| f.starts_with(&git)) {
-            continue;
-        }
-        p.denied.paths.extend(["hooks", "config"].iter().map(|n| crate::denied::ClosedPattern { glob: git.join(n).display().to_string(), only_writing: true }));
-    }
 }
 
 /// How a session is being opened.
@@ -1755,5 +1746,14 @@ mod tests {
         let below = LoadedConfig { network: vec!["*.example".into()], ..Default::default() };
         assert_eq!(of_kind(ToolKind::Command, &below, &[], &["a.example", "a.test"], true).1, hosts(&["a.example"]), "also with others of its domain");
         assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), (ws, hosts(&[])));
+
+        // What an approved hook runs does not change between the look at it and its start, if it may do more than a command.
+        let (id, script) = ("a".repeat(64), env.workspace.join("check.sh"));
+        let extra = crate::hooks::HookExtra { from: crate::confine::Whose::Approved(id.clone()), pinned: vec![(script.clone(), "x".into())], ..Default::default() };
+        let mut cfg = LoadedConfig { hooks: vec![crate::config::HookDef { extra, ..Default::default() }], ..Default::default() };
+        let closed = |cfg: &LoadedConfig| profile(cfg, &env, &[], vec![], &crate::tool::Tool::spec(&crate::tools::ShellTool)).denied.paths.iter().any(|p| p.only_writing && p.covers(&script.display().to_string()));
+        assert!(!closed(&cfg));
+        cfg.sandbox_allow = toml::from_str::<BTreeMap<String, Vec<_>>>(&format!("allow = [{{ hook = \"{}\", network = [\"a.example\"] }}]", &id[..12])).unwrap().remove("allow").unwrap();
+        assert!(closed(&cfg));
     }
 }

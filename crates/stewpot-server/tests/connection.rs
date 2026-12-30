@@ -418,6 +418,37 @@ async fn answers_of_a_program_wait_for_no_place_and_no_limit() {
     assert!(taken >= 3);
 }
 
+/// While a large request waits for its place, too.
+#[tokio::test]
+async fn a_revoked_token_ends_a_connection_that_waits_for_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("auth")).unwrap());
+    let (token, info) = issuer.issue("local", &[Scope::Administer, Scope::SendTurns, Scope::ReadEvents], None, None, None).unwrap();
+    let mut c = Client::spawn(engine(dir.path()), token_mode(&issuer), ConnConfig { max_in_flight: 1, ..ConnConfig::default() });
+    c.init(Some(&token)).await;
+    c.call("program/serve", json!({"parts": [{"part": "memory", "name": "shelf"}, {"part": "provider", "name": "mine"}]})).await;
+    c.send_raw(&json!({"jsonrpc": "2.0", "id": "s", "method": "session/create", "params": {"workspace": dir.path(), "memory": "shelf", "model": "client.mine/m"}}).to_string()).await;
+    while c.recv().await.unwrap()["method"] != "program.asked" {}
+    c.send_raw(&json!({"jsonrpc": "2.0", "id": "big", "method": "flags/list", "params": {"x": "y".repeat(100_000)}}).to_string()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    issuer.revoke(&info.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async { while c.recv().await.is_some() {} }).await.expect("it ends");
+}
+
+#[tokio::test]
+async fn one_connection_has_only_so_many_subscriptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::spawn(engine(dir.path()), trusted(Scope::ALL.to_vec()), ConnConfig { rate_burst: 1_000_000, rate_per_sec: 1e6, ..ConnConfig::default() });
+    c.init(None).await;
+    c.call("program/serve", json!({"parts": [{"part": "provider", "name": "mine"}]})).await;
+    let made = c.call("session/create", json!({"workspace": dir.path(), "model": "client.mine/m"})).await;
+    let id = made["result"]["session_id"].as_str().or(made["result"]["session"]["session_id"].as_str()).unwrap_or_else(|| panic!("{made}")).to_string();
+    for i in 0..1001 {
+        let r = c.call("events/subscribe", json!({"session_id": id, "from_seq": 1_000_000})).await;
+        assert_eq!(err_code(&r).as_deref(), (i >= 1000).then_some("rate_limited"), "{i}: {r}");
+    }
+}
+
 #[tokio::test]
 async fn disconnect_ends_the_loop() {
     let dir = tempfile::tempdir().unwrap();

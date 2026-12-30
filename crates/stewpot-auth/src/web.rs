@@ -305,6 +305,20 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_from_before_there_were_keys_signs_in_again() {
+        let (dir, _, i) = issuer();
+        let (token, _) = i.sign_in(&i.create_login_code("me").unwrap(), "x", None).unwrap();
+        assert!(i.verify_device(&token).is_ok());
+        let file = dir.path().join("auth/web-devices.json");
+        let old = std::fs::read_to_string(&file).unwrap();
+        assert!(old.contains("\"program\""));
+        let mut all: serde_json::Value = serde_json::from_str(&old).unwrap();
+        all[0].as_object_mut().unwrap().remove("program");
+        std::fs::write(&file, all.to_string()).unwrap();
+        assert!(i.verify_device(&token).is_err() && i.verify(&token).is_err());
+    }
+
+    #[test]
     fn a_code_works_once_and_is_not_stored() {
         let (dir, _, i) = issuer();
         let code = i.create_login_code("me").unwrap();

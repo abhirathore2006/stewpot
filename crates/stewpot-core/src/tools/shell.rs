@@ -80,6 +80,8 @@ fn becomes_an_option(name: &str, argv: &[String], loose: &[String]) -> bool {
         "git" | "sed" | "sort" | "tree" | "file" | "rg" | "ag" | "less" | "more" => (true, false),
         // Any further word counts there.
         "uniq" | "date" | "hostname" | "env" | "printf" => (false, false),
+        // `test -v 'x[$(command)]'` runs the command in some shells, and both words can be names of files.
+        "test" | "[" => (false, false),
         // Its actions have no dot, so `*.rs` is none.
         "find" => (false, true),
         _ => return false,
@@ -280,6 +282,11 @@ fn expand(env: &PlanEnv, cwd: &std::path::Path, p: &str) -> PathBuf {
         crate::paths::normalize(&env.home.join(rest))
     } else if p == "~" {
         env.home.clone()
+    } else if let Some(rest) = p.strip_prefix("~+").filter(|r| r.is_empty() || r.starts_with('/')) {
+        crate::paths::normalize(&cwd.join(rest.trim_start_matches('/')))
+    } else if let Some(rest) = p.strip_prefix('~') {
+        // `~NAME`: the folder of a user, which may be this one.
+        crate::paths::normalize(&env.home.parent().unwrap_or(&env.home).join(rest))
     } else {
         let pb = PathBuf::from(p);
         crate::paths::normalize(&if pb.is_absolute() { pb } else { cwd.join(pb) })
@@ -329,7 +336,10 @@ impl Tool for ShellTool {
             return Err(ToolError::InvalidInput("command is empty".into()));
         }
         let parsed = parse(command);
-        let (mut effect, reads, writes) = classify_command(&parsed);
+        let (mut effect, mut reads, writes) = classify_command(&parsed);
+        // `cat secret.pem`: a word that is a file here names it, so that a rule for the file sees it without a sandbox too.
+        let words = parsed.pipelines.iter().flatten().flat_map(|argv| argv.iter().skip(1));
+        reads.extend(words.filter(|w| !looks_like_path(w) && !w.is_empty() && w.len() < 256).take(1000).filter(|w| env.workspace.join(w).symlink_metadata().is_ok()).cloned());
         if effect == Effect::ReadOnly && runs_the_projects(&parsed.pipelines.iter().flatten().collect::<Vec<_>>(), env) {
             effect = Effect::Mutating;
         }
@@ -389,8 +399,8 @@ impl Tool for ShellTool {
         }
         let code = out.status.map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
         let mut body = if text.trim().is_empty() { "(no output)".to_string() } else { text };
-        if [".git/config", ".git/hooks"].iter().any(|p| body.contains(p)) && ["not permitted", "ead-only file system"].iter().any(|s| body.contains(s)) {
-            body.push_str("\n[Stewpot: commands cannot change .git/config and .git/hooks, because Git starts what they name outside the sandbox. The user can do it, or open .git with `write` under [sandbox] in their settings.]");
+        if [".git/config", ".git/hooks", ".git/commondir", ".git/worktrees/", ".git/modules/"].iter().any(|p| body.contains(p)) && ["not permitted", "ead-only file system"].iter().any(|s| body.contains(s)) {
+            body.push_str("\n[Stewpot: commands cannot change the settings and hooks in .git, because Git starts what they name outside the sandbox. The user can do it, or open .git with `write` under [sandbox] in their settings.]");
         }
         if let Some(over) = out.over {
             return Ok(ToolResult::error(format!("{body}\n[{over}]")));
@@ -409,6 +419,21 @@ mod tests {
 
     fn all(p: &ParsedCommand) -> Vec<&Vec<String>> {
         p.pipelines.iter().flatten().collect()
+    }
+
+    /// Where no sandbox holds a command, a deny rule sees only what the plan names.
+    #[test]
+    fn a_command_names_files_also_without_a_slash_and_with_a_users_name() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap().join("ann");
+        std::fs::create_dir_all(home.join("ws")).unwrap();
+        std::fs::write(home.join("ws/secret.pem"), "").unwrap();
+        let env = PlanEnv { workspace: home.join("ws"), scratch: home.join("scratch"), shared: Default::default(), home: home.clone(), project: None };
+        let reads = |c: &str| ShellTool.plan(&json!({ "command": c }), &env).unwrap().reads;
+        assert_eq!(reads("cat secret.pem"), [home.join("ws/secret.pem")]);
+        assert_eq!(reads("cat ~ann/.ssh/id"), [home.join(".ssh/id")]);
+        assert_eq!(reads("cat ~+/x ~/y ~"), [home.join("ws/x"), home.join("y"), home.clone()]);
+        assert!(reads("echo hello -n").is_empty(), "a word is no file");
     }
 
     #[test]
@@ -521,7 +546,7 @@ mod tests {
             "sort -o f a", "sort -uo f a", "sort --out=f a", "uniq a b", "uniq - b", "uniq -- a -b", "git diff --output=f", "git branch -D main", "git branch new",
             "git tag v1", "git remote add a b", "sed -n 'w f' a", "sed -ni p a", "sed 1e a", "sed 's/a/b/w f' a", "sed -f s a",
             "find . -fprintf f x", "X=-delete; find . $X", "PATH=. ls", "GIT_EXTERNAL_DIFF=x git diff", "tree -o f",
-            "find . [-]delete", "find . *", "find . -d*", "find . ''*", "find . [.-]delete", "sort *", "sort ?ox", "git diff *", "uniq *", "date *", "sed -n 1p *", "rg x *.rs", "sh -c 'sort *'", "find . -exec sort * +", "cat * | sort *",
+            "test *", "[ * ]", "find . [-]delete", "find . *", "find . -d*", "find . ''*", "find . [.-]delete", "sort *", "sort ?ox", "git diff *", "uniq *", "date *", "sed -n 1p *", "rg x *.rs", "sh -c 'sort *'", "find . -exec sort * +", "cat * | sort *",
             "rg --pre x y", "env PATH=. ls", "date -s 1", "hostname x", "ls | xargs find .",
         ] {
             assert_ne!(classify(c).0, Effect::ReadOnly, "{c}");

@@ -86,6 +86,14 @@ pub(super) fn make(project: &Root, to: &Root, closed: &dyn Fn(&Path) -> bool) ->
     let open = |p: &Path| if closed(p) { Err("a rule closes its Git data".to_string()) } else { Root::open(p).map_err(why) };
     let g = open(&own)?;
     let c = open(&text(&g, "commondir", SMALL).map_or(own.clone(), |t| named(&own, &t)))?;
+    // A file can name the repository of somebody else, so that one has to name this folder too, as a working tree or a submodule.
+    if own != project.path().join(".git") && place(project.path()).is_none() {
+        let set = settings(&text(&g, "config", LARGE).unwrap_or_default());
+        let tree = set.iter().rfind(|(s, k, _)| s == "core" && k == "worktree").and_then(|(_, _, v)| std::fs::canonicalize(named(&own, v)).ok());
+        if tree.is_none() || tree != std::fs::canonicalize(project.path()).ok() {
+            return Err("its .git file names a repository that does not name this folder".into());
+        }
+    }
     if c.meta("objects").map_err(why)?.map(|m| m.kind) != Some(Kind::Dir) {
         return Err("its Git data has no objects".into());
     }
@@ -241,6 +249,28 @@ mod tests {
         put("evil/fake/commondir", at.join("secret").display().to_string());
         assert_eq!(lent(&at.join("evil")), None);
         assert_eq!(lent(&at.join("secret")), None);
+
+        // Nor does a copy get the branches of a repository that does not name the folder.
+        for r in ["main", "sub", "secret"] {
+            make(&format!("{r}/.git/refs/heads"));
+            make(&format!("{r}/.git/objects"));
+            put(&format!("{r}/.git/HEAD"), "ref: refs/heads/main\n".into());
+        }
+        put("main/.git/worktrees/w/HEAD", "ref: refs/heads/w\n".into());
+        let copy = |d: &str| {
+            let to = tempfile::tempdir().unwrap();
+            super::make(&Root::open(&at.join(d)).unwrap(), &Root::open(to.path()).unwrap(), &|_| false)
+        };
+        assert_eq!(copy("w"), Ok(true));
+        make("thief");
+        put("thief/.git", format!("gitdir: {}\n", at.join("secret/.git").display()));
+        assert!(copy("thief").unwrap_err().contains("does not name this folder"));
+        // A submodule.
+        make("mod");
+        put("mod/.git", "gitdir: ../sub/.git\n".into());
+        assert!(copy("mod").is_err());
+        put("sub/.git/config", "[core]\n\tworktree = ../../mod\n".into());
+        assert_eq!(copy("mod"), Ok(true));
     }
 
     #[test]

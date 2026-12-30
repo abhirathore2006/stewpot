@@ -391,11 +391,14 @@ fn commands_leave_nothing_for_git_to_start() {
         assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
         return;
     }
-    let script = "echo x > .git/hooks/pre-commit; echo x >> .git/config; mv .git moved; echo x > .git/HEAD; cat .git/config";
+    // `commondir` says that settings and hooks are elsewhere. Where the sandbox cannot close it, as it is not there yet, the command ends.
+    let script = "echo x > .git/hooks/pre-commit; echo x >> .git/config; mv .git moved; echo x > .git/HEAD; echo x > .git/worktrees/w/commondir; cat .git/config; echo ../x > .git/commondir; sleep 1";
     for open in [false, true] {
         let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": script}}]}, {"text": "hi"}]}));
         let git = std::fs::canonicalize(f.ws()).unwrap().join(".git");
         std::fs::create_dir_all(git.join("hooks")).unwrap();
+        std::fs::create_dir_all(git.join("worktrees/w")).unwrap();
+        std::fs::write(git.join("worktrees/w/commondir"), "../..\n").unwrap();
         std::fs::write(git.join("config"), "[core]\n").unwrap();
         std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
         std::fs::write(f.dir.path().join("data/config.toml"), if open { format!("[sandbox]\nwrite = [{git:?}]\n") } else { String::new() }).unwrap();
@@ -405,8 +408,9 @@ fn commands_leave_nothing_for_git_to_start() {
         let said = String::from_utf8_lossy(&out.stdout);
         assert_eq!(git.join("hooks/pre-commit").exists(), open, "{said}");
         assert_eq!(std::fs::read_to_string(git.join("config")).unwrap().contains('x'), open, "{said}");
+        assert_eq!((git.join("commondir").exists(), std::fs::read_to_string(git.join("worktrees/w/commondir")).unwrap() == "x\n"), (open, open), "{said}");
         assert!(git.join("HEAD").exists() && !f.ws().join("moved").exists(), "Git itself works: {said}");
-        assert_eq!(said.contains("Git starts what they name"), !open, "{said}");
+        assert_eq!(said.contains("Git starts what they name") || said.contains("the command made .git/commondir"), !open, "{said}");
     }
 }
 
@@ -1333,7 +1337,10 @@ fn hooks_run_in_the_sandbox_and_only_the_user_opens_it() {
     // Until the user looks at them, its settings run nothing, and that is said.
     let o = f.cmd().args(["run", "--approve-all", "go"]).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("changed since you approved it") && !String::from_utf8_lossy(&o.stderr).contains("theirs"), "{o:?}");
-    let shown = f.cmd().arg("trust").current_dir(&ws).output().unwrap().stdout;
+    // They are shown first, and somebody has to say yes.
+    let o = f.cmd().arg("trust").current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("off = true") && String::from_utf8_lossy(&o.stderr).contains("--yes"), "{o:?}");
+    let shown = f.cmd().args(["trust", "--yes"]).current_dir(&ws).output().unwrap().stdout;
     assert!(String::from_utf8_lossy(&shown).contains("\n  hook theirs\n"), "{}", String::from_utf8_lossy(&shown));
     std::fs::write(data.join("config.toml"), hook("mine", &format!("echo x > {}", out("mine")), "")).unwrap();
     let (a, b) = run();

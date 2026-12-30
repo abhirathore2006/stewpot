@@ -35,6 +35,8 @@ pub struct ResourceLimits {
     pub processes: Option<u64>,
     /// The scratchpads it may write to, with limits of their own.
     pub scratch: Vec<crate::scratch::Pad>,
+    /// Files that must not come to be, as the sandbox cannot close what is not there. The command ends when one does.
+    pub absent: Vec<PathBuf>,
     /// Wall-clock timeout.
     pub wall: Duration,
     /// The longest time that a call may ask for.
@@ -50,6 +52,7 @@ impl Default for ResourceLimits {
             memory_bytes: None,
             processes: None,
             scratch: vec![],
+            absent: vec![],
             wall: Duration::from_secs(120),
             longest: Duration::from_secs(600),
             max_output: 256 * 1024,
@@ -571,7 +574,7 @@ pub(crate) async fn run_streams(
             }
         }
     };
-    out.over = over.get().copied();
+    out.over = over.get().copied().or(crate::limits::undo(&limits.absent));
     if let Some(end) = cmd.after_kill.as_ref().filter(|_| out.timed_out || out.cancelled || out.over.is_some()) {
         let mut c = tokio::process::Command::new(&end.program);
         c.args(&end.args).current_dir(&end.cwd).env_clear().envs(&end.env).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

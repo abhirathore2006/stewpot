@@ -1111,6 +1111,18 @@ async fn a_hook_loses_the_hosts_of_the_session_with_untrusted_content() {
     assert!(h.is_marked(&s).await);
     h.turn(&s, &["sh echo hi"], None).await;
     assert_eq!((nets(&h, "plain").last().unwrap().as_str(), nets(&h, "given").last().unwrap().as_str()), ("", "log.example"));
+
+    // What it wrote is there in the next session, which has read nothing.
+    h.turn(&s, &["sh echo 'echo $NET >> net-late' > late.sh"], Some("allow_once")).await;
+    let config = h.root.join("data/config.toml");
+    std::fs::write(h.ws.join("own.sh"), "echo $NET >> net-own").unwrap();
+    let runs = |name: &str| format!("[[hooks]]\nname = \"{name}\"\nevent = \"pre_tool\"\ncommand = \"cat > /dev/null; sh ./{name}.sh\"\n");
+    let text = std::fs::read_to_string(&config).unwrap() + &runs("late") + &runs("own");
+    std::fs::write(config, text).unwrap();
+    let s = h.open(user()).await;
+    h.turn(&s, &["sh echo hi"], None).await;
+    assert!(!h.is_marked(&s).await);
+    assert_eq!((nets(&h, "own"), nets(&h, "late")), (vec!["docs.example".to_string()], vec![String::new()]));
 }
 
 /// An answer covers what was known when it was asked for.

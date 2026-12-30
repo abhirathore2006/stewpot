@@ -866,7 +866,7 @@ async fn start(
                 return Err(A2aError::invalid_params("this conversation was not started by a program"));
             }
             let info = resume_session(engine, ctx, &id, FLAG_A2A, opts.operator_enabled).await?;
-            if info.mode == Mode::Dangerous && !began {
+            if info.mode == Mode::Dangerous {
                 return Err(A2aError::invalid_params("this conversation is in dangerous mode, in which no program may write to it"));
             }
             engine.not_the_user(ctx, &id).await?;

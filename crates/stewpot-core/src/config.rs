@@ -1059,8 +1059,25 @@ impl Trust {
 
     /// Trust a directory, and its settings as they are now.
     pub fn trust(&self, dir: &Path) -> std::io::Result<()> {
+        self.trust_as(dir, self.settings(dir).as_deref())
+    }
+
+    /// The settings of a folder.
+    fn settings(&self, dir: &Path) -> Option<String> {
+        crate::instructions::text_of(dir, PROJECT_FILE).ok().flatten().map(|(t, _)| t)
+    }
+
+    /// The settings of a folder that are not those the user trusted before. Whoever trusts them again should see them, as
+    /// an agent may have written them.
+    pub fn changed(&self, dir: &Path) -> Option<String> {
         let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
-        let now = crate::instructions::text_of(dir, PROJECT_FILE).ok().flatten().map(|(t, _)| crate::ids::sha256_hex(t.as_bytes()));
+        self.load().contains(&d).then(|| self.settings(dir)).flatten().filter(|t| !self.knows(dir, t))
+    }
+
+    /// Trust a directory with these settings, which the user has seen. If others are there by now, those do not count.
+    pub fn trust_as(&self, dir: &Path, settings: Option<&str>) -> std::io::Result<()> {
+        let d = crate::paths::to_policy_path(&crate::paths::normalize(dir));
+        let now = settings.map(|t| crate::ids::sha256_hex(t.as_bytes()));
         self.change(|all| {
             if !all.contains(&d) {
                 all.push(d.clone());
@@ -1668,7 +1685,12 @@ mod tests {
         trust.trust(&e.workspace).unwrap();
         let c = load(&e);
         assert!(c.allow.len() == 1 && c.skipped.is_empty(), "{:?}", c.skipped);
+        assert_eq!(trust.changed(&e.workspace), None);
         std::fs::write(&file, theirs).unwrap();
+        held(&load(&e));
+        // Only what the user has seen counts.
+        assert_eq!(trust.changed(&e.workspace).as_deref(), Some(theirs));
+        trust.trust_as(&e.workspace, Some(mine)).unwrap();
         held(&load(&e));
         trust.trust(&e.workspace).unwrap();
         let c = load(&e);

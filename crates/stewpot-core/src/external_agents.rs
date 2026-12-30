@@ -1545,9 +1545,12 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 /// Whether a call says what it is: the command, the files, or whatever else a tool of its kind takes.
-async fn holds(file: &Path, content: &str) -> bool {
-    let same_size = tokio::fs::metadata(file).await.is_ok_and(|m| m.is_file() && m.len() == content.len() as u64);
-    same_size && tokio::fs::read(file).await.is_ok_and(|b| b == content.as_bytes())
+/// Whether a file of the project has this content. Not through a link: the answer would tell what is in a file elsewhere.
+async fn holds(ws: &Path, file: &Path, content: &str) -> bool {
+    let Some(rel) = file.strip_prefix(ws).ok().and_then(|r| r.to_str()).map(String::from) else { return false };
+    let (ws, want) = (ws.to_path_buf(), content.as_bytes().to_vec());
+    let same = move || crate::tree::Root::open(&ws).ok()?.read(&rel, want.len() as u64).ok()?.map(|(b, _)| b == want);
+    tokio::task::spawn_blocking(same).await.ok().flatten().unwrap_or(false)
 }
 
 /// Some programs report a call as soon as their model begins to write it, with an empty input.
@@ -1870,7 +1873,7 @@ impl ExternalHost for Host {
         // nobody has to allow it twice. In the project it can read by itself all that no rule closes.
         let ws = &self.s.env.workspace;
         let at = crate::paths::normalize(&ws.join(path));
-        if self.can.read && at.starts_with(ws) && !crate::checkpoint::is_closed(&self.s, &at) && holds(&at, content).await {
+        if self.can.read && at.starts_with(ws) && !crate::checkpoint::is_closed(&self.s, &at) && holds(ws, &at, content).await {
             return Ok(());
         }
         let (ok, output, _) = self.call(WRITE, json!({"path": path, "content": content}), self.stop.clone()).await;
@@ -2701,6 +2704,23 @@ pub(crate) fn subagents(cfg: &mut crate::config::LoadedConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What it hands over is only compared with what is in the project.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_cannot_ask_what_is_in_a_file_elsewhere() {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().join("ws");
+        std::fs::create_dir(&ws).unwrap();
+        for f in ["secret", "ws/own"] {
+            std::fs::write(t.path().join(f), "1234").unwrap();
+        }
+        std::os::unix::fs::symlink(t.path().join("secret"), ws.join("link")).unwrap();
+        std::os::unix::fs::symlink(t.path(), ws.join("up")).unwrap();
+        for (f, content, same) in [("own", "1234", true), ("own", "1235", false), ("own", "123", false), ("link", "1234", false), ("up/secret", "1234", false)] {
+            assert_eq!(holds(&ws, &ws.join(f), content).await, same, "{f}");
+        }
+    }
 
     #[test]
     fn a_block_that_is_cut_stays_a_block() {

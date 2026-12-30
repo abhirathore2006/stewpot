@@ -144,6 +144,9 @@ enum Cmd {
         /// Take the trust back.
         #[arg(long, conflicts_with = "list")]
         remove: bool,
+        /// Take changed settings of the folder without a question.
+        #[arg(long)]
+        yes: bool,
     },
     /// Look at the hooks a project has for Claude Code or Codex, and approve them for use here.
     Hooks {
@@ -931,7 +934,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Connect(a) => connect::connect(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Disconnect { name } => connect::disconnect(&common, &name).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Serve(a) => serve(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
-        Cmd::Trust { path, list, remove } => {
+        Cmd::Trust { path, list, remove, yes } => {
             let cfg = setup::engine_config(&common)?;
             let trust = stewpot_core::config::Trust::new(&cfg.data_dir);
             if list {
@@ -966,7 +969,22 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                     return Ok(if gone { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
                 }
                 std::fs::create_dir_all(&cfg.data_dir)?;
-                trust.trust(&p)?;
+                if let Some(text) = trust.changed(&p) {
+                    println!("The settings in .stewpot/config.toml changed since you trusted this folder. They are now:\n");
+                    for line in text.lines() {
+                        println!("  {}", team::one_line(line));
+                    }
+                    if !yes && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                        anyhow::bail!("not trusted: nobody to ask; add --yes to take these settings");
+                    }
+                    if !plugin_from::agreed("Trust them?", yes)? {
+                        println!("not trusted; of the changed settings, only what makes them stricter counts");
+                        return Ok(std::process::ExitCode::FAILURE);
+                    }
+                    trust.trust_as(&p, Some(&text))?;
+                } else {
+                    trust.trust(&p)?;
+                }
                 println!("trusted {}", stewpot_core::paths::normalize(&p).display());
                 println!("Project config, hooks and instructions under this folder will load in new sessions.");
                 settings_now(&cfg, &p);

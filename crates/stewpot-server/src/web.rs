@@ -157,6 +157,11 @@ fn is_loopback(origin: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
+/// Whether what was made up at that time may still be signed.
+fn still_counts(at: &str, now: i64) -> bool {
+    at.parse::<i64>().ok().and_then(|at| u64::try_from(now.checked_sub(at)?).ok()).is_some_and(|age| age <= NONCE_TTL)
+}
+
 impl WebServer {
     /// Bind. Refuses an address other machines can reach without TLS, and a plain `http` address
     /// for them, because the sign-in cookie would travel in the clear.
@@ -436,10 +441,9 @@ impl App {
         let good = r.header("x-stewpot-page").or(offered).and_then(|p| p.split_once('~')).is_some_and(|(nonce, signature)| {
             let mut parts = nonce.split('.');
             let (Some(at), Some(some), Some(tag), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
-            let age = at.parse::<i64>().map_or(-1, |at| time::OffsetDateTime::now_utc().unix_timestamp() - at);
             let (Ok(tag), Ok(signature), Ok(key)) = (URL_SAFE_NO_PAD.decode(tag), URL_SAFE_NO_PAD.decode(signature), URL_SAFE_NO_PAD.decode(key)) else { return false };
             let said = format!("stewpot page\n{}\n{nonce}", self.origin(r).map_or("", |o| o));
-            u64::try_from(age).is_ok_and(|a| a <= NONCE_TTL)
+            still_counts(at, time::OffsetDateTime::now_utc().unix_timestamp())
                 && ring::hmac::verify(&self.nonces, format!("{at}.{some}.{}", device.id).as_bytes(), &tag).is_ok()
                 && ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key).verify(said.as_bytes(), &signature).is_ok()
         });
@@ -879,6 +883,12 @@ mod tests {
         }
         assert!(is_loopback("http://localhost:1") && is_loopback("http://[::1]") && is_loopback("http://127.0.0.1"));
         assert!(!is_loopback("http://localhost.evil.com:1") && !is_loopback("http://127.0.0.1.evil.com"));
+    }
+
+    #[test]
+    fn what_a_page_signs_counts_for_ten_minutes() {
+        assert!(still_counts("1000", 1000) && still_counts("1000", 1600));
+        assert!(!still_counts("1000", 1601) && !still_counts("1000", 999) && !still_counts("x", 1000) && !still_counts("-9223372036854775808", 1000));
     }
 
     #[test]

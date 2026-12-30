@@ -29,6 +29,7 @@ use stewpot_protocol::{
     FileChange, LeftOut, UntrustedSource, ParentKind, RewindAction, RpcError, RuleSpec, SessionId, SetupResult, ToolKind, ToolSpec,
 };
 
+use crate::denied::ClosedPattern;
 use crate::engine::ClientCtx;
 use crate::eventlog::{EventLog, EventMeta};
 use crate::paths::{normalize, to_policy_path};
@@ -279,6 +280,29 @@ pub(crate) fn protect(p: &mut SandboxProfile, rules: &[policy::Rule]) {
             p.deny_paths.push(g.clone());
             p.exceptions.push((g, false));
         }
+    }
+    keep_git(p);
+}
+
+/// What Git acts on later, outside any sandbox, when the user works with the project: hooks, settings that name programs,
+/// and `commondir`, which says that both are elsewhere. No program changes these, unless the user's settings open a place
+/// in `.git` by name.
+fn keep_git(p: &mut SandboxProfile) {
+    for root in p.write_roots.iter().filter(|r| r.join(".git").is_dir()) {
+        let git = root.join(".git");
+        if p.fixed.iter().chain(&p.write_roots).any(|f| f.starts_with(&git)) {
+            continue;
+        }
+        const OWN: [&str; 4] = ["hooks", "config", "config.worktree", "commondir"];
+        let others = ["worktrees/*", "modules/*"].iter().flat_map(|d| OWN.iter().map(move |n| format!("{d}/{n}")));
+        let closed = OWN.iter().map(|n| n.to_string()).chain(others).map(|n| ClosedPattern { glob: git.join(n).display().to_string(), only_writing: true });
+        p.denied.paths.extend(closed);
+        // Linux can close only what is there. An empty folder for hooks means the same to Git as none.
+        if cfg!(target_os = "linux") {
+            let _ = std::fs::create_dir(git.join("hooks"));
+        }
+        // An empty file would not mean the same, so somebody has to look.
+        p.limits.absent.extend(Some(git.join("commondir")).filter(|c| c.symlink_metadata().is_err()));
     }
 }
 

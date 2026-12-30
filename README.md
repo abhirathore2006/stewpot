@@ -46,7 +46,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 | `stewpot sessions [delete <id>...]` / `stewpot events <id>` | List sessions, or delete some with their logs and scratchpads; dump a session's event log as NDJSON. |
 | `stewpot explain core.shell '{"command":"rm -rf build"}'` | Show how the policy would decide a call, and which rule decides it. |
 | `stewpot simulate --allow "command:cargo test"` | Show what a rule would have done with calls that agents made in this folder, before you write it down. |
-| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load, and those of [its subfolders](docs/settings.md#instructions-of-a-project). `--list` shows the trusted folders, and `--remove` takes trust back. |
+| `stewpot trust [path]` | Trust a folder so its `.stewpot/config.toml` and `AGENTS.md` load, and those of [its subfolders](docs/settings.md#instructions-of-a-project). `--list` shows the trusted folders, and `--remove` takes trust back. Settings that changed since are shown first, with a question; `--yes` answers it. |
 | `stewpot hooks` | Look at a project's Claude Code or Codex hooks and approve them. See [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md). |
 | `stewpot serve --stdio` / `--ws` | Serve the client protocol to SDKs and remote clients. |
 | `stewpot token issue --preset automation` | Issue a scoped, expiring, revocable token for a remote client. |
@@ -584,7 +584,7 @@ When something goes wrong:
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
-  session scratchpad, network off unless a host is allowed. `.git/hooks` and `.git/config`, which Git acts on later outside the sandbox, stay closed: change them yourself, or open
+  session scratchpad, network off unless a host is allowed. The hooks and settings in `.git`, which Git acts on later outside the sandbox, stay closed: change them yourself, or open
   them with `write = ["~/project/.git"]` under `[sandbox]` in your own settings. [A program of your own](docs/sandbox.md) can take their place. Hooks may do the same. Each local MCP server has
   [only its own folder and what you give it](docs/mcp.md#what-a-server-on-this-computer-may-use).
 - **WebAssembly.** A tool or hook that is a `.wasm` file has the folders it was given and nothing else:

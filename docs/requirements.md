@@ -1,6 +1,5 @@
-<!-- Copied from the requirements doc https://claude.ai/artifact/8Le8iYMEdZmzt6AwFvGETd on 2026-12-24. The doc is the source of truth. -->
 # Agent harness: protocol and capabilities requirements
-2026-12-21 · @Abhimanyu
+2026-12-21
 
 ## Purpose and scope
 The harness is an embeddable, SDK-first runtime for coding and general-purpose AI agents, written in Rust. This document sets its protocol and capability requirements. Each requirement has an ID; MUST, SHOULD and MAY carry their usual requirement meanings.

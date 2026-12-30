@@ -41,8 +41,17 @@ const PageKey = (() => {
     return said;
   }
 
+  let asked = 0;
   return {
     proof,
+    /** For the desktop app, which asks again and again and cannot wait: what it signs in with, or null for now. */
+    shown() {
+      if (!said || Date.now() - at > 4 * 60000) {
+        if (Date.now() - asked > 10000) { asked = Date.now(); proof(true).catch(() => {}); }
+        return null;
+      }
+      return said;
+    },
     /** A new key: its public half as text, and how to keep the other one once the service took the first. */
     async make() {
       if (!window.crypto?.subtle) throw new Error('This browser gives no keys to a page at this address. Open Stewpot at an address that starts with https:// or http://127.0.0.1.');

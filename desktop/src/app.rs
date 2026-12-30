@@ -465,6 +465,32 @@ fn cookie<R: Runtime>(app: &AppHandle<R>, origin: &str) -> Option<String> {
     Some(format!("{name}={}", c.value()))
 }
 
+/// Only on a page of the app: while somebody signs in, the cookie is there before the key.
+const WHAT_IT_SIGNED: &str = "typeof PageKey === 'object' && typeof socket !== 'undefined' ? PageKey.shown() : null";
+
+/// What the page signed with its key, which it cannot give away. Without it the cookie opens nothing. The page may take a
+/// moment, and is asked again at the next look.
+async fn proof<R: Runtime>(app: &AppHandle<R>, origin: &str) -> Option<String> {
+    let w = app.get_webview_window(POT)?;
+    // What another page says is of no use to it, nor to the service.
+    let here = w.url().ok()?;
+    if here.origin().ascii_serialization() != *origin {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    w.eval_with_callback(WHAT_IT_SIGNED, move |said| {
+        if let Some(tx) = lock(&tx).take() {
+            let _ = tx.send(said);
+        }
+    })
+    .ok()?;
+    let said = tokio::time::timeout(Duration::from_secs(5), rx).await.ok()?.ok()?;
+    let said = serde_json::from_str::<Option<String>>(&said).ok()??;
+    let fits = said.len() < 400 && said.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b));
+    fits.then_some(said)
+}
+
 /// Whether the sign-in may be sent to `origin` without the user asking. After the service on this
 /// computer ended, another user's program can take its port, and it must not get the sign-in.
 fn still_there(state: &State, origin: &str) -> bool {
@@ -480,7 +506,7 @@ fn sign_in<R: Runtime>(app: &AppHandle<R>) {
     if !state.sign_in.swap(false, Ordering::SeqCst) {
         return;
     }
-    let known = cookie(app, &origin).is_some_and(|c| tauri::async_runtime::block_on(Link::open(&origin, &c)).is_ok());
+    let known = cookie(app, &origin).is_some_and(|c| tauri::async_runtime::block_on(watch::known(&origin, &c)).unwrap_or(false));
     if known {
         return;
     }
@@ -519,8 +545,9 @@ pub async fn watch<R: Runtime>(app: AppHandle<R>) {
             if c.is_none() {
                 note("link", "not signed in");
             }
-            if let Some(c) = c {
-                let opened = Link::open(&origin, &c).await;
+            let proof = if c.is_some() { proof(&app, &origin).await } else { None };
+            if let (Some(c), Some(proof)) = (c, proof) {
+                let opened = Link::open(&origin, &c, &proof).await;
                 if let Err(e) = &opened {
                     note("link", &format!("{e:#}"));
                 }
@@ -871,6 +898,8 @@ mod tests {
             assert!(theme.contains(&format!("'{n}'")), "{n}");
         }
         let known = app.split("const DO = {").nth(1).unwrap().split("\n};").next().unwrap();
+        let (key, link) = (include_str!("../../crates/stewpot-server/web/key.js"), include_str!("../../crates/stewpot-server/web/link.js"));
+        assert!(WHAT_IT_SIGNED.contains("PageKey.shown()") && key.contains("const PageKey = ") && key.contains("    shown() {") && link.contains("let socket,"));
         for id in ["settings", "new", "search", "find", "previous", "next", "side", "panel", "keys"] {
             assert!(in_page(&format!("page-{id}")).unwrap().ends_with(&format!("{{ detail: '{id}' }}))")));
             assert!(known.contains(&format!("{id}: ")) || known.contains(&format!("{id},")), "{id}");

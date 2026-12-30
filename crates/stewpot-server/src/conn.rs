@@ -474,9 +474,21 @@ pub async fn run_connection_with<R, W>(
                 let permit = if small && tasks.len() < cfg.max_in_flight + WAITING {
                     None
                 } else {
-                    let Ok(p) = in_flight.clone().acquire_owned().await else {
-                        break;
+                    // The sign-in can end meanwhile, and what the client follows goes on.
+                    let place = in_flight.clone().acquire_owned();
+                    let mut place = std::pin::pin!(place);
+                    let got = loop {
+                        tokio::select! {
+                            p = &mut place => break p.ok(),
+                            _ = stop.cancelled() => break None,
+                            _ = tick.tick() => if let (Some(info), AuthMode::Token { issuer, .. }) = (token.as_ref(), &auth) {
+                                if issuer.check_live(info).is_err() {
+                                    stop.cancel();
+                                }
+                            },
+                        }
                     };
+                    let Some(p) = got else { break };
                     Some(p)
                 };
                 let places = in_flight.clone();
@@ -595,6 +607,9 @@ fn salvage_id(text: &str, limits: &Limits) -> Option<RequestId> {
     serde_json::from_value(v.get("id")?.clone()).ok()
 }
 
+/// As much may wait for a client that reads slowly. A history alone can be long.
+const MAX_WAITING: usize = 200_000;
+
 /// Queue a response. Returns false when the writer is gone.
 async fn send(out: &mpsc::Sender<String>, resp: Response) -> bool {
     match serde_json::to_string(&resp) {
@@ -642,6 +657,10 @@ async fn write_loop<W: FrameWriter>(
                 }
             },
         };
+        if patience.is_some() && lock(&notif_rx).len() > MAX_WAITING {
+            tracing::info!("closing connection: the client reads too slowly");
+            break;
+        }
         let late = tokio::time::sleep(patience.unwrap_or_default());
         tokio::select! {
             r = writer.send_frame(frame) => if r.is_err() { break },
@@ -744,6 +763,28 @@ mod tests {
         assert!(frames.iter().any(|f| f.contains(r#""method":"event""#)));
         assert!(frames.iter().any(|f| f.contains(r#""id":1"#)));
         drop(n_tx);
+    }
+
+    #[tokio::test]
+    async fn who_reads_far_too_slowly_is_cut_off() {
+        for (n, patience, cut) in [(MAX_WAITING + 2, Some(Duration::from_secs(60)), true), (MAX_WAITING, Some(Duration::from_secs(60)), false), (MAX_WAITING + 2, None, false)] {
+            let frames = Arc::new(std::sync::Mutex::new(vec![]));
+            let (_out, out_rx) = mpsc::channel(8);
+            let (tx, rx) = mpsc::unbounded_channel();
+            for _ in 0..n {
+                tx.send(Notification { jsonrpc: "2.0".into(), method: "event".into(), params: Value::Null }).unwrap();
+            }
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(write_loop(VecWriter(frames.clone()), out_rx, Arc::new(Mutex::new(rx)), stop.clone(), patience));
+            while !cut && frames.lock().unwrap().len() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if !cut {
+                stop.cancel();
+            }
+            task.await.unwrap();
+            assert_eq!(frames.lock().unwrap().len(), if cut { 0 } else { n });
+        }
     }
 
     #[tokio::test]

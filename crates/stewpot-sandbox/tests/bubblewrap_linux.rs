@@ -412,6 +412,14 @@ async fn unix_sockets_are_out_of_reach_without_full_network() {
     let out = run(&sb, spec("python3", &["-c", script], ws.path()), &p).await;
     assert!(out.output.contains("b'hi'"), "{}", out.output);
     assert!(out.output.contains("-1 Function not implemented"), "{}", out.output);
+    // A pair for datagrams could send to an address too.
+    let log = ws.path().join("log.sock");
+    let log = std::os::unix::net::UnixDatagram::bind(&log).unwrap();
+    log.set_nonblocking(true).unwrap();
+    let script = "import socket\nfor k in (socket.SOCK_DGRAM, socket.SOCK_RAW):\n  try:\n    socket.socketpair(socket.AF_UNIX, k)[0].sendto(b'x', 'log.sock')\n    print('SENT')\n  except PermissionError: print('refused')";
+    let out = run(&sb, spec("python3", &["-c", script], ws.path()), &p).await;
+    assert_eq!(out.output.matches("refused").count(), 2, "{}", out.output);
+    assert!(log.recv(&mut [0; 4]).is_err());
 }
 
 /// The limits count what runs inside the sandbox.
