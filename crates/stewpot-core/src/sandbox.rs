@@ -404,6 +404,17 @@ pub async fn gone(pid: u32) {
 #[cfg(not(unix))]
 pub async fn gone(_: u32) {}
 
+/// Have a program begin in a session of its own, which also is a group that can be ended as a whole. It then has no
+/// terminal: in that of the user it could read what is typed, and type.
+#[cfg(unix)]
+pub fn own_session(c: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: a system call that is safe after a fork, and needs no memory.
+    unsafe {
+        c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+}
+
 /// Kills a process and all it started when dropped.
 struct Group(u32, #[allow(dead_code)] crate::left_over::Note);
 
@@ -435,7 +446,7 @@ pub(crate) async fn run_streams(
         .kill_on_drop(true);
     #[cfg(unix)]
     {
-        c.process_group(0);
+        own_session(c.as_std_mut());
         // `watch` below ends a command that uses too much. This is for a process it lost sight of:
         // one that left the group after its parent ended.
         let cpu = limits.cpu_secs.map(|s| s.saturating_add(60));
@@ -631,6 +642,14 @@ mod tests {
             .unwrap();
         assert_eq!(out.status, Some(3));
         assert!(out.output.contains("hi") && out.output.contains("err"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_has_no_terminal_of_the_user() {
+        let ask = "python3 -c 'import os; print(os.getsid(0) == os.getppid() == os.getpgid(0))'; : < /dev/tty && echo has one";
+        let out = run_command(&sh(ask), &ResourceLimits::default(), &CancellationToken::new(), None).await.unwrap();
+        assert!(out.output.contains("True") && !out.output.contains("has one"), "{}", out.output);
     }
 
     #[tokio::test]

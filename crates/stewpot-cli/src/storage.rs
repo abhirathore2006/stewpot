@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use stewpot_core::config::{Destination, LargeIn, StateIn};
 use stewpot_core::limits::size;
+use stewpot_core::plural;
 use stewpot_core::store::{self, Store};
 
 use crate::tui::clean;
@@ -110,7 +111,7 @@ fn show(common: &Common) -> Result<ExitCode> {
     // Asks for both: records are in one place, large things perhaps in another.
     match store.list("sessions").and_then(|s| store.reach().map(|()| s)) {
         Ok(s) => {
-            println!("{} sessions; it answered in {} ms", s.len(), start.elapsed().as_millis());
+            println!("{}; it answered in {} ms", plural(s.len(), "session"), start.elapsed().as_millis());
             Ok(ExitCode::SUCCESS)
         }
         Err(e) => {
@@ -123,7 +124,7 @@ fn show(common: &Common) -> Result<ExitCode> {
 fn check(common: &Common, remove: bool) -> Result<ExitCode> {
     let store = setup::engine_config(common)?.open_store();
     let c = store::check(&*store, remove)?;
-    println!("{}: {} sessions with {} events, {} other records", clean(&store.place()), c.sessions, c.events, c.records);
+    println!("{}: {} with {}, {}", clean(&store.place()), plural(c.sessions as usize, "session"), plural(c.events as usize, "event"), plural(c.records as usize, "other record"));
     for p in &c.problems {
         println!("problem: {}", clean(p));
     }
@@ -158,7 +159,7 @@ fn move_to(common: &Common, to: &Destination, keep_damaged: bool) -> Result<Exit
         eprintln!();
     }
     let m = moved.context("nothing was switched; what you had is still in use")?;
-    println!("moved {} sessions with {} events and {} other records. Every one was read back and is the same.", m.sessions, m.events, m.records);
+    println!("moved {} with {} and {}. Every one was read back and is the same.", plural(m.sessions as usize, "session"), plural(m.events as usize, "event"), plural(m.records as usize, "other record"));
     for id in &m.damaged {
         println!("warning: the log of session {} was damaged before, and is as it was", clean(id));
     }

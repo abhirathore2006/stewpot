@@ -880,7 +880,7 @@ impl Client {
             EventKind::ToolFinished { tool, outcome, output, .. } => {
                 let first = fit(clean(output).lines().next().unwrap_or(""), 160);
                 match outcome {
-                    ToolOutcome::Ok => line(format!("{} {}", t.herb("✓"), t.dim(&format!("{tool} ({} lines)", output.lines().count())))),
+                    ToolOutcome::Ok => line(format!("{} {}", t.herb("✓"), t.dim(&format!("{tool} ({})", stewpot_core::plural(output.lines().count(), "line"))))),
                     ToolOutcome::Rejected => line(format!("{} {tool}: {}", t.red("✗"), t.dim(&first))),
                     other => line(format!("{} {tool} {other:?}: {}", t.red("!"), t.dim(&first))),
                 }

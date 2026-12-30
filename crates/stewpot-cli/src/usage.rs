@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{anyhow, Result};
 use clap::ValueEnum;
 use serde_json::json;
+use stewpot_core::plural;
 use stewpot_protocol::{ContextGetResult, ContextItemState, ContextPartKind, ContextReadParams, ContextReadResult, ContextSetParams, InboxItem, InboxKind, InboxListResult, ModelCallPurpose, Usage, UsageGetResult, UsageRow};
 
 use crate::tui::clean;
@@ -126,7 +127,7 @@ pub async fn usage(common: &Common, a: UsageArgs) -> Result<()> {
     }
     let r: UsageGetResult = serde_json::from_value(raw)?;
     if r.rows.is_empty() {
-        println!("nothing used in {} days", a.days);
+        println!("nothing used in {}", plural(a.days as usize, "day"));
     } else if a.by == By::Session {
         print(&r.sessions.iter().map(|s| (format!("{}  {}", s.session_id, s.title.as_deref().unwrap_or("").chars().take(20).collect::<String>()), s.usage, s.calls, s.unpriced)).collect::<Vec<_>>());
     } else {
@@ -136,11 +137,11 @@ pub async fn usage(common: &Common, a: UsageArgs) -> Result<()> {
             (a.0, a.1, a.2 + b.2, a.3 + b.3)
         });
         if let Some((_, u, calls, unpriced)) = all {
-            println!("\n{} tokens in {calls} calls, {}", short(u.total_tokens()), cost(&u, calls, unpriced));
+            println!("\n{} tokens in {}, {}", short(u.total_tokens()), plural(calls as usize, "call"), cost(&u, calls, unpriced));
         }
     }
     if r.unreadable > 0 {
-        println!("The logs of {} sessions could not be read. What they used is missing here.", r.unreadable);
+        println!("The logs of {} could not be read. What was used there is missing here.", plural(r.unreadable as usize, "session"));
     }
     Ok(())
 }

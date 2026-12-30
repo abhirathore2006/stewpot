@@ -217,7 +217,7 @@ fn closed(s: &Session) -> impl Fn(&str) -> bool {
     let root = s.env.workspace.clone();
     move |rel| {
         let p = shown(&root, rel);
-        rules.iter().any(|r| r.matches(&p))
+        rules.iter().any(|r| r.closes(&p))
     }
 }
 

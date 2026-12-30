@@ -72,6 +72,10 @@ fn is_drive_path(path: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
 }
 
+/// Where a Mac also shows the disk with the user's files: `/Users/u` is `/System/Volumes/Data/Users/u` too, and no link
+/// tells so.
+const DATA: &str = "/System/Volumes/Data";
+
 /// A pattern over resolved absolute paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PathPattern {
@@ -97,6 +101,20 @@ impl PathPattern {
     /// nearly always the same file, so there it holds for both. Only for rules that close something: one
     /// that opens has to fit exactly.
     pub fn closes(&self, path: &str) -> bool {
+        if cfg!(target_os = "macos") {
+            // By the number of a file: no rule can tell which one that is, so it is closed.
+            if is_under("/.vol", &path.to_lowercase()) {
+                return true;
+            }
+            // The disk of the user's files has a second place, with the same files in it.
+            if let Some(p) = path.get(..DATA.len()).filter(|d| d.eq_ignore_ascii_case(DATA)).map(|d| &path[d.len()..]).filter(|p| p.starts_with('/')) {
+                return self.closes_name(path) || self.closes(p);
+            }
+        }
+        self.closes_name(path)
+    }
+
+    fn closes_name(&self, path: &str) -> bool {
         self.matches(path) || cfg!(any(target_os = "macos", windows)) && self.lower().matches(&path.to_lowercase())
     }
 
@@ -188,6 +206,21 @@ mod tests {
         assert!(is_under("/ws/", "/ws/a"));
         assert!(!is_under("/ws", "/wsx/a"));
         assert!(is_under("/", "/anything"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_closes_holds_for_every_name_of_a_file() {
+        for p in [PathPattern::Under("/Users/u/.ssh".into()), PathPattern::Exact("/Users/u/.ssh/key".into()), PathPattern::Glob("/Users/*/.ssh/*".into())] {
+            for name in ["/System/Volumes/Data/Users/u/.ssh/key", "/system/volumes/data/users/u/.ssh/key", "/System/Volumes/Data/System/Volumes/Data/Users/u/.ssh/key", "/.vol/16777230/2/Users/u/.ssh/key", "/.VOL/1/2"] {
+                assert!(p.closes(name), "{p:?} {name}");
+            }
+            for other in ["/System/Volumes/Data/Users/u/code", "/System/Volumes/Database/Users/u/.ssh/key", "/System/Volumes/Data", "/.volume/1"] {
+                assert!(!p.closes(other), "{p:?} {other}");
+            }
+            // What opens has to fit exactly.
+            assert!(!p.matches("/System/Volumes/Data/Users/u/.ssh/key"));
+        }
     }
 
     #[test]

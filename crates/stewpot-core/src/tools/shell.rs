@@ -33,7 +33,7 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
         let Some(prog) = argv.first() else { continue };
         let name = prog.rsplit('/').next().unwrap_or(prog);
         let args: Vec<&String> = argv.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
-        let ro = is_the_systems(prog) && is_read_only(name, argv);
+        let ro = is_the_systems(prog) && is_read_only(name, argv) && !becomes_an_option(name, argv, &p.loose);
         if !ro {
             read_only = false;
         }
@@ -71,6 +71,29 @@ pub fn classify_command(p: &ParsedCommand) -> (Effect, Vec<String>, Vec<String>)
         Effect::Mutating
     };
     (effect, reads, writes)
+}
+
+/// Whether the shell may give a program that only reads an option nobody sees here: with a file called `-delete`,
+/// `find . *` deletes. Of the others, no option writes or runs anything.
+fn becomes_an_option(name: &str, argv: &[String], loose: &[String]) -> bool {
+    let (ends, whole) = match name {
+        "git" | "sed" | "sort" | "tree" | "file" | "rg" | "ag" | "less" | "more" => (true, false),
+        // Any further word counts there.
+        "uniq" | "date" | "hostname" | "env" | "printf" => (false, false),
+        // Its actions have no dot, so `*.rs` is none.
+        "find" => (false, true),
+        _ => return false,
+    };
+    let words = argv.iter().skip(1).take_while(|a| !ends || *a != "--");
+    words.filter(|a| loose.contains(a)).any(|a| !whole || !a.contains('.') || a.contains('['))
+}
+
+/// Whether a command that seems to read only may run another program that way.
+fn hides_an_option(p: &ParsedCommand) -> bool {
+    p.pipelines.iter().flatten().any(|argv| {
+        let name = argv.first().map_or("", |p| p.rsplit('/').next().unwrap_or(p));
+        is_read_only(name, argv) && becomes_an_option(name, argv, &p.loose)
+    })
 }
 
 /// Whether a program is the one that its name says: a name alone, or a path to where the system has its programs.
@@ -313,7 +336,7 @@ impl Tool for ShellTool {
         let mut pipelines = parsed.pipelines.clone();
         // An allow rule must cover every entry here, so list what runs besides plain commands.
         // A rule for `git` then does not allow `git $(…)`, `PATH=. git` or `git log > file`.
-        if parsed.opaque {
+        if parsed.opaque || hides_an_option(&parsed) {
             pipelines.push(vec![vec!["(unparsed)".into()]]);
         }
         pipelines.extend(parsed.assigns.iter().map(|a| vec![vec!["(assignment)".into(), a.clone()]]));
@@ -478,16 +501,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_for_a_reader_does_not_cover_what_a_file_name_makes_of_it() {
+        let env = PlanEnv { workspace: "/w".into(), scratch: "/s".into(), shared: Default::default(), home: "/h".into(), project: None };
+        let unparsed = |c: &str| ShellTool.plan(&json!({"command": c}), &env).unwrap().pipelines.contains(&vec![vec!["(unparsed)".to_string()]]);
+        for c in ["find . [-]exec sh x.sh ';'", "sort *", "rg x *"] {
+            assert!(unparsed(c), "{c}");
+        }
+        for c in ["find . -name *.rs", "ls *", "git add *", "sort src/*"] {
+            assert!(!unparsed(c), "{c}");
+        }
+    }
+
+    #[test]
     fn readers_that_can_write_are_not_read_only() {
         for c in [
             "sort -o f a", "sort -uo f a", "sort --out=f a", "uniq a b", "uniq - b", "uniq -- a -b", "git diff --output=f", "git branch -D main", "git branch new",
             "git tag v1", "git remote add a b", "sed -n 'w f' a", "sed -ni p a", "sed 1e a", "sed 's/a/b/w f' a", "sed -f s a",
             "find . -fprintf f x", "X=-delete; find . $X", "PATH=. ls", "GIT_EXTERNAL_DIFF=x git diff", "tree -o f",
+            "find . [-]delete", "find . *", "find . -d*", "find . ''*", "find . [.-]delete", "sort *", "sort ?ox", "git diff *", "uniq *", "date *", "sed -n 1p *", "rg x *.rs", "sh -c 'sort *'", "find . -exec sort * +", "cat * | sort *",
             "rg --pre x y", "env PATH=. ls", "date -s 1", "hostname x", "ls | xargs find .",
         ] {
             assert_ne!(classify(c).0, Effect::ReadOnly, "{c}");
         }
         for c in [
+            "ls *", "cat *.rs | sort -n", "wc -l * | sort", "grep x *", "find . -name *.rs", "find . -name '*'", "sort src/*", "git diff -- *", "sort a*",
             "sort -u a", "uniq -c", "git branch -a", "git log --oneline -5", "git remote -v", "sed 's/a/b/g' f", "sed -n '1,5p' f",
             "sed -n -e 1p f", "date +%s", "find . -name '*.rs' | head", "env ls", "grep -rn 'x' src",
         ] {

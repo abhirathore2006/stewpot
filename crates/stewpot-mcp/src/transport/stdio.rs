@@ -102,7 +102,7 @@ impl StdioTransport {
             cmd.current_dir(&start.cwd);
         }
         #[cfg(unix)]
-        cmd.process_group(0);
+        stewpot_core::sandbox::own_session(cmd.as_std_mut());
         let mut child = on_lasting_thread(move || cmd.spawn()).map_err(McpError::Spawn)?.map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
         let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn("no stdin pipe".into()))?;

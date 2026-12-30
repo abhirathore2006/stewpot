@@ -561,7 +561,7 @@ fn start(rt: &Arc<Runtime>, (plugin, owner): (&str, &str), of: &OfPlugin, (mut c
     cmd.args(&command.args).env_clear().envs(&command.env).current_dir(&command.cwd);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
-    cmd.process_group(0);
+    crate::sandbox::own_session(cmd.as_std_mut());
     let mut child = on_lasting_thread(move || cmd.spawn()).map_err(failed)?.map_err(|e| failed(e.to_string()))?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err(failed("it has no input or output".into())) };
     let (to, mut lines) = mpsc::channel::<Vec<u8>>(64);

@@ -888,7 +888,7 @@ impl App {
         if from == Provenance::User {
             self.blocks.push_back(Block::User(clean(text)));
         } else if from == Provenance::Command {
-            self.note(&format!("The text of the command goes with it, {} lines.", text.lines().count().saturating_sub(1)));
+            self.note(&format!("The text of the command goes with it, {}.", stewpot_core::plural(text.lines().count().saturating_sub(1), "line")));
         } else {
             self.note(text);
         }
@@ -1267,21 +1267,19 @@ impl App {
                 self.blocks.push_back(Block::Text(t));
                 out.extend(self.done(w, height));
             }
-            // A call too long for the panel is printed whole, so nothing is approved unseen.
-            if let Some(mut a) = self.asks.pop_front() {
-                if !a.printed {
-                    let body = self.ask_body(&a, w.saturating_sub(4));
-                    if body.len() > ask_room(height) {
-                        a.printed = true;
-                        out.push(vec![]);
-                        out.push(vec![colored("  This is the whole call you are asked about:", Color::Ember)]);
-                        out.extend(prefix(body, vec![dim("  │ ")], vec![dim("  │ ")]));
-                    }
-                }
-                self.asks.push_front(a);
+        }
+        // A call too long for the panel is printed whole, so nothing is approved unseen. Its own step is open, and that of
+        // the lead whose subagent asks, so this waits for neither.
+        if self.asks.front().is_some_and(|a| !a.printed) {
+            let body = self.ask_body(&self.asks[0], w.saturating_sub(4));
+            if body.len() > ask_room(height) {
+                self.asks[0].printed = true;
+                out.push(vec![]);
+                out.push(vec![colored("  This is the whole call you are asked about:", Color::Ember)]);
+                out.extend(prefix(body, vec![dim("  │ ")], vec![dim("  │ ")]));
             }
         }
-        // The call that asks is still running, so this does not wait for it.
+        // The same for a question.
         if let Some(q) = self.questions.front_mut().filter(|q| !q.printed) {
             let body = q.body(w.saturating_sub(4));
             if body.len() > ask_room(height) {
@@ -1351,7 +1349,14 @@ impl App {
         if a.printed {
             lines.push(vec![dim("It is shown in full above.")]);
         } else {
-            lines.extend(prefix(self.ask_body(a, w.saturating_sub(4)), vec![plain("  ")], vec![plain("  ")]));
+            // Normally printed above by now when it is this long. The beginning stays, and what is missing is said.
+            let mut body = self.ask_body(a, w.saturating_sub(4));
+            let more = body.len().saturating_sub(ask_room(height));
+            if more > 0 {
+                body.truncate(ask_room(height));
+                body.push(vec![colored(format!("… {more} more lines, not shown yet"), Color::Ember)]);
+            }
+            lines.extend(prefix(body, vec![plain("  ")], vec![plain("  ")]));
         }
         lines.extend(wrap(&[dim(format!("Why you are asked: {}", clean(&a.reason)))], w).into_iter().take(3));
         lines.push(vec![]);

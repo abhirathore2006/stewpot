@@ -38,7 +38,7 @@ fn follow(p: &Path, links: u32) -> PathBuf {
             for t in tail.iter().rev() {
                 out.push(t);
             }
-            return strip_verbatim(out);
+            return usual_name(strip_verbatim(out));
         }
         if let Some((to, at)) = std::fs::read_link(&existing).ok().zip(existing.parent()).filter(|_| links < MOST_LINKS) {
             // Its folder first: `..` in the link starts from where that really is.
@@ -54,6 +54,25 @@ fn follow(p: &Path, links: u32) -> PathBuf {
             _ => return clean,
         }
     }
+}
+
+/// A Mac shows the disk with the user's files in a second place too, and `canonicalize` leaves that as it is. Where both
+/// names lead to the same file, the usual one counts.
+#[cfg(target_os = "macos")]
+fn usual_name(p: PathBuf) -> PathBuf {
+    let Ok(rest) = p.strip_prefix("/System/Volumes/Data") else { return p };
+    let usual = Path::new("/").join(rest);
+    let there = |p: &Path| p.ancestors().find_map(file_id);
+    // Of what is not there yet, its folder decides. At the top the two are different folders.
+    match rest.components().next().is_some() && there(&p) == there(&usual) {
+        true => usual,
+        false => p,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn usual_name(p: PathBuf) -> PathBuf {
+    p
 }
 
 #[cfg(windows)]
@@ -139,6 +158,18 @@ mod tests {
         assert_eq!(to_policy_path(Path::new("/w/\\\\x/")), "/w/x");
         // Still refused by the policy, which accepts no dot-dot.
         assert_eq!(to_policy_path(Path::new("/w/\\../x")), "/w/../x");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_second_place_of_the_disk_is_the_usual_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = normalize(dir.path());
+        let second = |p: &str| normalize(Path::new(&format!("/System/Volumes/Data{}/{p}", ws.display())));
+        std::fs::write(ws.join("a"), "").unwrap();
+        assert_eq!((second("a"), second("new/b")), (ws.join("a"), ws.join("new/b")));
+        // Not the same folder as `/`.
+        assert_eq!(normalize(Path::new("/System/Volumes/Data")), Path::new("/System/Volumes/Data"));
     }
 
     #[test]

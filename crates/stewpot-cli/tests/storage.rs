@@ -49,7 +49,7 @@ fn files_move_to_another_folder() {
     let (ok, said) = p.run(&["storage", "move", "--state", "postgres"]);
     assert!(!ok && said.contains("[storage.postgres]"), "{said}");
     let said = p.ok(&["storage", "move", "--state", "files", "--folder", &to]);
-    assert!(said.contains("moved 1 sessions"), "{said}");
+    assert!(said.contains("moved 1 session with"), "{said}");
     let config = std::fs::read_to_string(p.path("data/config.toml")).unwrap();
     assert!(config.contains("# mine") && config.contains("# there"), "{config}");
     assert!(p.ok(&["storage", "show"]).contains(&to));
@@ -80,7 +80,7 @@ fn a_session_lives_in_the_database_and_comes_back() {
     p.ok(&["run", "--json", "before"]);
     std::fs::write(p.path("data/config.toml"), &config).unwrap();
     assert!(p.ok(&["storage", "show"]).contains("files in"), "describing it does not switch");
-    assert!(p.ok(&["storage", "move", "--state", "postgres", "--large", "s3"]).contains("moved 1 sessions"));
+    assert!(p.ok(&["storage", "move", "--state", "postgres", "--large", "s3"]).contains("moved 1 session with"));
     p.ok(&["run", "--json", "after"]);
     assert!(p.ok(&["storage", "check"]).contains("2 sessions"));
     assert!(p.ok(&["doctor"]).contains("Postgres at"));
