@@ -212,7 +212,7 @@ fn print(agents: &[AgentInfo]) {
     for a in agents {
         let cost = a.usage.cost_usd.map(|c| format!("  {}", crate::usage::dollars(c))).unwrap_or_default();
         let lead = a.spec.lead.as_ref().map(|l| format!("  led by {}", l.agent)).unwrap_or_default();
-        println!("{:<16} {:<8} {} tokens{cost}{lead}  {}", a.spec.name, state(a), a.usage.input_tokens + a.usage.output_tokens, a.spec.description);
+        println!("{:<16} {:<8} {} tokens{cost}{lead}  {}", a.spec.name, state(a), a.usage.input_tokens + a.usage.output_tokens, crate::tui::text::clean(&a.spec.description).replace('\n', " "));
     }
 }
 

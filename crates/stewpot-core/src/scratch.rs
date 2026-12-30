@@ -13,11 +13,17 @@ pub const NOTES_FILE: &str = "notes.md";
 /// Create the scratch directory and its notes file.
 pub fn ensure(root: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(root)?;
-    let notes = root.join(NOTES_FILE);
-    if !notes.exists() {
-        std::fs::write(&notes, "# Notes\n\nThe agent keeps working notes here. They survive compaction.\n")?;
+    // A link there that leads to nothing is not followed: what it names would be made.
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(NOTES_FILE)) {
+        Ok(mut f) => std::io::Write::write_all(&mut f, b"# Notes\n\nThe agent keeps working notes here. They survive compaction.\n"),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(())
+}
+
+/// Put the notes back.
+pub(crate) fn put_notes(root: &Path, notes: &[u8]) -> std::io::Result<()> {
+    crate::tree::Root::open(root)?.write(NOTES_FILE, notes, 0o644)
 }
 
 /// How the folder of a shared one begins, beside those of the sessions (SCR-8).
@@ -116,20 +122,31 @@ pub fn list(root: &Path) -> Vec<String> {
 }
 
 /// Copy a scratchpad, for forks (SCR-5). A link is copied as a link: what it leads to may be closed to
-/// the agent.
+/// the agent. Nor is one followed that a command puts in the place of a folder meanwhile.
 pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    use crate::tree::{Kind, Root};
     std::fs::create_dir_all(to)?;
-    for rel in list(from) {
-        let (src, dst) = (from.join(&rel), to.join(&rel));
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let kind = std::fs::symlink_metadata(&src)?.file_type();
-        if kind.is_file() {
-            std::fs::copy(src, dst)?;
-        } else if kind.is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(std::fs::read_link(&src)?, dst)?;
+    let (from, to) = (Root::open(from)?, Root::open(to)?);
+    let mut folders = vec![String::new()];
+    while let Some(d) = folders.pop() {
+        for (name, m) in from.list(&d)? {
+            let Some(name) = name else { continue };
+            let rel = if d.is_empty() { name } else { format!("{d}/{name}") };
+            match m.kind {
+                Kind::Dir => {
+                    if to.meta(&rel)?.is_none() {
+                        to.make_dir(&rel)?;
+                    }
+                    folders.push(rel);
+                }
+                Kind::File => drop(to.copy_from(&rel, &from, &rel, None)?),
+                Kind::Link if cfg!(unix) => {
+                    if let Some(l) = from.link(&rel)? {
+                        to.put_link(&rel, &l)?;
+                    }
+                }
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -165,7 +182,10 @@ pub fn read(root: &Path, rel: &str) -> Option<std::io::Result<Vec<u8>>> {
         Ok(r) => r,
         Err(e) => return Some(Err(e)),
     };
-    real.starts_with(std::fs::canonicalize(root).ok()?).then(|| std::fs::read(real))
+    let root = std::fs::canonicalize(root).ok()?;
+    let rel = real.strip_prefix(&root).ok()?.to_str()?.replace('\\', "/");
+    // Looked up without links: one may have come there by now.
+    Some(crate::tree::Root::open(&root).and_then(|r| r.bytes(&rel)))
 }
 
 /// The most that scratchpads may hold (SCR-9). `None` is no limit.
@@ -365,6 +385,65 @@ mod tests {
         let copy_to = dir.path().join("c");
         copy(&root, &copy_to).unwrap();
         assert_eq!(list(&copy_to).len(), 2);
+        assert_eq!(read(&root, "a/b.txt").unwrap().unwrap(), b"x");
+    }
+
+    /// Stewpot makes the notes outside any sandbox, so a link there must not have it write elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn notes_are_not_made_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, elsewhere) = (dir.path().join("s"), dir.path().join("elsewhere"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(NOTES_FILE)).unwrap();
+        ensure(&root).unwrap();
+        assert!(!elsewhere.exists());
+        put_notes(&root, b"mine").unwrap();
+        assert!(!elsewhere.exists() && notes(&root).unwrap() == b"mine");
+    }
+
+    /// While a scratchpad is copied or read, a command can put a link in the place of a folder.
+    #[cfg(unix)]
+    #[test]
+    fn no_folder_becomes_a_way_out_while_it_is_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (root, secret) = (dir.path().join("s"), dir.path().join("secret"));
+        for (d, text) in [(root.join("a"), "own"), (secret.clone(), "CLOSED")] {
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("f"), text).unwrap();
+        }
+        let over = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(root.join("a"), root.join("b"));
+                    let _ = std::os::unix::fs::symlink(&secret, root.join("a"));
+                    let _ = std::fs::remove_file(root.join("a"));
+                    let _ = std::fs::rename(root.join("b"), root.join("a"));
+                }
+            });
+            let mut seen = 0;
+            let began = std::time::Instant::now();
+            for n in 0.. {
+                if let Some(Ok(b)) = read(&root, "a/f") {
+                    assert_eq!(b, b"own");
+                    seen += 1;
+                }
+                let to = dir.path().join(format!("c{n}"));
+                let _ = copy(&root, &to);
+                for d in ["a", "b"] {
+                    if to.join(d).symlink_metadata().is_ok_and(|m| m.is_dir()) && to.join(d).join("f").exists() {
+                        assert_eq!(std::fs::read(to.join(d).join("f")).unwrap(), b"own");
+                    }
+                }
+                if began.elapsed().as_secs() >= 2 {
+                    break;
+                }
+            }
+            over.store(true, Ordering::Relaxed);
+            assert!(seen > 0);
+        });
     }
 
     fn pad(dir: &Path, limits: Limits) -> Pad {

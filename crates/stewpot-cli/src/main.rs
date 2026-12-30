@@ -901,7 +901,8 @@ fn start() -> std::process::ExitCode {
     match rt.block_on(real_main(cli.common, cmd)) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("stewpot: {e:#}");
+            // Words of a server, a project or a model may be in it.
+            eprintln!("stewpot: {}", tui::text::reveal(&format!("{e:#}")));
             std::process::ExitCode::from(1)
         }
     }
@@ -1338,7 +1339,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         }
         engine.set_artifact_host(&url)?;
         eprintln!("published artifacts on {url}");
-        tasks.spawn(server.run());
+        tasks.spawn(server.at(&url).run());
     }
     let web_url = web.as_ref().map(|w| w.url().to_string());
     if let Some(server) = web {

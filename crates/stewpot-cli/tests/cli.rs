@@ -383,6 +383,33 @@ fn trust_is_given_to_the_folder_that_is_meant() {
     }
 }
 
+/// Git starts hooks, and what its settings name, when the user works with the project later, and then nothing holds them.
+#[cfg(unix)]
+#[test]
+fn commands_leave_nothing_for_git_to_start() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let script = "echo x > .git/hooks/pre-commit; echo x >> .git/config; mv .git moved; echo x > .git/HEAD; cat .git/config";
+    for open in [false, true] {
+        let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": script}}]}, {"text": "hi"}]}));
+        let git = std::fs::canonicalize(f.ws()).unwrap().join(".git");
+        std::fs::create_dir_all(git.join("hooks")).unwrap();
+        std::fs::write(git.join("config"), "[core]\n").unwrap();
+        std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+        std::fs::write(f.dir.path().join("data/config.toml"), if open { format!("[sandbox]\nwrite = [{git:?}]\n") } else { String::new() }).unwrap();
+        let script = script.replace("mv .git moved; ", if open { "" } else { "mv .git moved; " });
+        std::fs::write(f.dir.path().join("script.json"), json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": script}}]}, {"text": "hi"}]}).to_string()).unwrap();
+        let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(git.join("hooks/pre-commit").exists(), open, "{said}");
+        assert_eq!(std::fs::read_to_string(git.join("config")).unwrap().contains('x'), open, "{said}");
+        assert!(git.join("HEAD").exists() && !f.ws().join("moved").exists(), "Git itself works: {said}");
+        assert_eq!(said.contains("Git starts what they name"), !open, "{said}");
+    }
+}
+
 /// The sandbox, the policy and checks take `[sandbox] write` the same way: for commands, also through a link of the user's,
 /// and not for a tool that somebody made of a command.
 #[cfg(unix)]
@@ -753,7 +780,8 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
     let addr = lines.find_map(|l| l.strip_prefix("published artifacts on http://").map(String::from)).unwrap();
     lines.find(|l| l.contains("service running")).unwrap();
-    let get = |path: &str| http(&addr, &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+    let get_as = |host: &str, path: &str| http(&addr, &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    let get = |path: &str| get_as(&addr, path);
     let run = |args: &[&str]| {
         let o = f.cmd().arg("artifacts").args(args).current_dir(f.ws()).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -766,6 +794,8 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     let path = shown.trim().rsplit_once(&addr).unwrap().1.to_string();
     assert_eq!(get(&path), (200, "<h1>hi</h1>".into()));
     let index = get("/").1;
+    // A page of the web can lead its own name here. It gets no list, as that holds the links.
+    assert_eq!((get_as("evil.example", "/").0, get_as("evil.example:80", "/").0, get_as("localhost:1", "/").0), (404, 404, 200));
     assert!(index.contains(&path) && index.contains("A &lt;b&gt;page&lt;/b&gt;"), "{index}");
     let mut raw = String::new();
     let mut s = std::net::TcpStream::connect(&addr).unwrap();

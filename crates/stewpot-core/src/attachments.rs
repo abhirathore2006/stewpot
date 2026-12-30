@@ -120,7 +120,7 @@ impl Rules {
 /// A name that is safe to show: no path, nothing that could end the label it stands in.
 fn shown(name: &str, or: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = last.chars().map(|c| if c.is_control() || matches!(c, '[' | ']' | '"' | '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c }).take(100).collect();
+    let clean: String = last.chars().map(|c| if stewpot_protocol::limits::unseen(c) || matches!(c, '[' | ']' | '"' | '<' | '>') { ' ' } else { c }).take(100).collect();
     match clean.trim() {
         "" => or.into(),
         n => n.into(),

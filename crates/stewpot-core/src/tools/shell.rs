@@ -388,7 +388,10 @@ impl Tool for ShellTool {
             return Err(ToolError::Cancelled);
         }
         let code = out.status.map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
-        let body = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        let mut body = if text.trim().is_empty() { "(no output)".to_string() } else { text };
+        if [".git/config", ".git/hooks"].iter().any(|p| body.contains(p)) && ["not permitted", "ead-only file system"].iter().any(|s| body.contains(s)) {
+            body.push_str("\n[Stewpot: commands cannot change .git/config and .git/hooks, because Git starts what they name outside the sandbox. The user can do it, or open .git with `write` under [sandbox] in their settings.]");
+        }
         if let Some(over) = out.over {
             return Ok(ToolResult::error(format!("{body}\n[{over}]")));
         }

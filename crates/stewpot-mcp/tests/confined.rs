@@ -205,9 +205,9 @@ async fn what_was_refused_can_be_allowed_with_the_text_shown() {
     )
     .unwrap();
     stewpot_core::config::Trust::new(&p.root.join("data")).trust(&p.root.join("ws")).unwrap();
-    // The user has a server of the same name, which may do more.
+    // The user has a server of their own, which may do more.
     let config = p.root.join("data/config.toml");
-    let mine = format!("[mcp_servers.docs]\ncommand = {:?}\nsandbox = {{ off = true }}\n", common::FAKE);
+    let mine = format!("[mcp_servers.own]\ncommand = {:?}\nsandbox = {{ off = true }}\n", common::FAKE);
     std::fs::write(&config, &mine).unwrap();
 
     let sources = [ConfigSource::User, ConfigSource::Project];

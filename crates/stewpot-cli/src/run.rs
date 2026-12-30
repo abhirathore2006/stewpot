@@ -448,7 +448,7 @@ impl Client {
                             println!("{}", serde_json::to_string_pretty(s)?);
                         } else if reason != "end_turn" {
                             if let Some(r) = result {
-                                eprintln!("{}", self.term.ember(r));
+                                eprintln!("{}", self.term.ember(&clean(r)));
                             }
                         }
                     }
@@ -588,10 +588,10 @@ impl Client {
             *at_line_start = true;
         }
         // The whole call, with hidden characters shown: nobody can approve what they cannot see.
-        eprintln!("{} {}", self.term.ember("?"), self.term.ember(tool));
+        eprintln!("{} {}", self.term.ember("?"), self.term.ember(&reveal(tool)));
         for (k, v) in input.as_object().into_iter().flatten() {
             let v = reveal(&v.as_str().map_or_else(|| v.to_string(), str::to_string));
-            eprintln!("  {k}: {}", v.replace('\n', "\n    "));
+            eprintln!("  {}: {}", reveal(k).replace('\n', "<a>"), v.replace('\n', "\n    "));
         }
         eprintln!("  {}", self.term.dim(&clean(reason)));
         if let Some(l) = lead {
@@ -871,6 +871,7 @@ impl Client {
                 }
             }
             EventKind::ToolRequested { tool, input, .. } => {
+                let tool = clean(tool);
                 let what = match tool.as_str() {
                     "external.reported" | "external.permission" => external_call(input),
                     _ => clean(["command", "path", "pattern", "task"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default()),
@@ -878,6 +879,7 @@ impl Client {
                 line(t.dim(&format!("→ {tool} {}", fit(&what, 160))));
             }
             EventKind::ToolFinished { tool, outcome, output, .. } => {
+                let tool = clean(tool);
                 let first = fit(clean(output).lines().next().unwrap_or(""), 160);
                 match outcome {
                     ToolOutcome::Ok => line(format!("{} {}", t.herb("✓"), t.dim(&format!("{tool} ({})", stewpot_core::plural(output.lines().count(), "line"))))),

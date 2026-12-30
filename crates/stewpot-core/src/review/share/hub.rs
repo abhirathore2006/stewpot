@@ -21,7 +21,7 @@ const LOG_CHARS: usize = 8_000;
 
 /// One line of somebody else's text, limited, without what could make it look like something else.
 pub(super) fn words(t: &str, most: usize, mask: &Masker) -> String {
-    let plain: String = t.chars().take(4 * most).map(|c| if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}') { ' ' } else { c }).collect();
+    let plain: String = t.chars().take(4 * most).map(|c| if stewpot_protocol::limits::unseen(c) { ' ' } else { c }).collect();
     let plain = mask.at(MaskPlace::Stored).text(plain.trim()).into_owned();
     match plain.char_indices().nth(most) {
         Some((n, _)) => format!("{}…", &plain[..n]),

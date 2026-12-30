@@ -334,9 +334,9 @@ fn plain(text: &str) -> Option<String> {
     let mut it = text.chars();
     while let Some(c) = it.next() {
         match c {
-            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}' | '\u{180e}' => {}
             // Letters that nobody sees, but a model may read.
             '\u{e0020}'..='\u{e007e}' => out.extend(char::from_u32(c as u32 - 0xe0000)),
+            c if !c.is_control() && stewpot_protocol::limits::unseen(c) => {}
             '\u{ff01}'..='\u{ff5e}' => out.extend(char::from_u32(c as u32 - 0xfee0)),
             '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{3000}' => out.push(' '),
             '\x1b' => {

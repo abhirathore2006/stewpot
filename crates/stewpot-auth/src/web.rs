@@ -70,10 +70,9 @@ fn hash(code: &str) -> String {
 /// Names come from the browser and are printed in terminals: one line, no control or
 /// direction characters.
 fn clean_label(label: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
     let kept: String = label
         .chars()
-        .filter(|c| !c.is_control() && !hidden(*c))
+        .filter(|c| !stewpot_protocol::limits::unseen(*c))
         .take(MAX_LABEL_CHARS)
         .collect();
     match kept.trim() {

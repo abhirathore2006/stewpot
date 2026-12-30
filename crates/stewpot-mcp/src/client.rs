@@ -28,6 +28,9 @@ use crate::transport::{CloseReason, Transport};
 const MAX_PAGES: usize = 100;
 /// Most tools accepted from one server.
 const MAX_TOOLS: usize = 2000;
+/// Most bytes in the definition of one tool, and of all from one server. Both are kept as long as the session.
+const MAX_TOOL_BYTES: usize = 256 * 1024;
+const MAX_ALL_TOOLS_BYTES: usize = 4 * 1024 * 1024;
 
 /// Times a call is sent again because the server asks for it.
 const MAX_ROUNDS: usize = 10;
@@ -245,6 +248,7 @@ impl McpClient {
         let mut names = HashSet::new();
         let mut cursors = HashSet::new();
         let mut cursor: Option<String> = None;
+        let mut room = MAX_ALL_TOOLS_BYTES;
         for _ in 0..MAX_PAGES {
             let params = cursor.take().map(|c| json!({ "cursor": c }));
             let res = self.request("tools/list", params, &CallOptions::default()).await?;
@@ -253,6 +257,12 @@ impl McpClient {
                 .and_then(Value::as_array)
                 .ok_or_else(|| McpError::Protocol("tools/list result has no tools array".into()))?;
             for t in tools {
+                let size = t.to_string().len();
+                if size > MAX_TOOL_BYTES.min(room) {
+                    tracing::warn!(server = %self.server, size, "left out a tool: its definition is too large");
+                    continue;
+                }
+                room -= size;
                 match RemoteTool::parse(t) {
                     Some(rt) if out.len() < MAX_TOOLS => {
                         if self.transport.learn_tool(&rt.name, &rt.input_schema) && names.insert(rt.name.clone()) {

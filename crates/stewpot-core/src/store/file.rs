@@ -37,10 +37,42 @@ impl FileStore {
     }
 }
 
+/// Of the user's only. The folder of the store may be one that others can look into.
+fn private(how: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(how, 0o600);
+    how
+}
+
+fn make_folder(dir: &Path) -> io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.recursive(true).create(dir)
+}
+
+/// The same for a folder that is there already, perhaps of an earlier version or made by somebody else.
+fn close_folder(dir: &Path) -> io::Result<()> {
+    make_folder(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let m = std::fs::metadata(dir)?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if m.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} belongs to another user", dir.display())));
+        }
+        if m.mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
 /// Lock a file, retrying for a short, bounded time: a child process between fork and exec
 /// briefly holds a copy of the descriptor, and with it the lock.
 fn lock_file(path: &Path, retries: u32) -> io::Result<Option<File>> {
-    let f = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    let f = private(OpenOptions::new().create(true).truncate(false).write(true)).open(path)?;
     for attempt in 0.. {
         match f.try_lock() {
             Ok(()) => return Ok(Some(f)),
@@ -124,12 +156,13 @@ impl Store for FileStore {
 
     fn open_log(&self, id: &SessionId) -> io::Result<Option<OpenedLog>> {
         let dir = self.session_dir(id)?;
-        std::fs::create_dir_all(&dir)?;
+        close_folder(&self.root.join("sessions"))?;
+        close_folder(&dir)?;
         let Some(lock) = lock_file(&dir.join("writer.lock"), LOCK_RETRIES)? else { return Ok(None) };
         let path = dir.join("events.jsonl");
         let (lines, len) = complete_lines(&path)?;
         // Not opened for appending: Windows refuses set_len on such a handle.
-        let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+        let file = private(OpenOptions::new().create(true).truncate(false).write(true)).open(&path)?;
         let mut log = FileLog { file, next: lines.len() as u64 + 1, len, torn: true, _lock: lock };
         log.mend()?;
         Ok(Some((Box::new(log), lines)))
@@ -183,18 +216,13 @@ impl Store for FileStore {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = self.path(key)?;
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            make_folder(dir)?;
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // Unique per writer, so two writers of one key never share a half-written file.
         let tmp = path.with_file_name(format!(".{name}.{}.{}{TMP}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
+        private(opts.write(true).create_new(true));
         let done = opts.open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_data())).and_then(|()| std::fs::rename(&tmp, &path));
         if done.is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -238,6 +266,28 @@ mod tests {
     fn conforms() {
         let dir = tempfile::tempdir().unwrap();
         super::super::conformance::check(&|| std::sync::Arc::new(FileStore::new(dir.path())));
+    }
+
+    /// The store can be a folder that others look into, and sessions hold what the user said.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_reads_a_session() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // One of an earlier version.
+        let old = dir.path().join("sessions/s_1");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = FileStore::new(dir.path());
+        for id in ["s_1", "s_2"] {
+            store.put(&format!("sessions/{id}/meta.json"), b"{}").unwrap();
+            drop(store.open_log(&SessionId(id.into())).unwrap().unwrap());
+            for (of, want) in [("", 0o700), ("/meta.json", 0o600), ("/events.jsonl", 0o600), ("/writer.lock", 0o600)] {
+                assert_eq!(std::fs::metadata(dir.path().join(format!("sessions/{id}{of}"))).unwrap().mode() & 0o777, want, "{id}{of}");
+            }
+        }
+        assert_eq!(std::fs::metadata(dir.path().join("sessions")).unwrap().mode() & 0o777, 0o700);
     }
 
     /// As on a disk that fills up in the middle of an entry, and has room again later.

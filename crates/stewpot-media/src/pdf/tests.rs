@@ -322,3 +322,14 @@ fn a_chain_of_tables_ends() {
     assert!(read(&b).unwrap_err().contains("too much work"));
     assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
 }
+
+/// A small packed table can name millions of objects, and each takes room.
+#[test]
+fn a_table_names_only_so_many_objects() {
+    let mut b = pdf(&[ROOT, ONE, PAGE, &stream("", "BT (x) Tj ET"), PLAIN]);
+    let start = b.len();
+    b.extend(b"7 0 obj ");
+    b.extend(packed("/Type /XRef /W [1 1 1] /Root 1 0 R /Filter /FlateDecode", &zipped(&vec![0; 6_000_000])));
+    b.extend(format!(" endobj\nstartxref\n{start}\n%%EOF").as_bytes());
+    assert!(read(&b).unwrap_err().contains("too much work"));
+}

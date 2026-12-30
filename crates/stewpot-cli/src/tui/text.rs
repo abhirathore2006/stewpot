@@ -128,9 +128,11 @@ impl Theme {
     }
 }
 
-/// Characters that are invisible or reorder the text around them.
-fn is_tricky(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+use stewpot_protocol::limits::unseen;
+
+/// Parts of emoji and of some scripts, without which these look different.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}')
 }
 
 /// Text from a model, tool or file, safe to print: escape sequences and control characters are
@@ -159,9 +161,7 @@ pub fn clean(s: &str) -> String {
                 Some('\n') => out.push('\n'),
                 _ => {}
             },
-            // Zero-width joiners hold emoji together.
-            '\u{200d}' => out.push(c),
-            c if is_tricky(c) => {}
+            c if unseen(c) && !joins(c) => {}
             c => out.push(c),
         }
     }
@@ -171,11 +171,15 @@ pub fn clean(s: &str) -> String {
 /// Text the user is about to approve: hidden characters are shown, not removed.
 pub fn reveal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    let mut before = ' ';
     for c in s.chars() {
+        // One after a sign is part of it. More of them, or after a letter, can be words for a model.
+        let part = joins(c) && !before.is_ascii() && !unseen(before);
+        before = c;
         match c {
             '\n' => out.push('\n'),
             '\t' => out.push_str("    "),
-            c if is_tricky(c) => out.push_str(&format!("<{:x}>", c as u32)),
+            c if unseen(c) && !part => out.push_str(&format!("<{:x}>", c as u32)),
             c => out.push(c),
         }
     }
@@ -539,6 +543,8 @@ mod tests {
         assert_eq!(clean("a\x1b]\nevil\n\x07b\x1b[\nc\x1b\nd\x1b[3\u{e9}"), "a\nevil\nb\nc\nd\u{e9}", "no line is lost");
         assert_eq!(clean("\x1b[31mred\x1b[0m\r\n\x1b]0;title\x07ok\u{202e}x\x1b[2J"), "red\nokx");
         assert_eq!(reveal("rm -rf ~ \x1b[2K\rls\u{202e}"), "rm -rf ~ <1b>[2K<d>ls<202e>");
+        // Letters that only a model reads, and emoji as they are.
+        assert_eq!((reveal("ls\u{e0061}\u{3164} ✔\u{fe0f}\u{fe0f}"), clean("ls\u{e0061}\u{3164} ✔\u{fe0f}")), ("ls<e0061><3164> ✔\u{fe0f}<fe0f>".into(), "ls ✔\u{fe0f}".into()));
         let link = flat(&markdown("[bank.com](http://evil.test)", 60));
         assert_eq!(link, "bank.com (http://evil.test)");
     }

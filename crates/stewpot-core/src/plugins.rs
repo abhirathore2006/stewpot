@@ -1007,7 +1007,7 @@ fn describe(root: &Path, plugin: &Plugin, to: &mut Preview) {
                 format!("tool plugin.{}.{k}{}{role}: runs {}{reach}", m.name, crate::plugin_manifest::about_effect(c.effect), t.command.join(" "))
             }));
             does.extend(m.hooks.iter().map(|h| format!("hook on {}{}: runs {}", h.event, crate::plugin_manifest::about_matcher(h.matcher.as_deref()), std::iter::once(&h.command).chain(h.args.iter().flatten()).cloned().collect::<Vec<_>>().join(" "))));
-            does.extend(m.mcp_servers.iter().map(|(name, s)| format!("MCP server {}: {}", server_name(&m.name, name), s.url.clone().unwrap_or_else(|| format!("runs {}", s.command.as_deref().unwrap_or("nothing"))))));
+            does.extend(m.mcp_servers.iter().map(|(name, s)| format!("MCP server {}: {}", server_name(&m.name, name), s.url.clone().unwrap_or_else(|| format!("runs {}{}", s.command.iter().chain(&s.args).cloned().collect::<Vec<_>>().join(" "), sets(&s.env))))));
             does.extend(m.agents.iter().map(|(name, a)| about_agent(&m.name, name, a)));
             skill_dirs(&m.skills, root)
         }
@@ -2291,6 +2291,12 @@ pub(crate) fn store_for(rt: &Arc<crate::runtime::Runtime>, owner: &str, workspac
         Some(plugin) => Arc::new(crate::plugin_memory::OfProgram::new(rt, owner, &plugin, files)),
         None => crate::memory_meaning::with(rt, model, mask, Arc::new(files)),
     })
+}
+
+/// The variables that a program gets, for whoever installs it: some of them make a program run another one.
+pub(crate) fn sets(env: &std::collections::BTreeMap<String, String>) -> String {
+    let all: Vec<String> = env.iter().map(|(k, v)| format!("{k}={}", crate::hooks::cut(v, 200))).collect();
+    if all.is_empty() { String::new() } else { format!(" with {}", all.join(" ")) }
 }
 
 #[cfg(test)]

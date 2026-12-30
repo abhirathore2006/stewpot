@@ -950,7 +950,20 @@ pub(crate) fn profile(cfg: &LoadedConfig, env: &PlanEnv, deny_rules: &[policy::R
         limits,
     };
     crate::copies::protect(&mut profile, deny_rules);
+    keep_git(&mut profile);
     profile
+}
+
+/// What Git starts later, outside any sandbox, when the user works with the project: a hook, or a program that its
+/// settings name. No command changes these, unless the user's settings open a place in `.git` by name.
+fn keep_git(p: &mut SandboxProfile) {
+    for root in p.write_roots.iter().filter(|r| r.join(".git").is_dir()) {
+        let git = root.join(".git");
+        if p.fixed.iter().any(|f| f.starts_with(&git)) {
+            continue;
+        }
+        p.denied.paths.extend(["hooks", "config"].iter().map(|n| crate::denied::ClosedPattern { glob: git.join(n).display().to_string(), only_writing: true }));
+    }
 }
 
 /// How a session is being opened.
@@ -1229,7 +1242,7 @@ async fn open(rt: &Arc<Runtime>, mut meta: SessionMeta, kind: OpenKind, client_i
     }
     if scratch_lost {
         if let Ok(Some(notes)) = rt.store.get(&record_key(&meta.session_id, crate::scratch::NOTES_FILE)) {
-            let _ = std::fs::write(scratch.join(crate::scratch::NOTES_FILE), notes);
+            let _ = crate::scratch::put_notes(&scratch, &notes);
         }
     }
     meta.scratch = Some(scratch.display().to_string());

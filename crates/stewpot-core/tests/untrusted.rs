@@ -456,6 +456,20 @@ async fn in_auto_mode_the_reviewer_decides_and_gets_no_untrusted_content() {
     assert!(!format!("{:?}", seen[0]).contains("ISSUE TEXT"));
 }
 
+/// What a program asks for says what the work is. It is not the user who allows it (POL-12).
+#[tokio::test]
+async fn the_reviewer_is_told_what_a_program_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    for (by_program, first) in [(true, "[A program may have sent this"), (false, "do:")] {
+        let s = h.open(json!({"mode": "auto", "untrusted_input": by_program})).await;
+        h.fine(&s, &[&issue()]).await;
+        h.fine(&s, &[&post()]).await;
+        let seen = h.reviewer.0.lock().unwrap().pop().unwrap();
+        assert!(!seen.user_requests.is_empty() && seen.user_requests.iter().all(|r| r.starts_with(first)), "{seen:?}");
+    }
+}
+
 #[tokio::test]
 async fn approvals_for_the_session_count_only_when_given_after() {
     let dir = tempfile::tempdir().unwrap();

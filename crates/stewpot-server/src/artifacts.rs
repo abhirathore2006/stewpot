@@ -26,13 +26,30 @@ pub struct ArtifactServer {
     listener: TcpListener,
     addr: SocketAddr,
     engine: Engine,
+    /// The name of the address that visitors use.
+    name: Option<String>,
 }
 
 impl ArtifactServer {
     /// Bind. Any address is allowed: only what the user published is served.
     pub async fn bind(engine: Engine, addr: SocketAddr) -> std::io::Result<Self> {
         let listener = TcpListener::bind(addr).await?;
-        Ok(ArtifactServer { addr: listener.local_addr()?, listener, engine })
+        Ok(ArtifactServer { addr: listener.local_addr()?, listener, engine, name: None })
+    }
+
+    /// Say at which address visitors come, such as that of a proxy.
+    pub fn at(self, url: &str) -> Self {
+        ArtifactServer { name: reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)), ..self }
+    }
+
+    /// Whether a visitor who names this host may see what there is. On this computer only, a page of the web can come
+    /// here under a name of its own and read the list, which holds the links.
+    fn lists_for(&self, host: &str) -> bool {
+        let name = host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n);
+        !self.addr.ip().is_loopback()
+            || name.eq_ignore_ascii_case("localhost")
+            || name.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok()
+            || self.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(name))
     }
 
     /// The bound address.
@@ -42,17 +59,18 @@ impl ArtifactServer {
 
     /// Answer visitors forever.
     pub async fn run(self) {
+        let me = Arc::new(self);
         let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         loop {
             // Waiting here leaves further visitors in the system's queue.
             let Ok(slot) = slots.clone().acquire_owned().await else { return };
-            let Ok((stream, _)) = self.listener.accept().await else {
+            let Ok((stream, _)) = me.listener.accept().await else {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let engine = self.engine.clone();
+            let me = me.clone();
             tokio::spawn(async move {
-                let _ = answer(stream, engine).await;
+                let _ = answer(stream, me).await;
                 drop(slot);
             });
         }
@@ -75,11 +93,15 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn reply(engine: &Engine, method: &str, path: &str) -> Reply {
+fn reply(me: &ArtifactServer, method: &str, path: &str, host: &str) -> Reply {
+    let engine = &me.engine;
     if !matches!(method, "GET" | "HEAD") {
         return plain("405 Method Not Allowed", "use GET");
     }
     let path = path.split('?').next().unwrap_or_default();
+    if path == "/" && !me.lists_for(host) {
+        return plain("404 Not Found", "not found: start the service with --artifacts-url to have a list at this address");
+    }
     if path == "/" {
         let items: String = engine
             .public_artifacts()
@@ -124,12 +146,13 @@ async fn request(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
-async fn answer(mut stream: TcpStream, engine: Engine) -> std::io::Result<()> {
+async fn answer(mut stream: TcpStream, me: Arc<ArtifactServer>) -> std::io::Result<()> {
     let Ok(Ok(Some(text))) = tokio::time::timeout(READ_TIMEOUT, request(&mut stream)).await else { return Ok(()) };
     let mut words = text.split(' ');
     let (method, path) = (words.next().unwrap_or("").to_string(), words.next().unwrap_or("").to_string());
+    let host = text.lines().skip(1).find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host"))).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
     let head_only = method == "HEAD";
-    let r = tokio::task::spawn_blocking(move || reply(&engine, &method, &path)).await.map_err(std::io::Error::other)?;
+    let r = tokio::task::spawn_blocking(move || reply(&me, &method, &path, &host)).await.map_err(std::io::Error::other)?;
     let download = r.download.map(|n| format!("content-disposition: attachment; filename=\"{n}\"\r\n")).unwrap_or_default();
     let head = format!(
         "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{download}content-security-policy: {POLICY}\r\n\

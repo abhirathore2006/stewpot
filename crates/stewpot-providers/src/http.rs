@@ -67,12 +67,13 @@ pub(crate) fn failed(e: stewpot_net::Failed) -> ProviderError {
 /// Parse a `retry-after` header given in seconds (integer or decimal).
 pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     if let Some(ms) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()) {
-        if ms.is_finite() && ms >= 0.0 {
-            return Some(Duration::from_secs_f64(ms / 1000.0));
+        // Anything may stand there, also more than there are seconds.
+        if let Ok(d) = Duration::try_from_secs_f64(ms / 1000.0) {
+            return Some(d);
         }
     }
     let v = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse::<f64>().ok()?;
-    (0.0..86_400.0).contains(&v).then(|| Duration::from_secs_f64(v))
+    Duration::try_from_secs_f64(v).ok()
 }
 
 /// Pull `(type, message)` out of an API error body such as
@@ -292,6 +293,11 @@ mod tests {
         assert_eq!(retry_after(&h), None);
         h.insert("retry-after-ms", "1500".parse().unwrap());
         assert_eq!(retry_after(&h), Some(Duration::from_millis(1500)));
+        for odd in ["1e300", "-1", "inf", "NaN"] {
+            h.insert("retry-after-ms", odd.parse().unwrap());
+            h.insert("retry-after", odd.parse().unwrap());
+            assert_eq!(retry_after(&h), None, "{odd}");
+        }
     }
 
     #[test]

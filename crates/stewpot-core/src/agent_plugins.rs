@@ -187,7 +187,7 @@ pub fn read(root: &Path, data: &Path) -> Result<Plugin, PluginError> {
                 match read {
                     Ok(s) => {
                         does.push(match (&s.command, &s.url) {
-                            (Some(_), _) => format!("MCP server {}: starts {}", crate::plugins::server_name(&name, &key), shown(&v)),
+                            (Some(_), _) => format!("MCP server {}: starts {}", crate::plugins::server_name(&name, &key), shown(&v) + &crate::plugins::sets(&v.get("env").and_then(|e| serde_json::from_value(e.clone()).ok()).unwrap_or_default())),
                             (_, url) => format!("MCP server {}: contacts {}", crate::plugins::server_name(&name, &key), url.as_deref().unwrap_or_default()),
                         });
                         match s.url.as_deref().and_then(crate::plugins::url_host) {

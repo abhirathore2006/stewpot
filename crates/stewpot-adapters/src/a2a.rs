@@ -32,7 +32,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use stewpot_auth::TokenInfo;
 use stewpot_core::{ClientCtx, Engine};
-use stewpot_protocol::{ErrorCode, EventKind, Notification, RpcError, SessionId, TurnSendResult};
+use stewpot_protocol::{ErrorCode, EventKind, Mode, Notification, RpcError, SessionId, SessionInfo, TurnSendResult, UntrustedKind};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::common::{
@@ -859,7 +859,18 @@ async fn start(
             if !id.is_well_formed() {
                 return Err(A2aError::invalid_params("unknown contextId"));
             }
-            resume_session(engine, ctx, &id, FLAG_A2A, opts.operator_enabled).await?
+            // A caller goes on with what a caller began. A session of the user's takes a token that is for it.
+            let known: SessionInfo = common::call(engine, ctx, "session/get", json!({"session_id": id})).await?;
+            let began = known.untrusted.iter().any(|s| s.kind == UntrustedKind::Input);
+            if !began && ctx.agent.is_none() && ctx.sessions.is_none() {
+                return Err(A2aError::invalid_params("this conversation was not started by a program"));
+            }
+            let info = resume_session(engine, ctx, &id, FLAG_A2A, opts.operator_enabled).await?;
+            if info.mode == Mode::Dangerous && !began {
+                return Err(A2aError::invalid_params("this conversation is in dangerous mode, in which no program may write to it"));
+            }
+            engine.not_the_user(ctx, &id).await?;
+            info
         }
         None => {
             let ws = st
