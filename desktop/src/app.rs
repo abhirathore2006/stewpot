@@ -343,6 +343,7 @@ pub fn pot_window<R: Runtime>(app: &AppHandle<R>, url: Url) -> tauri::Result<Web
     let system = if cfg!(target_os = "macos") { "Macintosh; Intel Mac OS X 10_15_7" } else if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else { "X11; Linux x86_64" };
     let look = bar(&lock(&app.state::<State>().saved).look);
     let window = WebviewWindowBuilder::new(app, POT, WebviewUrl::External(url))
+        .initialization_script(KEEPS_TEXT)
         .title("Stewpot")
         .theme(look)
         .inner_size(1100.0, 760.0)
@@ -465,6 +466,9 @@ fn cookie<R: Runtime>(app: &AppHandle<R>, origin: &str) -> Option<String> {
     Some(format!("{name}={}", c.value()))
 }
 
+/// How the page keeps its key, see `key.js`.
+const KEEPS_TEXT: &str = "window.stewpotKeepsText = true;";
+
 /// Only on a page of the app: while somebody signs in, the cookie is there before the key.
 const WHAT_IT_SIGNED: &str = "typeof PageKey === 'object' && typeof socket !== 'undefined' ? PageKey.shown() : null";
 
@@ -486,6 +490,7 @@ async fn proof<R: Runtime>(app: &AppHandle<R>, origin: &str) -> Option<String> {
     })
     .ok()?;
     let said = tokio::time::timeout(Duration::from_secs(5), rx).await.ok()?.ok()?;
+    note("page", if said == "null" { "nothing yet" } else { "signed" });
     let said = serde_json::from_str::<Option<String>>(&said).ok()??;
     let fits = said.len() < 400 && said.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b));
     fits.then_some(said)
@@ -899,6 +904,7 @@ mod tests {
         }
         let known = app.split("const DO = {").nth(1).unwrap().split("\n};").next().unwrap();
         let (key, link) = (include_str!("../../crates/stewpot-server/web/key.js"), include_str!("../../crates/stewpot-server/web/link.js"));
+        assert!(KEEPS_TEXT.contains("stewpotKeepsText = true") && key.contains("window.stewpotKeepsText === true"));
         assert!(WHAT_IT_SIGNED.contains("PageKey.shown()") && key.contains("const PageKey = ") && key.contains("    shown() {") && link.contains("let socket,"));
         for id in ["settings", "new", "search", "find", "previous", "next", "side", "panel", "keys"] {
             assert!(in_page(&format!("page-{id}")).unwrap().ends_with(&format!("{{ detail: '{id}' }}))")));

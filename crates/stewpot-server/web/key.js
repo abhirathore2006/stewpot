@@ -21,6 +21,10 @@ const PageKey = (() => {
     } finally { db.close(); }
   }
   const text = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const KIND = { name: 'ECDSA', namedCurve: 'P-256' };
+  // Set by the desktop app. To store a key that nobody can read, its window would ask for the keychain, after each update
+  // again. So there the key is kept as text, in a folder that is closed to agents.
+  const asText = window.stewpotKeepsText === true;
   let said = null, at = 0;
 
   /** Signs what the service made up a moment ago. Null when this browser has to sign in again. */
@@ -36,8 +40,9 @@ const PageKey = (() => {
       await fetch('/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
       return null;
     }
+    const it = key instanceof CryptoKey ? key : await crypto.subtle.importKey('jwk', key, KIND, false, ['sign']);
     const words = new TextEncoder().encode(`stewpot page\n${location.origin}\n${nonce}`);
-    [said, at] = [`${nonce}~${text(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, words))}`, Date.now()];
+    [said, at] = [`${nonce}~${text(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, it, words))}`, Date.now()];
     return said;
   }
 
@@ -55,8 +60,9 @@ const PageKey = (() => {
     /** A new key: its public half as text, and how to keep the other one once the service took the first. */
     async make() {
       if (!window.crypto?.subtle) throw new Error('This browser gives no keys to a page at this address. Open Stewpot at an address that starts with https:// or http://127.0.0.1.');
-      const { publicKey, privateKey } = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-      return { shown: text(await crypto.subtle.exportKey('raw', publicKey)), keep: () => kept('readwrite', (s) => s.put(privateKey, 'it')) };
+      const { publicKey, privateKey } = await crypto.subtle.generateKey(KIND, asText, ['sign', 'verify']);
+      const it = asText ? await crypto.subtle.exportKey('jwk', privateKey) : privateKey;
+      return { shown: text(await crypto.subtle.exportKey('raw', publicKey)), keep: () => kept('readwrite', (s) => s.put(it, 'it')) };
     },
     forget: () => { said = null; return kept('readwrite', (s) => s.delete('it')).catch(() => {}); },
     /** `fetch` for whoever is signed in. */

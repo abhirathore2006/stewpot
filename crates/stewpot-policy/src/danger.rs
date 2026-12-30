@@ -135,7 +135,7 @@ pub fn default_deny(home: &str, stewpot_dir: &str) -> Vec<Rule> {
     let under = |id: &str, sub: &str| {
         Rule::new(id, Layer::System, Matcher::Path(PathPattern::Under(format!("{home}/{sub}"))))
     };
-    vec![
+    let mut all = vec![
         under("default.ssh", ".ssh"),
         under("default.aws", ".aws"),
         under("default.gnupg", ".gnupg"),
@@ -147,8 +147,25 @@ pub fn default_deny(home: &str, stewpot_dir: &str) -> Vec<Rule> {
             Layer::System,
             Matcher::Path(PathPattern::Under(stewpot_dir.trim_end_matches('/').to_string())),
         ),
-    ]
+    ];
+    // The sign-in of the desktop app's window: a cookie, and the key of its page.
+    all.extend(DESKTOP.iter().enumerate().map(|(i, d)| under(&format!("default.desktop.{}", i + 1), d)));
+    all
 }
+
+/// Where the desktop app and what draws its pages keep files, on macOS and Linux. Started without its bundle on a Mac, it
+/// goes by the name of its file there.
+const DESKTOP: [&str; 9] = [
+    "Library/WebKit/io.github.abhirathore2006.stewpot",
+    "Library/HTTPStorages/io.github.abhirathore2006.stewpot",
+    "Library/HTTPStorages/io.github.abhirathore2006.stewpot.binarycookies",
+    "Library/Application Support/io.github.abhirathore2006.stewpot",
+    "Library/WebKit/stewpot-desktop",
+    "Library/HTTPStorages/stewpot-desktop",
+    "Library/HTTPStorages/stewpot-desktop.binarycookies",
+    ".local/share/io.github.abhirathore2006.stewpot",
+    ".config/io.github.abhirathore2006.stewpot",
+];
 
 #[cfg(test)]
 mod tests {
@@ -168,6 +185,16 @@ mod tests {
             hosts: vec![],
             mcp: None,
             effect: Effect::Mutating,
+        }
+    }
+
+    #[test]
+    fn the_sign_in_of_the_desktop_app_is_closed() {
+        let id = include_str!("../../../desktop/tauri.conf.json").split("\"identifier\": \"").nth(1).unwrap().split('"').next().unwrap();
+        let rules = default_deny("/home/u", "/home/u/.stewpot");
+        for f in ["Library/WebKit/ID/WebsiteData/x", "Library/HTTPStorages/ID.binarycookies", ".local/share/ID/cookies"] {
+            let f = format!("/home/u/{}", f.replace("ID", id));
+            assert!(rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(PathPattern::Under(d)) if crate::is_under(d, &f))), "{f}");
         }
     }
 
