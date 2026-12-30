@@ -387,7 +387,9 @@ mod tests {
         let out = run_command(&run, &p.limits, &CancellationToken::new(), None).await.unwrap();
         assert!(out.timed_out && begun.elapsed() < Duration::from_secs(10), "the watch holds nothing of the command open");
         // It is gone already when the call returns: files that are put back next are not written over.
-        assert!(std::fs::read_to_string(tool.join("removed")).is_ok_and(|t| t.trim() == name));
+        // The watch may have said it as well by now.
+        let said = std::fs::read_to_string(tool.join("removed")).unwrap_or_default();
+        assert!(!said.is_empty() && said.lines().all(|l| l == name), "{said:?} {name}");
         // Without anybody to say so, as when Stewpot is killed, the watch sees to it.
         std::fs::remove_file(tool.join("removed")).unwrap();
         let run = sb.wrap(cmd(&ws, &[("TOKEN", "abc")]), &p).unwrap();

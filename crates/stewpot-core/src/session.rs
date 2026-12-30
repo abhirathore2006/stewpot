@@ -1741,6 +1741,6 @@ mod tests {
         assert_eq!(of_kind(ToolKind::Command, &cfg, &[], &["a.example", "c.example"], true).1, hosts(&["a.example"]), "and the settings open it");
         let below = LoadedConfig { network: vec!["*.example".into()], ..Default::default() };
         assert_eq!(of_kind(ToolKind::Command, &below, &[], &["a.example", "a.test"], true).1, hosts(&["a.example"]), "also with others of its domain");
-        assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), ("/ws".into(), hosts(&[])));
+        assert_eq!(of(&LoadedConfig::default(), &["workspace"], &["a.example"], true), (ws, hosts(&[])));
     }
 }
