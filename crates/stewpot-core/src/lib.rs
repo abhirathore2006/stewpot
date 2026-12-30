@@ -121,6 +121,11 @@ mod tree;
 mod timers;
 mod toolsearch;
 
+/// A number of things in words: `1 file`, `2 files`.
+pub fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 pub use engine::{ClientCtx, Engine, EngineConfig};
 pub use review::{Check, CheckState, ChecksSendParams, ChecksSent, CommitDone, CommitParams, CommitPreview, PullRequest, PullState, PushCommit, PushDone, PushParams, PushPreview};
 pub use stewpot_policy as policy;

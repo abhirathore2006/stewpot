@@ -15,7 +15,7 @@ It answers whether another model would have done it too, whether a new instructi
    ```
 
    ```text
-   1 turns. The recorded run took 709 tokens, cost unknown.
+   1 turn. The recorded run took 709 tokens, cost unknown.
    This one stops at 1000000 tokens or $1 (if the price of the model is known), apart from a call that has begun.
    ```
 
@@ -36,9 +36,9 @@ It answers whether another model would have done it too, whether a new instructi
 3. Read the report.
 
    ```text
-   recorded  fake/fake-model  1 turns, 2 steps, 2 calls (0 refused, 0 failed), 709 tokens, cost unknown, 0.1 s
-   replayed  fake/fake-model  1 turns, 2 steps, 2 calls (0 refused, 0 failed), 1198 tokens, cost unknown, 0.1 s
-   2 calls are the same in both. 2 ran, 0 were answered from the record.
+   recorded  fake/fake-model  1 turn, 2 steps, 2 calls (0 refused, 0 failed), 709 tokens, cost unknown, 0.1 s
+   replayed  fake/fake-model  1 turn, 2 steps, 2 calls (0 refused, 0 failed), 1198 tokens, cost unknown, 0.1 s
+   2 calls the same in both. 2 ran, 0 answered from the record.
    The last answer is the same.
    ```
 

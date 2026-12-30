@@ -4,7 +4,7 @@ use std::io::{BufReader, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use stewpot_core::backup;
+use stewpot_core::{backup, plural};
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -54,7 +54,7 @@ pub fn backup(common: &Common, file: &Path, with_secrets: bool) -> Result<()> {
         write_file(file, |out| Ok(backup::backup(&cfg, &owner, with_secrets, out)?))?
     };
     let m = &r.manifest;
-    eprintln!("backed up {} sessions, {} files in all", m.sessions(), m.files());
+    eprintln!("backed up {}, {} in all", plural(m.sessions(), "session"), plural(m.files(), "file"));
     for id in &m.damaged {
         eprintln!("warning: the log of session {id} was already damaged; it is in the backup as it is");
     }
@@ -79,7 +79,7 @@ pub fn restore(common: &Common, file: &Path, replace: bool) -> Result<()> {
         backup::restore(&cfg, BufReader::new(f), replace)?
     };
     let m = &r.manifest;
-    println!("restored {} sessions, {} files in all, from {}", m.sessions(), m.files(), clean(&m.created_at));
+    println!("restored {}, {} in all, from {}", plural(m.sessions(), "session"), plural(m.files(), "file"), clean(&m.created_at));
     if let Some(p) = &r.moved {
         println!("What was there before is in {}. Delete it when you no longer need it.", p.display());
     }

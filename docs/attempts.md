@@ -18,9 +18,9 @@ Parallel attempts give one task to several models or agents at the same time, so
 
    ```text
    1  fake/a  is done
-      0.1 s, 1.0k tokens, cost unknown, 1 calls
+      0.1 s, 1.0k tokens, cost unknown, 1 call
       Not checked: no check is set up for this project
-      1 files changed, +1 -1
+      1 file changed, +1 -1
         changed list.txt +1 -1
       Done.
    ```

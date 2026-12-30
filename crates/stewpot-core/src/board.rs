@@ -725,7 +725,7 @@ pub(crate) async fn put(rt: &Arc<Runtime>, c: &ClientCtx, p: BoardMoveParams) ->
             }
             let n = left.files.len();
             if n > 0 {
-                return Err(RpcError::conflict(format!("its session changed {n} files that are not in the project; bring them back first, or say that you do without them")));
+                return Err(RpcError::conflict(format!("its session changed {} that the project does not have; bring this back first, or say that you do without it", crate::plural(n, "file"))));
             }
             if let Some(what) = left.kept {
                 return Err(RpcError::conflict(format!("{what}; look at it, or say that you do without its changes")));

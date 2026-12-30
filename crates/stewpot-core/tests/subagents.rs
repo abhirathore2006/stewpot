@@ -19,6 +19,8 @@ use tokio::sync::{mpsc, Notify};
 enum Step {
     Say(Message),
     Held(Box<Step>),
+    /// Once the lead was asked this often.
+    Behind(usize, Box<Step>),
     /// With what the model has read, for what a script cannot know: IDs.
     From(Box<dyn Fn(&str) -> Message + Send + Sync>),
 }
@@ -112,6 +114,12 @@ impl ModelProvider for Model {
             step = match step {
                 Step::Say(m) => break m,
                 Step::From(f) => break f(&text),
+                Step::Behind(n, then) => {
+                    while self.seen.lock().unwrap().iter().filter(|s| !s.0).count() < n {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    *then
+                }
                 Step::Held(then) => {
                     self.at_hold.notify_one();
                     self.go.notified().await;
@@ -720,7 +728,9 @@ async fn subagents_share_what_their_lead_has_left() {
     assert_eq!(h.used(&id).await, 40);
 
     // Each of two has most of it for itself, and both together have no more.
-    let h = harness(vec![big(true), big(true), held(say("ok"))], (0..40).map(|_| looks()).collect());
+    // They begin when the lead has started both. What they use counts for it too, and could end it before.
+    let first = || Step::Behind(3, Box::new(looks()));
+    let h = harness(vec![big(true), big(true), held(say("ok"))], [first(), first()].into_iter().chain((0..40).map(|_| looks())).collect());
     let id = h.create(json!({"budgets": {"max_tokens": 100}})).await;
     h.send(&id, "go").await;
     h.model.held().await;

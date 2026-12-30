@@ -6,18 +6,24 @@ use stewpot_protocol::{ConfigGetResult, RuleSpec};
 
 use crate::schedules::{parse_rule, rule};
 
-/// What each limit is called here, and what it says.
-const LIMITS: &[(&str, &str, &str)] = &[
-    ("cost", "max_cost_usd", "US dollars"),
-    ("tokens", "max_tokens", "tokens"),
-    ("turns", "max_turns", "turns"),
-    ("steps", "max_steps_per_turn", "steps in a turn"),
-    ("seconds", "max_wall_secs", "seconds for a turn"),
+/// What each limit is called here, and what one and more of it are.
+const LIMITS: &[(&str, &str, [&str; 2])] = &[
+    ("cost", "max_cost_usd", ["US dollar", "US dollars"]),
+    ("tokens", "max_tokens", ["token", "tokens"]),
+    ("turns", "max_turns", ["turn", "turns"]),
+    ("steps", "max_steps_per_turn", ["step in a turn", "steps in a turn"]),
+    ("seconds", "max_wall_secs", ["second for a turn", "seconds for a turn"]),
 ];
 
 pub fn limit_rows(now: &ConfigGetResult) -> Result<Vec<(String, String)>> {
     let b = serde_json::to_value(&now.budgets)?;
-    Ok(LIMITS.iter().map(|(name, key, unit)| (name.to_string(), b.get(*key).map_or("no limit".into(), |v| format!("{v} {unit}")))).collect())
+    Ok(LIMITS.iter().map(|(name, key, unit)| (name.to_string(), b.get(*key).map_or("no limit".into(), |v| said(v, unit)))).collect())
+}
+
+/// The number as people write it: `3 US dollars` and not `3.0`.
+fn said(v: &Value, [one, more]: &[&str; 2]) -> String {
+    let n = v.as_f64().map_or_else(|| v.to_string(), |n| n.to_string());
+    format!("{n} {}", if n == "1" { one } else { more })
 }
 
 /// The budgets after `cost=5 tokens=none`. What it does not name stays.
@@ -87,6 +93,12 @@ mod tests {
             assert!(new_limits(&now(), bad).unwrap_err().to_string().contains("cost=5"), "{bad}");
         }
         assert_eq!(limit_rows(&now()).unwrap()[..2], [("cost".to_string(), "no limit".to_string()), ("tokens".into(), "9 tokens".into())]);
+        let mut p = now();
+        (p.budgets.max_cost_usd, p.budgets.max_steps_per_turn) = (Some(3.0), Some(1));
+        let rows = limit_rows(&p).unwrap();
+        assert_eq!((rows[0].1.as_str(), rows[3].1.as_str()), ("3 US dollars", "1 step in a turn"));
+        p.budgets.max_cost_usd = Some(0.25);
+        assert_eq!(limit_rows(&p).unwrap()[0].1, "0.25 US dollars");
     }
 
     #[test]

@@ -807,7 +807,7 @@ impl App {
             EventKind::CheckpointCreated { not_kept, .. } if !not_kept.is_empty() => self.note(&clean(&crate::rewind::not_kept(not_kept))),
             EventKind::CheckpointRestored { files, conflicts, .. } => {
                 let left = if conflicts.is_empty() { String::new() } else { format!("; {} left as they are, because someone else changed them", conflicts.len()) };
-                self.note(&format!("Rewound: {} files restored{left}.", files.len()));
+                self.note(&format!("Rewound: {} restored{left}.", stewpot_core::plural(files.len(), "file")));
             }
             EventKind::WorkspaceConflict { detail, .. } => self.note(&fit(&clean(detail), 400)),
             EventKind::ContextUntrusted { source, after_untrusted } => self.note(&crate::run::read_untrusted(source, *after_untrusted)),

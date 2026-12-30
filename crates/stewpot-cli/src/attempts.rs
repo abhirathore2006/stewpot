@@ -196,8 +196,8 @@ fn action(f: &AttemptFile) -> &'static str {
 
 fn result(r: &AttemptResult) {
     let f = &r.figures;
-    let more = if r.unpriced > 0 && f.usage.cost_usd.is_some() { format!(" and {} calls whose cost is not known", r.unpriced) } else { String::new() };
-    println!("   {:.1} s, {} tokens, {}{more}, {} calls", f.duration_ms as f64 / 1000.0, short(f.usage.total_tokens()), dollars(f.usage.cost_usd), f.calls);
+    let more = if r.unpriced > 0 && f.usage.cost_usd.is_some() { format!(" and {} whose cost is not known", stewpot_core::plural(r.unpriced as usize, "call")) } else { String::new() };
+    println!("   {:.1} s, {} tokens, {}{more}, {}", f.duration_ms as f64 / 1000.0, short(f.usage.total_tokens()), dollars(f.usage.cost_usd), stewpot_core::plural(f.calls as usize, "call"));
     if !r.checks.is_empty() || r.not_checked.is_some() {
         println!("   {}", clean(&checks_told(&r.checks, r.not_checked.as_deref(), &r.check_definitions)));
     }
@@ -205,7 +205,7 @@ fn result(r: &AttemptResult) {
         Some(p) => println!("   Its changes are not known: {}", clean(p)),
         None => {
             let sum = |n: fn(&AttemptFile) -> Option<u32>| r.files.iter().filter_map(n).sum::<u32>();
-            println!("   {} files changed, +{} -{}{}", r.changed, sum(|f| f.added), sum(|f| f.removed), if r.commits { ", and commits" } else { "" });
+            println!("   {} changed, +{} -{}{}", stewpot_core::plural(r.changed as usize, "file"), sum(|f| f.added), sum(|f| f.removed), if r.commits { ", and commits" } else { "" });
             r.files.iter().take(10).for_each(|f| println!("     {:7} {}{}", action(f), clean(&f.path), lines(f)));
             if r.changed > 10 {
                 println!("     and {} more", r.changed - 10);
@@ -213,7 +213,7 @@ fn result(r: &AttemptResult) {
         }
     }
     if r.brought_back > 0 {
-        println!("   {} files of it were brought back into the project", r.brought_back);
+        println!("   {} of it brought back into the project", stewpot_core::plural(r.brought_back as usize, "file"));
     }
     if !f.answer.is_empty() {
         println!("   {}", fit(&clean(&f.answer).split_whitespace().collect::<Vec<_>>().join(" "), 300));

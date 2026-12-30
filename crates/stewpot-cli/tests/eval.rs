@@ -262,7 +262,7 @@ fn a_session_can_be_replayed_and_made_a_task() {
     let o = run(&["--model", "fake/two", "--max-tokens", "500000"]);
     let text = said(&o);
     assert!(o.status.success(), "{text}");
-    for part in ["fake/two", "part at call 1", "First.", "Second.", "2 files differ", "1 ran"] {
+    for part in ["fake/two", "part at call 1", "First.", "Second.", "2 files differ from", "1 turn, 3 steps, 2 calls", "1 turn, 2 steps, 1 call (", "0 calls the same in both. 1 ran"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert_eq!(std::fs::read_to_string(f.at("ws/a")).unwrap(), "new\n");

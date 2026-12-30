@@ -1909,7 +1909,7 @@ impl Tool for CopyTool {
                     };
                     let change = |i: &Item| FileChange { path: shown(r.source(), &i.path), hash_before: hash(&i.theirs), hash_after: hash(&i.mine), diff: texts.get(&i.path).cloned().unwrap_or_default() };
                     let changes: Vec<FileChange> = done.brought().map(change).collect();
-                    let mut out = format!("Brought back {} files from {}.", changes.len(), r.place.id);
+                    let mut out = format!("Brought back {} from {}.", crate::plural(changes.len(), "file"), r.place.id);
                     for i in done.items.iter() {
                         if let Some((why, helps)) = &i.conflict {
                             out.push_str(&format!("\nLeft as it is: {} ({why}{})", i.path, if *helps { "; to replace it all the same, name it in overwrite" } else { "" }));

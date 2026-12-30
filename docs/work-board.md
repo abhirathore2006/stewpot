@@ -133,7 +133,7 @@ There are no points, sprints or assignees among people, and no sync with GitHub,
 | `On, but no service runs that could start tasks` | The service is not running | `stewpot service` |
 | `Picking up is off` | The board is off | `stewpot board on` |
 | `t1 changed list.txt, and that is not in the project yet` | Two tasks are about the same file | Bring the changes of the first back, or discard them |
-| `its session changed 1 files that are not in the project; bring them back first, or say that you do without them` | You accept a task whose work is still in its copy | `stewpot copies apply`, then `stewpot board done` |
+| `its session changed 1 file that the project does not have; bring this back first, or say that you do without it` | You accept a task whose work is still in its copy | `stewpot copies apply`, then `stewpot board done` |
 | `t2 is done; add a new task` | A task that is done cannot start again | `stewpot board add` |
 
 ## For programs

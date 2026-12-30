@@ -538,7 +538,7 @@ async fn subagents_in_own_copies() {
     assert!(out[0].1.contains(&all[0].copy_id) && out[0].1.contains(&all[1].copy_id), "{}", out[0].1);
     assert!(out[1].1.contains("-a\n+one"), "{}", out[1].1);
     assert!(out[2].0 == ToolOutcome::Ok && out[2].1.contains("Brought back 2 files") && out[2].1.contains("it was removed"), "{}", out[2].1);
-    assert!(out[3].1.contains("Brought back 1 files") && out[3].1.contains("Left as it is: a (it was changed in the project too"), "{}", out[3].1);
+    assert!(out[3].1.contains("Brought back 1 file from") && out[3].1.contains("Left as it is: a (it was changed in the project too"), "{}", out[3].1);
     assert!(out[4].0 != ToolOutcome::Ok && out[4].1.contains("not taken"), "{}", out[4].1);
     assert_eq!((h.read("a").unwrap().as_str(), h.read("a2").unwrap().as_str(), h.read("b").unwrap().as_str()), ("one\n", "one", "two\n"));
 

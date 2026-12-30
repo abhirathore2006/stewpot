@@ -3,6 +3,7 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::json;
+use stewpot_core::plural;
 use stewpot_protocol::{
     CopyApplyResult, CopyDiffResult, CopyInfo, CopyListResult, Event, EventKind, ModelCallPurpose, ModelListResult, ReviewComment, ReviewFile, ReviewResult, ReviewSide, RewindAction, SessionRewindResult,
     Usage,
@@ -17,10 +18,6 @@ use crate::copies::{happens, holds};
 const TOLD: usize = 40;
 /// Characters of a comment or a request in one line.
 const SHORT: usize = 60;
-
-fn plural(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
-}
 
 /// The models to choose from, with the one in use, and which of them that is.
 pub(super) fn models(r: &ModelListResult, now: &str) -> (Vec<Choice>, usize) {
