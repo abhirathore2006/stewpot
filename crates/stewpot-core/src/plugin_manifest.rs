@@ -565,6 +565,7 @@ impl ManifestV2 {
         if !valid_name(&self.name) {
             return Err(("name".into(), "use lowercase letters, digits, - and _".into()));
         }
+        crate::config::check_rules(self.deny.iter()).map_err(|e| ("deny".into(), e))?;
         if self.settings.len() > MAX_SETTINGS {
             return Err(("settings".into(), format!("there can be {MAX_SETTINGS}")));
         }

@@ -763,6 +763,7 @@ pub fn parse_config(text: &str, origin: &str) -> Result<ConfigFile, String> {
     if let Some((h, why)) = cfg.hooks.iter().find_map(|h| Some((h, h.problem()?))) {
         return Err(format!("{origin}: a hook for {} {}: {why}", h.event, if h.name.is_empty() { "without a name" } else { &h.name }));
     }
+    check_rules(cfg.deny.iter().chain(&cfg.allow)).map_err(|e| format!("{origin}: {e}"))?;
     if let Some(v) = cfg.version {
         if v > CONFIG_VERSION {
             return Err(format!("{origin}: config version {v} is newer than this build supports ({CONFIG_VERSION})"));
@@ -941,6 +942,11 @@ impl LoadedConfig {
 
 pub(crate) fn item(kind: &str, name: &str, origin: &str, note: Option<String>) -> ConfigItem {
     ConfigItem { kind: kind.into(), name: name.into(), origin: origin.into(), note }
+}
+
+/// Refuse rules that could never match. For those that somebody gives now: what was stored before still loads.
+pub(crate) fn check_rules<'a>(mut rules: impl Iterator<Item = &'a RuleSpec>) -> Result<(), String> {
+    rules.find_map(|r| Some(format!("the rule {}: {}", r.id, r.matcher.problem()?))).map_or(Ok(()), Err)
 }
 
 /// Convert an allow rule as written into a policy rule.
@@ -1753,6 +1759,19 @@ mod tests {
     fn unknown_keys_are_errors() {
         assert!(parse_config("modle = \"x\"", "t").unwrap_err().contains("modle"));
         assert!(parse_config("version = 99", "t").is_err());
+    }
+
+    #[test]
+    fn a_rule_that_can_never_match_is_a_mistake() {
+        for list in ["deny", "allow"] {
+            let file = |path: &str| parse_config(&format!("[[{list}]]\nid = \"mine\"\nmatch = \"write\"\npath = \"{path}\"\n"), "t");
+            let e = file("docs/*").unwrap_err();
+            assert!(e.starts_with("t: the rule mine: ") && e.contains("begin it with workspace/"), "{e}");
+            assert!(file("workspace/docs/*").is_ok());
+        }
+        let manifest = |path: &str| crate::plugin_manifest::ManifestV2::parse(&format!("api_version = 2\nname = \"kit\"\nversion = \"1.0.0\"\ndescription = \"A kit\"\n[[deny]]\nid = \"mine\"\nmatch = \"read\"\npath = \"{path}\"\n"), "kit");
+        assert!(manifest("workspace/a").is_ok(), "{:?}", manifest("workspace/a").err());
+        assert!(manifest("a").is_err_and(|e| format!("{e:?}").contains("the rule mine")));
     }
 
     #[test]

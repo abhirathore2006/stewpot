@@ -499,6 +499,7 @@ pub(crate) fn put(rt: &Arc<Runtime>, c: &ClientCtx, mut spec: ScheduleSpec, mut 
         return Err(RpcError::forbidden("auto and dangerous schedules need the change_mode scope"));
     }
     may_store_rules(c, &spec)?;
+    crate::config::check_rules(spec.deny.iter().chain(&spec.allow)).map_err(RpcError::invalid_params)?;
     if matches!(spec.mode, Mode::Auto | Mode::Dangerous) && !rt.cfg.sandbox.is_enforcing() {
         return Err(RpcError::new(ErrorCode::Conflict, "unattended auto or dangerous runs need an active sandbox"));
     }

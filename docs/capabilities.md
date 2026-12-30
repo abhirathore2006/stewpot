@@ -207,7 +207,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| POL-1 | Built | `engine::scripts_go_through_policy_call_by_call`, `longrun::subagent_policy_is_never_looser` |
+| POL-1 | Built | `longrun::a_rule_whose_path_says_no_folder_is_refused_everywhere`, `config::a_rule_that_can_never_match_is_a_mistake`, `engine::scripts_go_through_policy_call_by_call`, `longrun::subagent_policy_is_never_looser` |
 | POL-2 | Built | `invariants::token_binds_to_its_action`; the compiler refuses to run a tool without one |
 | POL-3 | Built | `invariants::deny_always_rejects`, `engine::deny_list_holds_in_dangerous_mode` |
 | POL-4 | Built | `engine::shell_reads_of_denied_paths_are_blocked`, `invariants::rules_match_mcp_servers_and_tools`, `shellparse::nested_shells`, `pattern::hosts` |

@@ -4592,6 +4592,33 @@ async fn run_schedule(h: &H, name: &str) -> Vec<Event> {
     panic!("the run did not end");
 }
 
+/// Such a rule can never match. Taken in silence, the user would believe that something is closed.
+#[tokio::test]
+async fn a_rule_whose_path_says_no_folder_is_refused_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_at(dir.path(), Model::scripted(vec![]), true);
+    let id = h.create(json!({})).await;
+    let rule = |path: &str| json!([{"id": "mine", "match": "write", "path": path}]);
+    for list in ["deny", "allow"] {
+        for (method, base) in [
+            ("session/create", json!({"workspace": h.ws, "model": "fake/m1"})),
+            ("session/set_limits", json!({"session_id": id})),
+            ("policy/simulate", json!({"session_id": id})),
+            ("schedule/create", spec(&h, "nightly", "every:1h")),
+            ("session/replay", json!({"session_id": id, "tools": "record"})),
+        ] {
+            if (method, list) == ("session/replay", "allow") {
+                continue;
+            }
+            let mut p = base;
+            p[list] = rule("docs/*");
+            let e = h.call(method, p).await.unwrap_err();
+            assert!(e.kind() == ErrorCode::InvalidParams && e.message.contains("the rule mine") && e.message.contains("begin it with workspace/"), "{method} {list}: {}", e.message);
+        }
+    }
+    h.call("session/set_limits", json!({"session_id": id, "deny": rule("workspace/docs/*")})).await.unwrap();
+}
+
 #[tokio::test]
 async fn schedules_keep_their_rules_and_tools_and_the_users_deny_rules_win() {
     let dir = tempfile::tempdir().unwrap();

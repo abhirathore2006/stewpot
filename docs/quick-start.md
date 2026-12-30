@@ -112,7 +112,8 @@ In a script, allow beforehand what the work needs:
 stewpot run --allow 'command:cargo test' --allow 'path:workspace/docs/*' "Update the examples in docs"
 ```
 
-`--deny` forbids in the same way. Both hold for this run, in addition to your [rules](permissions.md).
+`--deny` forbids in the same way. Both hold for this run, in addition to your [rules](permissions.md). `--allow` does not cover risky calls
+[after untrusted content](untrusted-content.md#allow-rules-that-count-anyway), and not what a hook wants to ask about.
 
 ## Trust the project
 

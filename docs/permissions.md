@@ -113,7 +113,8 @@ reason    blocked by deny rule env-files
 - The short form is for `/rules`, `stewpot run`, `stewpot simulate` and `stewpot schedules change`.
 - To edit a file, an agent reads and writes it. `path` allows both, `write` alone does not.
 - `*` stands for any characters, also `/`. `?` stands for one character.
-- A path starts with `/`, `~/` or `workspace/`, which is the folder of the session.
+- A path starts with `/`, `~/`, `scratch/`, `shared:`, `*` or `workspace/`, which is the folder of the session. Stewpot refuses a rule with
+  another path, such as `docs/*`, because it could never match: `… does not say which folder it is in`. In a settings file it is a mistake.
 - `*.example.com` matches `example.com` and all hosts below it.
 - An allow rule for a command with several parts, such as `a && b`, has to allow each part.
 - `after_untrusted = true` lets an allow rule also count for risky calls [after untrusted content](untrusted-content.md#allow-rules-that-count-anyway).

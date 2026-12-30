@@ -280,6 +280,18 @@ pub enum MatcherSpec {
     },
 }
 
+impl MatcherSpec {
+    /// Why this can never match: a path that says no folder is compared with full ones, and a deny rule with it would
+    /// protect nothing.
+    pub fn problem(&self) -> Option<String> {
+        let (MatcherSpec::Path { path: p } | MatcherSpec::Read { path: p } | MatcherSpec::Write { path: p }) = self else { return None };
+        let drive = matches!(p.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+        let begins = ["workspace/", "scratch/", "shared:", "~/", "/", "\\", "*"].iter().any(|b| p.starts_with(b));
+        (!drive && !begins && p != "workspace" && p != "scratch")
+            .then(|| format!("{p:?} does not say which folder it is in; begin it with workspace/, scratch/, ~/, a full path or *"))
+    }
+}
+
 fn star() -> String {
     "*".into()
 }
@@ -3769,6 +3781,18 @@ methods! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_of_a_rule_says_its_folder() {
+        let wrong = |p: &str| [MatcherSpec::Path { path: p.into() }, MatcherSpec::Read { path: p.into() }, MatcherSpec::Write { path: p.into() }].iter().all(|m| m.problem().is_some());
+        for p in ["docs/*", "docs", "./docs", "../docs", ".env", "~", "", "?/a", "workspaces/a", "c:", "cd:/a"] {
+            assert!(wrong(p), "{p}");
+        }
+        for p in ["workspace", "workspace/docs/*", "scratch", "scratch/a", "shared:plans/a", "~/notes", "/etc", "*", "*/.env", "**/a", "C:/a", "d:\\a", "\\\\host\\a"] {
+            assert!(!wrong(p), "{p}");
+        }
+        assert!(MatcherSpec::Tool { tool: "docs".into() }.problem().is_none());
+    }
 
     #[test]
     fn names_are_unique_and_only_initialize_is_open() {
