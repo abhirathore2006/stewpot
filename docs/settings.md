@@ -258,9 +258,17 @@ cannot set this one, because deny rules go with it. An administrator can lock th
 
 ## Projects
 
-`.stewpot/config.toml` in a project counts once you trust the folder. Its deny rules are added to yours, and of limits, budgets,
+`.stewpot/config.toml` in a project counts once you trust the folder, as it was then. Its deny rules are added to yours, and of limits, budgets,
 the mode and what happens after untrusted content, it can only choose stricter ones. It cannot choose the model, the reviewer,
 the storage, telemetry or notifications, nor widen the sandbox or add [external agents](external-agents.md). `stewpot config show` lists what was left out.
 
 It can add allow rules, hooks, MCP servers, tools and subagents of its own, which is why nothing counts before you trust the
 folder. An administrator who does not want that locks `allow`, `hooks` and `mcp_servers`.
+
+**When the file changes**, whoever changed it, only what makes things stricter counts, such as deny rules and lower limits. The rest waits for you:
+
+1. Look at the change, for example with `git diff .stewpot/config.toml`.
+2. Run `stewpot trust` in the folder. It lists what the settings bring. From the next session on they count again.
+
+A folder below a trusted one gives its instructions to agents. Its settings count only once you trust that folder itself. An MCP server or a tool of a project that has
+the name of one of yours is left out.

@@ -57,6 +57,8 @@ env = { GITHUB_TOKEN = "…" }
 network = ["registry.npmjs.org", "api.github.com"]     # the first one to download it
 ```
 
+A tool whose definition has more than 256 KiB is left out, and so is what goes over 4 MiB for all tools of a server.
+
 `stewpot mcp list` shows what each may use. When the sandbox refuses something, the error says what was refused, as far as that
 can be known, and which lines to write to allow it. They work from the next session on.
 

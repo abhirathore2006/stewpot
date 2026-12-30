@@ -311,6 +311,9 @@ stewpot artifacts unpublish art_…             # offline at once; the old link 
 stewpot service --artifacts 0.0.0.0:7400 --artifacts-url https://pages.example.com
 ```
 
+When `--artifacts` names an address of this computer only, for a proxy in front of it, name the host that visitors use with `--artifacts-url`. Under any other host name
+the list of public pages is not shown.
+
 Only you can publish. Visitors see the version you published until you publish another one, whatever agents save later.
 Pages are shown in the browser's sandbox: scripts run, but without cookies, storage or network, so a page has to contain
 everything it needs. Put the address behind a proxy with HTTPS, on another host name than the API.
@@ -332,7 +335,7 @@ an [own copy](docs/copies.md) of the folder, several models can do [the same tas
 model. There are light, dark and high-contrast themes, with colours for red-green and blue-yellow colour blindness and for none at all, and [your own](docs/themes.md). `?` lists the keys.
 
 When no model is set up yet, the first screen says which command does that. Times are in the time zone of the browser,
-unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days. One that was signed in before the app had schedules has to sign in again to
+unless another is named. The app is part of the binary and loads nothing from elsewhere. A browser stays signed in for 30 days, at the one address that `stewpot web login` prints. A browser from before 30 December 2026 has to sign in again. One that was signed in before the app had schedules has to sign in again to
 change them. A schedule goes on after the browser that made it is signed out.
 
 **Settings** shows what counts and where it comes from. To change masking, guardrails, the network lists, models, the mode or
@@ -581,7 +584,8 @@ When something goes wrong:
 - **One pipeline.** Deny list → capability check → hooks → allow rules → mode fallback. Only
   the policy crate can mint the approval token a tool needs to run.
 - **Sandbox.** Seatbelt on macOS, Bubblewrap on Linux: writes only to the workspace and the
-  session scratchpad, network off unless a host is allowed. [A program of your own](docs/sandbox.md) can take their place. Hooks may do the same. Each local MCP server has
+  session scratchpad, network off unless a host is allowed. `.git/hooks` and `.git/config`, which Git acts on later outside the sandbox, stay closed: change them yourself, or open
+  them with `write = ["~/project/.git"]` under `[sandbox]` in your own settings. [A program of your own](docs/sandbox.md) can take their place. Hooks may do the same. Each local MCP server has
   [only its own folder and what you give it](docs/mcp.md#what-a-server-on-this-computer-may-use).
 - **WebAssembly.** A tool or hook that is a `.wasm` file has the folders it was given and nothing else:
   [docs/hooks-and-plugins.md](docs/hooks-and-plugins.md#webassembly).

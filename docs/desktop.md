@@ -73,8 +73,8 @@ the page Devices.
   are `https`, or `http` on this computer. All others are refused. Downloads come only from the chosen Stewpot, go to your
   Downloads folder, and never replace a file.
 - **Signing in** uses the same link as `stewpot web login`: it works once. Before the app sends it, your service has to prove that
-  it runs with your data folder, so another program on the port gets nothing. The sign-in is a cookie that pages cannot read. The
-  app writes no tokens to logs or files; the cookie is kept by the system's web view, in your own folder.
+  it runs with your data folder, so another program on the port gets nothing. The sign-in is a cookie that pages cannot read, and a key that they
+  can use but not take away. The cookie alone opens nothing. The app writes no tokens to logs or files; both are kept by the system's web view, in your own folder.
 - **What a page can ask the system for** is the microphone, and then you are asked. The camera, your location and the screen are refused.
 - **The menu and the theme** work without commands: the app tells the page which menu item was chosen, and asks it for the theme, which
   counts only if it is one of the fixed names. It takes no colours from a page.
