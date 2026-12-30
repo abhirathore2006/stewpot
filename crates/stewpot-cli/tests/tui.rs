@@ -857,6 +857,11 @@ fn what_the_program_can_do_can_be_done_in_the_interface() {
     t.press("/usage\r");
     let shown = t.wait("Context");
     assert!(shown.contains("fake/fake-model, side questions  1 request") && shown.contains("2 requests"), "{shown}");
+    t.press("/context\r");
+    let shown = t.wait("tokens, estimated");
+    assert!(shown.contains("%  descriptions of tools") && shown.contains("results of core.edit"), "{shown}");
+    t.press("/inbox\r");
+    t.wait("Nothing waits for you.");
 
     t.press("/review\r");
     t.wait("What the session changed");

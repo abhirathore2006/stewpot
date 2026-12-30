@@ -29,6 +29,25 @@ pub struct Effective {
     pub settings: Vec<Shown>,
     /// What was left out.
     pub left_out: Vec<String>,
+    /// Every feature, on or off.
+    pub features: Vec<Feature>,
+}
+
+/// A feature that can be turned on and off.
+#[derive(Serialize)]
+pub struct Feature {
+    /// Its name below `[flags]`.
+    pub name: String,
+    /// Whether a session in this folder has it.
+    pub on: bool,
+    /// How finished it is.
+    pub stage: stewpot_protocol::FlagStage,
+    /// What it does.
+    pub about: String,
+    /// Who decided, as for a setting.
+    pub from: &'static str,
+    /// `locked`, or nothing.
+    pub held: &'static str,
 }
 
 fn table(path: &Path) -> toml::Table {
@@ -179,20 +198,24 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
     }
     let mut settled = loaded.clone();
     let (flags, _) = settled.settle_flags(&loaded.flags);
+    let known: Vec<_> = stewpot_protocol::flags::registry().into_iter().chain(loaded.plugin_flags.iter().map(|f| f.def.clone())).collect();
+    let mut features = vec![];
     for f in &flags {
         let (name, on) = (&f.name, f.enabled);
         let key = format!("flags.{name}");
         let set = loaded.flags.iter().rev().find(|f| f.name == *name && f.enabled == on);
+        let from = match set.map(|f| f.source) {
+            Some(stewpot_protocol::FlagSource::System) => "administrator",
+            Some(stewpot_protocol::FlagSource::User) => "user",
+            Some(stewpot_protocol::FlagSource::Env) => "environment",
+            Some(_) => "project",
+            None => "built-in",
+        };
         if set.is_some() || admin.locked(&key) {
-            let from = match set.map(|f| f.source) {
-                Some(stewpot_protocol::FlagSource::System) => "administrator",
-                Some(stewpot_protocol::FlagSource::User) => "user",
-                Some(stewpot_protocol::FlagSource::Env) => "environment",
-                Some(_) => "project",
-                None => "built-in",
-            };
             push(&key, Some(on.to_string()), from);
         }
+        let about = known.iter().find(|d| d.name == *name).map(|d| d.description.clone()).unwrap_or_default();
+        features.push(Feature { name: name.clone(), on, stage: f.stage, about, from, held: if f.locked { "locked" } else { "" } });
     }
     // Not its command or address, which can hold more than is to be shown.
     if let Ok(d) = crate::dictation::Dictation::load(data_dir, admin) {
@@ -212,5 +235,5 @@ pub fn effective(data_dir: &Path, admin: &Admin, env: &PlanEnv) -> Result<Effect
         }
     }
     let left_out = settled.skipped.iter().map(|i| format!("{} {}: {}", i.kind, i.name, i.note.as_deref().unwrap_or("left out"))).collect();
-    Ok(Effective { settings, left_out })
+    Ok(Effective { settings, left_out, features })
 }

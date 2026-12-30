@@ -704,6 +704,29 @@ fn without_input_nobody_said_no() {
     assert!(said.contains("nobody answered") && !said.contains("rejected by the user") && !f.ws().join("x.txt").exists(), "{said}");
 }
 
+/// A script gives the rules for its run, and reads at the end what it would have needed.
+#[test]
+fn a_run_takes_rules_and_says_what_nobody_allowed() {
+    let edit = |p: &str| json!({"text": "", "tool_calls": [{"name": "core.edit", "input": {"path": p, "new_string": "x"}}]});
+    let steps = json!({"steps": [edit("a.txt"), edit("b.txt"), edit("docs/c.txt"), {"text": "well"}]});
+    let run = |more: &[&str]| {
+        let f = Fixture::new(steps.clone());
+        let o = f.cmd().args(["run", "--plain"]).args(more).arg("write").current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        let there = ["a.txt", "b.txt", "docs/c.txt"].map(|p| f.ws().join(p).exists());
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned(), there)
+    };
+    let (ok, said, there) = run(&[]);
+    // Three in a row pause the turn, so it did not end well.
+    assert!(!ok && there == [false; 3] && said.contains("3 calls were not allowed, because nobody was here to answer: core.edit."), "{said}");
+    let (ok, said, there) = run(&["--allow", "path:workspace/docs/*", "--allow", "path:workspace/a.txt"]);
+    assert!(ok && there == [true, false, true] && said.contains("1 call was not allowed"), "{there:?} {said}");
+    // A denied call is no question that somebody could have answered.
+    let (_, said, there) = run(&["--allow", "tool:core.edit", "--deny", "write:workspace/b.txt"]);
+    assert!(there == [true, false, true] && !said.contains("nobody was here"), "{there:?} {said}");
+    let (ok, said, _) = run(&["--allow", "docs"]);
+    assert!(!ok && said.contains("command:"), "{said}");
+}
+
 /// A program that is stopped when the test ends, also when it fails.
 struct Running(std::process::Child);
 

@@ -457,6 +457,20 @@ impl Ui {
                     self.app.table(&rows);
                 }
             }
+            "context" => {
+                let c = serde_json::from_value(self.call("context/get", json!({"session_id": id})).await?)?;
+                self.app.table(&crate::usage::context_rows(&c));
+                crate::usage::context_sums(&c).iter().for_each(|l| self.app.note(l));
+            }
+            "inbox" => {
+                let rows = crate::usage::inbox_rows(&serde_json::from_value(self.call("inbox/list", json!({})).await?)?);
+                if rows.is_empty() {
+                    self.app.note("Nothing waits for you.");
+                } else {
+                    self.app.table(&rows);
+                    self.app.note("Open one with /sessions, or with `stewpot resume ID` in its folder.");
+                }
+            }
             "board" => {
                 let b = serde_json::from_value(self.call("board/get", json!({"workspace": self.app.info.project()})).await?)?;
                 self.app.table(&crate::board::rows(&b));

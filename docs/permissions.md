@@ -110,7 +110,8 @@ reason    blocked by deny rule env-files
 | `host` | `host` | A host that is contacted | `host:example.com` |
 | `mcp` | `server`, `tool` | A tool of an MCP server. `tool` may be left out | None |
 
-- The short form is for `/rules`, `stewpot simulate` and `stewpot schedules change`.
+- The short form is for `/rules`, `stewpot run`, `stewpot simulate` and `stewpot schedules change`.
+- To edit a file, an agent reads and writes it. `path` allows both, `write` alone does not.
 - `*` stands for any characters, also `/`. `?` stands for one character.
 - A path starts with `/`, `~/` or `workspace/`, which is the folder of the session.
 - `*.example.com` matches `example.com` and all hosts below it.

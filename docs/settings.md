@@ -51,8 +51,8 @@ New sessions use the new settings. An open session keeps those it started with.
 
 ## Turn features on and off
 
-Some parts of Stewpot are features that you can turn on and off. [Settings](settings-reference.md#features) lists them with their defaults. `stewpot config show` lists
-those that you or somebody else set.
+Some parts of Stewpot are features that you can turn on and off. [Settings](settings-reference.md#features) lists them with their defaults. `stewpot config
+features` lists them as they are in this folder: on or off, and who decided that.
 
 | Where | How | Counts for |
 | --- | --- | --- |

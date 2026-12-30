@@ -137,6 +137,13 @@ pub struct RunArgs {
     /// Stop after this many tokens.
     #[arg(long)]
     pub max_tokens: Option<u64>,
+    /// Let calls run without asking, such as `command:cargo test`, `path:workspace/docs/*` or `host:example.com` (repeatable).
+    /// What is denied stays denied.
+    #[arg(long, value_name = "RULE")]
+    pub allow: Vec<String>,
+    /// Never let calls run, written like --allow (repeatable).
+    #[arg(long, value_name = "RULE")]
+    pub deny: Vec<String>,
     /// Stop after this much spend, in USD.
     #[arg(long)]
     pub max_cost: Option<f64>,
@@ -293,6 +300,8 @@ struct Client {
     input: Option<mpsc::UnboundedReceiver<String>>,
     /// Events that arrived while a question was open.
     held: VecDeque<Notification>,
+    /// Tools of the calls that nobody was there to allow.
+    nobody: Vec<String>,
     /// What the next message starts.
     command: Option<String>,
     session: String,
@@ -609,6 +618,7 @@ impl Client {
                     continue;
                 }
                 eprintln!("\n  {}", self.term.dim("nobody is here to answer: not allowed"));
+                self.nobody.push(tool.to_string());
                 return Ok(Some(json!({"decision": "reject", "unanswered": true})));
             };
             if let Some(a) = crate::approvals::answer(&line) {
@@ -1008,6 +1018,14 @@ async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, o
             }
         }
     };
+    // In a script this is easily missed: the agent went on without them, and the turn ended well.
+    if !c.nobody.is_empty() {
+        let (n, tools) = (c.nobody.len(), std::mem::take(&mut c.nobody).into_iter().collect::<std::collections::BTreeSet<_>>());
+        let (what, tools) = (if n == 1 { "1 call was" } else { "calls were" }, tools.into_iter().collect::<Vec<_>>().join(", "));
+        let n = if n == 1 { String::new() } else { format!("{n} ") };
+        eprintln!("\n{}", c.term.ember(&format!("{n}{what} not allowed, because nobody was here to answer: {}.", clean(&tools))));
+        eprintln!("{}", c.term.dim("Allow beforehand what the work needs, such as --allow 'command:cargo test' or --allow 'path:workspace/docs/*'."));
+    }
     c.backend.shutdown().await;
     Ok(code)
 }
@@ -1099,6 +1117,11 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
             p[key] = json!(v);
         }
     }
+    for (key, given) in [("allow", &a.allow), ("deny", &a.deny)] {
+        if !given.is_empty() {
+            p[key] = json!(rules(given, key)?);
+        }
+    }
     if !a.skip_checks.is_empty() {
         p["skip_checks"] = json!(a.skip_checks);
     }
@@ -1135,7 +1158,7 @@ pub async fn run(common: &Common, mut a: RunArgs) -> Result<ExitCode> {
     }
     let session = info["session_id"].as_str().unwrap_or_default().to_string();
     // The full interface says by itself when a theme is gone.
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session: session.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), nobody: vec![], command: None, session: session.clone() };
     c.call("events/subscribe", json!({"session_id": session, "from_seq": 1})).await?;
     // Show what config loaded, and what was skipped and why (CTX-8).
     if !a.opts.json {
@@ -1242,7 +1265,7 @@ pub async fn resume(common: &Common, session: String, prompt: Option<String>, sa
     // A turn that is still running there is shown from its beginning.
     let running = backend.remote().and_then(|_| open_turn(&events)).filter(|_| prompt.is_none());
     let last = running.as_ref().map_or(events.last().map_or(0, |e| e.seq), |(_, seq)| seq - 1);
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session: id.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), nobody: vec![], command: None, session: id.clone() };
     c.call("events/subscribe", json!({"session_id": id, "from_seq": last + 1})).await?;
     copy.after(drive(c, prompt, running.map(|r| r.0), opts, files).await)
 }
@@ -1266,7 +1289,7 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
     let files = opts.read_files(common, None)?;
     let (backend, rx) = Backend::open(common, opts.patience()).await?;
     let id = find(&backend, session).await?;
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session: id.clone() };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), nobody: vec![], command: None, session: id.clone() };
     let info = c.call("session/resume", json!({"session_id": id})).await?;
     let log = c.call("events/read", json!({"session_id": id})).await?;
     let events: Vec<Event> = log["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
@@ -1311,7 +1334,7 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
 /// `stewpot attempts`: show what attempts do until all of them ended.
 pub async fn follow_attempts(common: &Common, backend: Backend, rx: mpsc::UnboundedReceiver<Notification>, all: &AttemptsInfo, approve_all: bool, quiet: bool) -> Result<()> {
     let session = all.attempts.first().map(|a| a.session.session_id.0.clone()).unwrap_or_default();
-    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), command: None, session };
+    let mut c = Client { backend, rx, term: Term::new(common), input: None, held: VecDeque::new(), nobody: vec![], command: None, session };
     c.follow_all(all, approve_all, quiet).await
 }
 
@@ -1332,7 +1355,7 @@ pub async fn btw(common: &Common, session: String, question: String) -> Result<E
 
 #[derive(clap::Args)]
 pub struct SimulateArgs {
-    /// Add an allow rule, such as `command:cargo test`, `write:workspace/docs/**` or `host:example.com` (repeatable).
+    /// Add an allow rule, such as `command:cargo test`, `path:workspace/docs/*` or `host:example.com` (repeatable).
     #[arg(long, value_name = "RULE")]
     allow: Vec<String>,
     /// Add a deny rule, written the same way (repeatable).
@@ -1366,9 +1389,13 @@ fn ends(d: stewpot_protocol::DecisionKind) -> &'static str {
     }
 }
 
+/// Rules of --allow and --deny.
+fn rules(given: &[String], what: &str) -> Result<Vec<stewpot_protocol::RuleSpec>> {
+    given.iter().enumerate().map(|(i, r)| crate::schedules::parse_rule(format!("new.{what}{}", i + 1), r)).collect()
+}
+
 /// `stewpot simulate`.
 pub async fn simulate(common: &Common, a: SimulateArgs) -> Result<ExitCode> {
-    let rules = |given: &[String], what: &str| given.iter().enumerate().map(|(i, r)| crate::schedules::parse_rule(format!("new.{what}{}", i + 1), r)).collect::<Result<Vec<_>>>();
     let (allow, deny) = (rules(&a.allow, "allow")?, rules(&a.deny, "deny")?);
     if allow.is_empty() && deny.is_empty() && a.without.is_empty() {
         bail!("name a rule to try with --allow, --deny or --without");

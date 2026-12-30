@@ -35,6 +35,15 @@ pub enum ConfigCmd {
         #[arg(long)]
         json: bool,
     },
+    /// List what can be turned on and off, whether it is on here, and who decided that.
+    Features {
+        /// Folder of the project (default: the current directory).
+        #[arg(short = 'C', long)]
+        workspace: Option<PathBuf>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Look for mistakes in the files that are in use, or in one before you put it in place.
     Check {
         /// A file that is not in place yet.
@@ -96,19 +105,37 @@ pub fn main(common: &Common, cmd: ConfigCmd) -> Result<ExitCode> {
         cfg.data_dir = std::path::absolute(d)?;
     }
     let mine = stewpot_core::user_config::path(&cfg.data_dir);
+    let here = |workspace: Option<PathBuf>, admin: &Admin| -> Result<_> {
+        let ws = match workspace {
+            Some(p) => std::path::absolute(p)?,
+            None => std::env::current_dir()?,
+        };
+        let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), shared: Default::default(), home: cfg.home.clone(), project: None };
+        effective(&cfg.data_dir, admin, &env).map_err(anyhow::Error::msg)
+    };
     match cmd {
+        ConfigCmd::Features { workspace, json } => {
+            let all = here(workspace, &cfg.admin.read().map_err(anyhow::Error::msg)?)?.features;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let wide = all.iter().map(|f| f.name.chars().count()).max().unwrap_or(0);
+            for f in &all {
+                let stage = serde_json::to_value(f.stage)?;
+                let who = [f.from, f.held].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
+                println!("{:<3}  {:<wide$}  {:<12}  {}  ({who})", if f.on { "on" } else { "off" }, clean(&f.name), stage.as_str().unwrap_or_default(), clean(&f.about));
+            }
+            println!("\nTo change one, write it below [flags] in {}, such as \"tools.search\" = true.", clean(&mine.display().to_string()));
+            Ok(ExitCode::SUCCESS)
+        }
         ConfigCmd::Show { workspace, with, json } => {
             let admin = match &with {
                 Some(f) => Admin::from_text(&read(f)?, f),
                 None => cfg.admin.read(),
             };
             let admin = admin.map_err(anyhow::Error::msg)?;
-            let ws = match workspace {
-                Some(p) => std::path::absolute(p)?,
-                None => std::env::current_dir()?,
-            };
-            let env = PlanEnv { workspace: stewpot_core::paths::normalize(&ws), scratch: cfg.scratch_dir.clone(), shared: Default::default(), home: cfg.home.clone(), project: None };
-            let e = effective(&cfg.data_dir, &admin, &env).map_err(anyhow::Error::msg)?;
+            let e = here(workspace, &admin)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({"administrator": admin.path, "user": mine, "settings": e.settings, "left_out": e.left_out}))?);
                 return Ok(ExitCode::SUCCESS);

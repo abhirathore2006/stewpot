@@ -59,6 +59,8 @@ Type `/` to see the commands, and go on typing to narrow the list. [Your own com
 | `/copies` | Shows, brings back or deletes [own copies](copies.md) of the project |
 | `/fork`, `/fork copy` | Goes on in a new session that knows all until here; with `copy`, in an own copy of the project |
 | `/usage` | Shows tokens, cost, and how full the context is |
+| `/context` | Shows what fills the context: instructions, descriptions of tools, messages and results, each with its size |
+| `/inbox` | Lists the sessions of all projects that wait for you, failed or are done |
 | `/theme`, `/vision` | Chooses [colours](themes.md), also for colour blindness |
 | `/sessions` | Changes to another session in this folder, or to a subagent |
 | `/status` | Shows session, folder, model, mode, sandbox and use |

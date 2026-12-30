@@ -104,7 +104,15 @@ stewpot run "Summarise this project"
 another way, for example because the model could not be reached.
 
 > **Caution:** exit code 0 does not mean that every step was allowed. Without a terminal nobody can answer, so Stewpot refuses what it would ask, prints
-> `nobody is here to answer: not allowed`, and the agent goes on. Set [rules](permissions.md) before you use Stewpot in a script.
+> `nobody is here to answer: not allowed`, and the agent goes on. At the end it says how many calls that were. After three refused calls in a row the turn ends, with exit code 2.
+
+In a script, allow beforehand what the work needs:
+
+```sh
+stewpot run --allow 'command:cargo test' --allow 'path:workspace/docs/*' "Update the examples in docs"
+```
+
+`--deny` forbids in the same way. Both hold for this run, in addition to your [rules](permissions.md).
 
 ## Trust the project
 

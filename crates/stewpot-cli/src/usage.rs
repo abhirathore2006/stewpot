@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{anyhow, Result};
 use clap::ValueEnum;
 use serde_json::json;
-use stewpot_protocol::{ContextGetResult, ContextItemState, ContextPartKind, ContextReadParams, ContextReadResult, ContextSetParams, InboxKind, InboxListResult, ModelCallPurpose, Usage, UsageGetResult, UsageRow};
+use stewpot_protocol::{ContextGetResult, ContextItemState, ContextPartKind, ContextReadParams, ContextReadResult, ContextSetParams, InboxItem, InboxKind, InboxListResult, ModelCallPurpose, Usage, UsageGetResult, UsageRow};
 
 use crate::tui::clean;
 use crate::{setup, Common};
@@ -215,21 +215,49 @@ pub async fn context(common: &Common, session: &str, changes: [(Vec<u64>, Contex
         return Ok(());
     }
     let c: ContextGetResult = serde_json::from_value(raw)?;
-    for p in &c.parts {
-        let what = part_words(p.kind);
-        println!("{:>8}  {:>3} %  {what}{}", short(p.tokens), p.tokens * 100 / c.tokens.max(1), p.name.as_ref().map(|n| format!(" {}", clean(n))).unwrap_or_default());
-    }
-    println!("\nabout {} tokens, estimated", short(c.tokens));
-    if let Some(n) = c.last_call {
-        println!("{} tokens went in at the last call, as the provider counted", short(n));
-    }
-    if let Some(n) = c.compact_at {
-        println!("the conversation is summarised from about {} tokens on, without the tools", short(n));
-    }
-    if !c.open {
-        println!("The session is not open in this program, so the descriptions of its tools are not in this.");
-    }
+    context_rows(&c).iter().for_each(|(size, what)| println!("{size}  {what}"));
+    println!();
+    context_sums(&c).iter().for_each(|l| println!("{l}"));
     Ok(())
+}
+
+/// The parts of a context, each with its size.
+pub fn context_rows(c: &ContextGetResult) -> Vec<(String, String)> {
+    let name = |n: &String| format!(" {}", clean(n));
+    c.parts.iter().map(|p| (format!("{:>8}  {:>3} %", short(p.tokens), p.tokens * 100 / c.tokens.max(1)), format!("{}{}", part_words(p.kind), p.name.as_ref().map(name).unwrap_or_default()))).collect()
+}
+
+/// What to know about all of it.
+pub fn context_sums(c: &ContextGetResult) -> Vec<String> {
+    let mut out = vec![format!("about {} tokens, estimated", short(c.tokens))];
+    out.extend(c.last_call.map(|n| format!("{} tokens went in at the last call, as the provider counted", short(n))));
+    out.extend(c.compact_at.map(|n| format!("the conversation is summarised from about {} tokens on, without the tools", short(n))));
+    if !c.open {
+        out.push("The session is not open in this program, so the descriptions of its tools are not in this.".into());
+    }
+    out
+}
+
+/// What an item of the inbox is, which session, when, and why.
+fn inbox_words(i: &InboxItem) -> [String; 4] {
+    let what = match i.kind {
+        InboxKind::Waiting => "waits",
+        InboxKind::Failed => "failed",
+        InboxKind::Finished => "done",
+    };
+    let why = match (i.kind, &i.reason) {
+        (InboxKind::Waiting, _) => format!("{} to approve, {} to answer", i.approvals, i.questions),
+        (InboxKind::Failed, Some(r)) => format!("ended with: {r}"),
+        _ => String::new(),
+    };
+    let s = &i.session;
+    let about = [s.name.as_ref().or(s.title.as_ref()), s.agent.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(", ");
+    [what.into(), clean(&about), i.at.parse().map_or_else(|_| clean(&i.at), crate::schedules::local), if why.is_empty() { why } else { clean(&format!("  ({why})")) }]
+}
+
+/// The inbox for the terminal interface.
+pub fn inbox_rows(l: &InboxListResult) -> Vec<(String, String)> {
+    l.items.iter().map(inbox_words).map(|[what, about, at, why]| (what, format!("{at}  {about}{why}"))).collect()
 }
 
 pub async fn inbox(common: &Common, seen: Vec<String>, all_seen: bool, as_json: bool) -> Result<()> {
@@ -249,19 +277,8 @@ pub async fn inbox(common: &Common, seen: Vec<String>, all_seen: bool, as_json: 
         println!("nothing waits for you");
     }
     for i in &l.items {
-        let what = match i.kind {
-            InboxKind::Waiting => "waits",
-            InboxKind::Failed => "failed",
-            InboxKind::Finished => "done",
-        };
-        let why = match (i.kind, &i.reason) {
-            (InboxKind::Waiting, _) => format!("{} to approve, {} to answer", i.approvals, i.questions),
-            (InboxKind::Failed, Some(r)) => format!("ended with: {r}"),
-            _ => String::new(),
-        };
-        let s = &i.session;
-        let about = [s.name.as_ref().or(s.title.as_ref()), s.agent.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(", ");
-        println!("{what:<6}  {}  {}{}{}", s.session_id, i.at.parse().map_or_else(|_| clean(&i.at), crate::schedules::local), clean(&format!("  {about}")), if why.is_empty() { why } else { clean(&format!("  ({why})")) });
+        let [what, about, at, why] = inbox_words(i);
+        println!("{what:<6}  {}  {at}  {about}{why}", i.session.session_id);
     }
     Ok(())
 }
@@ -269,6 +286,19 @@ pub async fn inbox(common: &Common, seen: Vec<String>, all_seen: bool, as_json: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inbox_says_what_waits_and_nothing_steers_the_terminal() {
+        let one = |kind: &str, more: serde_json::Value| {
+            let mut i = json!({"kind": kind, "at": "2026-12-30T08:00:00Z", "approvals": 2, "questions": 1, "session": {"session_id": "s", "state": "idle", "mode": "manual", "model": "a/b", "workspace": "/w", "created_at": "2026-12-30T08:00:00Z", "last_seq": 1, "name": "pay\u{1b}[2Jroll"}});
+            i.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            i
+        };
+        let l = serde_json::from_value(json!({"items": [one("waiting", json!({})), one("failed", json!({"reason": "error"}))]})).unwrap();
+        let rows = inbox_rows(&l);
+        assert!(rows[0].0 == "waits" && rows[0].1.contains("roll") && rows[0].1.ends_with("(2 to approve, 1 to answer)"), "{rows:?}");
+        assert!(rows[1].0 == "failed" && rows[1].1.ends_with("(ended with: error)") && !format!("{rows:?}").contains("\\u{1b}"), "{rows:?}");
+    }
 
     #[test]
     fn a_small_cost_does_not_look_free() {

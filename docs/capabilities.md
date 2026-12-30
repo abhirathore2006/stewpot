@@ -215,7 +215,7 @@ What each asks for: [requirements.md](requirements.md#permissions-modes-and-poli
 | POL-6 | Built | `config::the_administrators_limits_hold_for_every_session`, `config::project_cannot_loosen` |
 | POL-7 | Built | `invariants::imported_config_cannot_add_allow_rules`, `longrun::moved_state_folders_are_still_off_limits` |
 | POL-8 | Built | `allow-covers::every_command_needs_a_rule`, `invariants::auto_reviews_destructive` |
-| POL-9 | Built | `engine::allow_for_session_is_remembered`, `engine::rejection_reaches_the_model`, `engine::the_agent_reads_why_a_call_was_refused`, `longrun::an_unanswered_request_ends_as_a_no` |
+| POL-9 | Built | Rules for one run, and what nobody was there to allow: `cli::a_run_takes_rules_and_says_what_nobody_allowed`. `engine::allow_for_session_is_remembered`, `engine::rejection_reaches_the_model`, `engine::the_agent_reads_why_a_call_was_refused`, `longrun::an_unanswered_request_ends_as_a_no` |
 | POL-10 | Built | `danger::download_piped_to_shell`, `engine::auto_mode_reviews_with_the_session_model` |
 | POL-11 | Built | `engine::review_all_with_a_chosen_reviewer` |
 | POL-12 | Built | `longrun::the_reviewer_does_not_take_a_parents_task_for_the_users_request` |
@@ -792,7 +792,7 @@ What each asks for: [requirements.md](requirements.md#feature-flags-and-releases
 
 | ID | State | Evidence, and what is missing |
 | --- | --- | --- |
-| FLG-1 | Built | `flags::experimental_defaults_off`, `schema::document_has_every_method_and_event` |
+| FLG-1 | Built | Listed with their state by `stewpot config features`: `admin::features_are_set_by_the_environment_and_told_at_the_start`. `flags::experimental_defaults_off`, `schema::document_has_every_method_and_event` |
 | FLG-2 | Built | `flags::experimental_defaults_off`, `engine::code_mode_is_off_by_default` |
 | FLG-3 | Built | `flags::locked_flags_ignore_users`, `flags::the_environment_goes_before_files_and_after_options`, `admin::features_are_set_by_the_environment_and_told_at_the_start` |
 | FLG-4 | Built | `flags::project_cannot_enable_experimental`, `flags::project_may_disable`, `plugin_programs::a_plugin_has_flags_of_its_own` |
