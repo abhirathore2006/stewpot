@@ -1445,7 +1445,9 @@ async fn what_it_saves_is_found_by_others_and_says_who_it_is_from() {
     let other = p.create(json!({"model": "fake/m1", "mode": "dangerous", "acknowledge_no_sandbox": true})).await.unwrap();
     let info = |v: Value| v.get("session").unwrap_or(&v)["untrusted"].to_string();
     let before = info(p.call("session/get", json!({"session_id": other})).await.unwrap());
-    assert!(!before.contains("memory") && !json!(p.log(&other)).to_string().contains("9443"), "{before}");
+    // The digits alone also occur in the hashes and times of a log, by chance.
+    let log = json!(p.log(&other)).to_string();
+    assert!(!before.contains("memory") && !log.contains("port 9443"), "{before} {log}");
     p.send(&other, "Where is staging?").await;
     p.ended(&other, 1).await;
     let found = p.log(&other).iter().find(|e| e["type"] == "tool.finished").unwrap()["output"].as_str().unwrap().to_string();

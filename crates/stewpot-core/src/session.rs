@@ -1704,9 +1704,10 @@ mod tests {
     #[test]
     fn a_call_gets_no_more_than_its_tool_declares() {
         // A full path has a drive on Windows.
-        let more = if cfg!(windows) { "C:/more" } else { "/more" };
-        let env = PlanEnv { workspace: "/ws".into(), scratch: "/scratch".into(), shared: Default::default(), home: "/home".into(), project: None };
-        let cfg = LoadedConfig { network: vec!["a.example".into(), "b.example".into()], write_roots: vec![more.into()], ..Default::default() };
+        let at = |p: &str| format!("{}{p}", if cfg!(windows) { "C:" } else { "" });
+        let (more, ws, scratch) = (at("/more"), at("/ws"), at("/scratch"));
+        let env = PlanEnv { workspace: ws.clone().into(), scratch: scratch.clone().into(), shared: Default::default(), home: "/home".into(), project: None };
+        let cfg = LoadedConfig { network: vec!["a.example".into(), "b.example".into()], write_roots: vec![more.clone()], ..Default::default() };
         let of_kind = |kind: ToolKind, cfg: &LoadedConfig, writes: &[&str], network: &[&str], exec: bool| {
             let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
             let capabilities = CapabilityDecl { fs_read: vec!["*".into()], fs_write: words(writes), network: words(network), exec: ExecDecl { allowed: exec, ..Default::default() }, effect: stewpot_protocol::Effect::Mutating, idempotent: false, parallel: false, long_running: false, secrets: vec![], timeout_ms: Some(1500), max_output: Some(99) };
@@ -1719,12 +1720,12 @@ mod tests {
         let hosts = |h: &[&str]| NetworkAccess::Hosts(h.iter().map(|h| h.to_string()).collect());
         // One that only reads writes nowhere and reaches nothing, whatever the settings open.
         assert_eq!(of(&cfg, &[], &[], false), (String::new(), NetworkAccess::None));
-        assert_eq!(of(&cfg, &["scratch"], &[], false), ("/scratch".into(), NetworkAccess::None));
-        assert_eq!(of(&cfg, &["workspace"], &[], false).0, format!("/ws {more}"));
+        assert_eq!(of(&cfg, &["scratch"], &[], false), (scratch, NetworkAccess::None));
+        assert_eq!(of(&cfg, &["workspace"], &[], false).0, format!("{ws} {more}"));
         let shell = profile(&cfg, &env, &[], vec![], &crate::tool::Tool::spec(&crate::tools::ShellTool));
         assert_eq!(shell.fixed, opened_for_commands(&cfg, &env), "and has to be where it was when it was looked at");
         assert_eq!(shell.fixed.len(), 1);
-        assert_eq!(of_kind(ToolKind::Command, &cfg, &["workspace"], &[], true).0, "/ws", "what the user opened is for the agent's commands");
+        assert_eq!(of_kind(ToolKind::Command, &cfg, &["workspace"], &[], true).0, ws, "what the user opened is for the agent's commands");
         // Of the hosts it names, those that the settings open. A command can reach all of these.
         assert_eq!(of(&cfg, &[], &["a.example", "c.example"], false).1, hosts(&["a.example"]));
         assert_eq!(of(&cfg, &[], &[], true).1, hosts(&["a.example", "b.example"]));
