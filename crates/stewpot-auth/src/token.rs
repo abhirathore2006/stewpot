@@ -269,6 +269,15 @@ impl TokenIssuer {
     /// Verify a token: format, signature (constant-time), version, expiry and
     /// revocation. Returns its claims.
     pub fn verify(&self, token: &str) -> Result<TokenInfo, AuthError> {
+        let info = self.verify_any(token)?;
+        if self.is_browser(&info.id)? {
+            return Err(AuthError::Malformed);
+        }
+        Ok(info)
+    }
+
+    /// The same for a token of a browser, which is not enough by itself.
+    pub(crate) fn verify_any(&self, token: &str) -> Result<TokenInfo, AuthError> {
         if token.len() > MAX_TOKEN_LEN {
             return Err(AuthError::Malformed);
         }

@@ -75,3 +75,13 @@ test("a missing binary fails with a TransportError", async () => {
     (e) => e instanceof TransportError && e.retryable,
   );
 });
+
+test("on Windows the core never comes from the current folder", async () => {
+  const { programPath } = await import("../dist/transport.js");
+  const there = (...files) => (p) => files.includes(p);
+  const path = '.;;bin;\\tools;C:relative;"C:\\Program Files\\Stewpot";D:\\bin';
+  assert.equal(programPath("stewpot", path, there(".\\stewpot.exe", "stewpot.exe", "bin\\stewpot.exe", "\\tools\\stewpot.exe", "C:relative\\stewpot.exe", "D:\\bin\\stewpot.exe")), "D:\\bin\\stewpot.exe");
+  assert.equal(programPath("stewpot.exe", path, () => true), "C:\\Program Files\\Stewpot\\stewpot.exe");
+  assert.equal(programPath("C:\\here\\stewpot.exe", path, () => false), "C:\\here\\stewpot.exe");
+  assert.throws(() => programPath("stewpot", path, () => false), TransportError);
+});

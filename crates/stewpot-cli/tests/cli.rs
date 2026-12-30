@@ -1134,7 +1134,7 @@ fn notifications_go_where_the_user_says_and_nowhere_else() {
     let auth = stewpot_auth::TokenIssuer::open(&f.dir.path().join("data")).unwrap();
     let phone = |i: u32| {
         let owner = stewpot_auth::current_user();
-        let id = auth.sign_in(&auth.create_login_code(&owner).unwrap(), "My phone").unwrap().1.id;
+        let id = auth.sign_in(&auth.create_login_code(&owner).unwrap(), "My phone", None).unwrap().1.id;
         let kinds = vec![stewpot_protocol::NotificationType::AgentCompleted];
         auth.set_push(stewpot_auth::PushSubscription { device: id.clone(), endpoint: format!("https://push.example.net/hush{i}"), p256dh: String::new(), auth: String::new(), kinds, names: false, since: 0 }).unwrap();
         id

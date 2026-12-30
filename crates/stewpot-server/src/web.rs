@@ -7,10 +7,13 @@
 //! WebSocket and every POST also for its Origin, because browsers send cookies along with
 //! requests made by other sites. Someone who is not signed in gets the sign-in page and no more.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 use stewpot_auth::{AuthError, Device, TokenInfo, TokenIssuer, DEVICE_TTL};
 use stewpot_core::interfaces::PushSender;
@@ -37,6 +40,11 @@ const MAX_COMMIT: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CONNECTIONS: usize = 128;
+
+/// How long what a page signs counts.
+const NONCE_TTL: u64 = 10 * 60;
+/// Before that and its signature, where a page opens a WebSocket: it can send no header with it.
+const PROOF: &str = "stewpot.page.";
 
 const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
@@ -118,6 +126,10 @@ struct App {
     push: Option<Arc<WebPush>>,
     /// Held while a new subscription is tried, so that a browser can have one request made at a time.
     subscribing: Mutex<()>,
+    /// Marks what this process gave pages to sign. What another one gave, perhaps to somebody who had the port in
+    /// between, does not count.
+    nonces: ring::hmac::Key,
+    asked: AtomicU64,
 }
 
 /// `scheme://host[:port]` in one spelling: lower case, without a default port or a final `/`.
@@ -171,20 +183,16 @@ impl WebServer {
         let scheme = if cfg.tls.is_some() { "https" } else { "http" };
         let local = |h: &str| web_origin(&format!("{scheme}://{h}:{port}")).unwrap_or_default();
         let origins = match given {
-            // The ways to write this computer's address are one place.
-            Some(o) if is_loopback(&o) && o.starts_with("http://") => {
-                let port = o.rsplit_once(':').map(|(_, p)| p).filter(|p| p.chars().all(|c| c.is_ascii_digit())).unwrap_or("80");
-                let mut all: Vec<String> = ["127.0.0.1", "localhost", "[::1]"].iter().filter_map(|h| web_origin(&format!("http://{h}:{port}"))).collect();
-                all.sort_by_key(|a| *a != o);
-                all
-            }
+            // One name only: somebody else could listen at `[::1]`, where browsers also look for `localhost`.
             Some(o) => vec![o],
-            None => vec![local("127.0.0.1"), local("localhost"), local("[::1]")],
+            None if addr.is_ipv6() => vec![local("[::1]")],
+            None => vec![local("127.0.0.1")],
         };
         let secure = origins[0].starts_with("https://");
         // Browsers share cookies between ports, so two services on one computer need two names.
         let cookie = if secure { "__Host-stewpot".to_string() } else { format!("stewpot-{port}") };
-        let app = App { engine, issuer, conn: cfg.conn, origins, cookie, secure, push: cfg.push, subscribing: Mutex::new(()) };
+        let nonces = ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new()).map_err(|_| std::io::Error::other("no random numbers"))?;
+        let app = App { engine, issuer, conn: cfg.conn, origins, cookie, secure, push: cfg.push, subscribing: Mutex::new(()), nonces, asked: AtomicU64::new(0) };
         Ok(WebServer { listener, addr, tls: cfg.tls.map(TlsAcceptor::from), app: Arc::new(app) })
     }
 
@@ -259,7 +267,7 @@ impl Request {
                 return None;
             }
             let name = name.to_ascii_lowercase();
-            let once = matches!(name.as_str(), "host" | "origin" | "cookie" | "content-length" | "content-type");
+            let once = matches!(name.as_str(), "host" | "origin" | "cookie" | "content-length" | "content-type" | "x-stewpot-page" | "sec-websocket-protocol");
             if name == "transfer-encoding" || (once && headers.iter().any(|(n, _)| *n == name)) {
                 return None;
             }
@@ -283,6 +291,8 @@ struct Reply {
     status: &'static str,
     media_type: &'static str,
     cookie: Option<String>,
+    /// Where the browser goes instead.
+    location: Option<String>,
     permissions: &'static str,
     /// The page in which pages of others are shown, and no other one, goes into a frame.
     framed: bool,
@@ -291,11 +301,11 @@ struct Reply {
 
 impl Reply {
     fn file(media_type: &'static str, body: &'static [u8]) -> Reply {
-        Reply { status: "200 OK", media_type, cookie: None, permissions: NOTHING, framed: false, body: body.into() }
+        Reply { status: "200 OK", media_type, cookie: None, location: None, permissions: NOTHING, framed: false, body: body.into() }
     }
 
     fn json(status: &'static str, body: Value) -> Reply {
-        Reply { status, media_type: "application/json", cookie: None, permissions: NOTHING, framed: false, body: body.to_string().into() }
+        Reply { status, media_type: "application/json", cookie: None, location: None, permissions: NOTHING, framed: false, body: body.to_string().into() }
     }
 
     fn error(status: &'static str, message: &str) -> Reply {
@@ -382,6 +392,13 @@ impl App {
         self.origins.iter().find(|o| **o == asked)
     }
 
+    /// Whether somebody typed another name of this computer.
+    fn elsewhere(&self, r: &Request) -> bool {
+        let port = |o: &str| o.rsplit_once(':').map(|(_, p)| p.to_string());
+        let asked = r.header("host").and_then(|h| web_origin(&format!("http://{h}")));
+        asked.is_some_and(|a| is_loopback(&a) && is_loopback(&self.origins[0]) && !self.secure && port(&a) == port(&self.origins[0]))
+    }
+
     /// True when the request comes from a page of this app. A missing Origin does not count:
     /// browsers always send it with a POST and a WebSocket.
     fn own_page(&self, r: &Request) -> bool {
@@ -399,6 +416,34 @@ impl App {
             .map(|(_, v)| v)
             .ok_or(AuthError::Malformed)?;
         self.issuer.verify_device(token)
+    }
+
+    /// Something for the page of this device to sign. Nothing is kept of it.
+    fn nonce(&self, device: &str) -> String {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        // Only so that two of one second differ. The mark at the end is what nobody else can make.
+        let some = self.asked.fetch_add(1, Ordering::Relaxed);
+        let tag = ring::hmac::sign(&self.nonces, format!("{now}.{some}.{device}").as_bytes());
+        format!("{now}.{some}.{}", URL_SAFE_NO_PAD.encode(tag))
+    }
+
+    /// The device, when its page signed something with its key. The cookie alone is no sign-in: a browser sends it to
+    /// every port of this host.
+    fn signed_in(&self, r: &Request) -> Result<(TokenInfo, Device), AuthError> {
+        let (info, device) = self.device(r)?;
+        let Some(key) = &device.key else { return Ok((info, device)) };
+        let offered = r.header("sec-websocket-protocol").into_iter().flat_map(|p| p.split(',')).find_map(|p| p.trim().strip_prefix(PROOF));
+        let good = r.header("x-stewpot-page").or(offered).and_then(|p| p.split_once('~')).is_some_and(|(nonce, signature)| {
+            let mut parts = nonce.split('.');
+            let (Some(at), Some(some), Some(tag), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
+            let age = at.parse::<i64>().map_or(-1, |at| time::OffsetDateTime::now_utc().unix_timestamp() - at);
+            let (Ok(tag), Ok(signature), Ok(key)) = (URL_SAFE_NO_PAD.decode(tag), URL_SAFE_NO_PAD.decode(signature), URL_SAFE_NO_PAD.decode(key)) else { return false };
+            let said = format!("stewpot page\n{}\n{nonce}", self.origin(r).map_or("", |o| o));
+            u64::try_from(age).is_ok_and(|a| a <= NONCE_TTL)
+                && ring::hmac::verify(&self.nonces, format!("{at}.{some}.{}", device.id).as_bytes(), &tag).is_ok()
+                && ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key).verify(said.as_bytes(), &signature).is_ok()
+        });
+        if good { Ok((info, device)) } else { Err(AuthError::Malformed) }
     }
 
     fn set_cookie(&self, value: &str, max_age: u64) -> String {
@@ -419,6 +464,7 @@ impl App {
             ("GET", "/style.css") => Reply::file(CSS, include_bytes!("../web/style.css")),
             ("GET", "/app.css") => Reply::file(CSS, include_bytes!("../web/app.css")),
             ("GET", "/code.css") => Reply::file(CSS, include_bytes!("../web/code.css")),
+            ("GET", "/key.js") => Reply::file(JS, include_bytes!("../web/key.js")),
             ("GET", "/signin.js") => Reply::file(JS, include_bytes!("../web/signin.js")),
             // Anybody gets it, as it is empty: a frame with an origin of its own has no cookie to show.
             ("GET", "/frame") => Reply { framed: true, ..Reply::file(HTML, include_bytes!("../web/frame.html")) },
@@ -434,11 +480,15 @@ impl App {
                 (Err(e), _) => Reply::failed(&e),
                 (_, None) => Reply::error("404 Not Found", "not found"),
             },
-            ("GET", "/auth/devices") => match self.device(r).and_then(|(_, me)| Ok((me, self.issuer.devices()?))) {
+            ("GET", "/auth/nonce") => match self.device(r) {
+                Ok((_, me)) => Reply::json("200 OK", json!({ "nonce": self.nonce(&me.id) })),
+                Err(e) => Reply::failed(&e),
+            },
+            ("GET", "/auth/devices") => match self.signed_in(r).and_then(|(_, me)| Ok((me, self.issuer.devices()?))) {
                 Ok((me, devices)) => Reply::json("200 OK", json!({ "this": me.id, "devices": devices })),
                 Err(e) => Reply::failed(&e),
             },
-            ("GET", "/auth/push") => match (self.device(r), &self.push) {
+            ("GET", "/auth/push") => match (self.signed_in(r), &self.push) {
                 (Err(e), _) => Reply::failed(&e),
                 (_, None) => Reply::error("404 Not Found", "this service does not reach closed browsers"),
                 (Ok((_, me)), Some(push)) => match push.public_key() {
@@ -477,7 +527,7 @@ impl App {
     fn post(&self, r: &Request, body: &Value) -> Reply {
         let text = |k: &str| body[k].as_str().unwrap_or_default();
         if r.path == "/auth/sign-in" {
-            return match self.issuer.sign_in(text("code"), text("device")) {
+            return match self.issuer.sign_in(text("code"), text("device"), body.get("key").map(|k| k.as_str().unwrap_or_default())) {
                 Ok((token, d)) => {
                     tracing::info!(device = %d.id, "browser signed in");
                     let cookie = Some(self.set_cookie(&token, DEVICE_TTL.as_secs()));
@@ -486,7 +536,8 @@ impl App {
                 Err(e) => Reply::failed(&e),
             };
         }
-        let (info, me) = match self.device(r) {
+        // A browser that lost its key can still leave.
+        let (info, me) = match if r.path == "/auth/sign-out" { self.device(r) } else { self.signed_in(r) } {
             Ok(d) => d,
             Err(e) => return Reply::failed(&e),
         };
@@ -702,6 +753,10 @@ where
     };
     // First of all, so that a name pointed at this address by someone else gets nothing.
     if app.origin(&r).is_none() {
+        if r.method == "GET" && r.path == "/" && app.elsewhere(&r) {
+            let to = Reply { location: Some(format!("{}/", app.origins[0])), ..Reply::error("307 Temporary Redirect", "this is not the address of this service") };
+            return send(&app, &mut stream, to).await;
+        }
         return send(&app, &mut stream, Reply::error("403 Forbidden", "this is not the address of this service")).await;
     }
     if r.path == "/ws" {
@@ -710,7 +765,7 @@ where
         }
         let checker = app.clone();
         let (r, device) = tokio::task::spawn_blocking(move || {
-            let d = checker.device(&r);
+            let d = checker.signed_in(&r);
             (r, d)
         })
         .await
@@ -755,7 +810,16 @@ where
 {
     let (read, write) = tokio::io::split(stream);
     let whole = tokio::io::join(std::io::Cursor::new(seen).chain(read), write);
-    let accepted = tokio_tungstenite::accept_async_with_config(whole, Some(socket_limits(&app.conn)));
+    use tokio_tungstenite::tungstenite::handshake::server::{Request as Asked, Response as Answer};
+    // A browser that offers names wants one of them back. The one with the signature is not repeated.
+    #[allow(clippy::result_large_err)]
+    let choose = |r: &Asked, mut a: Answer| {
+        if r.headers().get_all("sec-websocket-protocol").iter().any(|v| v.to_str().is_ok_and(|v| v.split(',').any(|p| p.trim() == "stewpot.v1"))) {
+            a.headers_mut().insert("sec-websocket-protocol", tokio_tungstenite::tungstenite::http::HeaderValue::from_static("stewpot.v1"));
+        }
+        Ok(a)
+    };
+    let accepted = tokio_tungstenite::accept_hdr_async_with_config(whole, choose, Some(socket_limits(&app.conn)));
     if let Ok(Ok(ws)) = tokio::time::timeout(READ_TIMEOUT, accepted).await {
         let auth = AuthMode::Token { issuer: app.issuer.clone(), preauth: Some(info) };
         serve_accepted(app.engine.clone(), ws, auth, app.conn.clone()).await;
@@ -780,7 +844,7 @@ pub(crate) async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::
 }
 
 async fn send<S: AsyncWrite + Unpin>(app: &App, stream: &mut S, r: Reply) -> std::io::Result<()> {
-    let cookie = r.cookie.map(|c| format!("set-cookie: {c}\r\n")).unwrap_or_default();
+    let cookie = r.cookie.map(|c| format!("set-cookie: {c}\r\n")).or(r.location.map(|l| format!("location: {l}\r\n"))).unwrap_or_default();
     let head = format!(
         "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{cookie}content-security-policy: {}\r\n\
          x-content-type-options: nosniff\r\nx-frame-options: {}\r\nreferrer-policy: no-referrer\r\nx-robots-tag: noindex\r\n\

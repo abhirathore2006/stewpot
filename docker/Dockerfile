@@ -1,12 +1,12 @@
 # Stewpot as a service, with the web app. See docs/deploy.md.
 #   docker compose -f docker/compose.yaml up --build -d
-FROM rust:1-trixie AS build
+FROM rust:1-trixie@sha256:6b610a3d7898d4531aee71ec90b7ac072f128c323e5719af8ff8a97fd1fbe663 AS build
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
     cargo build --release --locked -p stewpot-cli && cp target/release/stewpot /stewpot
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 # git and curl are for the agents; bubblewrap is their sandbox; tini reaps what they leave behind.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bubblewrap ca-certificates curl git tini \

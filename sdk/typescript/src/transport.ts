@@ -1,5 +1,7 @@
 import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
 import { lookup } from "node:dns/promises";
+import { statSync } from "node:fs";
+import { win32 } from "node:path";
 
 import { StewpotError, TransportError } from "./errors.js";
 
@@ -13,6 +15,21 @@ export interface Transport {
   start(handlers: { message(text: string): void; close(error?: Error): void }): void;
   close(): Promise<void>;
 }
+
+/**
+ * Where a program named without a folder is. Windows looks in the current folder first, which may be a project that
+ * brings a `stewpot.exe` of its own, so there only the absolute folders of PATH count.
+ */
+export function programPath(name: string, path: string, isFile: (p: string) => boolean): string {
+  if (/[\\/:]/.test(name)) return name;
+  const file = win32.extname(name) ? name : `${name}.exe`;
+  const folders = path.split(";").map((f) => f.replace(/"/g, "")).filter((f) => /^([A-Za-z]:[\\/]|\\\\)/.test(f));
+  const found = folders.map((f) => win32.join(f, file)).find(isFile);
+  if (!found) throw new TransportError(`could not run the core: ${file} is in no folder of PATH`);
+  return found;
+}
+
+const isFile = (p: string): boolean => statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
 
 /** Splits a byte stream into newline-delimited messages. */
 export class LineSplitter {
@@ -62,7 +79,8 @@ export class StdioTransport implements Transport {
 
   /** Spawn the core over a private pipe. */
   static spawn(opts: StdioSpawnOptions): StdioTransport {
-    const child = spawnProcess(opts.binary, opts.args, {
+    const program = process.platform === "win32" ? programPath(opts.binary, process.env.PATH ?? "", isFile) : opts.binary;
+    const child = spawnProcess(program, opts.args, {
       env: opts.env,
       cwd: opts.cwd,
       stdio: ["pipe", "pipe", opts.stderr ?? "inherit"],

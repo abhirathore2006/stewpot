@@ -194,7 +194,7 @@ test("the page before the sign-in shows nothing of a user's theme", () => {
   const p = page({ kept: chosen() });
   p.Theme.forget();
   assert.equal(p.kept['look.own'], undefined);
-  assert.match(read('pages.js'), /'\/auth\/sign-out', \{\}\); Theme\.forget\(\)/);
+  assert.match(read('pages.js'), /'\/auth\/sign-out', \{\}\); await PageKey\.forget\(\); Theme\.forget\(\)/);
 });
 
 /** themes.js with a page and a service that answers `answer`. */

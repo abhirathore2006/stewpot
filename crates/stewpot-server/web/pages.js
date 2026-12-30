@@ -449,10 +449,10 @@ const memory = (() => {
 // ------------------------------------------------------------------ devices
 const devices = {
   title: 'Devices',
-  load: async () => { const r = await fetch('/auth/devices'); if (!r.ok) throw new Error('The devices could not be read.'); return r.json(); },
+  load: async () => { const r = await PageKey.ask('/auth/devices'); if (!r.ok) throw new Error('The devices could not be read.'); return r.json(); },
   draw: (d) => {
     const out = (x, mine) => async () => {
-      if (mine) { await endPush().catch(() => {}); await post('/auth/sign-out', {}); Theme.forget(); location.replace('/'); return; }
+      if (mine) { await endPush().catch(() => {}); await post('/auth/sign-out', {}); await PageKey.forget(); Theme.forget(); location.replace('/'); return; }
       if (!(await ask({ title: `Sign out ${x.label}?`, body: el('p', null, 'Its open pages stop within seconds. It needs a new link to come back.'), action: 'Sign out', danger: true }))) return;
       await post('/auth/revoke', { id: x.id });
       toast(`Signed out ${x.label}`);

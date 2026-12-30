@@ -61,6 +61,13 @@ pub struct Device {
     /// Until when it may change settings, in Unix seconds. Not at all without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_until: Option<u64>,
+    /// The public half of the key that its page holds: a point on P-256, in base64url. Its token opens nothing without
+    /// a signature of the other half, as browsers send cookies to every port of a host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// It is no browser but a program, which sends its token only where it means to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program: bool,
 }
 
 fn hash(code: &str) -> String {
@@ -153,9 +160,13 @@ impl TokenIssuer {
     }
 
     /// Exchange a sign-in code for a device token. A code works once: it is gone before
-    /// the token is made.
-    pub fn sign_in(&self, code: &str, label: &str) -> Result<(String, Device), AuthError> {
+    /// the token is made. `key` is the public half of the page's key; only a program has none.
+    pub fn sign_in(&self, code: &str, label: &str, key: Option<&str>) -> Result<(String, Device), AuthError> {
         let now = self.now();
+        // Before the code is used up.
+        if key.is_some_and(|k| URL_SAFE_NO_PAD.decode(k).map_or(true, |k| k.len() != 65 || k[0] != 4)) {
+            return Err(AuthError::Malformed);
+        }
         let owner = self.use_code(LOGIN_CODES, code)?;
         // What the app needs, and no more: a browser cannot administer the service.
         let mut scopes = crate::presets::interactive();
@@ -169,6 +180,8 @@ impl TokenIssuer {
             last_used: now,
             expires: info.exp,
             settings_until: None,
+            key: key.map(String::from),
+            program: key.is_none(),
         };
         self.change_devices(|all| all.push(device.clone()))?;
         Ok((token, device))
@@ -199,13 +212,20 @@ impl TokenIssuer {
         Ok(live)
     }
 
-    /// Check a device token. Other valid tokens are refused: they were not made for a browser.
+    /// Whether this is the token of a browser, which counts only together with its page's key.
+    pub(crate) fn is_browser(&self, id: &str) -> Result<bool, AuthError> {
+        let all: Vec<Device> = read_json_or_default(&self.dir().join("web-devices.json"))?;
+        Ok(all.iter().any(|d| d.id == id && !d.program))
+    }
+
+    /// Check a device token. Whoever asks looks at the signature of its key too. Other valid tokens are refused: they were not made for a browser.
     pub fn verify_device(&self, token: &str) -> Result<(TokenInfo, Device), AuthError> {
-        let info = self.verify(token)?;
+        let info = self.verify_any(token)?;
         let device = self
             .devices()?
             .into_iter()
-            .find(|d| d.id == info.id)
+            // One of an earlier version, whose cookie was enough, signs in again.
+            .find(|d| d.id == info.id && (d.key.is_some() || d.program))
             .ok_or(AuthError::Revoked)?;
         let now = self.now();
         if now >= device.last_used + SEEN_EVERY_SECS {
@@ -290,10 +310,10 @@ mod tests {
         let code = i.create_login_code("me").unwrap();
         let stored = std::fs::read_to_string(dir.path().join("auth/web-codes.json")).unwrap();
         assert!(!stored.contains(&code));
-        let (token, d) = i.sign_in(&code, " My\x1b[31m\u{202e} phone\n").unwrap();
+        let (token, d) = i.sign_in(&code, " My\x1b[31m\u{202e} phone\n", None).unwrap();
         assert_eq!(d.label, "My[31m phone");
-        assert!(matches!(i.sign_in(&code, "again"), Err(AuthError::BadCode)));
-        assert!(matches!(i.sign_in("guess", "x"), Err(AuthError::BadCode)));
+        assert!(matches!(i.sign_in(&code, "again", None), Err(AuthError::BadCode)));
+        assert!(matches!(i.sign_in("guess", "x", None), Err(AuthError::BadCode)));
         let (info, _) = i.verify_device(&token).unwrap();
         assert_eq!(info.owner, "me");
         assert!(!stewpot_protocol::grants(&info.scopes, Scope::Administer));
@@ -304,13 +324,13 @@ mod tests {
     #[test]
     fn only_a_code_for_settings_lets_one_browser_change_them_for_a_while() {
         let (_dir, time, i) = issuer();
-        let sign_in = |who: &str| i.sign_in(&i.create_login_code(who).unwrap(), "x").unwrap();
+        let sign_in = |who: &str| i.sign_in(&i.create_login_code(who).unwrap(), "x", None).unwrap();
         let ((token, mine), (other_token, _), (_, theirs)) = (sign_in("me"), sign_in("me"), sign_in("you"));
         let may = |t: &str| i.may_change_settings(&i.verify_device(t).unwrap().1);
         assert!(!may(&token));
         // Neither kind of code passes for the other.
         assert!(matches!(i.allow_settings(&mine, &i.create_login_code("me").unwrap()), Err(AuthError::BadCode)));
-        assert!(matches!(i.sign_in(&i.create_settings_code("me").unwrap(), "x"), Err(AuthError::BadCode)));
+        assert!(matches!(i.sign_in(&i.create_settings_code("me").unwrap(), "x", None), Err(AuthError::BadCode)));
         // Nor does one of somebody else, which is used up by the attempt.
         let code = i.create_settings_code("me").unwrap();
         assert!(matches!(i.allow_settings(&theirs, &code), Err(AuthError::BadCode)));
@@ -333,9 +353,9 @@ mod tests {
         let (_dir, time, i) = issuer();
         let code = i.create_login_code("me").unwrap();
         time.fetch_add(LOGIN_CODE_TTL.as_secs(), Ordering::SeqCst);
-        assert!(matches!(i.sign_in(&code, "x"), Err(AuthError::BadCode)));
+        assert!(matches!(i.sign_in(&code, "x", None), Err(AuthError::BadCode)));
         let code = i.create_login_code("me").unwrap();
-        let (token, _) = i.sign_in(&code, "x").unwrap();
+        let (token, _) = i.sign_in(&code, "x", None).unwrap();
         time.fetch_add(3600, Ordering::SeqCst);
         i.verify_device(&token).unwrap();
         assert_eq!(i.devices().unwrap()[0].last_used, time.load(Ordering::SeqCst));
@@ -347,7 +367,7 @@ mod tests {
     #[test]
     fn revoked_devices_and_other_tokens_are_refused() {
         let (_dir, _, i) = issuer();
-        let sign_in = |name| i.sign_in(&i.create_login_code("me").unwrap(), name).unwrap();
+        let sign_in = |name| i.sign_in(&i.create_login_code("me").unwrap(), name, None).unwrap();
         let (a, da) = sign_in("a");
         let (b, db) = sign_in("b");
         assert!(i.revoke_device(&da.id).unwrap());
