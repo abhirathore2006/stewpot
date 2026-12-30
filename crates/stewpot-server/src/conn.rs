@@ -782,7 +782,7 @@ mod tests {
             if !cut {
                 stop.cancel();
             }
-            task.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(20), task).await.expect("it ends").unwrap();
             assert_eq!(frames.lock().unwrap().len(), if cut { 0 } else { n });
         }
     }

@@ -571,19 +571,19 @@ pub struct Files<'a> {
 }
 
 impl Files<'_> {
-    /// Find files by a part of their path.
+    /// Find files by a part of their path. Needs `read_events` too.
     /// `file/find`, needs the `send_turns` scope.
     pub async fn find(&self, params: p::FileFindParams) -> Result<p::FileFindResult, Error> {
         self.client.ask("file/find", serde_json::to_value(params)?).await
     }
 
-    /// What is in a folder of the session's workspace.
+    /// What is in a folder of the session's workspace. Needs `read_events` too.
     /// `file/list`, needs the `send_turns` scope.
     pub async fn list(&self, params: p::FileRef) -> Result<p::FileListResult, Error> {
         self.client.ask("file/list", serde_json::to_value(params)?).await
     }
 
-    /// A text file of the workspace.
+    /// A text file of the workspace. Needs `read_events` too.
     /// `file/read`, needs the `send_turns` scope.
     pub async fn read(&self, params: p::FileRef) -> Result<p::FileReadResult, Error> {
         self.client.ask("file/read", serde_json::to_value(params)?).await
@@ -598,19 +598,19 @@ pub struct SessionFiles<'a> {
 }
 
 impl SessionFiles<'_> {
-    /// Find files by a part of their path.
+    /// Find files by a part of their path. Needs `read_events` too.
     /// `file/find`, needs the `send_turns` scope.
     pub async fn find(&self, query: impl Into<String>) -> Result<p::FileFindResult, Error> {
         self.client.ask("file/find", json!({"session_id": self.id, "query": Into::<String>::into(query)})).await
     }
 
-    /// What is in a folder of the session's workspace.
+    /// What is in a folder of the session's workspace. Needs `read_events` too.
     /// `file/list`, needs the `send_turns` scope.
     pub async fn list(&self, params: args::FilesList) -> Result<p::FileListResult, Error> {
         self.client.ask("file/list", with_session(self.id, &params)?).await
     }
 
-    /// A text file of the workspace.
+    /// A text file of the workspace. Needs `read_events` too.
     /// `file/read`, needs the `send_turns` scope.
     pub async fn read(&self, params: args::FilesRead) -> Result<p::FileReadResult, Error> {
         self.client.ask("file/read", with_session(self.id, &params)?).await

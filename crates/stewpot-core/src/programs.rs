@@ -990,7 +990,9 @@ impl Running {
                 Ok(json!({}))
             }
             _ => {
-                let scopes = vec![stewpot_protocol::method_info(method).and_then(|m| m.scope).unwrap_or(Scope::ReadEvents)];
+                let mut scopes = vec![stewpot_protocol::method_info(method).and_then(|m| m.scope).unwrap_or(Scope::ReadEvents)];
+                // What is in a file needs both, and the user said yes to `files.read`.
+                scopes.extend(method.starts_with("file/").then_some(Scope::ReadEvents));
                 let ids = open.iter().map(|s| s.id.clone()).collect();
                 crate::dispatch::dispatch(rt, &client(scopes, Some(ids)), method, params).await
             }

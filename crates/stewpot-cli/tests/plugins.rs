@@ -417,7 +417,7 @@ permissions = { read = ["workspace"] }
     p.config("");
     std::fs::create_dir_all(p.at("ws/.stewpot")).unwrap();
     std::fs::write(p.at("ws/.stewpot/config.toml"), "[checks.\"acme.lint\"]\nenabled = false\n[lsp_servers.\"acme.toml\"]\nenabled = false\n").unwrap();
-    p.ok(&["trust", &ws], "");
+    p.ok(&["trust", "--yes", &ws], "");
     assert!(!run(&["checks"]).contains("turned off") && !run(&["lsp", "test", "acme.toml"]).contains("turned off"));
 
     let refused = |more: &str, why: &str| {

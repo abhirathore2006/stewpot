@@ -547,7 +547,7 @@ fn the_command_line_shows_all_of_it_first() {
     assert!(say(&h, &["trust"]).0);
     has(&["plugin", "install", "--wanted", "--yes"], false, &["wants the plugin kit", "not those that the project names"]);
     wanted("");
-    assert!(say(&h, &["trust"]).0);
+    assert!(say(&h, &["trust", "--yes"]).0);
     has(&["plugin", "install", "--wanted"], false, &["skill tidy", &one, "nobody to ask"]);
     has(&["plugin", "list"], true, &["no plugins installed"]);
     has(&["plugin", "install", "--wanted", "--yes"], true, &["installed kit"]);
@@ -557,7 +557,7 @@ fn the_command_line_shows_all_of_it_first() {
     // One that is gone does not hide those after it.
     let both = |last: &str| format!("[[plugins.wanted]]\nname = \"gone\"\nrepository = \"git@github.invalid:acme/gone.git\"\ncommit = \"{one}\"\n{last}");
     std::fs::write(h.ws.join(".stewpot/config.toml"), both(&format!("[[plugins.wanted]]\nname = \"kit\"\nrepository = \"{KIT}\"\ncommit = \"{one}\"\n"))).unwrap();
-    assert!(say(&h, &["trust"]).0);
+    assert!(say(&h, &["trust", "--yes"]).0);
     has(&["plugin", "install", "--wanted", "--yes"], false, &["did not give this", "installed kit"]);
     has(&["plugin", "uninstall", "kit"], true, &[]);
 
