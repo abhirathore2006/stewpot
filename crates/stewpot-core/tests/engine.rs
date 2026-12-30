@@ -1688,6 +1688,28 @@ async fn dangerous_mode_is_confirmed_again_on_resume() {
     assert!(root.exists());
 }
 
+/// SID-11: nor does a fork bring back a mode that its session would have to ask for.
+#[tokio::test]
+async fn a_fork_is_no_way_to_a_loose_mode() {
+    let model = Scripted::new(vec![call("c1", "core.edit", json!({"path": "README.md", "old_string": "hello", "new_string": "goodbye"})), Message::assistant_text("edited")]);
+    let mut h = harness(model);
+    let weak = ClientCtx { scopes: vec![Scope::SendTurns, Scope::ReadEvents], ..h.client.clone() };
+    let mode = |v: Value| v["mode"].as_str().unwrap().to_string();
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let events = h.turn(&id, "edit", None).await;
+    let fork = json!({"session_id": id});
+    assert_eq!(mode(h.call("session/fork", fork.clone()).await.unwrap()), "dangerous");
+    assert_eq!(mode(h.engine.handle(&weak, "session/fork", fork.clone()).await.unwrap()), "manual");
+    // One made stricter does not go back to the mode of the session its checkpoint is from.
+    let f = h.call("session/fork", fork.clone()).await.unwrap()["session_id"].clone();
+    h.call("mode/set", json!({"session_id": f, "mode": "manual"})).await.unwrap();
+    let cp = events.iter().find_map(|e| if let EventKind::CheckpointCreated { checkpoint_id, .. } = &e.kind { Some(checkpoint_id.clone()) } else { None }).unwrap();
+    let r = h.call("session/rewind", json!({"session_id": f, "checkpoint_id": cp})).await.unwrap();
+    assert_eq!(mode(r["session"].clone()), "manual");
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    assert_eq!(mode(h.call("session/fork", fork).await.unwrap()), "manual");
+}
+
 /// SID-12: sessions are found by folder, agent and time.
 #[tokio::test]
 async fn sessions_are_listed_by_folder_agent_and_time() {

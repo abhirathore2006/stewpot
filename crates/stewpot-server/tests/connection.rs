@@ -286,6 +286,51 @@ async fn revocation_takes_effect_on_open_connections() {
     );
 }
 
+/// A client that only listens asks nothing, so its token is looked at all the same (CSEC-7).
+#[tokio::test]
+async fn revocation_ends_a_connection_that_only_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let (tok, info) = issuer.issue("alice", &[Scope::ReadEvents], None, None, None).unwrap();
+    let mut c = Client::spawn(engine(dir.path()), token_mode(&issuer), ConnConfig::default());
+    assert!(c.init(Some(&tok)).await.get("result").is_some());
+    issuer.revoke(&info.id).unwrap();
+    assert!(c.recv().await.is_none());
+}
+
+/// Whoever does not sign in holds a place that others need (CSEC-4).
+#[tokio::test]
+async fn a_client_has_to_sign_in_soon() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let (tok, _) = issuer.issue("alice", &[Scope::ReadEvents], None, None, None).unwrap();
+    let engine = engine(dir.path());
+    let soon = || ConnConfig { sign_in_timeout: Duration::from_millis(300), ..ConnConfig::default() };
+    let mut silent = Client::spawn(engine.clone(), token_mode(&issuer), soon());
+    let mut signed_in = Client::spawn(engine.clone(), token_mode(&issuer), soon());
+    // The program that started it is asked for no token, and has no hurry.
+    let mut own = Client::spawn(engine, trusted(Scope::ALL.to_vec()), soon());
+    assert!(signed_in.init(Some(&tok)).await.get("result").is_some());
+    assert!(silent.recv().await.is_none());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(signed_in.call("flags/list", json!({})).await.get("result").is_some());
+    assert!(own.init(None).await.get("result").is_some());
+}
+
+/// What a client does not read would fill the memory (CSEC-4).
+#[tokio::test]
+async fn a_client_that_does_not_read_is_cut_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let (tok, _) = issuer.issue("alice", &[Scope::ReadEvents], None, None, None).unwrap();
+    let mut c = Client::spawn(engine(dir.path()), token_mode(&issuer), ConnConfig { write_timeout: Duration::from_millis(300), ..ConnConfig::default() });
+    assert!(c.init(Some(&tok)).await.get("result").is_some());
+    for id in 10..60 {
+        c.send_raw(&json!({"jsonrpc": "2.0", "id": id, "method": "flags/list", "params": {}}).to_string()).await;
+    }
+    tokio::time::timeout(Duration::from_secs(15), &mut c.task).await.expect("the connection ends").unwrap();
+}
+
 #[tokio::test]
 async fn session_binding_and_owner_come_from_token() {
     let dir = tempfile::tempdir().unwrap();
