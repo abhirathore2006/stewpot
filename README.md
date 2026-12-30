@@ -27,7 +27,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, or a ChatGPT plan: 
 
 | Command | What it does |
 | --- | --- |
-| `stewpot run [prompt] [--mode plan\|manual\|auto\|dangerous]` | Run an agent in the current folder. Manual mode asks before anything not allowed by a rule. |
+| `stewpot run [prompt] [--mode plan\|manual\|auto\|dangerous]` | Run an agent in the current folder. Manual mode asks before anything not allowed by a rule. A script gives the rules: `--allow 'command:cargo test' --allow 'path:workspace/docs/*'`, or `--deny`. |
 | `stewpot resume <id\|name> [prompt]` | Continue a session, in this process or after a crash. |
 | `stewpot rewind [id] [checkpoint]` | Bring files and conversation back to before a call, also what a shell command changed. Asks first, leaves the work of others alone, and can be undone. See [docs/rewind.md](docs/rewind.md). |
 | `stewpot review [id]` | Every file a session changed. Comment on lines, send the comments to its agent as one message, commit what is good, push it and open a pull request (`review pr`). See [docs/review.md](docs/review.md). |

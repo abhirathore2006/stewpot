@@ -108,7 +108,7 @@ impl Common {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run an agent on a prompt, or start an interactive session.
-    Run(run::RunArgs),
+    Run(Box<run::RunArgs>),
     /// Resume a session by ID or name.
     Resume {
         /// Session ID or name, or `last` for the latest one in this folder (the default).
@@ -859,7 +859,7 @@ fn start() -> std::process::ExitCode {
     let filter = "tungstenite::handshake=off".parse().map(|d| filter.clone().add_directive(d)).unwrap_or(filter);
     let cmd = match cli.cmd {
         Some(c) => c,
-        None if run::TurnOpts::default().full() => Cmd::Run(run::RunArgs::default()),
+        None if run::TurnOpts::default().full() => Cmd::Run(Box::default()),
         None => {
             let _ = <Cli as clap::CommandFactory>::command().print_help();
             return std::process::ExitCode::from(2);
@@ -925,7 +925,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         bail!("this command works on the computer it runs on, so run it there and not with --remote ({}). If STEWPOT_REMOTE is set, --remote= turns it off", setup::name_of(&common, r));
     }
     match cmd {
-        Cmd::Run(args) => run::run(&common, args).await,
+        Cmd::Run(args) => run::run(&common, *args).await,
         Cmd::Resume { session, prompt, salvage, opts } => run::resume(&common, session, prompt, salvage, opts).await,
         Cmd::Connect(a) => connect::connect(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Disconnect { name } => connect::disconnect(&common, &name).await.map(|_| std::process::ExitCode::SUCCESS),

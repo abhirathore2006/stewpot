@@ -182,6 +182,7 @@ fn words_for_one_request_answer_no_other() {
     // It ends while the user thinks about the next word, and another one comes while they write on.
     a.event(&ev("main", "c", json!({"type": "approval.resolved", "request_id": "r-main", "decision": "reject", "timed_out": true})), true);
     assert_eq!(a.key(Key::Char('a'), t), None);
+    assert!(!live(&a).contains("❯ a"), "{}", live(&a));
     a.event(&approval("kid", "core.shell", json!({"command": "ls"})), true);
     for c in "yes".chars() {
         t += Duration::from_secs(30);
