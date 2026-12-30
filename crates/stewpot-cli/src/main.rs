@@ -144,6 +144,9 @@ enum Cmd {
         /// Take the trust back.
         #[arg(long, conflicts_with = "list")]
         remove: bool,
+        /// Take changed settings of the folder without a question.
+        #[arg(long)]
+        yes: bool,
     },
     /// Look at the hooks a project has for Claude Code or Codex, and approve them for use here.
     Hooks {
@@ -901,7 +904,8 @@ fn start() -> std::process::ExitCode {
     match rt.block_on(real_main(cli.common, cmd)) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("stewpot: {e:#}");
+            // Words of a server, a project or a model may be in it.
+            eprintln!("stewpot: {}", tui::text::reveal(&format!("{e:#}")));
             std::process::ExitCode::from(1)
         }
     }
@@ -930,7 +934,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
         Cmd::Connect(a) => connect::connect(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Disconnect { name } => connect::disconnect(&common, &name).await.map(|_| std::process::ExitCode::SUCCESS),
         Cmd::Serve(a) => serve(&common, a).await.map(|_| std::process::ExitCode::SUCCESS),
-        Cmd::Trust { path, list, remove } => {
+        Cmd::Trust { path, list, remove, yes } => {
             let cfg = setup::engine_config(&common)?;
             let trust = stewpot_core::config::Trust::new(&cfg.data_dir);
             if list {
@@ -954,7 +958,7 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                     let shown = stewpot_core::paths::to_policy_path(&p);
                     for t in trust.list()? {
                         if stewpot_core::policy::is_under(&t, &shown) {
-                            println!("Its config still loads, as a folder above it is trusted: {t}");
+                            println!("Its instructions still load, as a folder above it is trusted: {t}");
                         } else if stewpot_core::policy::is_under(&shown, &t) {
                             println!("Still trusted below it: {t}");
                         }
@@ -965,9 +969,29 @@ async fn real_main(common: Common, cmd: Cmd) -> Result<std::process::ExitCode> {
                     return Ok(if gone { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE });
                 }
                 std::fs::create_dir_all(&cfg.data_dir)?;
-                trust.trust(&p)?;
+                // Read once: what is shown is what counts.
+                let settings = trust.settings(&p);
+                if let Some(text) = settings.as_ref().filter(|t| !trust.knows(&p, t)) {
+                    println!("The settings in .stewpot/config.toml, which you have not trusted before:\n");
+                    for line in text.lines() {
+                        println!("  {}", team::one_line(line));
+                    }
+                    println!();
+                    // Somebody who works there already may not expect new ones: an agent could have written them.
+                    if trust.is_trusted(&p) {
+                        if !yes && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                            anyhow::bail!("not trusted: nobody to ask; add --yes to take these settings");
+                        }
+                        if !plugin_from::agreed("Trust them?", yes)? {
+                            println!("not trusted; of the changed settings, only what makes them stricter counts");
+                            return Ok(std::process::ExitCode::FAILURE);
+                        }
+                    }
+                }
+                trust.trust_as(&p, settings.as_deref())?;
                 println!("trusted {}", stewpot_core::paths::normalize(&p).display());
                 println!("Project config, hooks and instructions under this folder will load in new sessions.");
+                settings_now(&cfg, &p);
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
@@ -1337,7 +1361,7 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
         }
         engine.set_artifact_host(&url)?;
         eprintln!("published artifacts on {url}");
-        tasks.spawn(server.run());
+        tasks.spawn(server.at(&url).run());
     }
     let web_url = web.as_ref().map(|w| w.url().to_string());
     if let Some(server) = web {
@@ -1392,6 +1416,24 @@ async fn service(common: &Common, a: ServiceArgs) -> Result<()> {
     }
     tasks.abort_all();
     Ok(())
+}
+
+/// What the settings of a folder bring, as they count from now on.
+fn settings_now(cfg: &stewpot_core::EngineConfig, folder: &std::path::Path) {
+    use stewpot_core::config::Loader;
+    use stewpot_protocol::ConfigSource;
+    let folder = stewpot_core::paths::normalize(folder);
+    let env = stewpot_core::tool::PlanEnv { workspace: folder.clone(), scratch: cfg.scratch_dir.clone(), shared: Default::default(), home: cfg.home.clone(), project: None };
+    let Ok(admin) = cfg.admin.read() else { return };
+    let found = Loader { data_dir: &cfg.data_dir, admin: &admin, env: &env }.load(&[ConfigSource::Project]);
+    let of = |i: &&stewpot_protocol::ConfigItem| i.origin == "project" && !matches!(i.kind.as_str(), "config" | "instructions");
+    if !found.items.iter().any(|i| i.kind == "config" && i.origin == "project") {
+        return;
+    }
+    println!("Its settings, .stewpot/config.toml, count as they are now. After a change, only what makes them stricter does, until you run this again.");
+    for i in found.items.iter().filter(of) {
+        println!("  {} {}", i.kind.replace('_', " "), team::one_line(&i.name));
+    }
 }
 
 async fn hooks(common: &Common, cmd: Option<HooksCmd>, workspace: Option<PathBuf>) -> Result<std::process::ExitCode> {

@@ -17571,7 +17571,7 @@
       "scope": "read_events"
     },
     "file/find": {
-      "about": "Find files by a part of their path.",
+      "about": "Find files by a part of their path. Needs `read_events` too.",
       "flag": null,
       "keyed": false,
       "params": {
@@ -17583,7 +17583,7 @@
       "scope": "send_turns"
     },
     "file/list": {
-      "about": "What is in a folder of the session's workspace.",
+      "about": "What is in a folder of the session's workspace. Needs `read_events` too.",
       "flag": null,
       "keyed": false,
       "params": {
@@ -17595,7 +17595,7 @@
       "scope": "send_turns"
     },
     "file/read": {
-      "about": "A text file of the workspace.",
+      "about": "A text file of the workspace. Needs `read_events` too.",
       "flag": null,
       "keyed": false,
       "params": {

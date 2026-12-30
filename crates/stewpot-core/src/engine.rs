@@ -413,6 +413,14 @@ impl Engine {
         std::borrow::Cow::Owned(ClientCtx { sessions: Some(found), ..client.clone() })
     }
 
+    /// Say that what this client sends to the session may not be from the user (SEC-5).
+    pub async fn not_the_user(&self, client: &ClientCtx, id: &stewpot_protocol::SessionId) -> Result<(), RpcError> {
+        let client = self.bound(client);
+        let s = crate::dispatch::live_session(&self.inner, &client, id).await?;
+        s.mark(stewpot_protocol::UntrustedKind::Input, &client.owner);
+        Ok(())
+    }
+
     /// A client sends nothing more, while its last requests may still be at work: whoever waits for an answer of it hears that.
     pub fn answers_no_more(&self, client_id: &str) {
         self.inner.clients.gone(client_id);

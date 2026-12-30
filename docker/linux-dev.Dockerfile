@@ -1,6 +1,6 @@
 # Linux development and test image: Rust, Bubblewrap, and the tools the tests use.
 #   scripts/linux-test.sh            # run the Rust workspace tests in it
-FROM rust:1-bookworm
+FROM rust:1-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bubblewrap curl python3 python3-venv ca-certificates git \
  && rm -rf /var/lib/apt/lists/*

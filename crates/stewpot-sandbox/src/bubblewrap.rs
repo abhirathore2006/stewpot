@@ -45,10 +45,18 @@ pub fn find_bwrap() -> Option<PathBuf> {
     find_program("bwrap")
 }
 
-/// Find a program on the PATH of this process.
+/// Find a program that makes the sandbox: where the system keeps it, else on the PATH of this process.
 pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|c| c.is_file())
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    find_in(name, &["/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin"], &path, std::env::current_dir().ok().as_deref())
+}
+
+/// A folder of PATH in the project, such as `node_modules/.bin`, does not count: the agent could put its own there.
+fn find_in(name: &str, system: &[&str], path: &std::ffi::OsStr, project: Option<&Path>) -> Option<PathBuf> {
+    let project = project.and_then(|p| p.canonicalize().ok());
+    let outside = |c: &PathBuf| c.is_absolute() && c.canonicalize().is_ok_and(|c| !project.as_ref().is_some_and(|p| c.starts_with(p)));
+    system.iter().map(|d| Path::new(d).join(name)).find(|c| c.is_file())
+        .or_else(|| std::env::split_paths(path).map(|d| d.join(name)).filter(|c| c.is_file()).find(outside))
 }
 
 /// Variables that the loader, the C library or a shell acts on by itself.
@@ -323,6 +331,31 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use stewpot_core::sandbox::ResourceLimits;
+
+    /// What makes the sandbox runs outside it, so the project must not bring it.
+    #[test]
+    fn no_program_of_the_project_makes_the_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |n: &str| {
+            let d = dir.path().join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("bwrap"), "").unwrap();
+            d
+        };
+        let (system, own, theirs) = (folder("system"), folder("own"), folder("project/node_modules/.bin"));
+        let project = dir.path().join("project");
+        let path = std::env::join_paths([Path::new("."), &theirs, &own]).unwrap();
+        let find = |system: &[&str], path: &std::ffi::OsStr| find_in("bwrap", system, path, Some(&project));
+        assert_eq!(find(&[system.to_str().unwrap()], &path), Some(system.join("bwrap")));
+        assert_eq!(find(&["/nowhere"], &path), Some(own.join("bwrap")));
+        assert_eq!(find(&[], theirs.as_os_str()), None);
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&theirs, &link).unwrap();
+            assert_eq!(find(&[], link.as_os_str()), None);
+        }
+    }
 
     fn cmd() -> CommandSpec {
         CommandSpec {

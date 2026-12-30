@@ -437,6 +437,42 @@ async fn other_programs_environment_stays_out_of_reach() {
 }
 
 /// The limits count what runs inside the sandbox.
+/// A command could type into the user's terminal, or read what is typed there (SBX-1). It can use one that it makes.
+#[tokio::test]
+async fn only_its_own_terminals_are_open_to_a_command() {
+    use std::io::{BufRead, BufReader};
+    let mut other = std::process::Command::new("python3")
+        .args(["-c", "import os, sys; m, s = os.openpty(); print(os.ttyname(s), flush=True); sys.stdin.read()"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut name = String::new();
+    BufReader::new(other.stdout.take().unwrap()).read_line(&mut name).unwrap();
+    assert!(name.starts_with("/dev/ttys"), "{name}");
+    let script = "
+import os, pty, sys
+for how in (os.O_RDONLY, os.O_WRONLY, os.O_RDWR):
+    try:
+        os.open(sys.argv[1], how | os.O_NOCTTY)
+        print('OPEN', how)
+    except OSError as e:
+        print('closed', how)
+sys.stdout.flush()
+pty.spawn(['/bin/sh', '-c', 'test -t 0 && echo mine; echo by name > /dev/tty; echo again > $(tty); stty size > /dev/null && echo sized'])
+";
+    let ws = tempfile::tempdir().unwrap();
+    for read_roots in [vec![], vec![ws.path().to_path_buf(), "/Library".into(), "/opt".into(), "/Applications".into()]] {
+        let mut p = profile(vec![ws.path().to_path_buf()], NetworkAccess::None);
+        p.read_roots = read_roots;
+        let out = run(&SeatbeltSandbox::new(), spec("python3", &["-c", script, name.trim()], ws.path()), &p).await.output;
+        assert!(out.matches("closed").count() == 3 && !out.contains("OPEN"), "{out}");
+        assert!(["mine", "by name", "again", "sized"].iter().all(|w| out.contains(w)), "{out}");
+    }
+    drop(other.stdin.take());
+    other.wait().unwrap();
+}
+
 #[tokio::test]
 async fn a_sandboxed_command_over_its_limits_is_ended() {
     let sb = SeatbeltSandbox::new();

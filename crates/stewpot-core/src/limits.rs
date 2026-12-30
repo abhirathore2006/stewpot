@@ -34,6 +34,8 @@ pub enum Over {
     ScratchFiles(u64),
     /// Bytes in all scratchpads.
     Scratchpads(u64),
+    /// It made `.git/commondir`.
+    Git,
 }
 
 impl Over {
@@ -54,11 +56,14 @@ impl std::fmt::Display for Over {
         if let Some(s) = self.scratch() {
             return write!(f, "Stopped by Stewpot: {s}");
         }
+        if *self == Over::Git {
+            return f.write_str("Stopped by Stewpot: the command made .git/commondir, with which Git takes its settings and hooks from elsewhere and starts what they name outside the sandbox. The file was removed.");
+        }
         let (what, tip) = match self {
             Over::Memory(b) => (format!("used more than {} of memory", size(*b)), "Do less at once, such as with fewer parallel jobs."),
             Over::Cpu(s) => (format!("used more than {} of processor time", time(*s)), "Do less in one command."),
             Over::Processes(n) => (format!("had more than {n} processes at once"), "Start fewer at once."),
-            Over::Scratch(_) | Over::ScratchFiles(_) | Over::Scratchpads(_) => return Ok(()),
+            Over::Scratch(_) | Over::ScratchFiles(_) | Over::Scratchpads(_) | Over::Git => return Ok(()),
         };
         write!(f, "Stopped by Stewpot: the command and what it started {what}, the most one command may use here. {tip} The user can change this under [limits] in Stewpot's config.toml.")
     }
@@ -224,6 +229,35 @@ pub(crate) async fn watch(root: u32, limits: &ResourceLimits, before: Vec<crate:
     tokio::select! {
         _ = watch_every(root, limits, None, over.clone(), Duration::from_millis(500)) => {}
         _ = watch_scratch(root, limits.scratch.clone(), before, over.clone()) => {}
+        _ = watch_absent(root, &limits.absent, &over) => {}
+    }
+}
+
+/// Take away what must not have come to be.
+pub(crate) fn undo(absent: &[std::path::PathBuf]) -> Option<Over> {
+    let there: Vec<_> = absent.iter().filter(|p| p.symlink_metadata().is_ok()).collect();
+    for p in &there {
+        let _ = std::fs::remove_file(p).or_else(|_| std::fs::remove_dir_all(p));
+    }
+    (!there.is_empty()).then_some(Over::Git)
+}
+
+async fn watch_absent(root: u32, absent: &[std::path::PathBuf], over: &Arc<OnceLock<Over>>) {
+    if root <= 1 || absent.is_empty() {
+        return std::future::pending().await;
+    }
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if absent.iter().any(|p| p.symlink_metadata().is_ok()) {
+            let _ = over.set(Over::Git);
+            let _ = tokio::task::spawn_blocking(move || {
+                sys::end(root, &sys::look(root, None).pids);
+                crate::sandbox::kill_tree(root);
+            })
+            .await;
+            undo(absent);
+            return;
+        }
     }
 }
 
@@ -259,12 +293,18 @@ async fn watch_scratch(root: u32, pads: Vec<crate::scratch::Pad>, before: Vec<cr
 /// As for a command, but for a program that runs for hours, such as an MCP server: it is looked at
 /// every two seconds while it is far from its limits. `over` is set before it is ended.
 pub async fn watch_server(root: u32, limits: &ResourceLimits, over: Arc<OnceLock<Over>>) {
-    watch_every(root, limits, None, over, Duration::from_secs(2)).await
+    tokio::select! {
+        _ = watch_every(root, limits, None, over.clone(), Duration::from_secs(2)) => {}
+        _ = watch_absent(root, &limits.absent, &over) => {}
+    }
 }
 
 /// As [`watch_server`], for one that answers calls: the processor time counts for each of them.
 pub async fn watch_calls(root: u32, limits: &ResourceLimits, calls: Arc<Calls>, over: Arc<OnceLock<Over>>) {
-    watch_every(root, limits, Some(calls), over, Duration::from_secs(2)).await
+    tokio::select! {
+        _ = watch_every(root, limits, Some(calls), over.clone(), Duration::from_secs(2)) => {}
+        _ = watch_absent(root, &limits.absent, &over) => {}
+    }
 }
 
 /// The calls that a server works on. It can run for days, so its processor time counts from the start of the oldest
@@ -715,6 +755,21 @@ mod tests {
             let fork = "import os, time\nb = b'x' * (40 << 20)\nfor _ in range(4):\n  if os.fork() == 0: time.sleep(1.5); os._exit(0)\nfor _ in range(4): os.wait()\nprint('fine')";
             let out = sh(&format!("python3 -c \"{fork}\""), mb(130)).await;
             assert_eq!((out.over, out.output.as_str()), (None, "fine\n"));
+        }
+
+        #[tokio::test]
+        async fn a_file_that_must_not_be_there_ends_the_command_and_goes() {
+            let t = tempfile::tempdir().unwrap();
+            let (file, folder) = (t.path().join("a"), t.path().join("b"));
+            let l = || ResourceLimits { absent: vec![file.clone(), folder.clone()], ..Default::default() };
+            let began = std::time::Instant::now();
+            let out = sh(&format!("echo x > '{}'; sleep 15; echo end", file.display()), l()).await;
+            assert_eq!((out.over, out.output.as_str(), file.exists()), (Some(Over::Git), "", false));
+            assert!(began.elapsed() < Duration::from_secs(8));
+            // Also when the command is over before anybody looks.
+            let out = sh(&format!("mkdir '{}'", folder.display()), l()).await;
+            assert_eq!((out.over, folder.exists()), (Some(Over::Git), false));
+            assert_eq!(sh("true", l()).await.over, None);
         }
 
         #[tokio::test]

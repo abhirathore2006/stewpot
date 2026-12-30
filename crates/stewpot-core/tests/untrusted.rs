@@ -141,6 +141,9 @@ impl Sandbox for Pretend {
                 r.reached(&h[0]);
             }
         }
+        let hosts = if let NetworkAccess::Hosts(h) = &p.network { h.join(" ") } else { String::new() };
+        let mut cmd = cmd;
+        cmd.env.insert("NET".into(), hosts);
         Ok(cmd)
     }
 }
@@ -451,6 +454,20 @@ async fn in_auto_mode_the_reviewer_decides_and_gets_no_untrusted_content() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].untrusted, ["mcp_server"]);
     assert!(!format!("{:?}", seen[0]).contains("ISSUE TEXT"));
+}
+
+/// What a program asks for says what the work is. It is not the user who allows it (POL-12).
+#[tokio::test]
+async fn the_reviewer_is_told_what_a_program_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    for (by_program, first) in [(true, "[A program may have sent this"), (false, "do:")] {
+        let s = h.open(json!({"mode": "auto", "untrusted_input": by_program})).await;
+        h.fine(&s, &[&issue()]).await;
+        h.fine(&s, &[&post()]).await;
+        let seen = h.reviewer.0.lock().unwrap().pop().unwrap();
+        assert!(!seen.user_requests.is_empty() && seen.user_requests.iter().all(|r| r.starts_with(first)), "{seen:?}");
+    }
 }
 
 #[tokio::test]
@@ -1072,6 +1089,40 @@ async fn a_script_and_a_hook_cannot_hide_a_listed_file() {
     let s = h.open(user()).await;
     let t = h.turn(&s, &["sh echo hi"], Some("reject")).await;
     assert!(t.asked.len() == 1 && t.asked[0].1.contains("script.sh"), "{t:?}");
+}
+
+/// The agent can write what a hook runs, and nobody is asked about a hook. So with untrusted content it has only the
+/// hosts that were given to it by name (SEC-5).
+#[tokio::test]
+async fn a_hook_loses_the_hosts_of_the_session_with_untrusted_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = at(dir.path());
+    h.network("\"docs.example\"");
+    let config = h.root.join("data/config.toml");
+    let hook = |name: &str, more: &str| format!("[[hooks]]\nname = \"{name}\"\nevent = \"pre_tool\"\ncommand = \"cat > /dev/null; echo \\\"$NET\\\" >> net-{name}\"\n{more}\n");
+    let text = std::fs::read_to_string(&config).unwrap() + &hook("plain", "") + &hook("given", "sandbox = { network = [\"log.example\"] }");
+    std::fs::write(config, text).unwrap();
+    h.listed(&["theirs.md"]).await;
+    let s = h.open(user()).await;
+    let nets = |h: &H, name: &str| std::fs::read_to_string(h.ws.join(format!("net-{name}"))).unwrap().lines().map(String::from).collect::<Vec<_>>();
+    h.turn(&s, &["sh echo hi"], None).await;
+    assert_eq!((nets(&h, "plain"), nets(&h, "given")), (vec!["docs.example".into()], vec!["log.example docs.example".to_string()]));
+    h.turn(&s, &["sh cat theirs.md"], None).await;
+    assert!(h.is_marked(&s).await);
+    h.turn(&s, &["sh echo hi"], None).await;
+    assert_eq!((nets(&h, "plain").last().unwrap().as_str(), nets(&h, "given").last().unwrap().as_str()), ("", "log.example"));
+
+    // What it wrote is there in the next session, which has read nothing.
+    h.turn(&s, &["sh echo 'echo $NET >> net-late' > late.sh"], Some("allow_once")).await;
+    let config = h.root.join("data/config.toml");
+    std::fs::write(h.ws.join("own.sh"), "echo $NET >> net-own").unwrap();
+    let runs = |name: &str| format!("[[hooks]]\nname = \"{name}\"\nevent = \"pre_tool\"\ncommand = \"cat > /dev/null; sh ./{name}.sh\"\n");
+    let text = std::fs::read_to_string(&config).unwrap() + &runs("late") + &runs("own");
+    std::fs::write(config, text).unwrap();
+    let s = h.open(user()).await;
+    h.turn(&s, &["sh echo hi"], None).await;
+    assert!(!h.is_marked(&s).await);
+    assert_eq!((nets(&h, "own"), nets(&h, "late")), (vec!["docs.example".to_string()], vec![String::new()]));
 }
 
 /// An answer covers what was known when it was asked for.

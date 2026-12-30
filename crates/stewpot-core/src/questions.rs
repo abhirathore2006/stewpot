@@ -290,10 +290,7 @@ pub fn tidy(s: &str, max: usize) -> String {
     s.chars().filter(|c| *c == '\n' || !hidden(*c)).take(max).collect()
 }
 
-/// Control characters, and those that are not seen or turn the direction of the text around.
-pub(crate) fn hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-}
+pub(crate) use stewpot_protocol::limits::unseen as hidden;
 
 fn text(v: &Value, key: &str, max: usize) -> Option<String> {
     v.get(key)?.as_str().map(|s| tidy(&s.replace('\n', " "), max))

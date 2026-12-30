@@ -13,6 +13,8 @@ Known limitations are attacks and mistakes that Stewpot does not stop, or has no
   for such files cannot be finished, the command does not run. macOS does not have this gap.
 - **A second name of a denied file is not recognised.** A hard link that existed before the command shows the same content under its other name. Commands cannot make a hard link to a denied file.
 - **Any host includes local sockets.** On macOS and Linux, a session that may reach any host can also connect to socket files, such as the one of Docker. With no network, or with a list of hosts, it cannot.
+- **Not everything that starts a program later is closed to commands.** Editors and shells run what is in a project too, such as `.vscode/tasks.json`, `.envrc`, a `Makefile` or `package.json`. Look at changes before you use the project outside the sandbox.
+  Of Git, the hooks and settings of the folders that a command may write to are closed, not those of a repository further down, or of one that the agent makes. On Linux, a file that was not there, such as `config.worktree`, can be made.
 - **macOS: the environment of your other programs.** The system shows it to every process of the same user. The sandbox closes it with rules that Apple does not document; they were tried on macOS 26.2. A command without the
   sandbox can read it. Store model keys with `stewpot login`, not in the environment of the service.
 - **[A container for each command](sandbox.md#a-container-for-each-command) is as good as what runs it.** A usual container shares the kernel; gVisor and Kata Containers do not. A command can use sockets that lie in its own folders. [Credentials](credentials.md) are not added there.
@@ -23,7 +25,7 @@ Known limitations are attacks and mistakes that Stewpot does not stop, or has no
 
 ## Rules and commands
 
-- **Few places are denied from the start:** `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and `.config/gcloud` in your home folder, and the folder of Stewpot. `.env` files, keychains and other tokens need [a deny rule](permissions.md#forbid-something) of yours.
+- **Few places are denied from the start:** `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and `.config/gcloud` in your home folder, the folder of Stewpot, and those of its desktop app. `.env` files, keychains, the profiles of your browsers and other tokens need [a deny rule](permissions.md#forbid-something) of yours.
 - **The parser of commands does not understand everything.** What it cannot see through, such as `$(…)`, unknown variables, here-documents, scripts and `xargs`, never counts as reading only, and no allow rule for a single program covers it.
   In `dangerous` mode such a command can get around a deny rule for a *command*. Deny rules for paths and hosts still hold there, by the sandbox.
 - **`cd` is not followed by rules.** `cd /x && cat y` is judged as `y` in the project. The sandbox goes by the real path.
@@ -60,6 +62,8 @@ Known limitations are attacks and mistakes that Stewpot does not stop, or has no
 ## Servers, hooks and plugins
 
 - **An approved [hook](hooks.md) can change through what it loads.** The files that its command names are pinned. What those import is not, nor programs outside the project and the home folder. Programs found by name, such as `node` or `npx`, are not pinned for plugins and servers either.
+- **Settings of a project name files that are not pinned.** `stewpot trust` keeps what the settings say, not the script that a hook, check or server in them starts. An agent can change it. It runs in the sandbox, and without the hosts of the session if an agent wrote it after reading untrusted content.
+- **Tasks of an [evaluation](evaluation.md) are not pinned.** What changes in a trusted folder of tasks runs with the next evaluation.
 - **A hook can read most of what you can,** and change files in the project. With network, it can send them away. With `off = true`, or without a sandbox, a hook or server can do everything you can.
 - **`[[sandbox.allow]]` with `from` goes by name.** After a pull, a changed server, hook or setup command of that name keeps what you granted. Keep such grants narrow, or grant a hook by its ID, which covers its command and files.
 - **Refused files are guessed.** Stewpot sees which hosts a server was refused. Which files, it reads from what the server prints.
@@ -74,10 +78,12 @@ Known limitations are attacks and mistakes that Stewpot does not stop, or has no
 - **Whoever runs [the database or the bucket](storage.md) is trusted.** They can read all records, and all sessions that are not [encrypted](storage.md#encrypted-sessions). They can also plant a schedule that then runs with your rights.
 - **[Backups](backup.md) are neither encrypted nor signed.** Restore only your own: settings and plugins in one can run programs.
 - **The health port asks for no sign-in.** It says only whether the service is up, stopping, or cannot reach its store.
+- **One computer can keep the ports for health and webhooks busy.** They take 32 and 64 connections at a time, with no limit for each sender. Whoever reaches the port can hold up events, which senders repeat, but not forge or lose one.
+- **A program that takes the port of a stopped web app can show a page there,** and a browser cannot tell it from Stewpot. If an address that you know looks different, close it and run `stewpot service status`.
 - **Who can run `stewpot` as you can change its settings,** also those for notifications and telemetry. Without a sandbox, that includes agents. For 15 minutes after you entered a code for settings in a browser, a script in that page could do it as well.
 - **An installed service starts what is at its path.** Whoever can write there runs as you at the next start. Agents in the sandbox cannot.
 - **The approvals of a subagent are events of its own session.** A program that follows only the first session does not hear of them. Without an answer, a request ends as a no after 5 minutes. `stewpot inbox` and `approval/list` show them.
-- **The [desktop app](desktop.md) is as safe as the web view of the system.** Its sign-in is a cookie that your other programs can read.
+- **The [desktop app](desktop.md) is as safe as the web view of the system.** Its sign-in is a cookie and a key in the folder of that view. Agents cannot read them, your other programs can.
 
 ## Not tried
 

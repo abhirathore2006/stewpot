@@ -54,10 +54,13 @@ The threat model says what Stewpot protects, against whom, and how. It is for pe
 | --- | --- |
 | Connecting without a sign-in | Every connection for clients asks for a token or a sign-in. These do not: the health port, the page to sign in, published artifacts, the public card for A2A if you turn it on, and the address for webhooks, which asks for a signature. An address other than this computer's needs TLS, or the statement that a proxy does it |
 | A website in your browser talks to Stewpot | Requests must name a host of Stewpot, and those that change something must come from its own page. The cookie is `HttpOnly` and `SameSite=Strict` |
+| Another program on this computer gets the cookie of the web app, which browsers send to every port of a host | The cookie alone opens nothing. When you sign in, the page makes a key that the browser gives to nobody. Whatever tells or changes something needs the signature of that key, not older than 10 minutes and for this address |
 | Using a sign-in link that somebody saw | It works once and for 10 minutes. Only its hash is stored |
 | Using a lost phone | It has a token of its own, for 30 days at most. `stewpot web revoke` ends it, also its open connection. **Look through your schedules after that:** one that was made there goes on |
 | Listening on the way | `stewpot connect` refuses an address without TLS unless it is on this computer, checks the certificate, and follows no redirect |
 | Using a stolen token | Tokens end after a time you set, and can be revoked at once, with open connections. A token for automation cannot loosen a mode. A token for one agent reaches that agent and its subagents only |
+| A connection stays open after its sign-in ended, or many are opened | It has 10 seconds to sign in, and ends within about a second after its token was revoked or expired. It also ends when it takes no message for 60 seconds, or when more than 200,000 wait for it. It has at most 1,000 subscriptions |
+| Getting a looser mode through a copy of a session | A copy starts in manual mode, unless the client may change modes. It starts in `dangerous` only if the first session is also open in it. Going back never loosens a mode |
 | Guessing or repeating an approval | An answer counts once, for a request that is open, from a client with the scope `answer_approvals` |
 | A lost connection makes something happen twice | Calls that change something take a [key](repeating-calls.md) and run once with it |
 | Too many or too large requests | Limits for size, depth and rate: 200 requests at once, then 100 a second for each connection |
@@ -91,6 +94,7 @@ The threat model says what Stewpot protects, against whom, and how. It is for pe
 | A command reaches a denied host by another way | The proxy judges the name, the address behind it, and each redirect |
 | A program of the project has the name of a harmless one | Only programs of the system count as reading. One that is found in the project does not |
 | `git status` starts a program that the repository names | Git counts as reading only if its settings are known to be harmless |
+| A command leaves something that Git starts later, outside the sandbox | The hooks and settings in `.git` are closed for writing, also those of its working trees and submodules, and `.git` itself where it is a file. So is `commondir`, which could name others; a new one ends the command and is removed. Hooks, checks and servers are held in the same way. Only `write` under `[sandbox]` opens a place in `.git` |
 | A command learns a [credential](credentials.md) that it uses | It never gets it. A proxy adds it, for the hosts, methods and paths that you gave |
 | Environment variables give a key away | Commands, hooks and servers get a short list of variables. On Linux, those that load code into programs, such as `LD_PRELOAD`, take effect only inside the sandbox |
 | A command uses up memory, processes or disk | [Limits](limits.md) end it with all it started. Scratchpads are limited too |
@@ -103,7 +107,8 @@ The threat model says what Stewpot protects, against whom, and how. It is for pe
 
 | Attack | What stops it |
 | --- | --- |
-| Settings of the project loosen something | Nothing counts before you trust the folder. After that, a project can make rules stricter and cannot allow, open the sandbox or name external agents |
+| Settings of the project loosen something | Nothing counts before you trust the folder. After that, a project can add allow rules, hooks and servers of its own. It cannot remove your deny rules, choose a looser mode, open the sandbox or name external agents |
+| Settings change after you trusted the project | They count as they were then. Of a changed file, only what makes things stricter counts, until you run `stewpot trust` again, which shows the file and asks |
 | Its hooks and servers run | Each waits for your approval, which holds for its command and the files it names. When one changes, it waits again |
 | It runs something when you [commit](review.md) | Git works in a private folder with plain settings. Hooks, filters and signing programs of the repository do not run |
 | It decides where a push goes | Only your own settings of Git count. You see address, branch and commits first, and exactly these are pushed, never by force |
@@ -128,6 +133,7 @@ The threat model says what Stewpot protects, against whom, and how. It is for pe
 | An external agent uses the tools of Stewpot to get around rules | Its calls go through the same rules, limits and masking. It can approve nothing |
 | A [remote agent](external-agents.md#remote-agents) gets the task or key of another | They go to the address that you named. Redirects are not followed |
 | A program that uses [Stewpot over MCP](mcp-server.md) allows its own work | It has no tool for that, and its client lacks the right. It stays in the folders that you named, and its words count as untrusted |
+| A program that speaks A2A goes on with a session of yours | It can only name one that a program began, or one that its token is limited to, and never one in `dangerous` mode |
 | Agents or programs start each other without end | At most 3 deep, also across programs. Messages between sessions end after 4 steps |
 | A [subagent](subagents.md) does more than its parent | It has the deny rules of the parent, a mode at least as strict, and no other tools |
 | An agent that leads others lets something through | It cannot approve what its own rules refuse, nor destructive or publishing calls unless you gave it that, nor risky calls after untrusted content |

@@ -65,14 +65,37 @@ pub async fn check(origin: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the service still takes the cookie of the window. It alone opens nothing.
+pub async fn known(origin: &str, cookie: &str) -> Result<bool> {
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    async fn ask<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, head: &str) -> Result<bool> {
+        s.write_all(head.as_bytes()).await?;
+        let mut got = vec![];
+        s.take(4096).read_to_end(&mut got).await?;
+        Ok(got.starts_with(b"HTTP/1.1 200 "))
+    }
+    let url = Url::parse(origin)?;
+    let (tcp, host) = dial(&url).await?;
+    let at = &origin[origin.find("://").map_or(0, |i| i + 3)..];
+    let head = format!("GET /auth/nonce HTTP/1.1\r\nHost: {at}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n");
+    let work = async {
+        if url.scheme() != "https" {
+            return ask(tcp, &head).await;
+        }
+        ask(tokio_rustls::TlsConnector::from(tls()?).connect(rustls::pki_types::ServerName::try_from(host)?, tcp).await?, &head).await
+    };
+    tokio::time::timeout(ANSWER, work).await.map_err(|_| anyhow!("no answer in time"))?
+}
+
 impl Link {
-    /// Connect with the cookie of the window.
-    pub async fn open(origin: &str, cookie: &str) -> Result<Link> {
+    /// Connect with the cookie of the window, and with what its page signed.
+    pub async fn open(origin: &str, cookie: &str, proof: &str) -> Result<Link> {
         let url = Url::parse(origin)?;
         let (tcp, _) = dial(&url).await?;
         let mut r = format!("{}/ws", origin.replacen("http", "ws", 1)).into_client_request()?;
         r.headers_mut().insert("origin", origin.parse()?);
         r.headers_mut().insert("cookie", cookie.parse()?);
+        r.headers_mut().insert("sec-websocket-protocol", format!("stewpot.v1, stewpot.page.{proof}").parse()?);
         let limits = WebSocketConfig { max_message_size: Some(64 << 20), max_frame_size: Some(64 << 20), ..Default::default() };
         let connector = if url.scheme() == "https" { Connector::Rustls(tls()?) } else { Connector::Plain };
         let (socket, _) = tokio_tungstenite::client_async_tls_with_config(r, tcp, Some(limits), Some(connector)).await?;

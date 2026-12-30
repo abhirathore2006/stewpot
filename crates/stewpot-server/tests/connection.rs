@@ -286,6 +286,51 @@ async fn revocation_takes_effect_on_open_connections() {
     );
 }
 
+/// A client that only listens asks nothing, so its token is looked at all the same (CSEC-7).
+#[tokio::test]
+async fn revocation_ends_a_connection_that_only_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let (tok, info) = issuer.issue("alice", &[Scope::ReadEvents], None, None, None).unwrap();
+    let mut c = Client::spawn(engine(dir.path()), token_mode(&issuer), ConnConfig::default());
+    assert!(c.init(Some(&tok)).await.get("result").is_some());
+    issuer.revoke(&info.id).unwrap();
+    assert!(c.recv().await.is_none());
+}
+
+/// Whoever does not sign in holds a place that others need (CSEC-4).
+#[tokio::test]
+async fn a_client_has_to_sign_in_soon() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let (tok, _) = issuer.issue("alice", &[Scope::ReadEvents], None, None, None).unwrap();
+    let engine = engine(dir.path());
+    let soon = || ConnConfig { sign_in_timeout: Duration::from_millis(300), ..ConnConfig::default() };
+    let mut silent = Client::spawn(engine.clone(), token_mode(&issuer), soon());
+    let mut signed_in = Client::spawn(engine.clone(), token_mode(&issuer), soon());
+    // The program that started it is asked for no token, and has no hurry.
+    let mut own = Client::spawn(engine, trusted(Scope::ALL.to_vec()), soon());
+    assert!(signed_in.init(Some(&tok)).await.get("result").is_some());
+    assert!(silent.recv().await.is_none());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(signed_in.call("flags/list", json!({})).await.get("result").is_some());
+    assert!(own.init(None).await.get("result").is_some());
+}
+
+/// What a client does not read would fill the memory (CSEC-4).
+#[tokio::test]
+async fn a_client_that_does_not_read_is_cut_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("data")).unwrap());
+    let (tok, _) = issuer.issue("alice", &[Scope::ReadEvents], None, None, None).unwrap();
+    let mut c = Client::spawn(engine(dir.path()), token_mode(&issuer), ConnConfig { write_timeout: Duration::from_millis(300), ..ConnConfig::default() });
+    assert!(c.init(Some(&tok)).await.get("result").is_some());
+    for id in 10..60 {
+        c.send_raw(&json!({"jsonrpc": "2.0", "id": id, "method": "flags/list", "params": {}}).to_string()).await;
+    }
+    tokio::time::timeout(Duration::from_secs(15), &mut c.task).await.expect("the connection ends").unwrap();
+}
+
 #[tokio::test]
 async fn session_binding_and_owner_come_from_token() {
     let dir = tempfile::tempdir().unwrap();
@@ -371,6 +416,37 @@ async fn answers_of_a_program_wait_for_no_place_and_no_limit() {
         }
     }
     assert!(taken >= 3);
+}
+
+/// While a large request waits for its place, too.
+#[tokio::test]
+async fn a_revoked_token_ends_a_connection_that_waits_for_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Arc::new(TokenIssuer::open(&dir.path().join("auth")).unwrap());
+    let (token, info) = issuer.issue("local", &[Scope::Administer, Scope::SendTurns, Scope::ReadEvents], None, None, None).unwrap();
+    let mut c = Client::spawn(engine(dir.path()), token_mode(&issuer), ConnConfig { max_in_flight: 1, ..ConnConfig::default() });
+    c.init(Some(&token)).await;
+    c.call("program/serve", json!({"parts": [{"part": "memory", "name": "shelf"}, {"part": "provider", "name": "mine"}]})).await;
+    c.send_raw(&json!({"jsonrpc": "2.0", "id": "s", "method": "session/create", "params": {"workspace": dir.path(), "memory": "shelf", "model": "client.mine/m"}}).to_string()).await;
+    while c.recv().await.unwrap()["method"] != "program.asked" {}
+    c.send_raw(&json!({"jsonrpc": "2.0", "id": "big", "method": "flags/list", "params": {"x": "y".repeat(100_000)}}).to_string()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    issuer.revoke(&info.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async { while c.recv().await.is_some() {} }).await.expect("it ends");
+}
+
+#[tokio::test]
+async fn one_connection_has_only_so_many_subscriptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::spawn(engine(dir.path()), trusted(Scope::ALL.to_vec()), ConnConfig { rate_burst: 1_000_000, rate_per_sec: 1e6, ..ConnConfig::default() });
+    c.init(None).await;
+    c.call("program/serve", json!({"parts": [{"part": "provider", "name": "mine"}]})).await;
+    let made = c.call("session/create", json!({"workspace": dir.path(), "model": "client.mine/m"})).await;
+    let id = made["result"]["session_id"].as_str().or(made["result"]["session"]["session_id"].as_str()).unwrap_or_else(|| panic!("{made}")).to_string();
+    for i in 0..1001 {
+        let r = c.call("events/subscribe", json!({"session_id": id, "from_seq": 1_000_000})).await;
+        assert_eq!(err_code(&r).as_deref(), (i >= 1000).then_some("rate_limited"), "{i}: {r}");
+    }
 }
 
 #[tokio::test]

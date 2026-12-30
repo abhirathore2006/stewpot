@@ -378,6 +378,39 @@ async fn deny_list_holds_in_dangerous_mode() {
     assert!(dangerous_marked);
 }
 
+/// A Mac has more than one name for a file. A rule that closes it holds for all of them (POL-2).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn no_other_name_of_a_file_passes_a_deny_rule() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = dir.path().canonicalize().unwrap().join("home/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(ssh.join("id_ed25519"), "SECRET KEY").unwrap();
+    let second = format!("/System/Volumes/Data{}", ssh.display());
+    let m = std::fs::metadata(&ssh).unwrap();
+    let number = format!("/.vol/{}/{}", m.dev(), m.ino());
+    // Otherwise this tests nothing.
+    for folder in [&second, &number] {
+        assert_eq!(std::fs::read_to_string(format!("{folder}/id_ed25519")).unwrap(), "SECRET KEY", "{folder}");
+    }
+    let model = Scripted::new(vec![
+        call("c1", "core.read", json!({"path": format!("{second}/id_ed25519")})),
+        call("c2", "core.search", json!({"path": second, "pattern": "SECRET"})),
+        Message::assistant_text("ok"),
+        call("c3", "core.read", json!({"path": format!("{number}/id_ed25519")})),
+        call("c4", "core.search", json!({"path": number, "pattern": "SECRET"})),
+        Message::assistant_text("ok"),
+    ]);
+    let mut h = harness_with(dir, model, Scope::ALL.to_vec());
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    for _ in 0..2 {
+        let outs = finished_outputs(&h.turn(&id, "go", None).await);
+        assert_eq!(outs.len(), 2, "{outs:?}");
+        assert!(outs.iter().all(|o| o.0 == ToolOutcome::Rejected && !o.1.contains("SECRET")), "{outs:?}");
+    }
+}
+
 #[tokio::test]
 async fn shell_reads_of_denied_paths_are_blocked() {
     let model = Scripted::new(vec![call("c1", "core.shell", json!({"command": "cat ~/.ssh/id_ed25519"})), Message::assistant_text("ok")]);
@@ -1653,6 +1686,28 @@ async fn dangerous_mode_is_confirmed_again_on_resume() {
         assert_eq!(mode(h.call("session/resume", json!({"session_id": id, "confirm_dangerous": confirm})).await.unwrap()), want);
     }
     assert!(root.exists());
+}
+
+/// SID-11: nor does a fork bring back a mode that its session would have to ask for.
+#[tokio::test]
+async fn a_fork_is_no_way_to_a_loose_mode() {
+    let model = Scripted::new(vec![call("c1", "core.edit", json!({"path": "README.md", "old_string": "hello", "new_string": "goodbye"})), Message::assistant_text("edited")]);
+    let mut h = harness(model);
+    let weak = ClientCtx { scopes: vec![Scope::SendTurns, Scope::ReadEvents], ..h.client.clone() };
+    let mode = |v: Value| v["mode"].as_str().unwrap().to_string();
+    let id = h.create(json!({"mode": "dangerous"})).await;
+    let events = h.turn(&id, "edit", None).await;
+    let fork = json!({"session_id": id});
+    assert_eq!(mode(h.call("session/fork", fork.clone()).await.unwrap()), "dangerous");
+    assert_eq!(mode(h.engine.handle(&weak, "session/fork", fork.clone()).await.unwrap()), "manual");
+    // One made stricter does not go back to the mode of the session its checkpoint is from.
+    let f = h.call("session/fork", fork.clone()).await.unwrap()["session_id"].clone();
+    h.call("mode/set", json!({"session_id": f, "mode": "manual"})).await.unwrap();
+    let cp = events.iter().find_map(|e| if let EventKind::CheckpointCreated { checkpoint_id, .. } = &e.kind { Some(checkpoint_id.clone()) } else { None }).unwrap();
+    let r = h.call("session/rewind", json!({"session_id": f, "checkpoint_id": cp})).await.unwrap();
+    assert_eq!(mode(r["session"].clone()), "manual");
+    h.call("session/close", json!({"session_id": id})).await.unwrap();
+    assert_eq!(mode(h.call("session/fork", fork).await.unwrap()), "manual");
 }
 
 /// SID-12: sessions are found by folder, agent and time.

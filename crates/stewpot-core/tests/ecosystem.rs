@@ -1031,22 +1031,26 @@ mod shared_hooks {
         let mut h = harness(model.clone());
         std::fs::create_dir_all(h.ws.join(".claude/hooks")).unwrap();
         std::fs::write(h.ws.join(".claude/hooks/no.sh"), "echo no >&2; exit 2").unwrap();
-        let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no.sh", "if": "Bash(echo *)", "timeout": 5}]}]}});
+        let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no.sh && if test -x .claude/hooks/more.sh; then .claude/hooks/more.sh; fi", "if": "Bash(echo *)", "timeout": 5}]}]}});
         std::fs::write(h.ws.join(".claude/settings.json"), settings.to_string()).unwrap();
         let ws = stewpot_core::paths::normalize(&h.ws);
         let found = find_hooks("claude", &ws, &h.home).0;
         let mut tries = vec![];
-        for step in 0..4 {
+        for step in 0..5 {
             match step {
                 1 => Trust::new(&h.data).trust(&h.ws).unwrap(),
                 2 => h.engine.hooks_approve(&found, &found, true).unwrap(),
+                4 => std::fs::write(h.ws.join(".claude/hooks/no.sh"), "echo no >&2; exit 2").unwrap(),
                 _ => {}
             }
             model.steps.lock().unwrap().extend([sh("c1", "echo hi"), sh("c2", "true"), Message::assistant_text("ok")]);
             let id = h.create(json!({"config_sources": [{"kind": "import", "ecosystem": "claude"}], "mode": "dangerous"})).await;
-            if step == 3 {
+            match step {
                 // Changed while the session is open: the hook no longer runs, and so the call does not.
-                std::fs::write(h.ws.join(".claude/hooks/no.sh"), "exit 0").unwrap();
+                3 => std::fs::write(h.ws.join(".claude/hooks/no.sh"), "exit 0").unwrap(),
+                // Nor one that was not there when the hook was approved.
+                4 => std::fs::write(h.ws.join(".claude/hooks/more.sh"), "exit 0").unwrap(),
+                _ => {}
             }
             let events = h.turn(&id, "go", None).await;
             let out = outputs(&events);
@@ -1056,7 +1060,9 @@ mod shared_hooks {
         assert!(tries[0].0 == ToolOutcome::Ok && tries[0].2.contains("not trusted"), "{tries:?}");
         assert!(tries[1].0 == ToolOutcome::Ok && tries[1].2.contains("not approved"), "{tries:?}");
         assert!(tries[2].0 == ToolOutcome::Rejected && tries[2].1.contains("no"), "{tries:?}");
-        assert!(tries[3].0 == ToolOutcome::Rejected && tries[3].1.contains("changed since you approved"), "{tries:?}");
+        for (step, file) in [(3, "no.sh changed since you approved"), (4, "more.sh changed since you approved")] {
+            assert!(tries[step].0 == ToolOutcome::Rejected && tries[step].1.contains(file), "{tries:?}");
+        }
 
         // Approved once and taken back once, with the file it runs and without its arguments (TEL-5).
         for on in [true, false, false] {

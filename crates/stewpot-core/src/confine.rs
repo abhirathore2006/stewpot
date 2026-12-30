@@ -421,7 +421,7 @@ pub struct Around<'a> {
 #[derive(Clone)]
 pub struct Confined {
     backend: Arc<dyn Sandbox>,
-    profile: SandboxProfile,
+    pub(crate) profile: SandboxProfile,
     /// Its home, made when it starts. `None`: that of the user.
     home: Option<PathBuf>,
     cwd: Option<PathBuf>,
@@ -1012,6 +1012,8 @@ fn confined(around: &Around, mut grant: SandboxGrant, server: &Loaded, shared: O
         // Often a link to a place that is not shown otherwise.
         profile.read_roots.extend(std::fs::canonicalize("/etc/resolv.conf"));
     }
+    // What must not come to be depends on where it may write.
+    let limits = ResourceLimits { absent: std::mem::take(&mut profile.limits.absent), ..limits };
     profile.limits = limits.clone();
     let wasm = is_wasm.then(|| {
         let folders = server.own.iter().filter(|o| !o.1 || !o.0.is_symlink()).map(|(p, write)| (p.clone(), *write)).collect();
@@ -1194,7 +1196,7 @@ pub(crate) fn hook(around: &Around, allow: &[AllowToml], h: &crate::config::Hook
         own.push((own_home.clone(), true));
     }
     let (mut p, astray) = widened(around, &grant, own, command);
-    p.limits = around.limits.clone();
+    p.limits = ResourceLimits { absent: std::mem::take(&mut p.limits.absent), ..around.limits.clone() };
     let wasm = is_wasm.then(|| {
         p.network = NetworkAccess::None;
         let theirs = h.extra.own.iter().map(|o| o.0.clone()).chain([around.workspace.to_path_buf()]);
@@ -1236,7 +1238,7 @@ pub(crate) fn widened(around: &Around, grant: &SandboxGrant, own: Vec<(PathBuf, 
     };
     // Starting a proxy for every run of a hook would take longer than most hooks.
     p.refused = None;
-    p.limits = command.limits;
+    p.limits = ResourceLimits { absent: std::mem::take(&mut p.limits.absent), ..command.limits };
     (p, astray)
 }
 

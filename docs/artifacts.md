@@ -62,6 +62,7 @@ Visitors see the version that you published, whatever agents save later. Publish
 
 - Pages run in the browser's sandbox: scripts run, but without cookies, storage or network. A page has to contain everything that it needs.
 - An artifact has at most 8 MiB.
+- When `--artifacts` names an address of this computer only, the list of public pages is shown only under the host of `--artifacts-url`.
 - Stewpot keeps at most 50 versions of an artifact and 2,000 artifacts.
 
 ## If something goes wrong

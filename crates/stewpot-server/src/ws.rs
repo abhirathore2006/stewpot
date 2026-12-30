@@ -15,7 +15,6 @@
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -349,61 +348,19 @@ pub(crate) async fn serve_accepted<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (sink, stream) = ws.split();
-    let ended = Arc::new(AtomicBool::new(false));
-    let watch = match &auth {
-        AuthMode::Token {
-            issuer,
-            preauth: Some(info),
-        } => Some(Watch {
-            issuer: issuer.clone(),
-            info: info.clone(),
-            tick: tokio::time::interval(WATCH_EVERY),
-            ended: ended.clone(),
-        }),
-        _ => None,
-    };
-    let reader = WsReader {
-        inner: stream,
-        watch,
-    };
-    run_connection_with(engine, reader, WsWriter { inner: sink, ended }, auth, conn).await;
-}
-
-const WATCH_EVERY: Duration = Duration::from_secs(1);
-
-/// Ends a connection soon after its token is revoked or expires, also when the client only
-/// listens and sends nothing.
-struct Watch {
-    issuer: Arc<TokenIssuer>,
-    info: TokenInfo,
-    tick: tokio::time::Interval,
-    ended: Arc<AtomicBool>,
+    run_connection_with(engine, WsReader { inner: stream }, WsWriter { inner: sink }, auth, conn).await;
 }
 
 /// Receiving half of a WebSocket connection.
 pub struct WsReader<S> {
     inner: SplitStream<WebSocketStream<S>>,
-    watch: Option<Watch>,
 }
 
 #[async_trait]
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> FrameReader for WsReader<S> {
     async fn next_frame(&mut self) -> Option<Inbound> {
         loop {
-            let next = match &mut self.watch {
-                None => self.inner.next().await,
-                Some(w) => tokio::select! {
-                    m = self.inner.next() => m,
-                    _ = w.tick.tick() => {
-                        if w.issuer.check_live(&w.info).is_err() {
-                            w.ended.store(true, Ordering::SeqCst);
-                            return None;
-                        }
-                        continue;
-                    }
-                },
-            };
-            match next? {
+            match self.inner.next().await? {
                 Ok(Message::Text(t)) => return Some(Inbound::Text(t)),
                 Ok(Message::Binary(b)) => {
                     return Some(match String::from_utf8(b) {
@@ -421,15 +378,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> FrameReader for WsReader<S> {
 /// Sending half of a WebSocket connection.
 pub struct WsWriter<S> {
     inner: SplitSink<WebSocketStream<S>, Message>,
-    ended: Arc<AtomicBool>,
 }
 
 #[async_trait]
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> FrameWriter for WsWriter<S> {
     async fn send_frame(&mut self, text: String) -> io::Result<()> {
-        if self.ended.load(Ordering::SeqCst) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
         self.inner
             .send(Message::Text(text))
             .await

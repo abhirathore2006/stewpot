@@ -244,6 +244,13 @@ mod imp {
             Ok((fd.into(), m))
         }
 
+        /// The content of a file as it is now.
+        pub fn bytes(&self, rel: &str) -> io::Result<Vec<u8>> {
+            let mut out = vec![];
+            self.file(rel)?.0.read_to_end(&mut out)?;
+            Ok(out)
+        }
+
         /// The SHA-256 of a file of any size, and what it looked like while nothing changed it.
         /// `None` when it kept changing.
         pub fn hash(&self, rel: &str) -> io::Result<Option<(String, Meta)>> {
@@ -436,6 +443,11 @@ mod imp {
                 }
             }
             Ok(None)
+        }
+
+        pub fn bytes(&self, rel: &str) -> io::Result<Vec<u8>> {
+            let p = self.at(rel)?;
+            if std::fs::symlink_metadata(&p)?.is_file() { std::fs::read(p) } else { Err(not_a_file()) }
         }
 
         pub fn hash(&self, rel: &str) -> io::Result<Option<(String, Meta)>> {

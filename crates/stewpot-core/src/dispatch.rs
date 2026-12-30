@@ -972,6 +972,11 @@ async fn fork_from(
     // Whoever forks it goes on by themselves.
     meta.by_plugin = None;
     meta.name = None;
+    // It would begin at work, where a session that is opened again asks for more: a loose mode needs who may choose one,
+    // and dangerous one that is confirmed (SID-11).
+    if meta.mode.strictness() < Mode::Manual.strictness() && !client.has(Scope::ChangeMode) || meta.mode == Mode::Dangerous && rt.live(&parent.session_id).is_none() {
+        meta.mode = Mode::Manual;
+    }
     meta.client_hooks = crate::client_hooks::for_fork(rt, parent)?;
     meta.params.idempotency_key = None;
     // The user gave them to that session, and answered for that one.
@@ -1301,6 +1306,11 @@ async fn session_rewind(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionRewindP
     let mut parent = rt.meta(&owner).ok_or_else(|| RpcError::not_found("the session the checkpoint belongs to"))?;
     // That can be one this was forked from, which has shared scratchpads that this has not.
     parent.params.shared_scratch = lock(&s.meta).params.shared_scratch.clone();
+    // Nor a looser mode than this one has now.
+    let now = lock(&s.meta).mode;
+    if parent.mode.strictness() < now.strictness() {
+        parent.mode = now;
+    }
     if crate::external_agents::name_in(&parent.model).is_some() {
         // Its memory of what it did cannot be taken back, so only the files are.
         return Ok(SessionRewindResult { files, session: s.info(), changes, left_out, undo });
@@ -1589,8 +1599,14 @@ pub(crate) async fn start_turn(rt: &Arc<Runtime>, client: &ClientCtx, mut p: Tur
     Ok(TurnSendResult { turn_id })
 }
 
+/// Each copies every event of its session.
+const MAX_SUBSCRIPTIONS: usize = 1000;
+
 async fn events_subscribe(rt: &Arc<Runtime>, client: &ClientCtx, p: EventsSubscribeParams) -> Result<EventsSubscribeResult, RpcError> {
     check_visible(rt, client, &p.session_id)?;
+    if rt.subs_of(&client.client_id) >= MAX_SUBSCRIPTIONS {
+        return Err(RpcError::new(ErrorCode::RateLimited, format!("this connection has {MAX_SUBSCRIPTIONS} subscriptions; end some first")));
+    }
     let s = live_session(rt, client, &p.session_id).await?;
     let sub = new_id("sub");
     // Subscribe first, then replay, so nothing falls in the gap (PROTO-7).

@@ -50,7 +50,7 @@ docker buildx imagetools create -t ghcr.io/OWNER/stewpot:0.1.0 ghcr.io/OWNER/ste
 
 # 6. and 7. From the packages artifact
 npm publish stewpot-sdk-0.1.0.tgz
-uvx twine upload stewpot-0.1.0-py3-none-any.whl stewpot-0.1.0.tar.gz
+uvx twine@7.0.0 upload stewpot-0.1.0-py3-none-any.whl stewpot-0.1.0.tar.gz
 
 # 8. After taking `publish = false` out of Cargo.toml, which is there so that this cannot happen by accident
 cargo publish -p stewpot-media -p stewpot-policy -p stewpot-protocol -p stewpot-core -p stewpot

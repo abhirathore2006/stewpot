@@ -11,40 +11,46 @@ const knows = (method) => methods.has(method);
 
 function connect() {
   ready = new Promise((resolve) => {
-    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-    socket = s;
-    s.onopen = async () => {
-      try {
-        const hello = await raw('initialize', { protocol_version: '0.1', client: { name: 'stewpot-web', version: '1' } });
-        scopes = hello.scopes;
-        methods = new Set(hello.methods);
-        usualModel = hello.default_model || null;
-      } catch { s.close(); return; }
-      retry = 0;
-      watching = null;
-      shown = '';
-      $('offline').hidden = true;
-      resolve();
-      opened();
-    };
-    s.onmessage = (m) => {
-      const r = JSON.parse(m.data);
-      if (r.method === 'event') { onEvent(r.params.event); return; }
-      const w = waiting.get(r.id);
-      if (!w) return;
-      waiting.delete(r.id);
-      if (r.error) w.reject(Object.assign(new Error(r.error.message), { code: r.error.data?.code })); else w.resolve(r.result);
-    };
-    s.onclose = async () => {
-      for (const w of waiting.values()) w.reject(new Error('The connection was lost. Try again.'));
-      waiting.clear();
-      for (const l of logs.values()) l.live = false;
-      const r = await fetch('/auth/devices').catch(() => null);
-      if (r && r.status === 401) { location.replace('/'); return; }
-      $('offline').hidden = false;
-      setTimeout(connect, Math.min(15000, 1000 * 2 ** retry++));
-    };
+    PageKey.proof(true).then((proof) => { if (proof) link(proof, resolve); else location.replace('/'); }, again);
   });
+}
+
+function again() {
+  $('offline').hidden = false;
+  setTimeout(connect, Math.min(15000, 1000 * 2 ** retry++));
+}
+
+function link(proof, resolve) {
+  const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, ['stewpot.v1', `stewpot.page.${proof}`]);
+  socket = s;
+  s.onopen = async () => {
+    try {
+      const hello = await raw('initialize', { protocol_version: '0.1', client: { name: 'stewpot-web', version: '1' } });
+      scopes = hello.scopes;
+      methods = new Set(hello.methods);
+      usualModel = hello.default_model || null;
+    } catch { s.close(); return; }
+    retry = 0;
+    watching = null;
+    shown = '';
+    $('offline').hidden = true;
+    resolve();
+    opened();
+  };
+  s.onmessage = (m) => {
+    const r = JSON.parse(m.data);
+    if (r.method === 'event') { onEvent(r.params.event); return; }
+    const w = waiting.get(r.id);
+    if (!w) return;
+    waiting.delete(r.id);
+    if (r.error) w.reject(Object.assign(new Error(r.error.message), { code: r.error.data?.code })); else w.resolve(r.result);
+  };
+  s.onclose = () => {
+    for (const w of waiting.values()) w.reject(new Error('The connection was lost. Try again.'));
+    waiting.clear();
+    for (const l of logs.values()) l.live = false;
+    again();
+  };
 }
 
 function raw(method, params) {
@@ -58,7 +64,7 @@ function raw(method, params) {
 const call = async (method, params) => { await ready; return raw(method, params || {}); };
 
 async function post(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await PageKey.ask(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const answer = await r.json();
   if (!r.ok) throw Object.assign(new Error(answer.error), answer);
   return answer;

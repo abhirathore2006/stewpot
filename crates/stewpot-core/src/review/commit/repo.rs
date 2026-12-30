@@ -357,7 +357,7 @@ impl<'r> Repo<'r> {
         }
         let folder = fs::canonicalize(folder).map_err(failed)?;
         let (own, common) = place(&folder)?;
-        let closed = |p: &Path| rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.matches(&crate::paths::to_policy_path(p))));
+        let closed = |p: &Path| rules.iter().any(|r| matches!(&r.matcher, Matcher::Path(x) | Matcher::Read(x) if x.closes(&crate::paths::to_policy_path(p))));
         if closed(&own) || closed(&common) || closed(&common.join("objects")) {
             return Err(RpcError::forbidden("a deny rule closes the Git data of this folder"));
         }

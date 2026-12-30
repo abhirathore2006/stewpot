@@ -585,6 +585,29 @@ async fn a_token_for_one_agent_works_with_that_agent_only() {
     m["contextId"] = ann;
     let r = ask("message/send", json!({"message": m})).await.1;
     assert!(r.to_string().contains("hello from ann"), "{r}");
+    // What the program wrote does not count as the user's.
+    let of = |id: Value| s._env.engine.handle(&me, "session/get", json!({"session_id": id}));
+    assert_eq!(of(m["contextId"].clone()).await.unwrap()["untrusted"][0]["kind"], "input");
+    // In dangerous mode nobody would look at what it asks for.
+    let bold = s._env.engine.handle(&me, "agent/create", json!({"name": "bold", "session": {"workspace": s._env.ws, "mode": "dangerous", "confirm_dangerous": true, "acknowledge_no_sandbox": true, "flags": [{"name": "protocol.a2a", "enabled": true, "source": "session"}]}})).await.unwrap()["session_id"].clone();
+    let (token, _) = s.issuer.issue("tester", &presets::automation(), None, None, Some("bold".into())).unwrap();
+    m = user("hello");
+    m["contextId"] = bold;
+    let r = s.rpc_with(Some(&token), "message/send", json!({"message": m})).await.1;
+    assert!(r["error"]["message"].as_str().unwrap().contains("dangerous mode"), "{r}");
+}
+
+/// Nor does a caller go on in a conversation of the user's.
+#[tokio::test]
+async fn a_caller_goes_on_only_with_what_a_caller_began() {
+    let s = start(Scripted::new(vec![Message::assistant_text("hi")]), true).await;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let me = stewpot_core::ClientCtx { client_id: "c_test".into(), owner: "tester".into(), scopes: stewpot_protocol::Scope::ALL.to_vec(), sessions: None, agent: None, capabilities: Default::default(), outbound: tx };
+    let p = json!({"workspace": s._env.ws, "flags": [{"name": "protocol.a2a", "enabled": true, "source": "session"}]});
+    let mut m = user("hello");
+    m["contextId"] = s._env.engine.handle(&me, "session/create", p).await.unwrap()["session_id"].clone();
+    let r = s.rpc("message/send", json!({"message": m})).await;
+    assert!(r["error"]["message"].as_str().unwrap().contains("not started by a program"), "{r}");
 }
 
 /// The caller is not the user, so its sessions are strict from the first turn (SEC-5).

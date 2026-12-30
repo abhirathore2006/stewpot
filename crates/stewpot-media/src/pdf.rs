@@ -501,6 +501,7 @@ impl Reader<'_> {
                 let numbers = of.as_chunks::<2>().0.iter().flat_map(|[from, n]| (*from..).take(*n));
                 take(&mut self.budget.work, data.len() * 2)?;
                 for (n, r) in numbers.zip(data.chunks_exact((a + x + y).max(1))) {
+                    take(&mut self.budget.values, 1)?;
                     let n_of = |r: &[u8]| r.iter().fold(0usize, |a, b| a << 8 | usize::from(*b));
                     let (kind, x, y) = (if a == 0 { 1 } else { n_of(&r[..a]) }, n_of(&r[a..a + x]), n_of(&r[a + x..]));
                     listed.push((n as u32, match kind { 1 => Some(Place::At(x)), 2 => Some(Place::In(x as u32, y)), _ => None }));
@@ -517,6 +518,7 @@ impl Reader<'_> {
                     let Some(Token::Obj(Obj::Num(count))) = l.token(&mut self.budget)? else { return Ok(Some(false)) };
                     for n in 0..count as u32 {
                         take(&mut self.budget.work, 10)?;
+                        take(&mut self.budget.values, 1)?;
                         let (Some(Token::Obj(Obj::Num(at))), Some(_), Some(Token::Word(w))) = (l.token(&mut self.budget)?, l.token(&mut self.budget)?, l.token(&mut self.budget)?) else { return Ok(Some(false)) };
                         listed.push((from.saturating_add(n), (w == b"n").then_some(Place::At(at as usize))));
                     }

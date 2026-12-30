@@ -20,6 +20,14 @@ async fn connect(args: &[&str]) -> McpClient {
     McpClient::connect(&fake_spec("fake", args), ClientOptions::default()).await.expect("connect")
 }
 
+/// What a server says of its tools is kept as long as the session.
+#[tokio::test]
+async fn the_definitions_of_tools_have_a_limit() {
+    let count = |more: &'static str| async move { connect(&["--page-size", "10", "--more", more]).await.list_tools().await.unwrap().len() };
+    assert_eq!((count("5x200000").await, count("5x300000").await), (8, 3));
+    assert!((20..=24).contains(&count("60x200000").await));
+}
+
 #[tokio::test]
 async fn stdio_handshake_list_and_call() {
     let client = connect(&[]).await;

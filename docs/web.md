@@ -26,7 +26,7 @@ nothing from elsewhere. The [desktop app](desktop.md) shows the same pages.
 
 3. Open the link in the browser that you want to sign in, and press **Sign in**. The link works once, for 10 minutes.
 
-   The page asks **What should be done?** The browser stays signed in for 30 days.
+   The page asks **What should be done?** The browser stays signed in for 30 days, at the address that the link has.
 
 4. Choose the folder, write a request, and press **Send**.
 
@@ -172,7 +172,7 @@ On a Mac, press ⌘ in place of Ctrl.
 
 | What you see | Cause | Action |
 | --- | --- | --- |
-| `This browser is not signed in.` | Never signed in, signed out, or 30 days have passed | `stewpot web login`, and open the new link here |
+| `This browser is not signed in.` | Never signed in, signed out, 30 days have passed, or the browser deleted the data of the page | `stewpot web login`, and open the new link here |
 | `refusing to bind non-loopback address … without TLS` | `--web` names an address that other computers can reach | See [Open the app from another device](#open-the-app-from-another-device) |
 | `… must start with https://, or anyone on the way could take over your sign-in` | `--web-url` is not HTTPS | Put a proxy with HTTPS in front |
 | 403 on each page | The browser used a name that is not that of `--web-url` | Open the address that `--web-url` names |

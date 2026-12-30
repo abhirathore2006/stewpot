@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use stewpot_policy::{Matcher, Rule};
-use stewpot_protocol::{FileEntry, FileFindParams, FileFindResult, FileKind, FileListResult, FileReadResult, FileRef, MaskPlace, RpcError};
+use stewpot_protocol::{ErrorCode, FileEntry, FileFindParams, FileFindResult, FileKind, FileListResult, FileReadResult, FileRef, MaskPlace, RpcError, Scope};
 
 use crate::copies::MAX_TEXT;
 use crate::denied::Denied;
@@ -98,6 +98,10 @@ fn none(path: &str) -> RpcError {
 async fn with<T: Send + 'static>(
     rt: &Arc<Runtime>, client: &ClientCtx, id: &stewpot_protocol::SessionId, f: impl FnOnce(&Runtime, &SessionMeta, Open) -> Result<T, RpcError> + Send + 'static,
 ) -> Result<T, RpcError> {
+    // The scope of these methods is that for what an agent does. What is in a file is for those who may read as well.
+    if !client.has(Scope::ReadEvents) {
+        return Err(RpcError::new(ErrorCode::Forbidden, "missing scope read_events"));
+    }
     let (m, rt) = (crate::dispatch::check_visible(rt, client, id)?, rt.clone());
     let done = tokio::task::spawn_blocking(move || f(&rt, &m, Open::new(&rt, &m).map_err(failed)?));
     done.await.map_err(|e| RpcError::internal(format!("looking at the files was interrupted: {e}")))?

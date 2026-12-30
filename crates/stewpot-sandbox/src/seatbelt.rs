@@ -162,6 +162,11 @@ pub(crate) fn make_parents(profile: &SandboxProfile) -> Result<(), SandboxError>
     Ok(())
 }
 
+/// Only terminals that the command made itself. In the user's others it could read what is typed, and type.
+const TERMINALS: &str = "(deny file-read-data (regex #\"^/dev/ttys[0-9]+$\"))\n\
+    (allow file-read-data file-write* (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n\
+    (allow file-ioctl (regex #\"^/dev/ttys[0-9]+$\"))\n";
+
 /// Rules for denied patterns. They are the last ones.
 fn closed_patterns(profile: &SandboxProfile, budget: Budget) -> Result<String, SandboxError> {
     let mut p = String::new();
@@ -263,8 +268,9 @@ pub fn build_profile(profile: &SandboxProfile, cmd: &CommandSpec, proxy_port: Op
         "(allow file-write* file-ioctl\n  \
          (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")\n  \
          (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/ptmx\")\n  \
-         (regex #\"^/dev/fd/[0-9]+$\") (regex #\"^/dev/ttys[0-9]+$\"))\n",
+         (regex #\"^/dev/fd/[0-9]+$\"))\n",
     );
+    p.push_str(TERMINALS);
     if !profile.write_roots.is_empty() {
         let mut rules = Vec::new();
         for w in &profile.write_roots {

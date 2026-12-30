@@ -799,19 +799,19 @@ class Files:
         self._client = client
 
     async def find(self, *, session_id: SessionId, query: str) -> FileFindResult:
-        """Find files by a part of their path.
+        """Find files by a part of their path. Needs `read_events` too.
         `file/find`, needs the `send_turns` scope.
         """
         return cast(FileFindResult, await self._client.request("file/find", {"session_id": session_id, "query": query}))
 
     async def list(self, session_id: SessionId, *, path: Optional[str] = None) -> FileListResult:
-        """What is in a folder of the session's workspace.
+        """What is in a folder of the session's workspace. Needs `read_events` too.
         `file/list`, needs the `send_turns` scope.
         """
         return cast(FileListResult, await self._client.request("file/list", {"session_id": session_id, **_given({"path": path})}))
 
     async def read(self, session_id: SessionId, *, path: Optional[str] = None) -> FileReadResult:
-        """A text file of the workspace.
+        """A text file of the workspace. Needs `read_events` too.
         `file/read`, needs the `send_turns` scope.
         """
         return cast(FileReadResult, await self._client.request("file/read", {"session_id": session_id, **_given({"path": path})}))
@@ -825,19 +825,19 @@ class SessionFiles:
         self._id = session_id
 
     async def find(self, query: str) -> FileFindResult:
-        """Find files by a part of their path.
+        """Find files by a part of their path. Needs `read_events` too.
         `file/find`, needs the `send_turns` scope.
         """
         return cast(FileFindResult, await self._client.request("file/find", {"session_id": self._id, "query": query}))
 
     async def list(self, *, path: Optional[str] = None) -> FileListResult:
-        """What is in a folder of the session's workspace.
+        """What is in a folder of the session's workspace. Needs `read_events` too.
         `file/list`, needs the `send_turns` scope.
         """
         return cast(FileListResult, await self._client.request("file/list", {"session_id": self._id, **_given({"path": path})}))
 
     async def read(self, *, path: Optional[str] = None) -> FileReadResult:
-        """A text file of the workspace.
+        """A text file of the workspace. Needs `read_events` too.
         `file/read`, needs the `send_turns` scope.
         """
         return cast(FileReadResult, await self._client.request("file/read", {"session_id": self._id, **_given({"path": path})}))

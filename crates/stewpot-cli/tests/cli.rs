@@ -363,7 +363,7 @@ fn a_command_writes_where_the_user_opened_a_folder() {
 #[test]
 fn trust_is_given_to_the_folder_that_is_meant() {
     for (arg, listed, here, beside) in [(".", "/ws/in", true, false), ("..", "/ws", true, true), ("../other", "/ws/other", false, true), ("later", "/ws/in/later", false, false)] {
-        let f = Fixture::new(json!({}));
+        let f = Fixture::new(json!({"steps": []}));
         for d in ["in/.stewpot", "other/.stewpot"] {
             std::fs::create_dir_all(f.ws().join(d)).unwrap();
             std::fs::write(f.ws().join(d).join("config.toml"), "[checks.mine]\nrun = \"true\"\n").unwrap();
@@ -373,10 +373,66 @@ fn trust_is_given_to_the_folder_that_is_meant() {
         let list = run("in", &["trust", "--list"]);
         assert!(list.trim_end().ends_with(listed) && list.lines().count() == 1, "{arg}: {list}");
         let loads = |dir: &str| run(dir, &["checks"]).contains("mine");
-        assert_eq!((loads("in"), loads("other")), (here, beside), "{arg}");
+        let trusted = |dir: &str| run(dir, &["doctor"]).lines().any(|l| l.starts_with("cwd trust") && !l.contains("not trusted"));
+        assert_eq!((trusted("in"), trusted("other")), (here, beside), "{arg}");
+        // Settings that nobody was shown: only the folder that is named has its own looked at.
+        assert_eq!((loads("in"), loads("other")), (here && arg != "..", beside && arg != ".."), "{arg}");
         // What an earlier version wrote for `.` trusts nothing, and goes with the next change.
         std::fs::write(f.dir.path().join("data/trusted.json"), "[\"\"]").unwrap();
         assert!(!loads("in") && !loads("other") && run("in", &["trust", "--list"]).is_empty(), "{arg}");
+    }
+}
+
+/// A hook can run what the agent wrote, so the same holds for it. In a working tree, `.git` is a file that names the rest.
+#[cfg(unix)]
+#[test]
+fn hooks_leave_nothing_for_git_to_start() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    let f = Fixture::new(json!({"steps": [{"text": "", "tool_calls": [{"name": "core.shell", "input": {"command": "echo hi; echo x > .git"}}]}, {"text": "ok"}]}));
+    let git = f.ws().join(".git");
+    std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+    std::fs::write(f.dir.path().join("data/config.toml"), "[[hooks]]\nname = \"h\"\nevent = \"pre_tool\"\ncommand = \"cat > /dev/null; echo x > ran; echo x > .git/commondir; echo x > .git; sleep 1\"\n").unwrap();
+    let run = || String::from_utf8_lossy(&f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    std::fs::create_dir(&git).unwrap();
+    let said = run();
+    assert!(f.ws().join("ran").exists() && git.is_dir() && !git.join("commondir").exists(), "{said}");
+    std::fs::remove_dir_all(&git).unwrap();
+    std::fs::write(&git, "gitdir: /elsewhere\n").unwrap();
+    let said = run();
+    assert_eq!(std::fs::read_to_string(&git).unwrap(), "gitdir: /elsewhere\n", "{said}");
+}
+
+/// Git starts hooks, and what its settings name, when the user works with the project later, and then nothing holds them.
+#[cfg(unix)]
+#[test]
+fn commands_leave_nothing_for_git_to_start() {
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
+    // `commondir` says that settings and hooks are elsewhere. Where the sandbox cannot close it, as it is not there yet, the command ends.
+    let script = "echo x > .git/hooks/pre-commit; echo x >> .git/config; mv .git moved; echo x > .git/HEAD; echo x > .git/worktrees/w/commondir; cat .git/config; echo ../x > .git/commondir; sleep 1";
+    for open in [false, true] {
+        let f = Fixture::new(json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": script}}]}, {"text": "hi"}]}));
+        let git = std::fs::canonicalize(f.ws()).unwrap().join(".git");
+        std::fs::create_dir_all(git.join("hooks")).unwrap();
+        std::fs::create_dir_all(git.join("worktrees/w")).unwrap();
+        std::fs::write(git.join("worktrees/w/commondir"), "../..\n").unwrap();
+        std::fs::write(git.join("config"), "[core]\n").unwrap();
+        std::fs::create_dir_all(f.dir.path().join("data")).unwrap();
+        std::fs::write(f.dir.path().join("data/config.toml"), if open { format!("[sandbox]\nwrite = [{git:?}]\n") } else { String::new() }).unwrap();
+        let script = script.replace("mv .git moved; ", if open { "" } else { "mv .git moved; " });
+        std::fs::write(f.dir.path().join("script.json"), json!({"steps": [{"tool_calls": [{"id": "c1", "name": "core.shell", "input": {"command": script}}]}, {"text": "hi"}]}).to_string()).unwrap();
+        let out = f.cmd().args(["run", "--approve-all", "--json", "go"]).current_dir(f.ws()).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(git.join("hooks/pre-commit").exists(), open, "{said}");
+        assert_eq!(std::fs::read_to_string(git.join("config")).unwrap().contains('x'), open, "{said}");
+        assert_eq!((git.join("commondir").exists(), std::fs::read_to_string(git.join("worktrees/w/commondir")).unwrap() == "x\n"), (open, open), "{said}");
+        assert!(git.join("HEAD").exists() && !f.ws().join("moved").exists(), "Git itself works: {said}");
+        assert_eq!(said.contains("Git starts what they name") || said.contains("the command made .git/commondir"), !open, "{said}");
     }
 }
 
@@ -750,7 +806,8 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     let mut lines = BufReader::new(child.0.stderr.take().unwrap()).lines().map(|l| l.unwrap());
     let addr = lines.find_map(|l| l.strip_prefix("published artifacts on http://").map(String::from)).unwrap();
     lines.find(|l| l.contains("service running")).unwrap();
-    let get = |path: &str| http(&addr, &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+    let get_as = |host: &str, path: &str| http(&addr, &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    let get = |path: &str| get_as(&addr, path);
     let run = |args: &[&str]| {
         let o = f.cmd().arg("artifacts").args(args).current_dir(f.ws()).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -763,6 +820,8 @@ fn published_artifacts_are_served_sandboxed_until_taken_offline() {
     let path = shown.trim().rsplit_once(&addr).unwrap().1.to_string();
     assert_eq!(get(&path), (200, "<h1>hi</h1>".into()));
     let index = get("/").1;
+    // A page of the web can lead its own name here. It gets no list, as that holds the links.
+    assert_eq!((get_as("evil.example", "/").0, get_as("evil.example:80", "/").0, get_as("localhost:1", "/").0), (404, 404, 200));
     assert!(index.contains(&path) && index.contains("A &lt;b&gt;page&lt;/b&gt;"), "{index}");
     let mut raw = String::new();
     let mut s = std::net::TcpStream::connect(&addr).unwrap();
@@ -948,26 +1007,37 @@ fn a_stored_key_is_used_and_never_shown() {
     assert!(run(&["doctor"], "").1.contains("providers  none"));
 }
 
-/// A `bwrap` that always fails stands for a host that does not allow sandboxes.
+/// In a sandbox that allows no other in it, which stands for a host that allows none.
 #[cfg(target_os = "linux")]
 #[test]
 fn without_a_sandbox_the_image_refuses_and_the_service_warns() {
-    use std::os::unix::fs::PermissionsExt;
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
     let f = Fixture::new(json!({"steps": [{"text": "hi"}]}));
-    let fake = f.dir.path().join("bwrap");
-    std::fs::write(&fake, "#!/bin/sh\necho no namespaces here >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", f.dir.path().display(), std::env::var("PATH").unwrap());
+    let inside = || {
+        let own = f.cmd();
+        let mut c = Command::new("bwrap");
+        c.args(["--dev-bind", "/", "/", "--proc", "/proc", "--unshare-user", "--disable-userns", "--die-with-parent"]).arg(own.get_program()).args(own.get_args());
+        for (k, v) in own.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c
+    };
     let run = |args: &[&str], required: &str| {
-        let o = f.cmd().args(args).current_dir(f.ws()).env("PATH", &path).env("STEWPOT_REQUIRE_SANDBOX", required).stdin(Stdio::null()).output().unwrap();
+        let o = inside().args(args).current_dir(f.ws()).env("STEWPOT_REQUIRE_SANDBOX", required).stdin(Stdio::null()).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
     for args in [&["service"][..], &["run", "hello"]] {
         let (ok, said) = run(args, "1");
-        assert!(!ok && said.contains("no namespaces here"), "{args:?}: {said}");
+        assert!(!ok && said.contains("bwrap: "), "{args:?}: {said}");
     }
     assert!(run(&["sessions"], "1").0, "looking at what is there still works");
-    let mut c = Running(f.cmd().arg("service").env("PATH", &path).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut c = Running(inside().arg("service").stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
     let first = BufReader::new(c.0.stderr.take().unwrap()).lines().next().unwrap().unwrap();
     assert!(first.starts_with("WARNING"), "{first}");
 }
@@ -1101,7 +1171,7 @@ fn notifications_go_where_the_user_says_and_nowhere_else() {
     let auth = stewpot_auth::TokenIssuer::open(&f.dir.path().join("data")).unwrap();
     let phone = |i: u32| {
         let owner = stewpot_auth::current_user();
-        let id = auth.sign_in(&auth.create_login_code(&owner).unwrap(), "My phone").unwrap().1.id;
+        let id = auth.sign_in(&auth.create_login_code(&owner).unwrap(), "My phone", None).unwrap().1.id;
         let kinds = vec![stewpot_protocol::NotificationType::AgentCompleted];
         auth.set_push(stewpot_auth::PushSubscription { device: id.clone(), endpoint: format!("https://push.example.net/hush{i}"), p256dh: String::new(), auth: String::new(), kinds, names: false, since: 0 }).unwrap();
         id
@@ -1297,6 +1367,14 @@ fn hooks_run_in_the_sandbox_and_only_the_user_opens_it() {
         hook("theirs", &theirs, "sandbox = { off = true }")
     );
     std::fs::write(ws.join(".stewpot/config.toml"), project).unwrap();
+    // Until the user looks at them, its settings run nothing, and that is said.
+    let o = f.cmd().args(["run", "--approve-all", "go"]).current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("changed since you approved it") && !String::from_utf8_lossy(&o.stderr).contains("theirs"), "{o:?}");
+    // They are shown first, and somebody has to say yes.
+    let o = f.cmd().arg("trust").current_dir(&ws).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("off = true") && String::from_utf8_lossy(&o.stderr).contains("not trusted: nobody to ask"), "{o:?}");
+    let shown = f.cmd().args(["trust", "--yes"]).current_dir(&ws).output().unwrap().stdout;
+    assert!(String::from_utf8_lossy(&shown).contains("\n  hook theirs\n"), "{}", String::from_utf8_lossy(&shown));
     std::fs::write(data.join("config.toml"), hook("mine", &format!("echo x > {}", out("mine")), "")).unwrap();
     let (a, b) = run();
     let said = |e: &Value| e["message"].as_str().unwrap_or_default().to_string();

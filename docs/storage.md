@@ -23,7 +23,7 @@ scratchpads:   /home/ada/.local/share/stewpot/scratch
                0 MB in 1 of them (limit 20.0 GB; each limit 5.0 GB)
 own copies:    /home/ada/.local/share/stewpot/copies
 settings and sign-ins: /home/ada/.stewpot
-1 sessions; it answered in 0 ms
+1 session; it answered in 0 ms
 ```
 
 ## Move to a database
@@ -58,7 +58,7 @@ settings and sign-ins: /home/ada/.stewpot
    It copies everything, reads it back and compares, and only then changes `config.toml`:
 
    ```text
-   moved 1 sessions with 14 events and 2 other records. Every one was read back and is the same.
+   moved 1 session with 14 events and 2 other records. Every one was read back and is the same.
    ```
 
 6. Check, and start the service again.

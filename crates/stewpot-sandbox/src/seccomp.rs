@@ -2,7 +2,8 @@
 //!
 //! A network namespace does not cover socket files: a command that can see `/run/docker.sock`
 //! and has permission to use it can connect, whatever the mounts say. The filter refuses to
-//! create Unix sockets. `socketpair` still works, since it only connects a process to itself.
+//! create Unix sockets. `socketpair` still works, since it only connects a process to itself, but not for datagrams: such a
+//! socket can also send to an address, such as that of the system's log.
 //!
 //! Two ways around it are closed as well: `io_uring` (which can open sockets without the
 //! `socket` call) and system calls of another architecture or ABI, such as 32-bit programs on
@@ -17,7 +18,7 @@ use std::io::{self, Write as _};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::OnceLock;
 
-use libc::{sock_filter, BPF_ABS, BPF_JEQ, BPF_JGE, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};
+use libc::{sock_filter, BPF_ABS, BPF_ALU, BPF_AND, BPF_JEQ, BPF_JGE, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};
 
 /// `AUDIT_ARCH_*` for this build.
 #[cfg(target_arch = "x86_64")]
@@ -37,6 +38,7 @@ const X32_BIT: u32 = 0x4000_0000;
 const NR: u32 = 0;
 const ARCH_OFFSET: u32 = 4;
 const ARG0: u32 = 16;
+const ARG1: u32 = 24;
 
 fn filter() -> Vec<sock_filter> {
     let op = |code: u32, k: u32, jt: u8, jf: u8| sock_filter { code: code as u16, jt, jf, k };
@@ -47,13 +49,20 @@ fn filter() -> Vec<sock_filter> {
     let jge = BPF_JMP | BPF_JGE | BPF_K;
     vec![
         load(ARCH_OFFSET),
-        op(jeq, ARCH, 0, 7), // else: not implemented
+        op(jeq, ARCH, 0, 14), // else: not implemented
         load(NR),
-        op(jge, X32_BIT, 5, 0),
-        op(jeq, libc::SYS_io_uring_setup as u32, 4, 0),
-        op(jeq, libc::SYS_socket as u32, 0, 2),
+        op(jge, X32_BIT, 12, 0),
+        op(jeq, libc::SYS_io_uring_setup as u32, 11, 0),
+        op(jeq, libc::SYS_socketpair as u32, 3, 0),
+        op(jeq, libc::SYS_socket as u32, 0, 8),
         load(ARG0),
-        op(jeq, libc::AF_UNIX as u32, 2, 0),
+        op(jeq, libc::AF_UNIX as u32, 8, 6),
+        load(ARG0), // socketpair
+        op(jeq, libc::AF_UNIX as u32, 0, 4),
+        load(ARG1),
+        op(BPF_ALU | BPF_AND | BPF_K, 0xf, 0, 0), // without the flags
+        op(jeq, libc::SOCK_STREAM as u32, 1, 0),
+        op(jeq, libc::SOCK_SEQPACKET as u32, 0, 2),
         ret(libc::SECCOMP_RET_ALLOW),
         ret(errno(libc::ENOSYS)),
         ret(errno(libc::EPERM)),

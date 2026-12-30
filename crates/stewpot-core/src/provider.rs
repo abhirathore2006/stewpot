@@ -308,6 +308,9 @@ pub struct RetryingProvider {
     asked: std::sync::atomic::AtomicUsize,
 }
 
+/// Longest wait that a provider may ask for before the same one is tried again.
+const MAX_WAIT: Duration = Duration::from_secs(300);
+
 impl RetryingProvider {
     /// A chain: the primary first, then fallbacks.
     pub fn new(chain: Vec<(Arc<dyn ModelProvider>, String)>) -> Self {
@@ -377,7 +380,8 @@ impl RetryingProvider {
                 };
                 match result {
                     Ok(resp) => return Ok(resp),
-                    Err(e) if e.retryable() && attempt < self.max_retries => {
+                    // Asked to wait for long, the next one is better, and after the last one the user hears it.
+                    Err(e) if e.retryable() && attempt < self.max_retries && e.retry_after.is_none_or(|w| w <= MAX_WAIT) => {
                         let wait = e.retry_after.unwrap_or(self.base_delay * 2u32.pow(attempt));
                         tracing::warn!(provider = provider.id(), attempt, "retrying after {e}");
                         tokio::select! {
@@ -448,6 +452,27 @@ mod tests {
             let alone = RetryingProvider::new(vec![(broken, "a".into())]).with_retries(0, Duration::ZERO);
             assert_eq!(alone.complete(&req, &tx, &Default::default()).await.err().unwrap().kind, kind);
         }
+    }
+
+    /// A provider that says "in an hour" does not hold up the turn for one.
+    #[tokio::test]
+    async fn nobody_waits_for_long() {
+        struct Later;
+        #[async_trait]
+        impl ModelProvider for Later {
+            fn id(&self) -> &str {
+                "later"
+            }
+            async fn complete(&self, _: &ModelRequest, _: &DeltaSink) -> Result<ModelResponse, ProviderError> {
+                Err(ProviderError { retry_after: Some(Duration::from_secs(3600)), ..ProviderError::new(ProviderErrorKind::RateLimited, "in an hour") })
+            }
+        }
+        let req = ModelRequest { model: String::new(), system: String::new(), messages: vec![], tools: vec![], max_tokens: 1, temperature: None, thinking_budget: None };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = Default::default();
+        let chain = RetryingProvider::new(vec![(Arc::new(Later), "a".into()), (Arc::new(Works), "b".into())]);
+        let r = tokio::time::timeout(Duration::from_secs(5), chain.complete(&req, &tx, &cancel)).await;
+        assert_eq!(r.expect("waits").unwrap().model, "b");
     }
 
     #[test]

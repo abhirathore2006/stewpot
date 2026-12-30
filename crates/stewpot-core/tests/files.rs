@@ -123,6 +123,25 @@ async fn folders_and_files_are_shown() {
     assert_eq!(h.list(&id, "src").await.unwrap(), ["deep/", "main.rs"]);
 }
 
+/// Starting work is not reading: whoever may do only one of the two sees no file.
+#[tokio::test]
+async fn files_need_the_right_to_read_too() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = at(t.path());
+    h.write("a.txt", "one\n");
+    let id = h.create(json!({})).await;
+    for scopes in [vec![Scope::SendTurns], vec![Scope::ReadEvents]] {
+        h.client.scopes = scopes;
+        for (method, more) in [("file/list", json!({"path": ""})), ("file/read", json!({"path": "a.txt"})), ("file/find", json!({"query": "a"}))] {
+            let mut p = json!({"session_id": id});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            assert_eq!(h.call(method, p).await.unwrap_err().data.code, ErrorCode::Forbidden, "{method}");
+        }
+    }
+    h.client.scopes = vec![Scope::SendTurns, Scope::ReadEvents];
+    assert_eq!(h.list(&id, "").await.unwrap(), ["a.txt"]);
+}
+
 /// Nothing leads out of the folder, and a link is named, not followed (FIL-2).
 #[tokio::test]
 async fn nothing_leads_out() {

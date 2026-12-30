@@ -60,6 +60,8 @@ A server that says that a tool changes nothing is believed only with `trust = "t
 
 Sessions with the same settings share one process of a server. If it keeps something between calls, one session can see what another left. With `instance = "per_session"`, each session has its own.
 
+A tool whose definition has more than 256 KiB is left out, and so is what goes over 4 MiB for all tools of a server.
+
 ## Servers of other tools
 
 Stewpot finds servers that you set up for Claude Code (`.mcp.json`), Codex (`.codex/config.toml`) and Cursor (`.cursor/mcp.json`), in the project and in your home folder. None starts before you approve it.

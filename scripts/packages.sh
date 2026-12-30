@@ -27,7 +27,7 @@ test -s node_modules/@stewpot/sdk/README.md && test -s node_modules/@stewpot/sdk
 
 echo "== PyPI"
 uv build --quiet --out-dir "$tmp/py/dist" "$tmp/src/sdk/python"
-uvx --quiet twine check --strict "$tmp"/py/dist/*.whl "$tmp"/py/dist/*.tar.gz
+uvx --quiet twine@7.0.0 check --strict "$tmp"/py/dist/*.whl "$tmp"/py/dist/*.tar.gz
 uv venv --quiet "$tmp/py/venv"
 uv pip install --quiet --python "$tmp/py/venv/bin/python" "$tmp"/py/dist/*.whl
 cd "$tmp/py"

@@ -73,5 +73,18 @@ class SpawnTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(env), {"A"} | {k for k in ("PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME") if k in os.environ})
 
 
+class WindowsPath(unittest.TestCase):
+    def test_the_core_never_comes_from_the_current_folder(self):
+        from stewpot.transport import program_path
+
+        path = '.;;bin;\\tools;C:relative;"C:\\Program Files\\Stewpot";D:\\bin'
+        there = [".\\stewpot.exe", "stewpot.exe", "bin\\stewpot.exe", "\\tools\\stewpot.exe", "C:relative\\stewpot.exe", "D:\\bin\\stewpot.exe"]
+        self.assertEqual(program_path("stewpot", path, there.__contains__), "D:\\bin\\stewpot.exe")
+        self.assertEqual(program_path("stewpot.exe", path, lambda _: True), "C:\\Program Files\\Stewpot\\stewpot.exe")
+        self.assertEqual(program_path("C:\\here\\stewpot.exe", path, lambda _: False), "C:\\here\\stewpot.exe")
+        with self.assertRaises(TransportError):
+            program_path("stewpot", path, lambda _: False)
+
+
 if __name__ == "__main__":
     unittest.main()

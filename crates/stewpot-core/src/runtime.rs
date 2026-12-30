@@ -272,7 +272,16 @@ impl Runtime {
 
     /// Register a subscription task for a client.
     pub fn add_sub(&self, client_id: &str, sub: String, task: JoinHandle<()>) {
-        lock(&self.subs).entry(client_id.to_string()).or_default().push((sub, task));
+        let mut subs = lock(&self.subs);
+        let mine = subs.entry(client_id.to_string()).or_default();
+        // Those that ended by themselves.
+        mine.retain(|(_, t)| !t.is_finished());
+        mine.push((sub, task));
+    }
+
+    /// How many subscriptions a client has.
+    pub(crate) fn subs_of(&self, client_id: &str) -> usize {
+        lock(&self.subs).get(client_id).map_or(0, Vec::len)
     }
 
     /// End one subscription of a client.

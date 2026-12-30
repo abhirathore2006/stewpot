@@ -772,7 +772,7 @@ impl ExternalDriver for AcpDriver {
         cmd.args(&command.args).env_clear().envs(&command.env).current_dir(&command.cwd);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
-        cmd.process_group(0);
+        stewpot_core::sandbox::own_session(cmd.as_std_mut());
         let mut child = on_lasting_thread(move || cmd.spawn())?.map_err(|e| format!("{program}: {e}"))?;
         let pid = child.id();
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {

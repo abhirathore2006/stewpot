@@ -117,6 +117,8 @@ pub struct HookExtra {
     pub block_on_failure: bool,
     /// Files it runs, with the SHA-256 the user approved.
     pub pinned: Vec<(PathBuf, String)>,
+    /// The project and the home folder in which those files were looked for.
+    pub looked_in: Option<(PathBuf, PathBuf)>,
     /// Whose it is, which decides what gives it more in the sandbox.
     pub from: Whose,
     /// Its own folders inside Stewpot's, and whether it may write there.
@@ -314,7 +316,19 @@ fn how(rt: &Arc<Runtime>, s: &Arc<Session>, h: &HookDef) -> How {
     let deny = lock(&s.live).deny_rules.clone();
     let owner = lock(&s.meta).owner.clone();
     let around = Around { sandbox: &rt.cfg.sandbox, home: &s.env.home, workspace: &s.env.workspace, data_dir: &rt.cfg.data_dir, owner: &owner, deny: &deny, limits: limits.clone() };
-    let command = s.profile_for(&crate::tools::ShellTool.spec());
+    let mut command = s.profile_for(&crate::tools::ShellTool.spec());
+    // The agent may have written what it runs, with untrusted content behind it, and nobody is asked. So it has only the
+    // hosts that somebody gave this hook by name (SEC-5).
+    // The same goes for a script that an earlier session wrote that way.
+    let written = || {
+        let at = h.extra.cwd.as_deref().unwrap_or(&s.env.workspace);
+        let known = crate::untrusted::Files::load(&*rt.store);
+        crate::import::files_run(h, at, &s.env.workspace, &s.env.home).iter().any(|(f, _)| known.cover(f))
+    };
+    let off = command.network == crate::sandbox::NetworkAccess::None || s.cfg.after_untrusted == stewpot_protocol::AfterUntrusted::Off;
+    if !off && (s.has_untrusted() || written()) {
+        command.network = crate::sandbox::NetworkAccess::None;
+    }
     let tmp = s.env.scratch.join("tmp");
     match crate::confine::hook(&around, &s.cfg.sandbox_allow, h, command, rt.cfg.credentials.as_ref()) {
         Ok(c) => How { limits, sandbox: c.map(|c| (c, tmp)), refused: None, asks: None },
@@ -467,8 +481,10 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
         };
         return Ok(Printed { status: Some(0), both: stdout.clone(), stdout, stderr: String::new() });
     }
-    for (file, hash) in &hook.extra.pinned {
-        if std::fs::read(file).map(|b| crate::ids::sha256_hex(&b)).ok().as_ref() != Some(hash) {
+    if let Some((ws, home)) = &hook.extra.looked_in {
+        // Looked for again: one that was not there can be by now.
+        let (then, now) = (&hook.extra.pinned, crate::import::files_run(hook, hook.extra.cwd.as_deref().unwrap_or(ws), ws, home));
+        if let Some((file, _)) = then.iter().find(|f| !now.contains(f)).or_else(|| now.iter().find(|f| !then.contains(f))) {
             return Err(format!("{} changed since you approved this hook; run `stewpot hooks` to look at it again", file.display()));
         }
     }
@@ -505,7 +521,7 @@ async fn print(hook: &HookDef, event: &str, payload: &Value, cwd: &Path, how: &H
     }
     let own = !SHARED_EVENTS.contains(&event);
     let wall = time_limit(hook, event);
-    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, ..how.limits.clone() };
+    let limits = ResourceLimits { wall, max_output: if own { 64 * 1024 } else { MAX_OUTPUT }, absent: how.sandbox.iter().flat_map(|(c, _)| c.profile.limits.absent.clone()).collect(), ..how.limits.clone() };
     let (mut stdout, mut stderr) = (vec![], vec![]);
     let start = Instant::now();
     let out = run_streams(&cmd, &limits, cancel, (!own).then_some(LINGER), &|| std::time::Duration::ZERO, |is_err, bytes| {

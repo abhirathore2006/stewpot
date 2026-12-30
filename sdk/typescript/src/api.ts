@@ -727,7 +727,7 @@ export class Files {
   constructor(protected readonly client: Caller) {}
 
   /**
-   * Find files by a part of their path.
+   * Find files by a part of their path. Needs `read_events` too.
    * `file/find`, needs the `send_turns` scope.
    */
   async find(params: Methods["file/find"]["params"]): Promise<FileFindResult> {
@@ -735,7 +735,7 @@ export class Files {
   }
 
   /**
-   * What is in a folder of the session's workspace.
+   * What is in a folder of the session's workspace. Needs `read_events` too.
    * `file/list`, needs the `send_turns` scope.
    */
   async list(params: Methods["file/list"]["params"] | string): Promise<FileListResult> {
@@ -743,7 +743,7 @@ export class Files {
   }
 
   /**
-   * A text file of the workspace.
+   * A text file of the workspace. Needs `read_events` too.
    * `file/read`, needs the `send_turns` scope.
    */
   async read(params: Methods["file/read"]["params"] | string): Promise<FileReadResult> {
@@ -759,7 +759,7 @@ export class SessionFiles {
   ) {}
 
   /**
-   * Find files by a part of their path.
+   * Find files by a part of their path. Needs `read_events` too.
    * `file/find`, needs the `send_turns` scope.
    */
   async find(params: Omit<Methods["file/find"]["params"], "session_id"> | string): Promise<FileFindResult> {
@@ -767,7 +767,7 @@ export class SessionFiles {
   }
 
   /**
-   * What is in a folder of the session's workspace.
+   * What is in a folder of the session's workspace. Needs `read_events` too.
    * `file/list`, needs the `send_turns` scope.
    */
   async list(params: Omit<Methods["file/list"]["params"], "session_id"> = {}): Promise<FileListResult> {
@@ -775,7 +775,7 @@ export class SessionFiles {
   }
 
   /**
-   * A text file of the workspace.
+   * A text file of the workspace. Needs `read_events` too.
    * `file/read`, needs the `send_turns` scope.
    */
   async read(params: Omit<Methods["file/read"]["params"], "session_id"> = {}): Promise<FileReadResult> {

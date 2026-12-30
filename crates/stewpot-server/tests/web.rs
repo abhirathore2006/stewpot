@@ -185,12 +185,12 @@ async fn a_link_signs_one_browser_in_and_the_app_speaks_the_protocol() {
     let (cookie, _) = w.sign_in("Laptop").await;
     assert!(w.get("/", &cookie).await.2.contains("app.js"));
     let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
-    let other = files.filter(|f| f.ends_with(".js") && !["signin.js", "worker.js", "theme.js", "recorder.js"].contains(&f.as_str()) && !SCRIPTS.iter().any(|(p, _)| p[1..] == **f)).collect::<Vec<_>>();
+    let other = files.filter(|f| f.ends_with(".js") && !["signin.js", "worker.js", "theme.js", "key.js", "recorder.js"].contains(&f.as_str()) && !SCRIPTS.iter().any(|(p, _)| p[1..] == **f)).collect::<Vec<_>>();
     assert!(other.is_empty(), "nobody loads these: {other:?}");
     let page = w.get("/", &cookie).await.2;
     let loaded: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|l| l.split('"').next()).collect();
-    assert_eq!(loaded[0], "/theme.js");
-    assert_eq!(loaded[1..], SCRIPTS.map(|(path, _)| path), "one that uses another comes after it");
+    assert_eq!(loaded[..2], ["/theme.js", "/key.js"]);
+    assert_eq!(loaded[2..], SCRIPTS.map(|(path, _)| path), "one that uses another comes after it");
     // Not deferred, and there before anything is drawn.
     assert!(page.contains("<script src=\"/theme.js\"></script>") && include_str!("../web/signin.html").contains("<script src=\"/theme.js\" data-everybody></script>"));
     for (path, kind) in SCRIPTS.iter().map(|(path, _)| (*path, "text/javascript")).chain([("/theme.css", "text/css"), ("/style.css", "text/css"), ("/app.css", "text/css"), ("/code.css", "text/css")]) {
@@ -231,8 +231,80 @@ async fn other_sites_and_other_names_are_refused() {
     let form = format!("POST /auth/sign-out HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {cookie}\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{{}}", w.host, w.origin);
     assert_eq!(w.raw(form).await.0, 415);
     assert_eq!(w.get("/auth/devices", &cookie).await.0, 200, "still signed in after all that");
-    let also = format!("localhost:{port}");
-    assert!(w.socket(&also, Some(&format!("http://{also}")), &cookie).await.is_ok());
+    // Browsers also look for `localhost` where somebody else may listen, so whoever types it is sent to the one address.
+    for also in [format!("localhost:{port}"), format!("[::1]:{port}")] {
+        assert_eq!(w.socket(&also, Some(&format!("http://{also}")), &cookie).await.unwrap_err(), 403);
+        let (status, head, _) = w.raw(format!("GET / HTTP/1.1\r\nHost: {also}\r\n\r\n")).await;
+        assert!(status == 307 && head.contains(&format!("\r\nlocation: {}/\r\n", w.origin)), "{head}");
+        assert_eq!(w.raw(format!("GET /auth/devices HTTP/1.1\r\nHost: {also}\r\nCookie: {cookie}\r\n\r\n")).await.0, 403);
+    }
+}
+
+/// A browser sends its cookie to every port of this computer, so whoever has it needs the page's key too (CLD-46).
+#[tokio::test]
+async fn the_cookie_of_a_browser_is_nothing_without_the_key_of_its_page() {
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    let random = ring::rand::SystemRandom::new();
+    let make = || EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap().as_ref(), &random).unwrap();
+    let (w, other) = (start(None).await, start(None).await);
+    let (key, wrong) = (make(), make());
+    let sign_in = |w: &Web, key: Value| {
+        let body = json!({"code": w.issuer.create_login_code("me").unwrap(), "device": "Laptop", "key": key});
+        let origin = format!("Origin: {}\r\n", w.origin);
+        (body, origin)
+    };
+    for bad in [json!(""), json!(7), json!("AAAA")] {
+        let (body, origin) = sign_in(&w, bad.clone());
+        assert_eq!(w.post_from(&origin, "/auth/sign-in", "", body).await.0, 401, "{bad}");
+    }
+    let public = json!(URL_SAFE_NO_PAD.encode(key.public_key()));
+    let (body, origin) = sign_in(&w, public);
+    let (status, head, said) = w.post_from(&origin, "/auth/sign-in", "", body).await;
+    assert_eq!(status, 200, "{said}");
+    let cookie = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap().split(';').next().unwrap().to_string();
+    let token = cookie.split_once('=').unwrap().1.to_string();
+    assert!(w.issuer.verify(&token).is_err(), "nor is it a token for the other addresses");
+
+    let nonce = |body: String| serde_json::from_str::<Value>(&body).unwrap()["nonce"].as_str().unwrap().to_string();
+    let mine = nonce(w.get("/auth/nonce", &cookie).await.2);
+    let sign = |key: &EcdsaKeyPair, origin: &str, nonce: &str| {
+        let s = key.sign(&random, format!("stewpot page\n{origin}\n{nonce}").as_bytes()).unwrap();
+        format!("{nonce}~{}", URL_SAFE_NO_PAD.encode(s))
+    };
+    let ask = |proof: String| w.raw(format!("GET /auth/devices HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nX-Stewpot-Page: {proof}\r\n\r\n", w.host));
+    let old = mine.replacen(mine.split('.').next().unwrap(), "1700000000", 1);
+    let (_, theirs) = other.sign_in("x").await;
+    assert!(!theirs.is_empty());
+    let elsewhere = nonce(other.get("/auth/nonce", &other.sign_in("y").await.0).await.2);
+    for (why, proof) in [
+        ("none", String::new()),
+        ("no signature", mine.clone()),
+        ("another key", sign(&wrong, &w.origin, &mine)),
+        ("for another address", sign(&key, "http://127.0.0.1:1", &mine)),
+        ("too old", sign(&key, &w.origin, &old)),
+        ("of another process", sign(&key, &w.origin, &elsewhere)),
+    ] {
+        assert_eq!(ask(proof).await.0, 401, "{why}");
+    }
+    let good = sign(&key, &w.origin, &mine);
+    assert_eq!(ask(good.clone()).await.0, 200);
+    for path in ["/auth/devices", "/auth/push"] {
+        assert_eq!(w.get(path, &cookie).await.0, 401, "{path}");
+    }
+    for path in ["/auth/revoke", "/auth/push", "/auth/settings", "/auth/settings/allow", "/auth/plugins", "/session/commit", "/session/push", "/session/trace", "/session/checks"] {
+        assert_eq!(w.post(path, &cookie, json!({})).await.0, 401, "{path}");
+    }
+    assert_eq!(w.socket(&w.host, Some(&w.origin), &cookie).await.unwrap_err(), 401);
+    let mut r = format!("ws://{}/ws", w.addr).into_client_request().unwrap();
+    for (k, v) in [("host", w.host.clone()), ("cookie", cookie.clone()), ("origin", w.origin.clone()), ("sec-websocket-protocol", format!("stewpot.v1, stewpot.page.{good}"))] {
+        r.headers_mut().insert(k, v.parse().unwrap());
+    }
+    let (mut ws, answer) = tokio_tungstenite::connect_async(r).await.unwrap();
+    assert_eq!(answer.headers()["sec-websocket-protocol"], "stewpot.v1");
+    assert!(call(&mut ws, "initialize", common::init_params()).await["result"].is_object());
+    // One that lost its key can still sign out.
+    assert_eq!(w.post("/auth/sign-out", &cookie, json!({})).await.0, 200);
+    assert_eq!(w.get("/auth/nonce", &cookie).await.0, 401);
 }
 
 #[tokio::test]
@@ -308,7 +380,7 @@ async fn unsafe_addresses_are_refused() {
     assert!(matches!(behind(Some("http://pot.example.com")).await, Err(ServeError::WebUrl(_))));
     let w = behind(Some("http://localhost:7343")).await.unwrap();
     assert_eq!(w.url(), "http://localhost:7343");
-    assert!(w.has_origin("http://127.0.0.1:7343") && !w.has_origin("http://127.0.0.1:7344"));
+    assert!(w.has_origin("http://localhost:7343") && !w.has_origin("http://127.0.0.1:7343") && !w.has_origin("http://localhost:7344"));
     let w = bind("127.0.0.1:0", Some("https://pot.example.com")).await.unwrap();
     assert!(w.has_origin("https://pot.example.com:443/pages") && !w.has_origin("https://pages.example.com"));
 }

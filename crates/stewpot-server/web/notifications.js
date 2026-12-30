@@ -21,7 +21,7 @@ const subscription = async () => (await navigator.serviceWorker.getRegistration(
 /** What this browser chose, as far as both sides know of it. */
 async function pushState() {
   if (!canPush) return null;
-  const [r, s] = await Promise.all([fetch('/auth/push'), subscription()]);
+  const [r, s] = await Promise.all([PageKey.ask('/auth/push'), subscription()]);
   if (!r.ok) return null;
   const d = await r.json();
   return { ...d, on: d.on && !!s };

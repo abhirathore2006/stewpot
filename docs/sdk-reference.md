@@ -781,21 +781,21 @@ let file = session.files().read(args::FilesRead { path: found.paths[0].clone() }
 said.extend(file.content);
 ```
 
-**`client.files.find`, `session.files.find`**: Find files by a part of their path. Needs `send_turns`.
+**`client.files.find`, `session.files.find`**: Find files by a part of their path. Needs `read_events` too. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session. A session fills it in.
 - `query`, text: Letters of the path, in order.
 
 Returns `FileFindResult`: `paths`, `complete`.
 
-**`client.files.list`, `session.files.list`**: What is in a folder of the session's workspace. Needs `send_turns`.
+**`client.files.list`, `session.files.list`**: What is in a folder of the session's workspace. Needs `read_events` too. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session. Its copy is looked at when it works in one. A session fills it in.
 - `path`, text, may be left out: Path relative to the folder of the session, with `/` between names. Empty for the folder itself.
 
 Returns `FileListResult`: `folder`, `entries`, `more`.
 
-**`client.files.read`, `session.files.read`**: A text file of the workspace. Needs `send_turns`.
+**`client.files.read`, `session.files.read`**: A text file of the workspace. Needs `read_events` too. Needs `send_turns`.
 
 - `session_id`, `SessionId`: Session. Its copy is looked at when it works in one. A session fills it in.
 - `path`, text, may be left out: Path relative to the folder of the session, with `/` between names. Empty for the folder itself.

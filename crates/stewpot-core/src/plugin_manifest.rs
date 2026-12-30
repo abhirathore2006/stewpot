@@ -1264,7 +1264,7 @@ impl Filled<'_> {
         out.extend(m.mcp_servers.iter().map(|(n, s)| {
             let what = match &s.url {
                 Some(u) => format!("is at {}", self.or_named(u)),
-                None => format!("runs {}; {}", s.command.iter().chain(&s.args).map(String::as_str).collect::<Vec<_>>().join(" "), self.reach(&s.permissions)),
+                None => format!("runs {}{}; {}", s.command.iter().chain(&s.args).map(String::as_str).collect::<Vec<_>>().join(" "), crate::plugins::sets(&s.env), self.reach(&s.permissions)),
             };
             format!("MCP server {}: {what}", crate::plugins::server_name(&m.name, n))
         }));

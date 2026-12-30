@@ -115,7 +115,7 @@ pub fn export(common: &Common, session: &str, output: Option<&Path>, json: bool,
     match output {
         Some(p) => {
             write_file(p, |out| Ok(out.write_all(text.as_bytes())?))?;
-            eprintln!("exported {} events to {}", events.len(), p.display());
+            eprintln!("exported {} to {}", plural(events.len(), "event"), p.display());
         }
         None => print!("{text}"),
     }

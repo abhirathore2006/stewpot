@@ -86,6 +86,18 @@ A project's file counts only after `stewpot trust`.
 
 An administrator who does not want that locks `allow`, `hooks` and `mcp_servers`.
 
+An MCP server or a tool of a project that has the name of one of yours is left out. A folder below a trusted one gives its instructions to agents; its settings count only once you trust that folder itself.
+
+### When the file changes
+
+Whoever changed it, only what makes things stricter counts from then on, such as deny rules and lower limits. To take the rest:
+
+1. Look at the change, for example with `git diff .stewpot/config.toml`.
+2. Run `stewpot trust` in the folder. It shows the settings and asks `Trust them? [y/N]`.
+3. Answer `y`. It prints `trusted` with the folder, and lists what the settings bring. They count in new sessions.
+
+Where nobody can answer, such as in a script, it changes nothing unless you add `--yes`.
+
 ## In the web app
 
 **Settings** in the [web app](web.md#settings) and the desktop app shows what counts, and which file it comes from. To change something there:

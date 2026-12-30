@@ -12,6 +12,7 @@
 //! - `--discover-exit`: exit when `server/discover` arrives.
 //! - `--version V`: protocol version to answer `initialize` with.
 //! - `--page-size N`: tools per `tools/list` page (default 1).
+//! - `--more NxSIZE`: N more tools with descriptions of SIZE bytes.
 //!
 //! Tools: `echo` (readOnlyHint) echoes `text` and honours `delay_ms`, `is_error`,
 //! `crash`, `busy_ms`, `then_hangs_ms`, `sh` (run a command), `leave` (start a program and forget it), `input_required`, `image` and `env` (report an environment variable);
@@ -224,7 +225,11 @@ fn main() {
             "ping" if args.iter().any(|a| a == "--no-ping") => {}
             "ping" => send(&out, &reply(json!({}))),
             "tools/list" => {
-                let all = tools();
+                let mut all = tools();
+                // So many more, with descriptions of so many bytes.
+                if let Some((n, size)) = opt("--more").and_then(|v| v.split_once('x').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))) {
+                    all.extend((0..n).map(|i| json!({"name": format!("more{i}"), "description": "x".repeat(size), "inputSchema": {"type": "object"}})));
+                }
                 let start: usize = params.get("cursor").and_then(Value::as_str).and_then(|c| c.parse().ok()).unwrap_or(0);
                 let end = (start + page_size).min(all.len());
                 let mut result = json!({"tools": all[start.min(end)..end]});

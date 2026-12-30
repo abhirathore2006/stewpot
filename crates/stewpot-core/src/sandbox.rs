@@ -35,6 +35,8 @@ pub struct ResourceLimits {
     pub processes: Option<u64>,
     /// The scratchpads it may write to, with limits of their own.
     pub scratch: Vec<crate::scratch::Pad>,
+    /// Files that must not come to be, as the sandbox cannot close what is not there. The command ends when one does.
+    pub absent: Vec<PathBuf>,
     /// Wall-clock timeout.
     pub wall: Duration,
     /// The longest time that a call may ask for.
@@ -50,6 +52,7 @@ impl Default for ResourceLimits {
             memory_bytes: None,
             processes: None,
             scratch: vec![],
+            absent: vec![],
             wall: Duration::from_secs(120),
             longest: Duration::from_secs(600),
             max_output: 256 * 1024,
@@ -404,6 +407,17 @@ pub async fn gone(pid: u32) {
 #[cfg(not(unix))]
 pub async fn gone(_: u32) {}
 
+/// Have a program begin in a session of its own, which also is a group that can be ended as a whole. It then has no
+/// terminal: in that of the user it could read what is typed, and type.
+#[cfg(unix)]
+pub fn own_session(c: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: a system call that is safe after a fork, and needs no memory.
+    unsafe {
+        c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+}
+
 /// Kills a process and all it started when dropped.
 struct Group(u32, #[allow(dead_code)] crate::left_over::Note);
 
@@ -435,7 +449,7 @@ pub(crate) async fn run_streams(
         .kill_on_drop(true);
     #[cfg(unix)]
     {
-        c.process_group(0);
+        own_session(c.as_std_mut());
         // `watch` below ends a command that uses too much. This is for a process it lost sight of:
         // one that left the group after its parent ended.
         let cpu = limits.cpu_secs.map(|s| s.saturating_add(60));
@@ -560,7 +574,7 @@ pub(crate) async fn run_streams(
             }
         }
     };
-    out.over = over.get().copied();
+    out.over = over.get().copied().or(crate::limits::undo(&limits.absent));
     if let Some(end) = cmd.after_kill.as_ref().filter(|_| out.timed_out || out.cancelled || out.over.is_some()) {
         let mut c = tokio::process::Command::new(&end.program);
         c.args(&end.args).current_dir(&end.cwd).env_clear().envs(&end.env).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -631,6 +645,14 @@ mod tests {
             .unwrap();
         assert_eq!(out.status, Some(3));
         assert!(out.output.contains("hi") && out.output.contains("err"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_has_no_terminal_of_the_user() {
+        let ask = "python3 -c 'import os; print(os.getsid(0) == os.getppid() == os.getpgid(0))'; : < /dev/tty && echo has one";
+        let out = run_command(&sh(ask), &ResourceLimits::default(), &CancellationToken::new(), None).await.unwrap();
+        assert!(out.output.contains("True") && !out.output.contains("has one"), "{}", out.output);
     }
 
     #[tokio::test]

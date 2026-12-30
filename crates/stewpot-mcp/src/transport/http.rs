@@ -359,7 +359,8 @@ impl SseParser {
                 None => (line.as_ref(), ""),
             };
             if field == "data" {
-                self.data_len += value.len();
+                // An empty one takes room too.
+                self.data_len += value.len() + std::mem::size_of::<String>();
                 if self.data_len > MAX_MESSAGE_BYTES {
                     return Err(McpError::Protocol("event larger than the message limit".into()));
                 }
@@ -541,6 +542,13 @@ mod tests {
         assert_eq!(ev, vec!["{\"a\":1}".to_string(), "x\ny".to_string()]);
         // Events without data and id-only events produce nothing.
         assert!(p.push(b"id: 5\n\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_event_of_empty_lines_has_an_end() {
+        let mut p = SseParser::default();
+        let line = b"data:\n".repeat(10_000);
+        assert!((0..1000).any(|_| p.push(&line).is_err()));
     }
 
     #[test]

@@ -32,7 +32,7 @@ async function start() {
     return;
   }
   // Links from other sites arrive without the cookie, so a signed-in browser can land here.
-  const r = await fetch('/auth/devices').catch(() => null);
+  const r = await fetch('/auth/nonce').catch(() => null);
   if (r && r.ok) location.replace('/');
   else help();
 }
@@ -41,13 +41,17 @@ $('form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const button = e.target.querySelector('button');
   button.disabled = true;
+  let key;
+  // Some browsers forget the key of a page that nobody opens for a week, unless it asks them not to.
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  try { key = await PageKey.make(); } catch (e) { $('problem').textContent = e.message; button.disabled = false; return; }
   try {
     const r = await fetch('/auth/sign-in', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, device: $('device').value }),
+      body: JSON.stringify({ code, device: $('device').value, key: key.shown }),
     });
-    if (r.ok) location.replace('/');
+    if (r.ok) { await key.keep(); location.replace('/'); }
     else if (r.status === 401) help('This link has expired or was already used. Make a new one.');
     else throw new Error();
   } catch {

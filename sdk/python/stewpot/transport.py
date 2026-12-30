@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import ipaddress
+import ntpath
+import os
 import ssl
-from typing import Any, Dict, List, Optional, Protocol, Sequence
+import sys
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence
 from urllib.parse import urlsplit
 
 from .errors import StewpotError, TransportError
@@ -29,6 +32,22 @@ class Transport(Protocol):
         """Close the transport and release its resources."""
 
 
+def program_path(name: str, path: str, is_file: Callable[[str], bool] = os.path.isfile) -> str:
+    """Where a program named without a folder is.
+
+    Windows looks in the current folder first, which may be a project that brings a ``stewpot.exe`` of its own, so there
+    only the absolute folders of PATH count.
+    """
+    if any(c in name for c in "\\/:"):
+        return name
+    file = name if ntpath.splitext(name)[1] else f"{name}.exe"
+    for folder in (f.replace('"', "") for f in path.split(";")):
+        drive, rest = ntpath.splitdrive(folder)
+        if drive and (rest[:1] in ("\\", "/") or drive.startswith("\\\\")) and is_file(ntpath.join(folder, file)):
+            return ntpath.join(folder, file)
+    raise TransportError(f"could not run the core: {file} is in no folder of PATH")
+
+
 class StdioTransport:
     """The core as a child process speaking newline-delimited JSON-RPC on stdio."""
 
@@ -47,9 +66,10 @@ class StdioTransport:
         stderr: Optional[int] = None,
     ) -> "StdioTransport":
         """Start the core over a private pipe. ``env`` is its complete environment (CSEC-15)."""
+        program = program_path(binary, os.environ.get("PATH", "")) if sys.platform == "win32" else binary
         try:
             process = await asyncio.create_subprocess_exec(
-                binary,
+                program,
                 *args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,

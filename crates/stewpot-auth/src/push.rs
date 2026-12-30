@@ -120,7 +120,7 @@ mod tests {
     fn a_subscription_goes_with_its_sign_in() {
         let dir = tempfile::tempdir().unwrap();
         let i = TokenIssuer::open(dir.path()).unwrap();
-        let sign_in = |who: &str| i.sign_in(&i.create_login_code(who).unwrap(), "x").unwrap().1.id;
+        let sign_in = |who: &str| i.sign_in(&i.create_login_code(who).unwrap(), "x", None).unwrap().1.id;
         let (a, b, c) = (sign_in("me"), sign_in("me"), sign_in("you"));
         assert!(i.set_push(sub("tok_nobody", "https://p.example/0")).is_err());
         for (d, e) in [(&a, "https://p.example/1"), (&b, "https://p.example/2"), (&c, "https://p.example/3")] {

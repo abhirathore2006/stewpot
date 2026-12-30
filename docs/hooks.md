@@ -162,6 +162,8 @@ hook = "format"
 network = ["api.example.com"]
 ```
 
+After [untrusted content](untrusted-content.md) came into the session, a hook reaches only the hosts that you gave it by name, no longer those of `[sandbox] network`. The same holds for a hook that starts a script which an agent wrote after reading such content.
+
 Only you, in your `config.toml`, and an administrator can give more. `off = true` in place of the rest takes the sandbox away.
 
 > **Warning: loss of protection.** A grant with `from` goes by the name of the hook, not by its content. After a `git pull` or an update, another command under that name has the same rights. A grant by ID covers the command and its files as they are now.

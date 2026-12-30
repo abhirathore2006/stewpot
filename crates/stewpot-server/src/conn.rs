@@ -9,7 +9,7 @@
 
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -25,11 +25,16 @@ use stewpot_protocol::{
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 /// Requests that may wait for a place while later ones are read, and how large one of them may be. Any other holds up the
 /// reading, so that a client cannot fill the memory.
 const WAITING: usize = 256;
 const SMALL: usize = 64 * 1024;
+/// How often it is looked whether the token of a connection still counts, also when the client only listens.
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// Events that may wait for a client before it gets the history of another session.
+const BACKLOG: usize = 10_000;
 
 /// One inbound frame as delivered by a transport.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +211,10 @@ pub struct ConnConfig {
     pub max_auth_failures: u32,
     /// How long in-flight requests may finish after the peer stops sending.
     pub drain_timeout: Duration,
+    /// How long a client that needs a token may take to sign in.
+    pub sign_in_timeout: Duration,
+    /// How long such a client may take to accept one message. What waits for it fills the memory.
+    pub write_timeout: Duration,
 }
 
 impl Default for ConnConfig {
@@ -217,6 +226,8 @@ impl Default for ConnConfig {
             max_in_flight: 64,
             max_auth_failures: 3,
             drain_timeout: Duration::from_secs(30),
+            sign_in_timeout: Duration::from_secs(10),
+            write_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -276,7 +287,14 @@ pub async fn run_connection_with<R, W>(
     let client_id = new_client_id();
     let (out_tx, out_rx) = mpsc::channel::<String>(256);
     let (notif_tx, notif_rx) = mpsc::unbounded_channel::<Notification>();
-    let writer_task = tokio::spawn(write_loop(writer, out_rx, notif_rx));
+    let notif_rx = Arc::new(Mutex::new(notif_rx));
+    let stop = CancellationToken::new();
+    // A program that started this one may be held in a debugger, and is no stranger.
+    let patience = matches!(auth, AuthMode::Token { .. }).then_some(cfg.write_timeout);
+    let writer_task = tokio::spawn(write_loop(writer, out_rx, notif_rx.clone(), stop.clone(), patience));
+    let replays = Arc::new(tokio::sync::Mutex::new(()));
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + WATCH_EVERY, WATCH_EVERY);
+    let sign_in_by = tokio::time::Instant::now() + cfg.sign_in_timeout;
 
     let mut state = State::Unauthenticated { failures: 0 };
     let mut bucket = TokenBucket::new(cfg.rate_burst, cfg.rate_per_sec);
@@ -284,7 +302,37 @@ pub async fn run_connection_with<R, W>(
     let mut tasks: JoinSet<()> = JoinSet::new();
     tracing::debug!(client_id, "connection opened");
 
-    while let Some(frame) = reader.next_frame().await {
+    loop {
+        let frame = {
+            // Never dropped half way, as part of a line may be read.
+            let mut next = std::pin::pin!(reader.next_frame());
+            loop {
+                let late = matches!((&state, &auth), (State::Unauthenticated { .. }, AuthMode::Token { .. }));
+                tokio::select! {
+                    f = &mut next => break f,
+                    _ = stop.cancelled() => break None,
+                    _ = tokio::time::sleep_until(sign_in_by), if late => {
+                        tracing::info!(client_id, "closing connection: nobody signed in");
+                        break None;
+                    }
+                    _ = tick.tick() => {
+                        let info = match (&state, &auth) {
+                            (State::Ready { token, .. }, _) => token.as_ref(),
+                            (_, AuthMode::Token { preauth, .. }) => preauth.as_ref(),
+                            _ => None,
+                        };
+                        if let (Some(info), AuthMode::Token { issuer, .. }) = (info, &auth) {
+                            if issuer.check_live(info).is_err() {
+                                tracing::info!(client_id, "closing connection: token no longer valid");
+                                stop.cancel();
+                                break None;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let Some(frame) = frame else { break };
         while tasks.try_join_next().is_some() {}
         let text = match frame {
             Inbound::Text(t) => t,
@@ -426,15 +474,28 @@ pub async fn run_connection_with<R, W>(
                 let permit = if small && tasks.len() < cfg.max_in_flight + WAITING {
                     None
                 } else {
-                    let Ok(p) = in_flight.clone().acquire_owned().await else {
-                        break;
+                    // The sign-in can end meanwhile, and what the client follows goes on.
+                    let place = in_flight.clone().acquire_owned();
+                    let mut place = std::pin::pin!(place);
+                    let got = loop {
+                        tokio::select! {
+                            p = &mut place => break p.ok(),
+                            _ = stop.cancelled() => break None,
+                            _ = tick.tick() => if let (Some(info), AuthMode::Token { issuer, .. }) = (token.as_ref(), &auth) {
+                                if issuer.check_live(info).is_err() {
+                                    stop.cancel();
+                                }
+                            },
+                        }
                     };
+                    let Some(p) = got else { break };
                     Some(p)
                 };
                 let places = in_flight.clone();
                 let engine = engine.clone();
                 let ctx = ctx.clone();
                 let out_tx = out_tx.clone();
+                let (replays, waiting) = (replays.clone(), notif_rx.clone());
                 tasks.spawn(async move {
                     let permit = match permit {
                         Some(p) => Ok(p),
@@ -443,6 +504,11 @@ pub async fn run_connection_with<R, W>(
                     let Request {
                         id, method, params, ..
                     } = req;
+                    // Each copies the whole history of a session, so one after the other, and as fast as the client reads.
+                    let _one = if method == "events/subscribe" { Some(replays.lock().await) } else { None };
+                    if _one.is_some() {
+                        has_read(&waiting, BACKLOG).await;
+                    }
                     let result = AssertUnwindSafe(engine.handle(&ctx, &method, params))
                         .catch_unwind()
                         .await;
@@ -541,6 +607,9 @@ fn salvage_id(text: &str, limits: &Limits) -> Option<RequestId> {
     serde_json::from_value(v.get("id")?.clone()).ok()
 }
 
+/// As much may wait for a client that reads slowly. A history alone can be long.
+const MAX_WAITING: usize = 200_000;
+
 /// Queue a response. Returns false when the writer is gone.
 async fn send(out: &mpsc::Sender<String>, resp: Response) -> bool {
     match serde_json::to_string(&resp) {
@@ -549,19 +618,35 @@ async fn send(out: &mpsc::Sender<String>, resp: Response) -> bool {
     }
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Wait until the client has read all but `most` of what waits for it. Whoever does not read is cut off meanwhile, and
+/// this with it.
+async fn has_read(waiting: &Mutex<mpsc::UnboundedReceiver<Notification>>, most: usize) {
+    while lock(waiting).len() > most {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Ends, and has the connection end, when the client is gone, too slow, or not wanted any more.
 async fn write_loop<W: FrameWriter>(
     mut writer: W,
     mut out_rx: mpsc::Receiver<String>,
-    mut notif_rx: mpsc::UnboundedReceiver<Notification>,
+    notif_rx: Arc<Mutex<mpsc::UnboundedReceiver<Notification>>>,
+    stop: CancellationToken,
+    patience: Option<Duration>,
 ) {
     let mut notif_open = true;
     loop {
         let frame = tokio::select! {
+            _ = stop.cancelled() => break,
             r = out_rx.recv() => match r {
                 Some(s) => s,
                 None => break,
             },
-            n = notif_rx.recv(), if notif_open => match n {
+            n = std::future::poll_fn(|cx| lock(&notif_rx).poll_recv(cx)), if notif_open => match n {
                 Some(n) => match serde_json::to_string(&n) {
                     Ok(s) => s,
                     Err(_) => continue,
@@ -572,11 +657,22 @@ async fn write_loop<W: FrameWriter>(
                 }
             },
         };
-        if writer.send_frame(frame).await.is_err() {
+        if patience.is_some() && lock(&notif_rx).len() > MAX_WAITING {
+            tracing::info!("closing connection: the client reads too slowly");
             break;
         }
+        let late = tokio::time::sleep(patience.unwrap_or_default());
+        tokio::select! {
+            r = writer.send_frame(frame) => if r.is_err() { break },
+            _ = stop.cancelled() => break,
+            _ = late, if patience.is_some() => {
+                tracing::info!("closing connection: the client does not read");
+                break;
+            }
+        }
     }
-    let _ = writer.close().await;
+    stop.cancel();
+    let _ = tokio::time::timeout(patience.unwrap_or(Duration::MAX).min(Duration::from_secs(5)), writer.close()).await;
 }
 
 #[cfg(test)]
@@ -650,7 +746,7 @@ mod tests {
         let frames = Arc::new(std::sync::Mutex::new(vec![]));
         let (out_tx, out_rx) = mpsc::channel(8);
         let (n_tx, n_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(write_loop(VecWriter(frames.clone()), out_rx, n_rx));
+        let task = tokio::spawn(write_loop(VecWriter(frames.clone()), out_rx, Arc::new(Mutex::new(n_rx)), CancellationToken::new(), None));
         let note = Notification {
             jsonrpc: "2.0".into(),
             method: "event".into(),
@@ -667,6 +763,41 @@ mod tests {
         assert!(frames.iter().any(|f| f.contains(r#""method":"event""#)));
         assert!(frames.iter().any(|f| f.contains(r#""id":1"#)));
         drop(n_tx);
+    }
+
+    #[tokio::test]
+    async fn who_reads_far_too_slowly_is_cut_off() {
+        for (n, patience, cut) in [(MAX_WAITING + 2, Some(Duration::from_secs(60)), true), (MAX_WAITING, Some(Duration::from_secs(60)), false), (MAX_WAITING + 2, None, false)] {
+            let frames = Arc::new(std::sync::Mutex::new(vec![]));
+            let (_out, out_rx) = mpsc::channel(8);
+            let (tx, rx) = mpsc::unbounded_channel();
+            for _ in 0..n {
+                tx.send(Notification { jsonrpc: "2.0".into(), method: "event".into(), params: Value::Null }).unwrap();
+            }
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(write_loop(VecWriter(frames.clone()), out_rx, Arc::new(Mutex::new(rx)), stop.clone(), patience));
+            while !cut && frames.lock().unwrap().len() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if !cut {
+                stop.cancel();
+            }
+            tokio::time::timeout(Duration::from_secs(20), task).await.expect("it ends").unwrap();
+            assert_eq!(frames.lock().unwrap().len(), if cut { 0 } else { n });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_history_waits_until_the_client_has_read_the_last_one() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let rx = Mutex::new(rx);
+        for _ in 0..3 {
+            tx.send(Notification { jsonrpc: "2.0".into(), method: "event".into(), params: Value::Null }).unwrap();
+        }
+        has_read(&rx, 3).await;
+        assert!(tokio::time::timeout(Duration::from_millis(100), has_read(&rx, 2)).await.is_err());
+        lock(&rx).try_recv().unwrap();
+        has_read(&rx, 2).await;
     }
 
     #[test]
