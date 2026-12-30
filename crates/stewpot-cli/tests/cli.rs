@@ -985,26 +985,32 @@ fn a_stored_key_is_used_and_never_shown() {
     assert!(run(&["doctor"], "").1.contains("providers  none"));
 }
 
-/// A `bwrap` that always fails stands for a host that does not allow sandboxes.
+/// In a sandbox that allows no other in it, which stands for a host that allows none.
 #[cfg(target_os = "linux")]
 #[test]
 fn without_a_sandbox_the_image_refuses_and_the_service_warns() {
-    use std::os::unix::fs::PermissionsExt;
+    if !stewpot_sandbox::detect().is_enforcing() {
+        assert!(std::env::var_os("STEWPOT_REQUIRE_BWRAP").is_none());
+        return;
+    }
     let f = Fixture::new(json!({"steps": [{"text": "hi"}]}));
-    let fake = f.dir.path().join("bwrap");
-    std::fs::write(&fake, "#!/bin/sh\necho no namespaces here >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", f.dir.path().display(), std::env::var("PATH").unwrap());
+    let inside = || {
+        let own = f.cmd();
+        let mut c = Command::new("bwrap");
+        c.args(["--dev-bind", "/", "/", "--proc", "/proc", "--unshare-user", "--disable-userns", "--die-with-parent"]).arg(own.get_program()).args(own.get_args());
+        own.get_envs().for_each(|(k, v)| _ = v.map_or_else(|| c.env_remove(k), |v| c.env(k, v)));
+        c
+    };
     let run = |args: &[&str], required: &str| {
-        let o = f.cmd().args(args).current_dir(f.ws()).env("PATH", &path).env("STEWPOT_REQUIRE_SANDBOX", required).stdin(Stdio::null()).output().unwrap();
+        let o = inside().args(args).current_dir(f.ws()).env("STEWPOT_REQUIRE_SANDBOX", required).stdin(Stdio::null()).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
     for args in [&["service"][..], &["run", "hello"]] {
         let (ok, said) = run(args, "1");
-        assert!(!ok && said.contains("no namespaces here"), "{args:?}: {said}");
+        assert!(!ok && said.contains("bwrap: "), "{args:?}: {said}");
     }
     assert!(run(&["sessions"], "1").0, "looking at what is there still works");
-    let mut c = Running(f.cmd().arg("service").env("PATH", &path).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut c = Running(inside().arg("service").stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
     let first = BufReader::new(c.0.stderr.take().unwrap()).lines().next().unwrap().unwrap();
     assert!(first.starts_with("WARNING"), "{first}");
 }
