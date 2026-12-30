@@ -55,13 +55,17 @@ pub fn dollars(c: Option<f64>) -> String {
     c.map_or("cost unknown".into(), |c| format!("${c:.4}"))
 }
 
+fn many(n: u32, what: &str) -> String {
+    stewpot_core::plural(n as usize, what)
+}
+
 fn row(what: &str, f: &RunFigures) {
     println!(
-        "{what:9} {}  {} turns, {} steps, {} calls ({} refused, {} failed), {} tokens, {}, {:.1} s",
+        "{what:9} {}  {}, {}, {} ({} refused, {} failed), {} tokens, {}, {:.1} s",
         clean(&f.model),
-        f.turns,
-        f.steps,
-        f.calls,
+        many(f.turns, "turn"),
+        many(f.steps, "step"),
+        many(f.calls, "call"),
         f.refused,
         f.failed,
         f.usage.total_tokens(),
@@ -80,16 +84,16 @@ fn short(text: &str) -> String {
 
 fn show(r: &ReplayReport) {
     if r.reason != "finished" {
-        println!("It stopped before the end ({}), with {} recorded turns left.", r.reason, r.turns_left);
+        println!("It stopped before the end ({}), with {} of the record left.", r.reason, many(r.turns_left, "turn"));
     }
     row("recorded", &r.recorded);
     row("replayed", &r.replayed);
-    println!("{} calls are the same in both. {} ran, {} were answered from the record.", r.same_calls, r.ran, r.from_record);
+    println!("{} the same in both. {} ran, {} answered from the record.", many(r.same_calls, "call"), r.ran, r.from_record);
     if !r.not_in_record.is_empty() {
-        println!("{} calls were not made, because the record has no answer to them: {}", r.not_in_record.len(), clean(&r.not_in_record.join(", ")));
+        println!("{} not made, because the record has no answer: {}", stewpot_core::plural(r.not_in_record.len(), "call"), clean(&r.not_in_record.join(", ")));
     }
     if r.needed_person > 0 {
-        println!("{} calls needed a person and were refused.", r.needed_person);
+        println!("{} refused, because a person had to decide.", many(r.needed_person, "call"));
     }
     if let Some(d) = &r.first_difference {
         let call = |c: &Option<String>| c.as_deref().map_or("no more calls".into(), short);
@@ -124,8 +128,8 @@ pub async fn replay(common: &Common, a: ReplayArgs) -> Result<ExitCode> {
     // Before anything is spent.
     let before = |t: String| if a.json { eprintln!("{t}") } else { println!("{t}") };
     before(format!(
-        "{} turns. The recorded run took {} tokens, {}.\nThis one stops at {} tokens or ${} (if the price of the model is known), apart from a call that has begun.",
-        p.turns,
+        "{}. The recorded run took {} tokens, {}.\nThis one stops at {} tokens or ${} (if the price of the model is known), apart from a call that has begun.",
+        many(p.turns, "turn"),
         p.recorded.usage.total_tokens(),
         dollars(p.recorded.usage.cost_usd),
         p.budgets.max_tokens.unwrap_or_default(),
@@ -179,7 +183,7 @@ pub async fn replay(common: &Common, a: ReplayArgs) -> Result<ExitCode> {
                 println!("Its files are the same as those of the project now.");
             } else {
                 let some: Vec<String> = d.changes.iter().take(20).map(|c| clean(&c.path)).collect();
-                println!("{} files differ from the project as it is now: {}", d.changes.len(), some.join(", "));
+                println!("{} differ{} from the project as it is now: {}", stewpot_core::plural(d.changes.len(), "file"), if d.changes.len() == 1 { "s" } else { "" }, some.join(", "));
                 println!("  look:       stewpot copies diff {}", clean(&c.copy_id));
             }
             println!("  throw away: stewpot copies discard --unmerged {}", clean(&c.copy_id));

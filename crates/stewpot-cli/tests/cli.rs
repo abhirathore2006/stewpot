@@ -2277,7 +2277,7 @@ fn attempts_are_made_compared_kept_and_thrown_away() {
 
     let (ok, out) = say(&["attempts", "make it", "--model", "fake/fake-model", "--model", "fake/other", "--approve-all"]);
     assert!(ok, "{out}");
-    for part in ["[1 fake/fake-model] is done", "[2 fake/other] is done", "1  fake/fake-model  is done", "1 files changed, +2 -0", "new     new1.txt +2 -0", "cost unknown", "attempts keep att_"] {
+    for part in ["[1 fake/fake-model] is done", "[2 fake/other] is done", "1  fake/fake-model  is done", "1 file changed, +2 -0", "new     new1.txt +2 -0", "cost unknown", "attempts keep att_"] {
         assert!(out.contains(part), "{part}: {out}");
     }
     assert!(!out.contains('\u{1b}') && !f.ws().join("new1.txt").exists(), "{out}");
@@ -2307,7 +2307,7 @@ fn attempts_are_made_compared_kept_and_thrown_away() {
     let (ok, out) = say(&["attempts", "discard", "last", "--but", "2", "--yes"]);
     assert!(ok && out.contains("threw away the copy of attempt 1"), "{out}");
     let (_, out) = say(&["attempts", "show", "last"]);
-    assert!(out.contains("Its changes are not known: its copy of the project is gone") && out.contains("1 files of it were brought back"), "{out}");
+    assert!(out.contains("Its changes are not known: its copy of the project is gone") && out.contains("1 file of it brought back"), "{out}");
     let (ok, out) = say(&["attempts", "discard", "last", "1"]);
     assert!(ok && out.contains("Nothing is left to throw away."), "{out}");
 }

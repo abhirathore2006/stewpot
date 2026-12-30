@@ -128,7 +128,7 @@ fn search(ctx: &ToolContext, root: &Path, re: &regex::Regex, glob: Option<&str>,
         }
     }
     if skipped_denied > 0 {
-        out.push_str(&format!("({skipped_denied} files skipped by the deny list)\n"));
+        out.push_str(&format!("({} skipped by the deny list)\n", crate::plural(skipped_denied, "file")));
     }
     if out.is_empty() {
         "no matches".into()

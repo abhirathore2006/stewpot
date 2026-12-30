@@ -237,7 +237,7 @@ async fn the_queue_starts_tasks_in_their_order_and_within_its_limits() {
     assert!(!h.ws().join("b.new").exists());
     // What it changed is not thrown away by accident.
     let e = h.go(&b, "done", json!({})).await.unwrap_err();
-    assert!(e.message.contains("1 files that are not in the project"), "{e:?}");
+    assert!(e.message.contains("changed 1 file that the project does not have"), "{e:?}");
     let copy = h.sessions().await.into_iter().find(|s| Some(&s.session_id) == t.session_id.as_ref()).unwrap().copy.unwrap().copy_id;
     h.call("copy/apply", json!({"copy_id": copy})).await.unwrap();
     assert!(h.ws().join("b.new").exists());
@@ -463,7 +463,7 @@ async fn what_cannot_be_compared_is_not_accepted_unseen() {
     assert!(of(&seen, &b).column == Queue && why(&seen, &b).starts_with(&format!("{a}: the copy it worked in could not be compared")), "{seen:?}");
     assert!(of(&seen, &a).why.as_deref().unwrap().contains("could not be compared"));
     std::fs::rename(&aside, &copy).unwrap();
-    assert!(h.go(&a, "done", json!({})).await.unwrap_err().message.contains("changed 1 files"));
+    assert!(h.go(&a, "done", json!({})).await.unwrap_err().message.contains("changed 1 file "));
     h.go(&a, "done", json!({"unmerged": true})).await.unwrap();
     h.stands(&b, Review).await;
 }

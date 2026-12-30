@@ -65,6 +65,7 @@ function conversationView(id, { info, onFile, offer }) {
   const scroll = el('div', { class: 'scroller', tabIndex: -1, on: { scroll: () => { newest.hidden = atEnd(); } } }, early, column, open);
   const newest = el('button', { type: 'button', class: 'newest', hidden: true, on: { click: () => toEnd(true) } }, icon('latest'), 'Newest');
   const views = new Map(); // turn -> its nodes
+  const nothing = el('p', { class: 'note' }, 'Nothing has happened here yet.');
   const pages = new Set();
   let dirty = new Set(), timer = 0;
 
@@ -205,6 +206,7 @@ function conversationView(id, { info, onFile, offer }) {
     if (!views.has(t)) {
       const v = turnView(t);
       views.set(t, v);
+      nothing.remove();
       column.append(v.node);
     }
     return views.get(t);
@@ -241,7 +243,7 @@ function conversationView(id, { info, onFile, offer }) {
     for (const e of events) talk.add(e);
     early.hidden = !from;
     if (from) early.replaceChildren(button('Show everything before this', older, 'plain'));
-    if (!talk.turns.length) column.append(el('p', { class: 'note' }, 'Nothing has happened here yet.'));
+    if (!talk.turns.length) column.append(nothing);
     for (const t of talk.turns) viewOf(t).draw();
     was = true;
     toEnd();
