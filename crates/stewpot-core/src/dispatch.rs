@@ -771,6 +771,7 @@ pub(crate) async fn session_create(rt: &Arc<Runtime>, client: &ClientCtx, mut p:
     if !p.allow.is_empty() && !client.has(Scope::AnswerApprovals) {
         return Err(RpcError::forbidden("allow rules need the answer_approvals scope"));
     }
+    crate::config::check_rules(p.deny.iter().chain(&p.allow)).map_err(RpcError::invalid_params)?;
     may_share(client, &mut p.shared_scratch)?;
     let ws = std::path::Path::new(&p.workspace);
     if !ws.is_absolute() {
@@ -1040,6 +1041,7 @@ async fn fork_from(
 /// Run a recorded session again with changes (TEL-7).
 async fn session_replay(rt: &Arc<Runtime>, client: &ClientCtx, p: SessionReplayParams) -> Result<SessionReplayResult, RpcError> {
     use crate::replay;
+    crate::config::check_rules(p.deny.iter()).map_err(RpcError::invalid_params)?;
     let of = check_visible(rt, client, &p.session_id)?;
     crate::external_agents::not_repeatable(&of)?;
     if let Some(s) = rt.live(&p.session_id) {

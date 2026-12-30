@@ -138,7 +138,7 @@ pub struct RunArgs {
     #[arg(long)]
     pub max_tokens: Option<u64>,
     /// Let calls run without asking, such as `command:cargo test`, `path:workspace/docs/*` or `host:example.com` (repeatable).
-    /// What is denied stays denied.
+    /// What is denied stays denied, and risky calls after untrusted content was read are asked about all the same.
     #[arg(long, value_name = "RULE")]
     pub allow: Vec<String>,
     /// Never let calls run, written like --allow (repeatable).
@@ -564,6 +564,21 @@ impl Client {
             }
         }
         Ok(())
+    }
+
+    /// Say at the end which calls nobody was there to allow. In a script this is easily missed: the agent went on
+    /// without them, and the turn ended well.
+    fn unanswered(&mut self) {
+        let n = self.nobody.len();
+        let tools: std::collections::BTreeSet<_> = std::mem::take(&mut self.nobody).into_iter().collect();
+        let tools = clean(&tools.into_iter().collect::<Vec<_>>().join(", "));
+        let calls = match n {
+            0 => return,
+            1 => "1 call was".to_string(),
+            n => format!("{n} calls were"),
+        };
+        eprintln!("\n{}", self.term.ember(&format!("{calls} not allowed, because nobody was here to answer: {tools}.")));
+        eprintln!("{}", self.term.dim("Allow beforehand what the work needs, such as --allow 'command:cargo test' or --allow 'path:workspace/docs/*'.\nThat does not cover risky calls after untrusted content was read, nor calls that a hook wants to ask about."));
     }
 
     /// Ask the user about a call. `None` means its lead agent, or the time limit, settled it first.
@@ -996,6 +1011,7 @@ async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, o
     if let Some(turn) = running {
         let reason = c.follow(&turn, &opts).await?;
         if !std::io::stdin().is_terminal() {
+            c.unanswered();
             return Ok(exit_for(&reason));
         }
     }
@@ -1018,14 +1034,7 @@ async fn drive(mut c: Client, prompt: Option<String>, running: Option<String>, o
             }
         }
     };
-    // In a script this is easily missed: the agent went on without them, and the turn ended well.
-    if !c.nobody.is_empty() {
-        let (n, tools) = (c.nobody.len(), std::mem::take(&mut c.nobody).into_iter().collect::<std::collections::BTreeSet<_>>());
-        let (what, tools) = (if n == 1 { "1 call was" } else { "calls were" }, tools.into_iter().collect::<Vec<_>>().join(", "));
-        let n = if n == 1 { String::new() } else { format!("{n} ") };
-        eprintln!("\n{}", c.term.ember(&format!("{n}{what} not allowed, because nobody was here to answer: {}.", clean(&tools))));
-        eprintln!("{}", c.term.dim("Allow beforehand what the work needs, such as --allow 'command:cargo test' or --allow 'path:workspace/docs/*'."));
-    }
+    c.unanswered();
     c.backend.shutdown().await;
     Ok(code)
 }
@@ -1327,6 +1336,7 @@ pub async fn send_review(common: &Common, session: String, give: Give, opts: Tur
         },
     };
     let reason = c.follow(&turn, &opts).await?;
+    c.unanswered();
     c.backend.shutdown().await;
     Told::new(&info).after(Ok(exit_for(&reason)))
 }

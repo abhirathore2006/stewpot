@@ -1036,6 +1036,7 @@ pub(crate) fn changed_policy(rt: &Runtime, s: &Session, p: &stewpot_protocol::Po
         }
         rest.is_empty()
     };
+    crate::config::check_rules(p.deny.iter().chain(&p.allow)).map_err(RpcError::invalid_params)?;
     for id in &p.without {
         if deny.iter().chain(&cfg.allow).any(|r| r.id == *id && r.layer == policy::Layer::System) {
             return Err(RpcError::invalid_params(format!("the rule {id} is built in or the administrator's: nobody can take it away")));
@@ -1073,6 +1074,9 @@ pub(crate) fn set_limits(rt: &Runtime, s: &Session, client: &crate::ClientCtx, p
     if let Some(b) = p.budgets {
         new.params.budgets = b;
     }
+    // Its own old ones may stay as they are.
+    let added = p.deny.iter().flatten().filter(|r| !old.params.deny.contains(r)).chain(p.allow.iter().flatten().filter(|r| !old.params.allow.contains(r)));
+    crate::config::check_rules(added).map_err(RpcError::invalid_params)?;
     if let Some(d) = p.deny {
         new.params.deny = d;
     }

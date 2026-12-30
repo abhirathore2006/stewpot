@@ -723,6 +723,8 @@ fn a_run_takes_rules_and_says_what_nobody_allowed() {
     // A denied call is no question that somebody could have answered.
     let (_, said, there) = run(&["--allow", "tool:core.edit", "--deny", "write:workspace/b.txt"]);
     assert!(there == [true, false, true] && !said.contains("nobody was here"), "{there:?} {said}");
+    let (ok, said, there) = run(&["--allow", "tool:core.edit", "--deny", "write:docs/*"]);
+    assert!(!ok && there == [false; 3] && said.contains("does not say which folder"), "{said}");
     let (ok, said, _) = run(&["--allow", "docs"]);
     assert!(!ok && said.contains("command:"), "{said}");
 }

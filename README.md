@@ -604,6 +604,7 @@ known holes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 id = "env-files"
 match = "path"               # or "read", "write"
 path = "workspace/*.env"     # `*` also matches `/`, so this is every .env file in the project
+                             # begin it with workspace/, ~/, scratch/, a full path or *
 
 [[deny]]
 id = "no-uploads"
